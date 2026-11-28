@@ -3,9 +3,9 @@ import type { Project } from "@/types/project";
 import type { ShellConnection } from "@/types/shell-connection";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-import { Download, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import React, { use, useMemo } from "react";
-import { Link, useLoaderData } from "react-router";
+import { Link, useLoaderData, useRevalidator } from "react-router";
 
 import { createAuthFetch } from "@/api/api";
 import { deleteShellConnection, getShellConnections, pingShell } from "@/api/shell-connection-api";
@@ -14,6 +14,7 @@ import { DataTable } from "@/components/data-table/data-table";
 import { DataTableSkeleton } from "@/components/data-table/data-table-skeleton";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import { getShellColumns } from "@/components/shell/shell-columns";
+import { ShellTransferButtons } from "@/components/shell/shell-transfer-buttons";
 import { Button } from "@/components/ui/button";
 import { useDataTable } from "@/hooks/use-data-table";
 import { createBreadcrumb } from "@/lib/breadcrumb-utils";
@@ -92,6 +93,8 @@ export default function ShellList() {
     shellConnectionResponse: Promise<PaginatedResponse<ShellConnection>>;
     projectsResponse: Promise<Project[]>;
   };
+  const revalidator = useRevalidator();
+  const authFetch = useMemo(() => createAuthFetch(new Request(window.location.href)), []);
 
   return (
     <div className="container mx-auto max-w-7xl p-6">
@@ -101,10 +104,7 @@ export default function ShellList() {
           <p className="mt-1 text-muted-foreground">Manage shell connections and remote access</p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm">
-            <Download className="mr-2 h-4 w-4" />
-            Export
-          </Button>
+          <ShellTransferButtons authFetch={authFetch} onImported={() => revalidator.revalidate()} />
           <Link to="/shells/create">
             <Button>
               <Plus className="mr-2 h-4 w-4" />
@@ -128,6 +128,7 @@ export default function ShellList() {
           <ShellConnectionTable
             shellConnectionResponse={shellConnectionResponse}
             projectsResponse={projectsResponse}
+            authFetch={authFetch}
           />
         </React.Suspense>
       </AuthRedirectErrorBoundary>
@@ -138,9 +139,11 @@ export default function ShellList() {
 export function ShellConnectionTable({
   shellConnectionResponse,
   projectsResponse,
+  authFetch,
 }: {
   shellConnectionResponse: Promise<PaginatedResponse<ShellConnection>>;
   projectsResponse: Promise<Project[]>;
+  authFetch: ReturnType<typeof createAuthFetch>;
 }) {
   const shellConnectionResponseData = use(shellConnectionResponse);
   const projects = use(projectsResponse);
@@ -176,7 +179,16 @@ export function ShellConnectionTable({
   });
   return (
     <DataTable table={table}>
-      <DataTableToolbar table={table} />
+      <DataTableToolbar table={table}>
+        {table.getSelectedRowModel().rows.length > 0 ? (
+          <ShellTransferButtons
+            authFetch={authFetch}
+            selectedIds={table.getSelectedRowModel().rows.map((row) => Number(row.original.id))}
+            exportLabel={`Export Selected (${table.getSelectedRowModel().rows.length})`}
+            showImport={false}
+          />
+        ) : null}
+      </DataTableToolbar>
     </DataTable>
   );
 }

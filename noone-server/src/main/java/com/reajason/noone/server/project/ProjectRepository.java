@@ -11,4 +11,5 @@ public interface ProjectRepository extends JpaRepository<Project, Long>, JpaSpec
     boolean existsByCodeAndDeletedFalse(String code);
     boolean existsByCodeAndIdNotAndDeletedFalse(String code, Long id);
     Optional<Project> findByIdAndDeletedFalse(Long id);
+    Optional<Project> findByCodeAndDeletedFalse(String code);
 }

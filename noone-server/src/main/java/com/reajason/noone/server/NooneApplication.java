@@ -127,11 +127,13 @@ public class NooneApplication {
             seedRole("Team Leader", selectPermissions(permissionsByCode,
                     "project:create", "project:list", "project:update", "project:delete", "project:member:manage",
                     "shell:create", "shell:list", "shell:update", "shell:delete", "shell:test",
+                    "shell:export", "shell:import",
                     "shell:dispatch", "shell:operation:read", "shell:generate",
                     "plugin:list"));
             seedRole("Team Operator", selectPermissions(permissionsByCode,
                     "project:list",
                     "shell:create", "shell:list", "shell:update", "shell:delete", "shell:test",
+                    "shell:export", "shell:import",
                     "shell:dispatch", "shell:operation:read", "shell:generate",
                     "plugin:list"));
             seedRole("Guest", selectPermissions(permissionsByCode,
@@ -196,6 +198,8 @@ public class NooneApplication {
                     createPermission("shell:update", "UpdateShell"),
                     createPermission("shell:delete", "DeleteShell"),
                     createPermission("shell:test", "TestShell"),
+                    createPermission("shell:export", "ExportShell"),
+                    createPermission("shell:import", "ImportShell"),
                     createPermission("shell:dispatch", "DispatchShell"),
                     createPermission("shell:operation:read", "ReadShellOperation"),
                     createPermission("shell:generate", "GenerateShell")

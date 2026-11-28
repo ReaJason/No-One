@@ -9,4 +9,5 @@ public interface ProfileRepository extends JpaRepository<ProfileEntity, Long>, J
     boolean existsByNameAndDeletedFalse(String name);
     boolean existsByNameAndIdNotAndDeletedFalse(String name, Long id);
     Optional<ProfileEntity> findByIdAndDeletedFalse(Long id);
+    Optional<ProfileEntity> findByNameAndDeletedFalse(String name);
 }

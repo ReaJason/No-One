@@ -3,6 +3,8 @@ package com.reajason.noone.server.shell;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
+import java.util.Optional;
+
 /**
  * Shell repository interface
  *
@@ -11,4 +13,9 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
  */
 public interface ShellRepository extends JpaRepository<Shell, Long>, JpaSpecificationExecutor<Shell> {
 
+    Optional<Shell> findByNameAndUrlAndProjectIdAndDeletedFalse(String name, String url, Long projectId);
+
+    Optional<Shell> findByNameAndUrlAndProjectIdIsNullAndDeletedFalse(String name, String url);
+
+    boolean existsByNameAndDeletedFalse(String name);
 }

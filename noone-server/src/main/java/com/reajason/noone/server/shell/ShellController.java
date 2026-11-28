@@ -25,6 +25,7 @@ import java.util.Map;
 public class ShellController {
 
     private final ShellService shellService;
+    private final ShellTransferService shellTransferService;
 
     @PostMapping
     @PreAuthorize("@authorizationService.hasSystemPermission('shell:create')")
@@ -85,5 +86,29 @@ public class ShellController {
     public ResponseEntity<Map<String, Object>> testConfig(
             @Valid @RequestBody ShellTestConfigRequest request) {
         return ResponseEntity.ok(shellService.testConfig(request));
+    }
+
+    @PostMapping("/export")
+    @PreAuthorize("@authorizationService.hasSystemPermission('shell:export')")
+    public ResponseEntity<ShellTransferDtos.Bundle> export(@Valid @RequestBody ShellTransferDtos.ExportRequest request) {
+        ShellTransferDtos.Bundle bundle = shellTransferService.export(request);
+        return ResponseEntity.ok()
+                .header("Content-Disposition", "attachment; filename=\"noone-shells.json\"")
+                .header("Cache-Control", "no-store")
+                .body(bundle);
+    }
+
+    @PostMapping("/import/preview")
+    @PreAuthorize("@authorizationService.hasSystemPermission('shell:import')")
+    public ResponseEntity<ShellTransferDtos.PreviewResponse> previewImport(
+            @Valid @RequestBody ShellTransferDtos.ImportRequest request) {
+        return ResponseEntity.ok(shellTransferService.preview(request));
+    }
+
+    @PostMapping("/import")
+    @PreAuthorize("@authorizationService.hasSystemPermission('shell:import')")
+    public ResponseEntity<ShellTransferDtos.ImportResponse> importShells(
+            @Valid @RequestBody ShellTransferDtos.ImportRequest request) {
+        return ResponseEntity.ok(shellTransferService.importShells(request));
     }
 }

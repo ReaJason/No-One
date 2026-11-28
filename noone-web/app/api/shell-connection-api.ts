@@ -121,6 +121,130 @@ export async function deleteShellConnection(
   });
 }
 
+export interface ShellTransferProfile {
+  sourceId?: number;
+  name: string;
+  protocolType: string;
+  identifier?: unknown;
+  protocolConfig: unknown;
+  requestTransformations?: string[] | null;
+  responseTransformations?: string[] | null;
+  passwordHash?: string;
+}
+
+export interface ShellTransferShell {
+  sourceId?: number;
+  name: string;
+  url: string;
+  staging: boolean;
+  shellType?: string;
+  interfaceName?: string;
+  language: ShellLanguage;
+  tags?: string;
+  projectCode?: string;
+  projectName?: string;
+  profileName: string;
+  loaderProfileName?: string;
+  clientConfig?: ShellClientConfig;
+  remark?: string;
+}
+
+export interface ShellTransferBundle {
+  schemaVersion: number;
+  exportedAt: string;
+  containsSecrets: boolean;
+  profiles: ShellTransferProfile[];
+  shells: ShellTransferShell[];
+}
+
+export type ShellImportConflictStrategy = "SKIP" | "UPDATE" | "RENAME";
+
+export interface ShellImportOptions {
+  createMissingProfiles: boolean;
+  conflictStrategy: ShellImportConflictStrategy;
+}
+
+export interface ShellImportRequest {
+  schemaVersion: number;
+  profiles: ShellTransferProfile[];
+  shells: ShellTransferShell[];
+  options: ShellImportOptions;
+}
+
+export interface ShellImportIssue {
+  code: string;
+  message: string;
+  shellName?: string;
+  profileName?: string;
+}
+
+export interface ShellImportPlan {
+  name: string;
+  url: string;
+  action: string;
+  projectCode?: string;
+  profileName: string;
+  loaderProfileName?: string;
+}
+
+export interface ShellImportPreview {
+  valid: boolean;
+  shellCount: number;
+  profileCount: number;
+  containsSecrets: boolean;
+  issues: ShellImportIssue[];
+  shells: ShellImportPlan[];
+}
+
+export interface ShellImportResult {
+  name: string;
+  action: string;
+  id?: number;
+  message?: string;
+}
+
+export interface ShellImportResponse {
+  success: boolean;
+  createdShells: number;
+  updatedShells: number;
+  skippedShells: number;
+  createdProfiles: number;
+  updatedProfiles: number;
+  skippedProfiles: number;
+  results: ShellImportResult[];
+}
+
+export async function exportShellConnections(
+  ids: number[] | undefined,
+  includeSecrets: boolean,
+  authFetch: AuthFetch,
+): Promise<ShellTransferBundle> {
+  return await authFetch<ShellTransferBundle>(`${baseUrl}/export`, {
+    method: "POST",
+    body: { ids, includeSecrets },
+  });
+}
+
+export async function previewShellImport(
+  payload: ShellImportRequest,
+  authFetch: AuthFetch,
+): Promise<ShellImportPreview> {
+  return await authFetch<ShellImportPreview>(`${baseUrl}/import/preview`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function importShellConnections(
+  payload: ShellImportRequest,
+  authFetch: AuthFetch,
+): Promise<ShellImportResponse> {
+  return await authFetch<ShellImportResponse>(`${baseUrl}/import`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
 export interface TestShellConfigRequest {
   url: string;
   staging?: boolean;
