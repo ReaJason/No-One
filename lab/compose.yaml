@@ -28,6 +28,7 @@ services:
       APP_ENV: lab-tomcat10
       SPRING_PROFILES_ACTIVE: lab-blue-team
       TEST_SECRET_CANARY: lab-secret-must-not-leak-java
+      UMASK: "0022"
     ports:
       - "${LAB_TOMCAT_HOST_ADDR:-127.0.0.1}:${LAB_TOMCAT_HOST_PORT:-38082}:8080"
     volumes:

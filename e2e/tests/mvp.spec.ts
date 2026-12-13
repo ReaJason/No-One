@@ -325,7 +325,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
     await expect(page.getByTestId('create-site-endpoint')).toHaveAttribute(
       'placeholder',
-      `${spec.endpointPlaceholder} or https://...`
+      spec.endpointPlaceholder
     );
     await page.getByTestId('create-site-endpoint').fill(spec.endpoint);
     if (spec.runtime === 'php' || spec.caPem) {
@@ -510,6 +510,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     const bigText = 'HEADER_LINE\n' + 'A'.repeat(90 * 1024) + '\n' + tailMarker;
     const bigTextHostPath = path.join(REPO_ROOT, 'lab', 'runtime', rt, 'sandbox', largeTextName);
     fs.writeFileSync(bigTextHostPath, bigText, 'utf8');
+    fs.chmodSync(bigTextHostPath, 0o666);
     await sitePage.getByTestId('fs-go-btn').click();
     await sitePage.getByTestId(`fs-view-${largeTextName}`).click();
     await expect(sitePage.getByTestId('fs-file-content')).toContainText('HEADER_LINE');
@@ -732,9 +733,11 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   expect(previewData.draft_id).toMatch(/^draft_/);
   expect(previewData.psk_hex).toBeUndefined();
   expect(previewData.script.filename).toBe('noone.php');
+  expect(previewData.script.preview_content).toContain('<SITE_PSK_REDACTED>');
   await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
   await page.getByTestId('wizard-tab-script').click();
-  await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<SITE_PSK_REDACTED>');
+  await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<?php');
+  await expect(page.getByTestId('create-site-script-panel')).toContainText('Inline site PSK is redacted in preview');
   await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
   // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!

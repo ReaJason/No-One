@@ -1156,6 +1156,9 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 		options := *javaOpts
 		if trafficProfile != nil {
 			options.TrafficProfile = trafficProfile
+		} else if options.TrafficProfile == nil {
+			defaultProfile := nnep.DefaultTrafficProfile()
+			options.TrafficProfile = &defaultProfile
 		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, rt, profile, hexStr, &options)
 	} else if trafficProfile == nil || isDefaultTrafficProfile(trafficProfile) {

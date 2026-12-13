@@ -141,7 +141,7 @@ jobs:
             sleep $((attempt * 20))
           done
           ./scripts/build-jre.sh
-          tar -cf "$RUNNER_TEMP/javagen-stage.tar" build/javagen javagen-cli/build/javagen-dist
+          tar -cf "$RUNNER_TEMP/javagen-stage.tar" build/javagen javagen-cli/build/javagen-dist javagen-cli/build/reports
 
       - name: Upload staged javagen bundle
         uses: actions/upload-artifact@v4
