@@ -345,10 +345,78 @@ export interface FsWriteResponse {
   mtime: number;
 }
 
+export type ChecksumAlgorithm = 'sha256' | 'md5' | 'none';
+export type TransferDirection = 'upload' | 'download';
+export type TransferDestination = 'remote' | 'workspace' | 'browser';
+export type TransferStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
+
+export interface FileTransferSettings {
+  chunkSizeKiB: number;
+  verifyChecksum: boolean;
+  checksumAlgorithm: 'sha256' | 'md5';
+  createParents: boolean;
+  autoSaveBrowserDownloads: boolean;
+}
+
+export interface FileTransferTask {
+  id: string;
+  site_id: string;
+  site_name?: string;
+  direction: TransferDirection;
+  destination: TransferDestination;
+  status: TransferStatus;
+  file_name: string;
+  remote_path: string;
+  resolved_remote_path?: string;
+  local_path?: string;
+  save_as?: string;
+  create_parents?: boolean;
+  overwrite?: boolean;
+  chunk_size: number;
+  checksum_algorithm: ChecksumAlgorithm;
+  verify_checksum: boolean;
+  checksum?: string;
+  sha256?: string;
+  md5?: string;
+  checksum_verified: boolean;
+  total_bytes: number;
+  transferred_bytes: number;
+  total_chunks: number;
+  completed_chunks: number;
+  speed_bytes_per_sec: number;
+  error_code?: string;
+  error_message?: string;
+  artifact_available: boolean;
+  can_retry: boolean;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  updated_at: string;
+}
+
+export interface FileTransferSummary {
+  total: number;
+  active: number;
+  queued: number;
+  running: number;
+  completed: number;
+  failed: number;
+  canceled: number;
+}
+
+export interface FileTransferListResponse {
+  transfers: FileTransferTask[];
+  summary: FileTransferSummary;
+}
+
 export interface FsUploadResponse {
   resolved_path: string;
   received_bytes: number;
-  sha256: string;
+  sha256?: string;
+  md5?: string;
+  checksum_algorithm?: ChecksumAlgorithm;
+  checksum?: string;
+  checksum_verified?: boolean;
   chunks: number;
 }
 
@@ -357,7 +425,11 @@ export interface FsDownloadResponse {
   local_path: string;
   file_size: number;
   mtime: number;
-  sha256: string;
+  sha256?: string;
+  md5?: string;
+  checksum_algorithm?: ChecksumAlgorithm;
+  checksum?: string;
+  checksum_verified?: boolean;
   chunks: number;
 }
 
@@ -430,7 +502,7 @@ export interface DevBrowserSessionResult {
   session_mode: 'dev_browser';
 }
 
-export type SiteTab = 'diagnostics' | 'files' | 'terminal' | 'plugins';
+export type SiteTab = 'diagnostics' | 'files' | 'transfers' | 'terminal' | 'plugins';
 
 export interface CmdExecRequest {
   cmd: string;

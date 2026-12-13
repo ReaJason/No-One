@@ -1,33 +1,48 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  ArrowDataTransferVerticalIcon,
   Database01Icon,
-  InformationCircleIcon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 
+import { fmtSize } from '@/components/file-manager/pathUtils';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
+import { Spinner } from '@/components/ui/spinner';
 import { useI18n } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/time';
+import { formatTransferSpeed } from '@/lib/transferSettings';
+import type { FileTransferSummary, FileTransferTask } from '@/types';
 
 interface Props {
   offlineCachedMode: boolean;
   cachedAt: string | null;
   onReconnect?: () => void;
-  uploadProgress: { text: string; pct: number } | null;
-  onCancelUpload?: () => void;
+  activeTransfers: FileTransferTask[];
+  summary: FileTransferSummary;
+  onOpenTransfers?: () => void;
+  onCancelTransfer?: (taskId: string) => void;
 }
 
 export const TransferStatusBanner: React.FC<Props> = ({
   offlineCachedMode,
   cachedAt,
   onReconnect,
-  uploadProgress,
-  onCancelUpload,
+  activeTransfers,
+  summary,
+  onOpenTransfers,
+  onCancelTransfer,
 }) => {
   const { t, locale } = useI18n();
+  const lead = activeTransfers.find((x) => x.status === 'running') || activeTransfers[0] || null;
+  const pct =
+    lead && lead.total_bytes > 0
+      ? Math.min(100, Math.round((lead.transferred_bytes / lead.total_bytes) * 100))
+      : lead && lead.total_chunks > 0
+      ? Math.min(100, Math.round((lead.completed_chunks / lead.total_chunks) * 100))
+      : 0;
 
   return (
     <>
@@ -49,26 +64,67 @@ export const TransferStatusBanner: React.FC<Props> = ({
         </Alert>
       )}
 
-      {uploadProgress && (
-        <Alert data-testid="fs-upload-progress" className="py-2">
-          <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} />
+      {lead && summary.active > 0 && (
+        <Alert data-testid="fs-transfer-active-banner" className="border-primary/30 bg-primary/5 py-2">
+          <Spinner className="size-3.5 text-primary" />
           <AlertDescription className="flex w-full flex-col gap-1.5">
-            <span>{uploadProgress.text}</span>
-            <Progress value={uploadProgress.pct} aria-label={t('fm.upload')} />
+            <span className="truncate font-mono text-xs">
+              {summary.active === 1
+                ? t('fm.banner_active_single', {
+                    action:
+                      lead.direction === 'upload'
+                        ? t('fm.banner_action_upload')
+                        : t('fm.banner_action_download'),
+                    name: lead.file_name,
+                    pct,
+                    transferred: fmtSize(lead.transferred_bytes, false),
+                    total: lead.total_bytes > 0 ? fmtSize(lead.total_bytes, false) : '…',
+                    chunks:
+                      lead.total_chunks > 0
+                        ? `${lead.completed_chunks}/${lead.total_chunks}`
+                        : String(lead.completed_chunks),
+                    speed: formatTransferSpeed(lead.speed_bytes_per_sec),
+                  })
+                : t('fm.banner_active_many', {
+                    active: summary.active,
+                    name: lead.file_name,
+                    pct,
+                    speed: formatTransferSpeed(lead.speed_bytes_per_sec),
+                  })}
+            </span>
+            <Progress value={pct} aria-label={t('nav.transfers')} />
           </AlertDescription>
-          {onCancelUpload && (
-            <AlertAction>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                data-testid="fs-cancel-upload-btn"
-                onClick={onCancelUpload}
-              >
-                {t('fm.cancel_upload')}
-              </Button>
-            </AlertAction>
-          )}
+          <AlertAction>
+            <div className="flex items-center gap-1.5">
+              {onOpenTransfers && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  data-testid="fs-banner-manage-transfers-btn"
+                  onClick={onOpenTransfers}
+                >
+                  <HugeiconsIcon
+                    icon={ArrowDataTransferVerticalIcon}
+                    strokeWidth={2}
+                    data-icon="inline-start"
+                  />
+                  {t('fm.banner_manage_btn')}
+                </Button>
+              )}
+              {summary.active === 1 && onCancelTransfer && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="fs-cancel-upload-btn"
+                  onClick={() => onCancelTransfer(lead.id)}
+                >
+                  {t('fm.banner_cancel_btn')}
+                </Button>
+              )}
+            </div>
+          </AlertAction>
         </Alert>
       )}
     </>

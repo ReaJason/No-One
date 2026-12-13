@@ -26,7 +26,8 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 ### 2. 多窗口与桌面能力桥接
 
 - `desktopWindowManager` 维护主窗口与各 `siteID` 工作台窗口的映射；打开同一站点时聚焦既有窗口避免重复创建，并在窗口开关时通过事件通知主窗口同步状态。
-- `SetThemeSource` 将前端主题切换（`system` / `light` / `dark`）同步到 `mygo.Theme`；`SaveFile` 调用原生保存对话框并以临时文件原子写入落盘（`writeFileAtomically`）。
+- `SetThemeSource` 将前端主题切换（`system` / `light` / `dark`）同步到 `mygo.Theme`；`SaveFile` 与 `SaveFileFromPath` 通过互斥锁串行化原生保存对话框，以 `tmp.Sync()` 与临时文件原子替换落盘并在跨卷改名失败时回退流式覆写（`writeFileAtomically` / `copyFileAtomically`）。
+- 站点工作台窗口（[`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx)）通过 [`useSiteTransfers.ts`](../../frontend/src/hooks/useSiteTransfers.ts) 统一承载异步文件上传/下载任务链式轮询、跨窗口自动导出幂等去重与参数配置（[`transferSettings.ts`](../../frontend/src/lib/transferSettings.ts)），在 [`FileManagerView.tsx`](../../frontend/src/components/FileManagerView.tsx) 中保持非阻塞浏览、目录拖拽拦截与文件大小预检，通过 [`FileViewerPanel.tsx`](../../frontend/src/components/file-manager/FileViewerPanel.tsx) 与 [`viewerPagination.ts`](../../frontend/src/components/file-manager/viewerPagination.ts) 为大文件提供按字节/按行分段翻页查询（上一段、下一段、首段、尾段、段号/行号跳转与分段大小切换），并提供独立的传输管理页（[`FileTransfersView.tsx`](../../frontend/src/components/FileTransfersView.tsx)，对应 `transfers` 标签页）管理队列、上传覆盖冲突确认、分片大小、MD5/SHA-256 校验开关、取消、重试与本地导出。
 
 ### 3. 前端请求与状态约定
 

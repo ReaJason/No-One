@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 
 /// <summary>
-/// NoOne Official File Manager Plugin (fs.manager v1.0.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
+/// NoOne Official File Manager Plugin (fs.manager v1.1.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
 /// Zero external dependencies; uses reflection when available for symlink resolution on .NET 6+.
 /// </summary>
 public sealed class NoOnePlugin
@@ -59,6 +59,7 @@ public sealed class NoOnePlugin
         else if (op == "write") HandleWrite(args, allowedRoots, output);
         else if (op == "upload") HandleUpload(args, allowedRoots, output);
         else if (op == "download") HandleDownload(args, allowedRoots, output);
+        else if (op == "hash") HandleHash(args, allowedRoots, output);
         else if (op == "delete") HandleDelete(args, allowedRoots, output);
         else if (op == "mkdir") HandleMkdir(args, allowedRoots, output);
         else if (op == "rename") HandleRename(args, allowedRoots, output);
@@ -505,14 +506,71 @@ public sealed class NoOnePlugin
         }
     }
 
+    private static bool IsSymlinkPath(string fullPath)
+    {
+        try
+        {
+            if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+            {
+                FileInfo lfi = new FileInfo(fullPath);
+                return !string.IsNullOrEmpty(GetLinkTarget(lfi));
+            }
+            FileInfo fi = new FileInfo(fullPath);
+            if (!string.IsNullOrEmpty(GetLinkTarget(fi))) return true;
+            return (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CommitMovedFile(string srcPath, string dstPath, bool overwrite)
+    {
+        MethodInfo moveOverwrite = typeof(File).GetMethod("Move", new Type[] { typeof(string), typeof(string), typeof(bool) });
+        if (moveOverwrite != null)
+        {
+            moveOverwrite.Invoke(null, new object[] { srcPath, dstPath, overwrite });
+            return;
+        }
+        if (File.Exists(dstPath))
+        {
+            if (!overwrite)
+            {
+                throw new IOException("file already exists");
+            }
+            File.Replace(srcPath, dstPath, null);
+            return;
+        }
+        File.Move(srcPath, dstPath);
+    }
+
     private static void HandleUpload(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
     {
         string rawPath = ArgStr(args, "path", "");
         string uploadId = ArgStr(args, "upload_id", "");
+        bool abortUpload = ArgStr(args, "abort", "0") == "1";
+        if (!IsValidUploadId(uploadId))
+        {
+            PutErr(output, "invalid_argument", "invalid upload_id");
+            return;
+        }
+        string tmpPath = Path.Combine(Path.GetTempPath(), "noone-upload-" + uploadId + ".part");
+        if (abortUpload)
+        {
+            if (!IsSymlinkPath(tmpPath)) TryDelete(tmpPath);
+            PutStr(output, "ok", "1");
+            PutStr(output, "aborted", "1");
+            return;
+        }
+
         long offset = ArgLong(args, "offset", -1);
         bool isLast = ArgStr(args, "is_last", "0") == "1";
         string expectedSha = ArgStr(args, "expected_sha256", "").ToLowerInvariant();
+        string expectedMd5 = ArgStr(args, "expected_md5", "").ToLowerInvariant();
+        string checksumAlgoReq = ArgStr(args, "checksum_algo", "").ToLowerInvariant();
         bool createParents = ArgStr(args, "create_parents", "0") == "1";
+        bool overwrite = ArgStr(args, "overwrite", "1") != "0";
         byte[] chunk;
         if (!args.TryGetValue("chunk", out chunk) || chunk == null) chunk = new byte[0];
 
@@ -524,11 +582,6 @@ public sealed class NoOnePlugin
         if (IsDanglingSymlink(rawPath))
         {
             PutErr(output, "permission_denied", "refusing to upload through unresolved symlink");
-            return;
-        }
-        if (!IsValidUploadId(uploadId))
-        {
-            PutErr(output, "invalid_argument", "invalid upload_id");
             return;
         }
         if (offset < 0)
@@ -548,8 +601,32 @@ public sealed class NoOnePlugin
             PutErr(output, "permission_denied", "path outside allowed_roots");
             return;
         }
+        if (IsSymlinkPath(tmpPath))
+        {
+            PutErr(output, "permission_denied", "refusing symlink temp file");
+            return;
+        }
 
-        string tmpPath = Path.Combine(Path.GetTempPath(), "noone-upload-" + uploadId + ".part");
+        string parent = Path.GetDirectoryName(resolved);
+        if (offset == 0)
+        {
+            if (Directory.Exists(resolved))
+            {
+                PutErr(output, "not_a_file", "target is a directory");
+                return;
+            }
+            if (!overwrite && File.Exists(resolved))
+            {
+                PutErr(output, "already_exists", "file already exists");
+                return;
+            }
+            if (!createParents && !string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+            {
+                PutErr(output, "path_not_found", "parent directory does not exist");
+                return;
+            }
+        }
+
         try
         {
             if (offset == 0)
@@ -588,15 +665,58 @@ public sealed class NoOnePlugin
                 return;
             }
 
-            string actualSha = Sha256File(tmpPath);
-            if (!string.IsNullOrEmpty(expectedSha) && actualSha != expectedSha)
+            string algo = checksumAlgoReq;
+            if (string.IsNullOrEmpty(algo))
+            {
+                algo = (!string.IsNullOrEmpty(expectedMd5) && string.IsNullOrEmpty(expectedSha)) ? "md5" : "sha256";
+            }
+            else if (algo != "none" && algo != "md5" && algo != "sha256")
             {
                 TryDelete(tmpPath);
-                PutErr(output, "checksum_mismatch", "expected " + expectedSha + ", got " + actualSha);
+                PutErr(output, "invalid_argument", "unsupported checksum_algo: " + algo);
+                return;
+            }
+            if (algo == "none" && (!string.IsNullOrEmpty(expectedSha) || !string.IsNullOrEmpty(expectedMd5)))
+            {
+                algo = (!string.IsNullOrEmpty(expectedMd5) && string.IsNullOrEmpty(expectedSha)) ? "md5" : "sha256";
+            }
+
+            string actualSha = "";
+            string actualMd5 = "";
+            if (algo == "sha256")
+            {
+                actualSha = HashFile(tmpPath, "sha256");
+                if (!string.IsNullOrEmpty(expectedSha) && actualSha != expectedSha)
+                {
+                    TryDelete(tmpPath);
+                    PutErr(output, "checksum_mismatch", "expected " + expectedSha + ", got " + actualSha);
+                    return;
+                }
+            }
+            else if (algo == "md5")
+            {
+                actualMd5 = HashFile(tmpPath, "md5");
+                if (!string.IsNullOrEmpty(expectedMd5) && actualMd5 != expectedMd5)
+                {
+                    TryDelete(tmpPath);
+                    PutErr(output, "checksum_mismatch", "expected " + expectedMd5 + ", got " + actualMd5);
+                    return;
+                }
+            }
+
+            if (Directory.Exists(resolved))
+            {
+                TryDelete(tmpPath);
+                PutErr(output, "not_a_file", "target is a directory");
+                return;
+            }
+            if (!overwrite && File.Exists(resolved))
+            {
+                TryDelete(tmpPath);
+                PutErr(output, "already_exists", "file already exists");
                 return;
             }
 
-            string parent = Path.GetDirectoryName(resolved);
             if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
             {
                 if (!createParents)
@@ -608,34 +728,35 @@ public sealed class NoOnePlugin
                 Directory.CreateDirectory(parent);
             }
 
-            string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".noone-tmp-" + uploadId);
+            // Try direct move first to avoid copying large files on the same filesystem; fall back to copy+replace on EXDEV.
             try
             {
-                File.Copy(tmpPath, localTmp, true);
-                // Atomic replace without pre-deleting existing target:
-                // Use File.Move(src, dst, overwrite:true) on .NET Core 3+/.NET 8, else File.Replace on net35.
-                MethodInfo moveOverwrite = typeof(File).GetMethod("Move", new Type[] { typeof(string), typeof(string), typeof(bool) });
-                if (moveOverwrite != null)
-                {
-                    moveOverwrite.Invoke(null, new object[] { localTmp, resolved, true });
-                }
-                else if (File.Exists(resolved))
-                {
-                    File.Replace(localTmp, resolved, null);
-                }
-                else
-                {
-                    File.Move(localTmp, resolved);
-                }
-                TryDelete(tmpPath);
+                CommitMovedFile(tmpPath, resolved, overwrite);
             }
-            catch (Exception moveEx)
+            catch (Exception directEx)
             {
-                TryDelete(localTmp);
-                TryDelete(tmpPath);
-                Exception inner = (moveEx is TargetInvocationException && moveEx.InnerException != null) ? moveEx.InnerException : moveEx;
-                PutErr(output, MapErrorCode(inner), inner.Message);
-                return;
+                if (!overwrite && File.Exists(resolved))
+                {
+                    TryDelete(tmpPath);
+                    PutErr(output, "already_exists", "file already exists");
+                    return;
+                }
+                string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".noone-tmp-" + uploadId);
+                try
+                {
+                    File.Copy(tmpPath, localTmp, true);
+                    CommitMovedFile(localTmp, resolved, overwrite);
+                    TryDelete(tmpPath);
+                }
+                catch (Exception moveEx)
+                {
+                    TryDelete(localTmp);
+                    TryDelete(tmpPath);
+                    Exception inner = (moveEx is TargetInvocationException && moveEx.InnerException != null) ? moveEx.InnerException : moveEx;
+                    if (inner == null) inner = directEx;
+                    PutErr(output, MapErrorCode(inner), inner.Message);
+                    return;
+                }
             }
 
             string real = ResolveRealOrParent(resolved);
@@ -643,7 +764,17 @@ public sealed class NoOnePlugin
             PutStr(output, "resolved_path", real);
             PutStr(output, "received_bytes", received.ToString());
             PutStr(output, "finished", "1");
-            PutStr(output, "sha256", actualSha);
+            PutStr(output, "checksum_algo", algo);
+            if (!string.IsNullOrEmpty(actualSha))
+            {
+                PutStr(output, "sha256", actualSha);
+                PutStr(output, "checksum", actualSha);
+            }
+            else if (!string.IsNullOrEmpty(actualMd5))
+            {
+                PutStr(output, "md5", actualMd5);
+                PutStr(output, "checksum", actualMd5);
+            }
         }
         catch (Exception ex)
         {
@@ -660,9 +791,15 @@ public sealed class NoOnePlugin
             PutErr(output, "invalid_argument", "path is required");
             return;
         }
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
         long offset = ArgLong(args, "offset", 0);
         int chunkSize = Math.Max(1, Math.Min(MaxChunkBytes, ArgInt(args, "chunk_size", DefaultChunkBytes)));
         bool withSha = ArgStr(args, "with_sha256", "0") == "1";
+        bool withMd5 = ArgStr(args, "with_md5", "0") == "1";
 
         string resolved = ResolveRealOrParent(rawPath);
         if (!IsWithinAllowedRoots(resolved, allowedRoots))
@@ -722,10 +859,72 @@ public sealed class NoOnePlugin
             PutStr(output, "next_offset", nextOffset.ToString());
             PutStr(output, "eof", eof ? "1" : "0");
             output["chunk"] = chunk;
-            if (withSha && eof)
+            if (eof)
             {
-                PutStr(output, "sha256", Sha256File(resolved));
+                if (withSha)
+                {
+                    PutStr(output, "sha256", HashFile(resolved, "sha256"));
+                }
+                if (withMd5)
+                {
+                    PutStr(output, "md5", HashFile(resolved, "md5"));
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleHash(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        string algo = ArgStr(args, "algo", "sha256").ToLowerInvariant();
+        if (algo != "sha256" && algo != "md5")
+        {
+            PutErr(output, "invalid_argument", "unsupported checksum algo: " + algo);
+            return;
+        }
+        string resolved = ResolveRealOrParent(rawPath);
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (Directory.Exists(resolved))
+        {
+            PutErr(output, "not_a_file", "path is a directory");
+            return;
+        }
+        if (!File.Exists(resolved))
+        {
+            PutErr(output, "path_not_found", "path not found");
+            return;
+        }
+        try
+        {
+            FileInfo fi = new FileInfo(resolved);
+            long fileSize = fi.Length;
+            long mtime = ToUnixSec(fi.LastWriteTimeUtc);
+            string digest = HashFile(resolved, algo);
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", resolved);
+            PutStr(output, "file_size", fileSize.ToString());
+            PutStr(output, "mtime", mtime.ToString());
+            PutStr(output, "checksum_algo", algo);
+            PutStr(output, "checksum", digest);
+            PutStr(output, algo, digest);
         }
         catch (Exception ex)
         {
@@ -1087,14 +1286,15 @@ public sealed class NoOnePlugin
             if (t.Length > 0) roots.Add(t);
         }
         if (roots.Count == 0) return true;
+        StringComparison cmp = (Path.DirectorySeparatorChar == '\\') ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string normTarget = TrimTrailingSep(resolved);
         for (int i = 0; i < roots.Count; i++)
         {
             string normRoot = TrimTrailingSep(ResolveRealOrParent(roots[i]));
-            if (string.Equals(normTarget, normRoot, StringComparison.Ordinal)) return true;
+            if (string.Equals(normTarget, normRoot, cmp)) return true;
             string prefix = (normRoot == "/" || normRoot.EndsWith(Path.DirectorySeparatorChar.ToString()))
                 ? normRoot : (normRoot + Path.DirectorySeparatorChar);
-            if (normTarget.StartsWith(prefix, StringComparison.Ordinal)) return true;
+            if (normTarget.StartsWith(prefix, cmp)) return true;
         }
         return false;
     }
@@ -1159,12 +1359,12 @@ public sealed class NoOnePlugin
         return total;
     }
 
-    private static string Sha256File(string path)
+    private static string HashFile(string path, string algo)
     {
-        using (SHA256 sha = SHA256.Create())
+        using (HashAlgorithm hasher = (algo == "md5") ? (HashAlgorithm)MD5.Create() : (HashAlgorithm)SHA256.Create())
         using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         {
-            byte[] hash = sha.ComputeHash(fs);
+            byte[] hash = hasher.ComputeHash(fs);
             StringBuilder sb = new StringBuilder(hash.Length * 2);
             for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
             return sb.ToString();

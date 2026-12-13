@@ -10,14 +10,18 @@ import {
   type ErrorInput,
   type ErrorLike,
 } from '@/lib/errors';
+import { getRemoteBaseName } from '@/components/file-manager/pathUtils';
 import { getCurrentLocale, type LocaleMode } from '@/lib/i18n';
 import { saveBlobWithPicker } from '@/lib/saveFile';
+
+export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
   ActivityExportFormat,
   ActivityExportResult,
   ActivityListParams,
   ActivityListResponse,
   CheckConnectionResult,
+  ChecksumAlgorithm,
   CmdExecRequest,
   CmdExecResponse,
   CollectionRun,
@@ -26,6 +30,8 @@ import type {
   DraftConnectionResult,
   DraftScriptPreview,
   ExportResult,
+  FileTransferListResponse,
+  FileTransferTask,
   FsDeleteResponse,
   FsDownloadResponse,
   FsListResponse,
@@ -53,6 +59,7 @@ import type {
   Snapshot,
   TrafficProfile,
   TrafficProfilePreview,
+  TransferDestination,
   WindowsStatus,
   WorkspaceInfo,
 } from './types';
@@ -564,7 +571,7 @@ export const api = {
   fileDownloadBrowser: async (siteId: string, remotePath: string): Promise<void> => {
     const q = new URLSearchParams({ path: remotePath });
     const { blob, headers } = await reqBlobResponse(sitePath(siteId, `/files/download?${q.toString()}`));
-    const filename = remotePath.split('/').filter(Boolean).pop() || 'download.bin';
+    const filename = getRemoteBaseName(remotePath);
     await saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
   },
   fileDelete: (siteId: string, path: string, recursive: boolean) =>
@@ -582,6 +589,120 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path, new_path: newPath, overwrite }),
     }),
+
+  listFileTransfers: (
+    siteId: string,
+    params?: { direction?: 'upload' | 'download'; status?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.direction) q.set('direction', params.direction);
+    if (params?.status) q.set('status', params.status);
+    const suffix = q.toString() ? `/files/transfers?${q.toString()}` : '/files/transfers';
+    return req<FileTransferListResponse>(sitePath(siteId, suffix));
+  },
+  getFileTransfer: (siteId: string, taskId: string) =>
+    req<{ transfer: FileTransferTask }>(
+      sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}`)
+    ),
+  startFileUploadTransfer: (
+    siteId: string,
+    remotePath: string,
+    file: File,
+    options: {
+      createParents?: boolean;
+      overwrite?: boolean;
+      chunkSize?: number;
+      checksumAlgorithm?: ChecksumAlgorithm;
+      verifyChecksum?: boolean;
+    }
+  ) => {
+    const fd = new FormData();
+    fd.append('path', remotePath);
+    fd.append('create_parents', options.createParents === false ? '0' : '1');
+    fd.append('overwrite', options.overwrite === false ? '0' : '1');
+    if (options.chunkSize !== undefined) {
+      fd.append('chunk_size', String(options.chunkSize));
+    }
+    if (options.checksumAlgorithm !== undefined) {
+      fd.append('checksum_algorithm', options.checksumAlgorithm);
+    }
+    if (options.verifyChecksum !== undefined) {
+      fd.append('verify_checksum', options.verifyChecksum ? '1' : '0');
+    }
+    fd.append('file', file);
+    return req<{ transfer: FileTransferTask }>(sitePath(siteId, '/files/transfers/upload'), {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  startFileDownloadTransfer: (
+    siteId: string,
+    body: {
+      path: string;
+      destination: Exclude<TransferDestination, 'remote'>;
+      save_as?: string;
+      chunk_size?: number;
+      checksum_algorithm?: ChecksumAlgorithm;
+      verify_checksum?: boolean;
+    }
+  ) =>
+    req<{ transfer: FileTransferTask }>(sitePath(siteId, '/files/transfers/download'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelFileTransfer: (siteId: string, taskId: string) =>
+    req<{ transfer: FileTransferTask }>(
+      sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/cancel`),
+      { method: 'POST' }
+    ),
+  retryFileTransfer: (
+    siteId: string,
+    taskId: string,
+    body?: {
+      chunk_size?: number;
+      checksum_algorithm?: ChecksumAlgorithm;
+      verify_checksum?: boolean;
+    }
+  ) =>
+    req<{ transfer: FileTransferTask }>(
+      sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/retry`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      }
+    ),
+  deleteFileTransfer: (siteId: string, taskId: string) =>
+    req<{ ok: boolean; deleted_transfer_id: string }>(
+      sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}`),
+      { method: 'DELETE' }
+    ),
+  clearFinishedFileTransfers: (siteId: string) =>
+    req<{ ok: boolean; removed_count: number }>(sitePath(siteId, '/files/transfers/clear'), {
+      method: 'POST',
+    }),
+  exportFileTransferArtifact: async (
+    siteId: string,
+    taskId: string,
+    filename: string,
+    options?: { autoTrigger?: boolean }
+  ): Promise<{ status: 'saved' | 'canceled'; path?: string }> => {
+    if (isDesktopRuntime()) {
+      const res = await req<{ saved: boolean; canceled: boolean; path?: string }>(
+        sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/save-desktop`),
+        { method: 'POST' }
+      );
+      if (res.canceled || !res.saved) {
+        return { status: 'canceled' };
+      }
+      return { status: 'saved', path: res.path };
+    }
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/artifact`)
+    );
+    return saveBlobWithPicker(getRemoteBaseName(filename), blob, headers.get('content-type') || undefined, {
+      preferAnchorFallback: Boolean(options?.autoTrigger),
+    });
+  },
 
   cmdExec: (siteId: string, body: CmdExecRequest, signal?: AbortSignal) =>
     req<CmdExecResponse>(sitePath(siteId, '/cmd/exec'), {

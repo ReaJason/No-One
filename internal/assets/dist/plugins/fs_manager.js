@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.0.0) for Node.js 16+.
+ * NoOne Official File Manager Plugin (fs.manager v1.1.0) for Node.js 16+.
  * Zero external dependencies: uses built-in fs, path, os, crypto only.
  */
 const fs = require('fs');
@@ -117,8 +117,8 @@ function detectBinary(buf) {
   return (ctrl / n) > 0.1;
 }
 
-function sha256File(filePath) {
-  const hash = crypto.createHash('sha256');
+function hashFile(filePath, algo) {
+  const hash = crypto.createHash(algo);
   const fd = fs.openSync(filePath, 'r');
   try {
     const buf = Buffer.allocUnsafe(65536);
@@ -489,18 +489,47 @@ function handleWrite(args, allowedRoots) {
   }
 }
 
+function isSymlinkPath(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch (_) {
+    return false;
+  }
+}
+
+function writeBufferAll(fd, buf) {
+  let written = 0;
+  while (written < buf.length) {
+    const n = fs.writeSync(fd, buf, written, buf.length - written);
+    if (n <= 0) throw new Error('short write to upload temp file');
+    written += n;
+  }
+}
+
 function handleUpload(args, allowedRoots) {
   const rawPath = argStr(args, 'path', '');
   const uploadId = argStr(args, 'upload_id', '');
+  const abortUpload = argStr(args, 'abort', '0') === '1';
+  if (!RE_UPLOAD_ID.test(uploadId)) return errOut('invalid_argument', 'invalid upload_id');
+  const tmpPath = path.join(os.tmpdir(), 'noone-upload-' + uploadId + '.part');
+  if (abortUpload) {
+    if (!isSymlinkPath(tmpPath)) {
+      try { fs.unlinkSync(tmpPath); } catch (_) {}
+    }
+    return { ok: '1', aborted: '1' };
+  }
+
   const offset = argInt(args, 'offset', -1);
   const isLast = argStr(args, 'is_last', '0') === '1';
   const expectedSha = argStr(args, 'expected_sha256', '').toLowerCase();
+  const expectedMd5 = argStr(args, 'expected_md5', '').toLowerCase();
+  const checksumAlgoReq = argStr(args, 'checksum_algo', '').toLowerCase();
   const createParents = argStr(args, 'create_parents', '0') === '1';
+  const overwrite = argStr(args, 'overwrite', '1') !== '0';
   const chunk = (args && Buffer.isBuffer(args.chunk)) ? args.chunk : Buffer.alloc(0);
 
   if (!rawPath) return errOut('invalid_argument', 'path is required');
   if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing to upload through unresolved symlink');
-  if (!RE_UPLOAD_ID.test(uploadId)) return errOut('invalid_argument', 'invalid upload_id');
   if (offset < 0) return errOut('invalid_range', 'offset must be >= 0');
   if (chunk.length > MAX_CHUNK_BYTES) return errOut('payload_too_large', 'chunk exceeds 1 MiB');
 
@@ -508,22 +537,61 @@ function handleUpload(args, allowedRoots) {
   if (!isWithinAllowedRoots(resolved, allowedRoots)) {
     return errOut('permission_denied', 'path outside allowed_roots');
   }
+  if (isSymlinkPath(tmpPath)) {
+    return errOut('permission_denied', 'refusing symlink temp file');
+  }
 
-  const tmpPath = path.join(os.tmpdir(), 'noone-upload-' + uploadId + '.part');
+  const parentDir = path.dirname(resolved);
+  if (offset === 0) {
+    try {
+      const targetStat = fs.lstatSync(resolved);
+      if (targetStat.isDirectory()) return errOut('not_a_file', 'target is a directory');
+      if (!overwrite) return errOut('already_exists', 'file already exists');
+    } catch (e) {
+      if (e && e.code !== 'ENOENT') return mapFsErr(e);
+    }
+    if (!createParents && !fs.existsSync(parentDir)) {
+      return errOut('path_not_found', 'parent directory does not exist');
+    }
+  }
+
+  let localTmp = '';
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
   try {
     if (offset === 0) {
-      fs.writeFileSync(tmpPath, chunk);
+      const fd = fs.openSync(
+        tmpPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollow,
+        0o600
+      );
+      try {
+        if (chunk.length > 0) writeBufferAll(fd, chunk);
+      } finally {
+        fs.closeSync(fd);
+      }
     } else {
       let st;
       try {
-        st = fs.statSync(tmpPath);
+        st = fs.lstatSync(tmpPath);
       } catch (e) {
         return errOut('invalid_range', 'upload session not found for non-zero offset');
+      }
+      if (st.isSymbolicLink()) {
+        return errOut('permission_denied', 'refusing symlink temp file');
       }
       if (st.size !== offset) {
         return errOut('invalid_range', `expected offset ${st.size}, got ${offset}`);
       }
-      fs.appendFileSync(tmpPath, chunk);
+      const fd = fs.openSync(
+        tmpPath,
+        fs.constants.O_WRONLY | fs.constants.O_APPEND | noFollow,
+        0o600
+      );
+      try {
+        if (chunk.length > 0) writeBufferAll(fd, chunk);
+      } finally {
+        fs.closeSync(fd);
+      }
     }
 
     const receivedBytes = offset + chunk.length;
@@ -536,13 +604,50 @@ function handleUpload(args, allowedRoots) {
       };
     }
 
-    const actualSha = sha256File(tmpPath);
-    if (expectedSha && actualSha !== expectedSha) {
+    let algo = checksumAlgoReq;
+    if (!algo) {
+      algo = (expectedMd5 && !expectedSha) ? 'md5' : 'sha256';
+    } else if (algo !== 'none' && algo !== 'md5' && algo !== 'sha256') {
       try { fs.unlinkSync(tmpPath); } catch (_) {}
-      return errOut('checksum_mismatch', `expected ${expectedSha}, got ${actualSha}`);
+      return errOut('invalid_argument', 'unsupported checksum_algo: ' + algo);
+    }
+    if (algo === 'none' && (expectedSha || expectedMd5)) {
+      algo = expectedMd5 && !expectedSha ? 'md5' : 'sha256';
     }
 
-    const parentDir = path.dirname(resolved);
+    let actualSha = '';
+    let actualMd5 = '';
+    if (algo === 'sha256') {
+      actualSha = hashFile(tmpPath, 'sha256');
+      if (expectedSha && actualSha !== expectedSha) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        return errOut('checksum_mismatch', `expected ${expectedSha}, got ${actualSha}`);
+      }
+    } else if (algo === 'md5') {
+      actualMd5 = hashFile(tmpPath, 'md5');
+      if (expectedMd5 && actualMd5 !== expectedMd5) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        return errOut('checksum_mismatch', `expected ${expectedMd5}, got ${actualMd5}`);
+      }
+    }
+
+    try {
+      const targetStat = fs.lstatSync(resolved);
+      if (targetStat.isDirectory()) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        return errOut('not_a_file', 'target is a directory');
+      }
+      if (!overwrite) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        return errOut('already_exists', 'file already exists');
+      }
+    } catch (e) {
+      if (e && e.code !== 'ENOENT') {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        return mapFsErr(e);
+      }
+    }
+
     if (!fs.existsSync(parentDir)) {
       if (!createParents) {
         try { fs.unlinkSync(tmpPath); } catch (_) {}
@@ -551,29 +656,42 @@ function handleUpload(args, allowedRoots) {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    // Atomic replace (fallback to copy+rename in target dir if cross-device EXDEV)
     try {
       fs.renameSync(tmpPath, resolved);
     } catch (e) {
       if (e && e.code === 'EXDEV') {
-        const localTmp = path.join(parentDir, '.noone-tmp-' + uploadId);
+        localTmp = path.join(parentDir, '.noone-tmp-' + uploadId);
         fs.copyFileSync(tmpPath, localTmp);
         fs.renameSync(localTmp, resolved);
+        localTmp = '';
         try { fs.unlinkSync(tmpPath); } catch (_) {}
       } else {
-        try { fs.unlinkSync(tmpPath); } catch (_) {}
         throw e;
       }
     }
 
-    return {
+    const out = {
       ok: '1',
       resolved_path: fs.realpathSync(resolved),
       received_bytes: String(receivedBytes),
       finished: '1',
-      sha256: actualSha,
+      checksum_algo: algo,
     };
+    if (actualSha) {
+      out.sha256 = actualSha;
+      out.checksum = actualSha;
+    } else if (actualMd5) {
+      out.md5 = actualMd5;
+      out.checksum = actualMd5;
+    }
+    return out;
   } catch (e) {
+    if (localTmp) {
+      try { fs.unlinkSync(localTmp); } catch (_) {}
+    }
+    if (isLast) {
+      try { fs.unlinkSync(tmpPath); } catch (_) {}
+    }
     return mapFsErr(e);
   }
 }
@@ -581,9 +699,13 @@ function handleUpload(args, allowedRoots) {
 function handleDownload(args, allowedRoots) {
   const rawPath = argStr(args, 'path', '');
   if (!rawPath) return errOut('invalid_argument', 'path is required');
+  if (isDanglingSymlink(rawPath)) {
+    return errOut('permission_denied', 'refusing unresolved symlink');
+  }
   const offset = argInt(args, 'offset', 0);
   const chunkSize = Math.max(1, Math.min(MAX_CHUNK_BYTES, argInt(args, 'chunk_size', DEFAULT_CHUNK_BYTES)));
   const withSha = argStr(args, 'with_sha256', '0') === '1';
+  const withMd5 = argStr(args, 'with_md5', '0') === '1';
 
   const resolved = resolveRealOrParent(rawPath);
   if (!isWithinAllowedRoots(resolved, allowedRoots)) {
@@ -612,6 +734,8 @@ function handleDownload(args, allowedRoots) {
     const buf = Buffer.allocUnsafe(toRead);
     const n = toRead > 0 ? fs.readSync(fd, buf, 0, toRead, offset) : 0;
     chunk = buf.subarray(0, n);
+  } catch (e) {
+    return mapFsErr(e);
   } finally {
     fs.closeSync(fd);
   }
@@ -627,10 +751,57 @@ function handleDownload(args, allowedRoots) {
     eof: eof ? '1' : '0',
     chunk,
   };
-  if (withSha && eof) {
-    resp.sha256 = sha256File(resolved);
+  if (eof) {
+    try {
+      if (withSha) {
+        resp.sha256 = hashFile(resolved, 'sha256');
+      }
+      if (withMd5) {
+        resp.md5 = hashFile(resolved, 'md5');
+      }
+    } catch (e) {
+      return mapFsErr(e);
+    }
   }
   return resp;
+}
+
+function handleHash(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  if (isDanglingSymlink(rawPath)) {
+    return errOut('permission_denied', 'refusing unresolved symlink');
+  }
+  const algo = argStr(args, 'algo', 'sha256').toLowerCase();
+  if (algo !== 'sha256' && algo !== 'md5') {
+    return errOut('invalid_argument', 'unsupported checksum algo: ' + algo);
+  }
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  let st;
+  try {
+    st = fs.statSync(resolved);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  if (st.isDirectory()) return errOut('not_a_file', 'path is a directory');
+  try {
+    const digest = hashFile(resolved, algo);
+    const out = {
+      ok: '1',
+      resolved_path: resolved,
+      file_size: String(st.size),
+      mtime: String(Math.floor(st.mtimeMs / 1000)),
+      checksum_algo: algo,
+      checksum: digest,
+    };
+    out[algo] = digest;
+    return out;
+  } catch (e) {
+    return mapFsErr(e);
+  }
 }
 
 function countTree(p) {
@@ -798,6 +969,7 @@ module.exports = {
     if (action === 'write') return handleWrite(args, allowedRoots);
     if (action === 'upload') return handleUpload(args, allowedRoots);
     if (action === 'download') return handleDownload(args, allowedRoots);
+    if (action === 'hash') return handleHash(args, allowedRoots);
     if (action === 'delete') return handleDelete(args, allowedRoots);
     if (action === 'mkdir') return handleMkdir(args, allowedRoots);
     if (action === 'rename') return handleRename(args, allowedRoots);

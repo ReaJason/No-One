@@ -23,8 +23,11 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 	h := srv.Handler()
 
 	var mu sync.Mutex
+	largeBin := bytes.Repeat([]byte{0x00, 0x50, 0x4b, 0x03}, 40*1024) // 160 KiB
 	files := map[string][]byte{
-		"/sandbox/existing.txt": []byte("original-content"),
+		"/sandbox/existing.txt":       []byte("original-content"),
+		"/sandbox/archive.war":        largeBin,
+		`C:\inetpub\wwwroot\中文报告.txt`: []byte("win-utf8-content"),
 	}
 	uploads := map[string]*bytes.Buffer{}
 
@@ -44,16 +47,40 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 			if !ok {
 				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
+				off, _ := strconv.Atoi(string(args["offset"]))
+				limit, _ := strconv.Atoi(string(args["limit"]))
+				if limit <= 0 {
+					limit = 65536
+				}
+				if off < 0 || off > len(data) {
+					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_range")}
+					break
+				}
+				end := off + limit
+				if end > len(data) {
+					end = len(data)
+				}
+				chunk := data[off:end]
+				isBin := "0"
+				enc := "utf-8"
+				if bytes.IndexByte(chunk, 0) >= 0 {
+					isBin = "1"
+					enc = "binary"
+				}
+				eof := "0"
+				if end >= len(data) {
+					eof = "1"
+				}
 				res = map[string][]byte{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
-					"offset":        []byte("0"),
-					"next_offset":   []byte(strconv.Itoa(len(data))),
-					"eof":           []byte("1"),
-					"is_binary":     []byte("0"),
-					"encoding":      []byte("utf-8"),
-					"content":       data,
+					"offset":        []byte(strconv.Itoa(off)),
+					"next_offset":   []byte(strconv.Itoa(end)),
+					"eof":           []byte(eof),
+					"is_binary":     []byte(isBin),
+					"encoding":      []byte(enc),
+					"content":       chunk,
 				}
 			}
 		case "upload":
@@ -152,13 +179,27 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		t.Fatalf("upload new file = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 4. Streaming browser download via GET returns exact file bytes
-	dlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=/sandbox/uploaded.txt", nil)
+	// 4. Streaming browser download via GET returns exact file bytes, honors save_as, and encodes RFC 5987 UTF-8 filenames
+	dlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=/sandbox/uploaded.txt&save_as=custom-name.txt", nil)
 	dlReq.Header.Set("X-NoOne-Token", token)
 	dlRec := httptest.NewRecorder()
 	h.ServeHTTP(dlRec, dlReq)
 	if dlRec.Code != http.StatusOK || dlRec.Body.String() != "fresh-upload-body" {
 		t.Fatalf("GET /files/download = %d body=%q", dlRec.Code, dlRec.Body.String())
+	}
+	if cd := dlRec.Header().Get("Content-Disposition"); !strings.Contains(cd, `filename="custom-name.txt"`) {
+		t.Fatalf("GET /files/download Content-Disposition = %q, want custom-name.txt", cd)
+	}
+
+	winDlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=C%3A%5Cinetpub%5Cwwwroot%5C%E4%B8%AD%E6%96%87%E6%8A%A5%E5%91%8A.txt", nil)
+	winDlReq.Header.Set("X-NoOne-Token", token)
+	winDlRec := httptest.NewRecorder()
+	h.ServeHTTP(winDlRec, winDlReq)
+	if winDlRec.Code != http.StatusOK || winDlRec.Body.String() != "win-utf8-content" {
+		t.Fatalf("GET /files/download windows utf8 = %d body=%q", winDlRec.Code, winDlRec.Body.String())
+	}
+	if cd := winDlRec.Header().Get("Content-Disposition"); !strings.Contains(cd, "filename*=UTF-8''%E4%B8%AD%E6%96%87%E6%8A%A5%E5%91%8A.txt") {
+		t.Fatalf("GET /files/download UTF-8 Content-Disposition = %q, want RFC 5987 filename*", cd)
 	}
 
 	// 5. Save to workspace via POST /files/download-to-workspace writes file on disk
@@ -182,15 +223,35 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		t.Fatalf("saved workspace file mismatch: %q err=%v", string(diskData), err)
 	}
 
-	// 6. Upload body exceeding 32 MiB cap is rejected with 400 invalid_input
-	oversize := io.LimitReader(bytes.NewReader(make([]byte, 33<<20)), 33<<20)
-	overReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/upload", oversize)
+	// 6a. Upload with known Content-Length exceeding 32 MiB cap is rejected immediately with 413 payload_too_large
+	knownOversize := bytes.NewReader(make([]byte, 33<<20))
+	overReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/upload", knownOversize)
 	overReq.Header.Set("X-NoOne-Token", token)
 	overReq.Header.Set("Content-Type", "multipart/form-data; boundary=testboundary")
 	overRec := httptest.NewRecorder()
 	h.ServeHTTP(overRec, overReq)
-	if overRec.Code != http.StatusBadRequest {
-		t.Fatalf("oversize upload = %d, want 400 (body=%s)", overRec.Code, overRec.Body.String())
+	if overRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(overRec.Body.String(), "payload_too_large") {
+		t.Fatalf("known-length oversize upload = %d, want 413 payload_too_large (body=%s)", overRec.Code, overRec.Body.String())
+	}
+
+	// 6b. Chunked/unknown-length multipart upload exceeding 32 MiB cap hits MaxBytesReader and returns 413 payload_too_large
+	multipartPrefix := "--testboundary\r\n" +
+		"Content-Disposition: form-data; name=\"path\"\r\n\r\n" +
+		"/sandbox/too_big.bin\r\n" +
+		"--testboundary\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"too_big.bin\"\r\n" +
+		"Content-Type: application/octet-stream\r\n\r\n"
+	streamOversize := io.MultiReader(
+		strings.NewReader(multipartPrefix),
+		io.LimitReader(bytes.NewReader(bytes.Repeat([]byte("A"), 33<<20)), 33<<20),
+	)
+	streamReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/upload", streamOversize)
+	streamReq.Header.Set("X-NoOne-Token", token)
+	streamReq.Header.Set("Content-Type", "multipart/form-data; boundary=testboundary")
+	streamRec := httptest.NewRecorder()
+	h.ServeHTTP(streamRec, streamReq)
+	if streamRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(streamRec.Body.String(), "payload_too_large") {
+		t.Fatalf("streaming oversize upload = %d, want 413 payload_too_large (body=%s)", streamRec.Code, streamRec.Body.String())
 	}
 
 	// 7. Concurrent uploads to distinct paths succeed cleanly under -race
@@ -216,5 +277,29 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 	close(errCh)
 	for code := range errCh {
 		t.Fatalf("concurrent upload failed with status %d", code)
+	}
+
+	// 8. WebAPI binary file read returns full chunk content_hex matching requested limit (64 KiB vs 128 KiB)
+	for _, wantLimit := range []int{65536, 131072} {
+		readURL := "http://127.0.0.1:18760/api/sites/" + siteID + "/files/read?path=/sandbox/archive.war&mode=bytes&offset=0&limit=" + strconv.Itoa(wantLimit)
+		r := httptest.NewRequest(http.MethodGet, readURL, nil)
+		r.Header.Set("X-NoOne-Token", token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /files/read limit=%d status=%d body=%s", wantLimit, w.Code, w.Body.String())
+		}
+		var rr struct {
+			NextOffset int64  `json:"next_offset"`
+			BytesRead  int    `json:"bytes_read"`
+			IsBinary   bool   `json:"is_binary"`
+			ContentHex string `json:"content_hex"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &rr); err != nil {
+			t.Fatalf("decode read response: %v", err)
+		}
+		if !rr.IsBinary || rr.NextOffset != int64(wantLimit) || rr.BytesRead != wantLimit || len(rr.ContentHex) != wantLimit*2 {
+			t.Fatalf("limit=%d got is_binary=%v next_offset=%d bytes_read=%d hex_len=%d", wantLimit, rr.IsBinary, rr.NextOffset, rr.BytesRead, len(rr.ContentHex))
+		}
 	}
 }

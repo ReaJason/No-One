@@ -17,7 +17,7 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与三个�
 
 ### 1. 运行时与内置插件支持矩阵
 
-| 运行时 | 连接器产物 | `diag.sys_info` (`v1.0.0`) | `fs.manager` (`v1.0.0`) | `cmd.exec` (`v1.0.0`) |
+| 运行时 | 连接器产物 | `diag.sys_info` (`v1.0.0`) | `fs.manager` (`v1.1.0`) | `cmd.exec` (`v1.0.0`) |
 | --- | --- | --- | --- | --- |
 | `java` | `NoOneConnector.class` | `DiagSysInfoPlugin.class` | `FsManagerPlugin.class` | `CmdExecPlugin.class` |
 | `php` | `NoOneConnector.php` | `diag_sys_info.php` | `fs_manager.php` | `cmd_exec.php` |
@@ -35,7 +35,7 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与三个�
 
 ### 3. 插件控制面客户端边界
 
-- **`fs.manager`（`internal/fsmanager`）**：提供目录列表（分页与排序）、按字节/行读取、写入（`MaxWriteBytes = 512 KiB`）、分块上传/下载（`DefaultChunkSize = 256 KiB`）、创建目录、重命名与删除，并在调用前与返回后校验 `AllowedRoots` 路径白名单边界。
+- **`fs.manager`（`internal/fsmanager`）**：提供目录列表（分页与排序）、按字节/行读取（单次读取上限 `MaxReadBytes = 512 KiB`；二进制响应 `ContentHex` 默认截断为 `DefaultBinaryHexPreviewBytes = 256` 字节以控制 MCP 上下文体积，WebAPI 预览入口通过 `ReadRequest.MaxBinaryHexBytes` 放开至 `MaxReadBytes`）、写入（`MaxWriteBytes = 512 KiB`）、分块上传/下载（`MinChunkSize = 1 KiB`、`DefaultChunkSize = 256 KiB`、`MaxChunkSize = 1 MiB`；通过 `TransferOptions` 与 `UploadReaderWithOptionsContext` / `UploadFileWithOptionsContext` / `DownloadToFileWithOptionsContext` 显式配置分片大小、`Overwrite` 覆盖控制与完整性校验算法 `sha256` / `md5` / `none`；超过 `16 MiB` 的上传/下载自动拆分末块写入与独立校验提交，其中下载优先调用 `action=hash` 并在旧插件返回 `invalid_action` 时回退尾偏移校验；上传失败或取消时默认执行短超时 `AbortUploadContext` 清理远端临时分片）、独立文件哈希（`HashFileContext`）、创建目录、重命名与删除，并在调用前与返回后校验 `AllowedRoots` 路径白名单边界（Windows 盘符与路径忽略大小写；`EnsureWithinLocalDir` 拒绝符号链接越界与 Windows 驱动器相对路径）。四语言插件统一对临时分片施加 `0600` 权限与非符号链接校验，在 `offset=0` 与提交阶段校验 `overwrite` / 目标文件类型，并在 `download` 阶段拦截悬空符号链接。
 - **`cmd.exec`（`internal/cmdexec`）**：封装命令、工作目录、`shell`（`auto` / `sh` / `bash` / `cmd` / `powershell`）与执行超时（默认 `DefaultTimeoutMS = 10000`，范围 `[500, 25000]` ms；外层插件调用超时自动叠加 4000 ms 缓冲且不超过 `nnep.MaxTimeoutMS`）。
 
 ## 约束与失败行为

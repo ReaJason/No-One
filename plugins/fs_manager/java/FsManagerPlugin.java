@@ -12,7 +12,7 @@ import java.util.Hashtable;
 import java.util.List;
 
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.0.0) for Java 5+ (bytecode 49.0).
+ * NoOne Official File Manager Plugin (fs.manager v1.1.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO external dependencies.
  * Uses java.nio.file.* dynamically via reflection on Java 7+ for exact symlink & atomic move semantics,
  * with clean java.io.File fallbacks on Java 5-6.
@@ -164,6 +164,8 @@ public final class FsManagerPlugin {
             handleUpload(args, allowedRoots, out);
         } else if ("download".equals(op)) {
             handleDownload(args, allowedRoots, out);
+        } else if ("hash".equals(op)) {
+            handleHash(args, allowedRoots, out);
         } else if ("delete".equals(op)) {
             handleDelete(args, allowedRoots, out);
         } else if ("mkdir".equals(op)) {
@@ -554,13 +556,42 @@ public final class FsManagerPlugin {
         }
     }
 
+    private static void restrictPrivateFile(File f) {
+        try {
+            Method mRead = File.class.getMethod("setReadable", new Class[]{Boolean.TYPE, Boolean.TYPE});
+            Method mWrite = File.class.getMethod("setWritable", new Class[]{Boolean.TYPE, Boolean.TYPE});
+            mRead.invoke(f, new Object[]{Boolean.FALSE, Boolean.FALSE});
+            mRead.invoke(f, new Object[]{Boolean.TRUE, Boolean.TRUE});
+            mWrite.invoke(f, new Object[]{Boolean.FALSE, Boolean.FALSE});
+            mWrite.invoke(f, new Object[]{Boolean.TRUE, Boolean.TRUE});
+        } catch (Throwable ignored) {}
+    }
+
     private static void handleUpload(Hashtable args, String allowedRoots, Hashtable out) {
         String rawPath = argStr(args, "path", "");
         String uploadId = argStr(args, "upload_id", "");
+        boolean abortUpload = "1".equals(argStr(args, "abort", "0"));
+        if (!isValidUploadId(uploadId)) {
+            putErr(out, "invalid_argument", "invalid upload_id");
+            return;
+        }
+        File tmpFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), "noone-upload-" + uploadId + ".part");
+        if (abortUpload) {
+            if (!nioIsSymbolicLink(tmpFile)) {
+                try { tmpFile.delete(); } catch (Throwable ignored) {}
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "aborted", "1");
+            return;
+        }
+
         long offset = argLong(args, "offset", -1L);
         boolean isLast = "1".equals(argStr(args, "is_last", "0"));
         String expectedSha = argStr(args, "expected_sha256", "").toLowerCase();
+        String expectedMd5 = argStr(args, "expected_md5", "").toLowerCase();
+        String checksumAlgoReq = argStr(args, "checksum_algo", "").toLowerCase();
         boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+        boolean overwrite = !"0".equals(argStr(args, "overwrite", "1"));
         byte[] chunk = (byte[]) args.get("chunk");
         if (chunk == null) chunk = new byte[0];
 
@@ -570,10 +601,6 @@ public final class FsManagerPlugin {
         }
         if (isDanglingSymlink(rawPath)) {
             putErr(out, "permission_denied", "refusing to upload through unresolved symlink");
-            return;
-        }
-        if (!isValidUploadId(uploadId)) {
-            putErr(out, "invalid_argument", "invalid upload_id");
             return;
         }
         if (offset < 0L) {
@@ -590,12 +617,35 @@ public final class FsManagerPlugin {
             putErr(out, "permission_denied", "path outside allowed_roots");
             return;
         }
+        if (nioIsSymbolicLink(tmpFile)) {
+            putErr(out, "permission_denied", "refusing symlink temp file");
+            return;
+        }
 
-        File tmpFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), "noone-upload-" + uploadId + ".part");
+        if (offset == 0L) {
+            File preTarget = new File(resolved);
+            if (preTarget.exists()) {
+                if (preTarget.isDirectory()) {
+                    putErr(out, "not_a_file", "target is a directory");
+                    return;
+                }
+                if (!overwrite) {
+                    putErr(out, "already_exists", "file already exists");
+                    return;
+                }
+            }
+            File preParent = preTarget.getParentFile();
+            if (preParent != null && !preParent.exists() && !createParents) {
+                putErr(out, "path_not_found", "parent directory does not exist");
+                return;
+            }
+        }
+
         FileOutputStream fos = null;
         try {
             if (offset == 0L) {
                 fos = new FileOutputStream(tmpFile, false);
+                restrictPrivateFile(tmpFile);
                 if (chunk.length > 0) fos.write(chunk);
                 fos.flush();
                 fos.close();
@@ -632,13 +682,47 @@ public final class FsManagerPlugin {
         }
 
         try {
-            String actualSha = sha256File(tmpFile);
-            if (expectedSha.length() > 0 && !actualSha.equals(expectedSha)) {
+            String algo = checksumAlgoReq;
+            if (algo.length() == 0) {
+                algo = (expectedMd5.length() > 0 && expectedSha.length() == 0) ? "md5" : "sha256";
+            } else if (!"none".equals(algo) && !"md5".equals(algo) && !"sha256".equals(algo)) {
                 tmpFile.delete();
-                putErr(out, "checksum_mismatch", "expected " + expectedSha + ", got " + actualSha);
+                putErr(out, "invalid_argument", "unsupported checksum_algo: " + algo);
                 return;
             }
+            if ("none".equals(algo) && (expectedSha.length() > 0 || expectedMd5.length() > 0)) {
+                algo = (expectedMd5.length() > 0 && expectedSha.length() == 0) ? "md5" : "sha256";
+            }
+
+            String actualSha = "";
+            String actualMd5 = "";
+            if ("sha256".equals(algo)) {
+                actualSha = hashFile(tmpFile, "SHA-256");
+                if (expectedSha.length() > 0 && !actualSha.equals(expectedSha)) {
+                    tmpFile.delete();
+                    putErr(out, "checksum_mismatch", "expected " + expectedSha + ", got " + actualSha);
+                    return;
+                }
+            } else if ("md5".equals(algo)) {
+                actualMd5 = hashFile(tmpFile, "MD5");
+                if (expectedMd5.length() > 0 && !actualMd5.equals(expectedMd5)) {
+                    tmpFile.delete();
+                    putErr(out, "checksum_mismatch", "expected " + expectedMd5 + ", got " + actualMd5);
+                    return;
+                }
+            }
+
             File target = new File(resolved);
+            if (target.exists() && target.isDirectory()) {
+                tmpFile.delete();
+                putErr(out, "not_a_file", "target is a directory");
+                return;
+            }
+            if ((target.exists() || nioIsSymbolicLink(target)) && !overwrite) {
+                tmpFile.delete();
+                putErr(out, "already_exists", "file already exists");
+                return;
+            }
             File parent = target.getParentFile();
             if (parent != null && !parent.exists()) {
                 if (!createParents) {
@@ -653,15 +737,23 @@ public final class FsManagerPlugin {
                 }
             }
             try {
-                nioMove(tmpFile, target, true, true);
+                nioMove(tmpFile, target, true, overwrite);
             } catch (Throwable moveErr) {
+                if (!overwrite && (target.exists() || nioIsSymbolicLink(target))) {
+                    tmpFile.delete();
+                    putErr(out, "already_exists", "file already exists");
+                    return;
+                }
                 File localTmp = new File(parent != null ? parent : new File("."), ".noone-tmp-" + uploadId);
                 try {
                     nioCopyReplace(tmpFile, localTmp);
                     try {
-                        nioMove(localTmp, target, true, true);
+                        nioMove(localTmp, target, true, overwrite);
                     } catch (Throwable atomicErr) {
-                        nioMove(localTmp, target, false, true);
+                        if (!overwrite && (target.exists() || nioIsSymbolicLink(target))) {
+                            throw atomicErr;
+                        }
+                        nioMove(localTmp, target, false, overwrite);
                     }
                     tmpFile.delete();
                 } catch (Throwable copyErr) {
@@ -676,7 +768,14 @@ public final class FsManagerPlugin {
             putStr(out, "resolved_path", real);
             putStr(out, "received_bytes", Long.toString(received));
             putStr(out, "finished", "1");
-            putStr(out, "sha256", actualSha);
+            putStr(out, "checksum_algo", algo);
+            if (actualSha.length() > 0) {
+                putStr(out, "sha256", actualSha);
+                putStr(out, "checksum", actualSha);
+            } else if (actualMd5.length() > 0) {
+                putStr(out, "md5", actualMd5);
+                putStr(out, "checksum", actualMd5);
+            }
         } catch (Throwable t) {
             tmpFile.delete();
             putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
@@ -689,9 +788,14 @@ public final class FsManagerPlugin {
             putErr(out, "invalid_argument", "path is required");
             return;
         }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
         long offset = argLong(args, "offset", 0L);
         int chunkSize = Math.max(1, Math.min(MAX_CHUNK_BYTES, argInt(args, "chunk_size", DEFAULT_CHUNK_BYTES)));
         boolean withSha = "1".equals(argStr(args, "with_sha256", "0"));
+        boolean withMd5 = "1".equals(argStr(args, "with_md5", "0"));
 
         String resolved = resolveRealOrParent(rawPath);
         if (!isWithinAllowedRoots(resolved, allowedRoots)) {
@@ -749,13 +853,67 @@ public final class FsManagerPlugin {
             putStr(out, "next_offset", Long.toString(nextOffset));
             putStr(out, "eof", eof ? "1" : "0");
             out.put("chunk", chunk);
-            if (withSha && eof) {
-                putStr(out, "sha256", sha256File(f));
+            if (eof) {
+                if (withSha) {
+                    putStr(out, "sha256", hashFile(f, "SHA-256"));
+                }
+                if (withMd5) {
+                    putStr(out, "md5", hashFile(f, "MD5"));
+                }
             }
         } catch (Throwable t) {
             putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
         } finally {
             if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static void handleHash(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        String algo = argStr(args, "algo", "sha256").toLowerCase();
+        if (!"sha256".equals(algo) && !"md5".equals(algo)) {
+            putErr(out, "invalid_argument", "unsupported checksum algo: " + algo);
+            return;
+        }
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File f = new File(resolved);
+        if (!f.exists()) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        if (f.isDirectory()) {
+            putErr(out, "not_a_file", "path is a directory");
+            return;
+        }
+        if (!nioIsReadable(f)) {
+            putErr(out, "permission_denied", "file not readable");
+            return;
+        }
+        try {
+            long fileSize = f.length();
+            long mtime = f.lastModified() / 1000L;
+            String digest = hashFile(f, "md5".equals(algo) ? "MD5" : "SHA-256");
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", resolved);
+            putStr(out, "file_size", Long.toString(fileSize));
+            putStr(out, "mtime", Long.toString(mtime));
+            putStr(out, "checksum_algo", algo);
+            putStr(out, "checksum", digest);
+            putStr(out, algo, digest);
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
         }
     }
 
@@ -1112,7 +1270,7 @@ public final class FsManagerPlugin {
     private static void nioMove(File src, File dst, boolean atomic, boolean overwrite) throws Exception {
         if (HAS_NIO) {
             try {
-                Object opts = atomic ? OPT_COPY_ATOMIC_REPLACE : (overwrite ? OPT_COPY_REPLACE : OPT_COPY_NONE);
+                Object opts = atomic ? (overwrite ? OPT_COPY_ATOMIC_REPLACE : OPT_COPY_NONE) : (overwrite ? OPT_COPY_REPLACE : OPT_COPY_NONE);
                 M_FILES_MOVE.invoke(null, new Object[]{toNioPath(src), toNioPath(dst), opts});
                 return;
             } catch (Throwable t) {
@@ -1121,10 +1279,21 @@ public final class FsManagerPlugin {
                 throw new IOException(String.valueOf(cause));
             }
         }
-        if (overwrite && dst.exists()) {
-            dst.delete();
+        if (dst.exists() && !overwrite) {
+            throw new IOException("FileAlreadyExists: " + dst.getPath());
         }
         if (src.renameTo(dst)) return;
+        File backup = null;
+        if (overwrite && dst.exists()) {
+            backup = new File(dst.getParentFile(), ".noone-bak-" + System.nanoTime());
+            if (dst.renameTo(backup)) {
+                if (src.renameTo(dst)) {
+                    backup.delete();
+                    return;
+                }
+                backup.renameTo(dst);
+            }
+        }
         if (atomic) {
             throw new IOException("atomic rename unsupported across filesystems");
         }
@@ -1316,8 +1485,8 @@ public final class FsManagerPlugin {
         return ((double) ctrl / (double) n) > 0.1;
     }
 
-    private static String sha256File(File f) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
+    private static String hashFile(File f, String algorithm) throws Exception {
+        MessageDigest md = MessageDigest.getInstance(algorithm);
         FileInputStream fis = new FileInputStream(f);
         try {
             byte[] buf = new byte[65536];

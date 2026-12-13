@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 type desktopWindowManager struct {
 	mu            sync.Mutex
+	saveDialogMu  sync.Mutex
 	baseURL       string // React UI origin; the API origin can differ under Vite or mygo://.
 	preloadScript string
 	mainWin       *mygo.Window
@@ -296,7 +298,76 @@ func writeFileAtomically(destPath string, data []byte) error {
 	return nil
 }
 
-func (m *desktopWindowManager) SaveFile(filename string, data []byte) (string, bool, error) {
+func copyFileAtomically(srcPath, destPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	dir := filepath.Dir(destPath)
+	tmp, err := os.CreateTemp(dir, ".noone-save-*")
+	if err != nil {
+		dst, openErr := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if openErr != nil {
+			return openErr
+		}
+		_, copyErr := io.Copy(dst, src)
+		closeErr := dst.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		if _, seekErr := src.Seek(0, io.SeekStart); seekErr != nil {
+			return err
+		}
+		dst, openErr := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if openErr != nil {
+			return err
+		}
+		_, copyErr := io.Copy(dst, src)
+		syncErr := dst.Sync()
+		closeErr := dst.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeErr
+	}
+	cleanup = false
+	return nil
+}
+
+func (m *desktopWindowManager) pickSaveDestination(filename string) (string, bool, error) {
+	m.saveDialogMu.Lock()
+	defer m.saveDialogMu.Unlock()
+
 	parent := mygo.FocusedWindow()
 	if parent == nil || parent.IsDestroyed() {
 		m.mu.Lock()
@@ -325,7 +396,29 @@ func (m *desktopWindowManager) SaveFile(filename string, data []byte) (string, b
 	if strings.TrimSpace(destPath) == "" {
 		return "", true, nil
 	}
+	return destPath, false, nil
+}
+
+func (m *desktopWindowManager) SaveFile(filename string, data []byte) (string, bool, error) {
+	destPath, canceled, err := m.pickSaveDestination(filename)
+	if err != nil || canceled {
+		return "", canceled, err
+	}
 	if err := writeFileAtomically(destPath, data); err != nil {
+		return "", false, err
+	}
+	m.mu.Lock()
+	m.lastSaveDir = filepath.Dir(destPath)
+	m.mu.Unlock()
+	return destPath, false, nil
+}
+
+func (m *desktopWindowManager) SaveFileFromPath(filename, srcPath string) (string, bool, error) {
+	destPath, canceled, err := m.pickSaveDestination(filename)
+	if err != nil || canceled {
+		return "", canceled, err
+	}
+	if err := copyFileAtomically(srcPath, destPath); err != nil {
 		return "", false, err
 	}
 	m.mu.Lock()

@@ -82,7 +82,7 @@ func DiagPluginArtifact(runtime string) (payload []byte, entry string, err error
 	}
 }
 
-// FsManagerPluginArtifact returns the raw fs.manager v1.0.0 plugin bytes and optional entry class.
+// FsManagerPluginArtifact returns the raw fs.manager v1.1.0 plugin bytes and optional entry class.
 // Callers must treat the returned slice as read-only.
 func FsManagerPluginArtifact(runtime string) (payload []byte, entry string, err error) {
 	switch runtime {

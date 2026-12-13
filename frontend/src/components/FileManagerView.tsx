@@ -8,11 +8,13 @@ import { FileEntriesTable } from '@/components/file-manager/FileEntriesTable';
 import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs';
 import { FileManagerToolbar } from '@/components/file-manager/FileManagerToolbar';
 import { FileViewerPanel } from '@/components/file-manager/FileViewerPanel';
+import { TransferSettingsDialog } from '@/components/file-manager/TransferSettingsDialog';
 import { TransferStatusBanner } from '@/components/file-manager/TransferStatusBanner';
 import { useFileManagerController } from '@/components/file-manager/useFileManagerController';
 import { RemoteFileTree } from '@/components/file-manager/RemoteFileTree';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { TooltipLabel } from '@/components/ui/tooltip';
+import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
 import type { Site } from '@/types';
 
@@ -25,6 +27,8 @@ interface Props {
   onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
   quickPaths?: QuickPathBookmark[];
   onReconnect?: () => void;
+  transfers?: SiteTransfersController;
+  onOpenTransfers?: () => void;
 }
 
 export const FileManagerView: React.FC<Props> = ({
@@ -36,13 +40,23 @@ export const FileManagerView: React.FC<Props> = ({
   onEditorDirtyChange,
   quickPaths = [],
   onReconnect,
+  transfers,
+  onOpenTransfers,
 }) => {
   const { t } = useI18n();
   const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
     initialPath: lastPath,
     onPathChange,
     onEditorDirtyChange,
+    transfers,
   });
+  const activeTransfers = React.useMemo(
+    () =>
+      (transfers?.transfers || []).filter(
+        (item) => item.status === 'queued' || item.status === 'running'
+      ),
+    [transfers?.transfers]
+  );
 
   if (c.archived) {
     return (
@@ -95,8 +109,22 @@ export const FileManagerView: React.FC<Props> = ({
         offlineCachedMode={offlineCachedMode}
         cachedAt={c.cachedAt}
         onReconnect={onReconnect}
-        uploadProgress={c.uploadProgress}
-        onCancelUpload={c.cancelUpload}
+        activeTransfers={activeTransfers}
+        summary={
+          transfers?.summary || {
+            total: 0,
+            active: 0,
+            queued: 0,
+            running: 0,
+            completed: 0,
+            failed: 0,
+            canceled: 0,
+          }
+        }
+        onOpenTransfers={onOpenTransfers}
+        onCancelTransfer={(taskId) => {
+          void transfers?.cancelTask(taskId);
+        }}
       />
 
       {/* Workbench: Resizable Directory Tree + Main File & Preview Pane */}
@@ -181,6 +209,13 @@ export const FileManagerView: React.FC<Props> = ({
               c.setBatchDeleteModal(true);
             }}
             onClearSelection={() => c.setSelectedPaths(new Set())}
+            transferSettings={transfers?.settings}
+            onOpenTransferSettings={
+              transfers ? () => c.setTransferSettingsOpen(true) : undefined
+            }
+            activeTransferCount={transfers?.summary.active ?? 0}
+            totalTransferCount={transfers?.summary.total ?? 0}
+            onOpenTransfers={onOpenTransfers}
           />
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -220,19 +255,16 @@ export const FileManagerView: React.FC<Props> = ({
               <FileViewerPanel
                 activeFile={c.activeFile}
                 readMode={c.readMode}
+                bytesChunkLimit={c.bytesChunkLimit}
+                linesChunkLimit={c.linesChunkLimit}
                 editing={c.editing}
                 editorText={c.editorText}
                 isEditorDirty={c.isEditorDirty}
                 viewerMaximized={c.viewerMaximized}
                 busy={c.busy}
+                loadingFile={c.loadingFile}
                 onToggleMaximize={() => c.setViewerMaximized((v) => !v)}
-                onClose={() =>
-                  c.guardUnsavedChanges(() => {
-                    c.setActiveFile(null);
-                    c.setEditing(false);
-                    c.setViewerMaximized(false);
-                  })
-                }
+                onClose={() => c.guardUnsavedChanges(c.closeViewer)}
                 onSwitchReadMode={(mode) =>
                   c.activeFile && c.openFileGuarded(c.activeFile.resolved_path, mode, 0, 1)
                 }
@@ -246,24 +278,11 @@ export const FileManagerView: React.FC<Props> = ({
                     c.setEditorText(c.activeFile?.content_text || '');
                   })
                 }
-                onLoadNext={() => {
-                  if (!c.activeFile) return;
-                  if (c.readMode === 'lines') {
-                    c.openFileGuarded(
-                      c.activeFile.resolved_path,
-                      'lines',
-                      0,
-                      c.activeFile.next_offset
-                    );
-                  } else {
-                    c.openFileGuarded(
-                      c.activeFile.resolved_path,
-                      'bytes',
-                      c.activeFile.next_offset,
-                      1
-                    );
-                  }
-                }}
+                onLoadFirst={c.handleLoadFirstChunk}
+                onLoadPrev={c.handleLoadPrevChunk}
+                onLoadNext={c.handleLoadNextChunk}
+                onJumpChunk={c.handleJumpChunk}
+                onChangeChunkLimit={c.handleChangeChunkLimit}
               />
             )}
           </div>
@@ -319,6 +338,16 @@ export const FileManagerView: React.FC<Props> = ({
         onBatchDeleteRecursiveChange={c.setBatchDeleteRecursive}
         onConfirmBatchDelete={c.handleConfirmBatchDelete}
       />
+
+      {transfers && (
+        <TransferSettingsDialog
+          open={c.transferSettingsOpen}
+          onOpenChange={c.setTransferSettingsOpen}
+          settings={transfers.settings}
+          onChange={transfers.updateSettings}
+          onReset={transfers.resetSettings}
+        />
+      )}
     </div>
   );
 };

@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  appendDirSeparator,
   fmtSize,
+  getParentRemotePath,
   getPathAncestors,
   getPathBaseName,
+  getRemoteBaseName,
   getRootPath,
   isWindowsPath,
   joinRemotePath,
@@ -53,4 +56,26 @@ test('joinRemotePath preserves absolute inputs and formats sizes', () => {
   assert.equal(fmtSize(512, false), '512 B');
   assert.equal(fmtSize(2048, false), '2.0 KiB');
   assert.equal(fmtSize(2 * 1024 * 1024, false), '2.00 MiB');
+});
+
+test('computes cross-platform remote basenames, parent directories, and directory separators', () => {
+  assert.equal(getRemoteBaseName('/var/www/report.txt'), 'report.txt');
+  assert.equal(getRemoteBaseName('C:\\inetpub\\wwwroot\\web.config'), 'web.config');
+  assert.equal(getRemoteBaseName('C:\\'), 'download.bin');
+  assert.equal(getRemoteBaseName('/'), 'download.bin');
+  assert.equal(getRemoteBaseName('..'), 'download.bin');
+
+  assert.equal(getParentRemotePath('/var/www/index.php'), '/var/www');
+  assert.equal(getParentRemotePath('/index.php'), '/');
+  assert.equal(getParentRemotePath('/'), '/');
+  assert.equal(getParentRemotePath('C:\\inetpub\\wwwroot\\web.config'), 'C:\\inetpub\\wwwroot');
+  assert.equal(getParentRemotePath('C:\\boot.ini'), 'C:\\');
+  assert.equal(getParentRemotePath('C:\\'), 'C:\\');
+
+  assert.equal(appendDirSeparator('/var/www'), '/var/www/');
+  assert.equal(appendDirSeparator('/var/www/'), '/var/www/');
+  assert.equal(appendDirSeparator('/'), '/');
+  assert.equal(appendDirSeparator('C:\\inetpub'), 'C:\\inetpub\\');
+  assert.equal(appendDirSeparator('C:\\'), 'C:\\');
+  assert.equal(appendDirSeparator(''), '');
 });

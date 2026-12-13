@@ -13,6 +13,8 @@ export type LocaleMode = 'en' | 'zh';
 
 export type SyncMessage =
   | { type: 'sites-changed'; siteId?: string }
+  | { type: 'transfers-changed'; siteId: string }
+  | { type: 'transfer-exported'; siteId: string; taskId: string }
   | { type: 'site-deleted'; siteId: string }
   | { type: 'theme-mode-changed'; mode: ThemeMode }
   | { type: 'locale-changed'; locale: LocaleMode }

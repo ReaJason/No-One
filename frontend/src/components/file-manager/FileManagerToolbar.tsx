@@ -1,6 +1,7 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  ArrowDataTransferVerticalIcon,
   ArrowRight01Icon,
   ArrowTurnBackwardIcon,
   Copy01Icon,
@@ -10,21 +11,26 @@ import {
   RefreshIcon,
   Search01Icon,
   SidebarLeftIcon,
+  SlidersHorizontalIcon,
   Upload01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { FolderIcon } from '@/components/file-manager/FileIcons';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipGroup, TooltipGroupStrip, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { checksumLabel } from '@/hooks/useSiteTransfers';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import type { FsListResponse, RuntimeType } from '@/types';
+import { effectiveChecksumAlgorithm, formatChunkSize } from '@/lib/transferSettings';
+import type { FileTransferSettings, FsListResponse, RuntimeType } from '@/types';
 
 export interface BreadcrumbItem {
   label: string;
@@ -60,6 +66,11 @@ interface Props {
   selectedCount: number;
   onOpenBatchDelete: () => void;
   onClearSelection: () => void;
+  transferSettings?: FileTransferSettings;
+  onOpenTransferSettings?: () => void;
+  activeTransferCount?: number;
+  totalTransferCount?: number;
+  onOpenTransfers?: () => void;
 }
 
 export const FileManagerToolbar: React.FC<Props> = ({
@@ -90,9 +101,20 @@ export const FileManagerToolbar: React.FC<Props> = ({
   selectedCount,
   onOpenBatchDelete,
   onClearSelection,
+  transferSettings,
+  onOpenTransferSettings,
+  activeTransferCount = 0,
+  totalTransferCount = 0,
+  onOpenTransfers,
 }) => {
   const { t } = useI18n();
   const showRefreshSpin = useDelayedLoading(refreshing);
+  const transferSummaryLabel = transferSettings
+    ? `${formatChunkSize(transferSettings.chunkSizeKiB * 1024)} · ${checksumLabel(
+        effectiveChecksumAlgorithm(transferSettings),
+        t
+      )}`
+    : '';
 
   return (
     <TooltipGroup side="bottom" sideOffset={4}>
@@ -181,7 +203,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
             variant="outline"
             data-testid="fs-upload-btn"
             onClick={() => uploadInputRef.current?.click()}
-            disabled={busy || !listing || offlineCachedMode}
+            disabled={!listing || offlineCachedMode}
           >
             <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
             {t('fm.upload')}
@@ -194,6 +216,55 @@ export const FileManagerToolbar: React.FC<Props> = ({
             className="hidden"
             onChange={onUploadChange}
           />
+          {onOpenTransferSettings && (
+            <TooltipLabel content={t('fm.transfer_settings_title')}>
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="fs-transfer-settings-btn"
+                onClick={onOpenTransferSettings}
+                disabled={offlineCachedMode}
+                className="font-mono text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                <HugeiconsIcon
+                  icon={SlidersHorizontalIcon}
+                  strokeWidth={2}
+                  data-icon="inline-start"
+                />
+                {transferSummaryLabel || t('fm.transfer_settings')}
+              </Button>
+            </TooltipLabel>
+          )}
+          {onOpenTransfers && (
+            <TooltipLabel content={t('fm.open_transfers_tooltip')}>
+              <Button
+                size="sm"
+                variant={activeTransferCount > 0 ? 'secondary' : 'ghost'}
+                data-testid="fs-open-transfers-btn"
+                onClick={onOpenTransfers}
+              >
+                {activeTransferCount > 0 ? (
+                  <Spinner className="size-3 text-primary" data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon
+                    icon={ArrowDataTransferVerticalIcon}
+                    strokeWidth={2}
+                    data-icon="inline-start"
+                  />
+                )}
+                {t('fm.open_transfers')}
+                {(activeTransferCount > 0 || totalTransferCount > 0) && (
+                  <Badge
+                    variant={activeTransferCount > 0 ? 'default' : 'secondary'}
+                    className="ml-0.5 h-4 px-1.5 font-mono text-[10px] tabular-nums"
+                    data-testid="fs-transfers-count-badge"
+                  >
+                    {activeTransferCount > 0 ? activeTransferCount : totalTransferCount}
+                  </Badge>
+                )}
+              </Button>
+            </TooltipLabel>
+          )}
         </div>
       </div>
 

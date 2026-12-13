@@ -187,10 +187,14 @@ type fileWriteArgs struct {
 type fileUploadArgs struct {
 	SiteID        string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
 	Path          string `json:"path" jsonschema:"Remote destination file path"`
-	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes"`
-	LocalPath     string `json:"local_path,omitempty" jsonschema:"Local file path inside this site's workspace downloads directory"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes (max 2 MiB decoded; mutually exclusive with local_path)"`
+	LocalPath     string `json:"local_path,omitempty" jsonschema:"Local file path inside this site's workspace downloads directory (mutually exclusive with content_base64)"`
 	CreateParents bool   `json:"create_parents,omitempty" jsonschema:"Create missing parent directories"`
+	Overwrite     *bool  `json:"overwrite,omitempty" jsonschema:"Overwrite existing remote file (default true)"`
 }
+
+// Fits below the 4 MiB MCP JSON-RPC HTTP body limit after Base64 expansion (~2.67 MiB).
+const maxMCPInlineUploadBytes = 2 << 20
 
 type fileDeleteArgs struct {
 	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
@@ -675,7 +679,7 @@ func (s *Server) fileReadTools() []ToolSpec {
 				}
 				saveAs := strings.TrimSpace(args.SaveAs)
 				if saveAs == "" {
-					saveAs = filepath.Base(args.Path)
+					saveAs = fsmanager.RemoteBaseName(args.Path)
 				}
 				siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
 				resp, err := s.app.FileDownloadToDir(ctx, actor, args.SiteID, args.Path, siteDownloadsDir, saveAs, fsmanager.DefaultChunkSize, roots)
@@ -735,7 +739,24 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if args.LocalPath != "" {
+				hasLocal := strings.TrimSpace(args.LocalPath) != ""
+				hasBase64 := args.ContentBase64 != ""
+				if !hasLocal && !hasBase64 {
+					return errToolResult(fmt.Errorf("%w: either content_base64 or local_path is required", app.ErrInvalidInput)), nil, nil
+				}
+				if hasLocal && hasBase64 {
+					return errToolResult(fmt.Errorf("%w: specify either content_base64 or local_path, not both", app.ErrInvalidInput)), nil, nil
+				}
+				overwrite := true
+				if args.Overwrite != nil {
+					overwrite = *args.Overwrite
+				}
+				opts := fsmanager.TransferOptions{
+					ChunkSize:         fsmanager.DefaultChunkSize,
+					ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+					Overwrite:         &overwrite,
+				}
+				if hasLocal {
 					siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
 					safeLocal, err := fsmanager.EnsureWithinLocalDir(siteDownloadsDir, args.LocalPath)
 					if err != nil {
@@ -756,6 +777,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 								"requested_path": args.Path,
 								"local_path":     filepath.Base(args.LocalPath),
 								"create_parents": args.CreateParents,
+								"overwrite":      overwrite,
 							},
 							TargetPath: args.Path,
 							AuthScope:  authScope,
@@ -767,17 +789,41 @@ func (s *Server) fileWriteTools() []ToolSpec {
 						})
 						return errToolResult(err), nil, nil
 					}
-					resp, err := s.app.FileUploadLocal(ctx, actor, args.SiteID, args.Path, safeLocal, args.CreateParents, fsmanager.DefaultChunkSize, roots)
+					if !overwrite {
+						exists, existsErr := s.app.FilePathExistsWithRoots(ctx, args.SiteID, args.Path, roots)
+						if existsErr != nil {
+							return errToolResult(existsErr), nil, nil
+						}
+						if exists {
+							return errToolResult(&fsmanager.Error{Code: "already_exists", Message: "file already exists: " + args.Path}), nil, nil
+						}
+					}
+					resp, err := s.app.FileUploadLocalWithOptions(ctx, actor, args.SiteID, args.Path, safeLocal, args.CreateParents, opts, roots)
 					if err != nil {
 						return errToolResult(err), nil, nil
 					}
 					return nil, toMap(resp), nil
 				}
+				if base64.StdEncoding.DecodedLen(len(args.ContentBase64)) > maxMCPInlineUploadBytes {
+					return errToolResult(&fsmanager.Error{Code: "payload_too_large", Message: "content_base64 exceeds 2 MiB limit; stage file locally and use local_path"}), nil, nil
+				}
 				raw, err := base64.StdEncoding.DecodeString(args.ContentBase64)
 				if err != nil {
 					return errToolResult(fmt.Errorf("invalid content_base64: %w", err)), nil, nil
 				}
-				resp, err := s.app.FileUploadReader(ctx, actor, args.SiteID, args.Path, bytes.NewReader(raw), int64(len(raw)), args.CreateParents, fsmanager.DefaultChunkSize, roots)
+				if len(raw) > maxMCPInlineUploadBytes {
+					return errToolResult(&fsmanager.Error{Code: "payload_too_large", Message: "content_base64 exceeds 2 MiB limit; stage file locally and use local_path"}), nil, nil
+				}
+				if !overwrite {
+					exists, existsErr := s.app.FilePathExistsWithRoots(ctx, args.SiteID, args.Path, roots)
+					if existsErr != nil {
+						return errToolResult(existsErr), nil, nil
+					}
+					if exists {
+						return errToolResult(&fsmanager.Error{Code: "already_exists", Message: "file already exists: " + args.Path}), nil, nil
+					}
+				}
+				resp, err := s.app.FileUploadReaderWithOptions(ctx, actor, args.SiteID, args.Path, bytes.NewReader(raw), int64(len(raw)), args.CreateParents, opts, roots)
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}

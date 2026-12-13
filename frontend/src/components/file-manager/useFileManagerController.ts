@@ -1,10 +1,23 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { ApiError, api, formatErrorHint } from '@/api';
+import { ApiError, MAX_ASYNC_UPLOAD_BYTES, api, formatErrorHint } from '@/api';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
-import { fmtSize, joinRemotePath, splitBreadcrumbs } from '@/components/file-manager/pathUtils';
+import { joinRemotePath, normalizeRemotePath, splitBreadcrumbs } from '@/components/file-manager/pathUtils';
+import {
+  BYTES_CHUNK_LIMIT_DEFAULT,
+  LINES_CHUNK_LIMIT_DEFAULT,
+  computeFirstChunkTarget,
+  computeJumpChunkTarget,
+  computeNextChunkTarget,
+  computePrevChunkTarget,
+  computeTailChunkTarget,
+  resolveEffectiveReadMode,
+  type FileReadMode,
+  type ReadCursor,
+} from '@/components/file-manager/viewerPagination';
 import { pushToast } from '@/components/ui/toast';
+import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTransfers';
 import { getDirCache, listCachedDirs, saveDirCache } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
 import type { FsEntry, FsListResponse, FsReadResponse, Site } from '@/types';
@@ -34,6 +47,7 @@ export function useFileManagerController(
     initialPath?: string;
     onPathChange?: (resolvedPath: string) => void;
     onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
+    transfers?: SiteTransfersController;
   }
 ) {
   const { t } = useI18n();
@@ -55,7 +69,10 @@ export function useFileManagerController(
   const [batchDeleteModal, setBatchDeleteModal] = useState(false);
   const [batchDeleteRecursive, setBatchDeleteRecursive] = useState(false);
 
-  const [readMode, setReadMode] = useState<'bytes' | 'lines'>('bytes');
+  const [readMode, setReadMode] = useState<FileReadMode>('bytes');
+  const [bytesChunkLimit, setBytesChunkLimit] = useState<number>(BYTES_CHUNK_LIMIT_DEFAULT);
+  const [linesChunkLimit, setLinesChunkLimit] = useState<number>(LINES_CHUNK_LIMIT_DEFAULT);
+  const [prevChunkAnchors, setPrevChunkAnchors] = useState<number[]>([]);
   const [activeFile, setActiveFile] = useState<FsReadResponse | null>(null);
   const [editorText, setEditorText] = useState('');
   const [editing, setEditing] = useState(false);
@@ -79,17 +96,18 @@ export function useFileManagerController(
   const [deleteRecursive, setDeleteRecursive] = useState(false);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const uploadAbortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
+  const fileReadSeqRef = useRef(0);
   const dirtyPathRef = useRef(false);
   const onPathChangeRef = useRef(options?.onPathChange);
   const onEditorDirtyChangeRef = useRef(options?.onEditorDirtyChange);
   onPathChangeRef.current = options?.onPathChange;
   onEditorDirtyChangeRef.current = options?.onEditorDirtyChange;
   const [dragOver, setDragOver] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ text: string; pct: number } | null>(null);
+  const [transferSettingsOpen, setTransferSettingsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshingDir, setRefreshingDir] = useState(false);
+  const [loadingFile, setLoadingFile] = useState(false);
 
   const archived = Boolean(site.archived_at);
   const readyForFiles =
@@ -109,7 +127,6 @@ export function useFileManagerController(
 
   useEffect(() => {
     return () => {
-      uploadAbortRef.current?.abort();
       onEditorDirtyChangeRef.current?.(false, '');
     };
   }, []);
@@ -181,7 +198,8 @@ export function useFileManagerController(
     targetPageSize = pageSize,
     targetSort = sortBy,
     targetOrder = order,
-    isAutoInit = false
+    isAutoInit = false,
+    silent = false
   ) {
     if (!readyForFiles) return;
     if (offlineCachedMode) {
@@ -201,8 +219,10 @@ export function useFileManagerController(
 
     if (!isAutoInit) dirtyPathRef.current = false;
     const seq = ++loadSeqRef.current;
-    setBusy(true);
-    setRefreshingDir(true);
+    if (!silent) {
+      setBusy(true);
+      setRefreshingDir(true);
+    }
     try {
       const res = await api.fileList(site.id, {
         path: targetPath,
@@ -214,7 +234,9 @@ export function useFileManagerController(
       if (seq !== loadSeqRef.current) return;
       setListing(res);
       setCachedAt(null);
-      setSelectedPaths(new Set());
+      if (!silent) {
+        setSelectedPaths(new Set());
+      }
       saveDirCache(site.id, res);
       onPathChangeRef.current?.(res.resolved_path);
       if (!isAutoInit || !dirtyPathRef.current) {
@@ -223,9 +245,11 @@ export function useFileManagerController(
       setPage(res.page);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      pushToast(formatErrorHint(err), 'error');
+      if (!silent) {
+        pushToast(formatErrorHint(err), 'error');
+      }
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (!silent && seq === loadSeqRef.current) {
         setBusy(false);
         setRefreshingDir(false);
       }
@@ -254,8 +278,11 @@ export function useFileManagerController(
   }
 
   useEffect(() => {
+    fileReadSeqRef.current++;
     setListing(null);
     setActiveFile(null);
+    setPrevChunkAnchors([]);
+    setLoadingFile(false);
     setViewerMaximized(false);
     setEditing(false);
     setPathInput('');
@@ -276,6 +303,16 @@ export function useFileManagerController(
     }
   }, [initialPathTarget?.nonce]);
 
+  const lastUploadCompletion = options?.transfers?.lastUploadCompletion;
+  useEffect(() => {
+    if (!lastUploadCompletion || offlineCachedMode || !listing?.resolved_path) return;
+    const currentNorm = normalizeRemotePath(listing.resolved_path);
+    const completedNorm = normalizeRemotePath(lastUploadCompletion.dir);
+    if (currentNorm.toLowerCase() === completedNorm.toLowerCase()) {
+      void loadDir(listing.resolved_path, page, pageSize, sortBy, order, false, true);
+    }
+  }, [lastUploadCompletion?.nonce]);
+
   useEffect(() => {
     if (!editing) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -288,63 +325,171 @@ export function useFileManagerController(
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editing, editorText, activeFile]);
 
-  async function openFile(
+  async function readFileChunk(
     filePath: string,
-    mode: 'bytes' | 'lines' = readMode,
-    offset = 0,
-    startLine = 1
+    cursor: ReadCursor,
+    nextAnchors: number[]
   ) {
     if (offlineCachedMode) return;
+    const seq = ++fileReadSeqRef.current;
     setBusy(true);
+    setLoadingFile(true);
     try {
       const res = await api.fileRead(site.id, {
         path: filePath,
-        mode,
-        offset,
-        start_line: startLine,
-        limit: mode === 'lines' ? 200 : 65536,
+        mode: cursor.mode,
+        offset: cursor.mode === 'bytes' ? cursor.offset : 0,
+        start_line: cursor.mode === 'lines' ? cursor.startLine : 1,
+        limit: cursor.limit,
       });
+      if (seq !== fileReadSeqRef.current) return;
+      const effectiveMode = resolveEffectiveReadMode(cursor.mode, res.is_binary);
       setActiveFile(res);
-      setReadMode(mode);
+      setReadMode(effectiveMode);
+      if (effectiveMode === 'lines') {
+        setLinesChunkLimit(cursor.limit);
+      } else if (cursor.mode === 'bytes') {
+        setBytesChunkLimit(cursor.limit);
+      }
+      setPrevChunkAnchors(effectiveMode === cursor.mode ? nextAnchors : []);
       setEditorText(res.content_text || '');
       setEditing(false);
     } catch (err) {
+      if (seq !== fileReadSeqRef.current) return;
       pushToast(formatErrorHint(err), 'error');
     } finally {
-      setBusy(false);
+      if (seq === fileReadSeqRef.current) {
+        setBusy(false);
+        setLoadingFile(false);
+      }
     }
+  }
+
+  function closeViewer() {
+    fileReadSeqRef.current++;
+    setActiveFile(null);
+    setPrevChunkAnchors([]);
+    setLoadingFile(false);
+    setEditing(false);
+    setViewerMaximized(false);
   }
 
   function openFileGuarded(
     filePath: string,
-    mode: 'bytes' | 'lines' = readMode,
+    mode: FileReadMode = readMode,
     offset = 0,
     startLine = 1
   ) {
+    const limit = mode === 'lines' ? linesChunkLimit : bytesChunkLimit;
     guardUnsavedChanges(() => {
-      void openFile(filePath, mode, offset, startLine);
+      void readFileChunk(filePath, { mode, offset, startLine, limit }, []);
+    });
+  }
+
+  function handleLoadFirstChunk() {
+    if (!activeFile || offlineCachedMode) return;
+    const cursor = computeFirstChunkTarget(
+      readMode,
+      activeFile.is_binary,
+      bytesChunkLimit,
+      linesChunkLimit
+    );
+    guardUnsavedChanges(() => {
+      void readFileChunk(activeFile.resolved_path, cursor, []);
+    });
+  }
+
+  function handleLoadPrevChunk() {
+    if (!activeFile || offlineCachedMode) return;
+    const plan = computePrevChunkTarget(
+      activeFile,
+      readMode,
+      bytesChunkLimit,
+      linesChunkLimit,
+      prevChunkAnchors
+    );
+    if (!plan) return;
+    guardUnsavedChanges(() => {
+      void readFileChunk(activeFile.resolved_path, plan.cursor, plan.nextAnchors);
+    });
+  }
+
+  function handleLoadNextChunk() {
+    if (!activeFile || offlineCachedMode) return;
+    const plan = computeNextChunkTarget(
+      activeFile,
+      readMode,
+      bytesChunkLimit,
+      linesChunkLimit,
+      prevChunkAnchors
+    );
+    if (!plan) return;
+    guardUnsavedChanges(() => {
+      void readFileChunk(activeFile.resolved_path, plan.cursor, plan.nextAnchors);
     });
   }
 
   function handleTailFile() {
     if (!activeFile || offlineCachedMode) return;
+    const cursor = computeTailChunkTarget(activeFile.file_size, bytesChunkLimit);
     guardUnsavedChanges(() => {
-      const tailOffset = Math.max(0, activeFile.file_size - 65536);
-      void openFile(activeFile.resolved_path, 'bytes', tailOffset, 1);
+      void readFileChunk(activeFile.resolved_path, cursor, []);
     });
   }
 
-  async function handleBrowserDownload(entry: FsEntry) {
-    if (offlineCachedMode) return;
-    setBusy(true);
-    try {
-      await api.fileDownloadBrowser(site.id, entry.path);
-      pushToast(t('fm.toast_downloaded', { name: entry.name }), 'success');
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setBusy(false);
+  function handleJumpChunk(rawInput: string): boolean {
+    if (!activeFile || offlineCachedMode) return false;
+    const cursor = computeJumpChunkTarget(
+      activeFile,
+      readMode,
+      bytesChunkLimit,
+      linesChunkLimit,
+      rawInput
+    );
+    if (!cursor) {
+      pushToast(t('fm.chunk_jump_invalid'), 'error');
+      return false;
     }
+    guardUnsavedChanges(() => {
+      void readFileChunk(activeFile.resolved_path, cursor, []);
+    });
+    return true;
+  }
+
+  function handleChangeChunkLimit(nextLimit: number) {
+    if (!activeFile || offlineCachedMode || !Number.isFinite(nextLimit) || nextLimit < 1) return;
+    const effectiveMode = resolveEffectiveReadMode(readMode, activeFile.is_binary);
+    guardUnsavedChanges(() => {
+      if (effectiveMode === 'lines') {
+        void readFileChunk(
+          activeFile.resolved_path,
+          { mode: 'lines', offset: 0, startLine: Math.max(1, activeFile.offset), limit: nextLimit },
+          []
+        );
+        return;
+      }
+      void readFileChunk(
+        activeFile.resolved_path,
+        { mode: 'bytes', offset: Math.max(0, activeFile.offset), startLine: 1, limit: nextLimit },
+        []
+      );
+    });
+  }
+
+  function handleBrowserDownload(entry: FsEntry) {
+    if (offlineCachedMode) return;
+    if (options?.transfers) {
+      void options.transfers.enqueueDownload({
+        remotePath: entry.path,
+        destination: 'browser',
+        saveAs: entry.name,
+      });
+      return;
+    }
+    void api
+      .fileDownloadBrowser(site.id, entry.path)
+      .then(() => pushToast(t('fm.toast_downloaded', { name: entry.name }), 'success'))
+      .catch((err) => pushToast(formatErrorHint(err), 'error'));
   }
 
   async function handleStartEdit() {
@@ -373,6 +518,7 @@ export function useFileManagerController(
         }
         setActiveFile(full);
         setReadMode('bytes');
+        setPrevChunkAnchors([]);
         setEditorText(full.content_text || '');
         setEditing(true);
       } catch (err) {
@@ -404,7 +550,11 @@ export function useFileManagerController(
         'success'
       );
       setEditing(false);
-      await openFile(activeFile.resolved_path, 'bytes', 0, 1);
+      await readFileChunk(
+        activeFile.resolved_path,
+        { mode: 'bytes', offset: 0, startLine: 1, limit: bytesChunkLimit },
+        []
+      );
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
@@ -501,177 +651,67 @@ export function useFileManagerController(
     }
   }
 
-  function cancelUpload() {
-    uploadAbortRef.current?.abort();
-  }
-
-  async function performMultiUpload(
-    items: Array<{ remotePath: string; file: File; overwrite?: boolean }>
-  ) {
+  function dispatchAsyncUploads(items: UploadQueueItem[]) {
     if (items.length === 0) return;
-    setBusy(true);
-    const totalFiles = items.length;
-    const succeeded: Array<{ path: string; chunks: number; bytes: number; sha256: string }> = [];
-    const failedItems: Array<{ remotePath: string; file: File; overwrite?: boolean; error: string }> = [];
-    const ctrl = new AbortController();
-    uploadAbortRef.current = ctrl;
-    let cancelled = false;
-    let pausedForConflict = false;
-
-    try {
-      for (let i = 0; i < totalFiles; i++) {
-        const { remotePath, file, overwrite = false } = items[i];
-        const prefix = totalFiles > 1 ? `[${i + 1}/${totalFiles}] ` : '';
-        setUploadProgress({
-          text: t('fm.uploading_start', { prefix, name: file.name }),
-          pct: 0,
-        });
-        try {
-          const res = await api.fileUpload(
-            site.id,
-            remotePath,
-            file,
-            true,
-            (loaded, total) => {
-              const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-              setUploadProgress({
-                text: t('fm.uploading_progress', {
-                  prefix,
-                  name: file.name,
-                  pct,
-                  loaded: fmtSize(loaded, false),
-                  total: fmtSize(total, false),
-                }),
-                pct,
-              });
-            },
-            { overwrite, signal: ctrl.signal }
-          );
-          succeeded.push({
-            path: res.resolved_path,
-            chunks: res.chunks,
-            bytes: res.received_bytes,
-            sha256: res.sha256,
-          });
-        } catch (err) {
-          if (err instanceof ApiError && err.code === 'aborted') {
-            cancelled = true;
-            break;
-          }
-          if (!overwrite && err instanceof ApiError && err.code === 'already_exists') {
-            pausedForConflict = true;
-            const remaining = items.slice(i + 1);
-            setOverwriteConfirm({
-              title: t('fm.overwrite_remote_one'),
-              description: t('fm.overwrite_remote_desc', {
-                names: file.name,
-                dir: listing?.resolved_path || '',
-              }),
-              onConfirm: async () => {
-                setOverwriteConfirm(null);
-                await performMultiUpload([{ remotePath, file, overwrite: true }, ...remaining]);
-              },
+    if (!options?.transfers) {
+      void (async () => {
+        for (const item of items) {
+          try {
+            const res = await api.fileUpload(site.id, item.remotePath, item.file, true, undefined, {
+              overwrite: item.overwrite ?? true,
             });
-            break;
+            pushToast(
+              t('fm.toast_uploaded_one', {
+                path: res.resolved_path,
+                chunks: res.chunks,
+                bytes: res.received_bytes,
+                algo: t('fm.checksum_sha256'),
+                hash: (res.sha256 || '').slice(0, 16),
+              }),
+              'success',
+              4500
+            );
+          } catch (err) {
+            pushToast(formatErrorHint(err), 'error', 5000);
           }
-          failedItems.push({
-            remotePath,
-            file,
-            overwrite,
-            error: formatErrorHint(err),
-          });
         }
-      }
-
-      setUploadProgress(null);
-      const partialSuffix =
-        succeeded.length > 0 ? t('fm.toast_upload_partial_suffix', { count: succeeded.length }) : '';
-      if (cancelled) {
-        pushToast(t('fm.toast_upload_cancelled', { partial: partialSuffix }), 'info', 4000);
-      } else if (failedItems.length === 1 && totalFiles === 1) {
-        const onlyErr = failedItems[0];
-        pushToast(
-          t('fm.toast_upload_failed', {
-            prefix: '',
-            name: onlyErr.file.name,
-            error: onlyErr.error,
-            partial: '',
-          }),
-          'error',
-          6000,
-          {
-            label: t('fm.retry_upload_btn', { name: onlyErr.file.name }),
-            testId: 'fs-retry-upload-btn',
-            onClick: () =>
-              void performMultiUpload([
-                {
-                  remotePath: onlyErr.remotePath,
-                  file: onlyErr.file,
-                  overwrite: onlyErr.overwrite,
-                },
-              ]),
-          }
-        );
-      } else if (failedItems.length > 0) {
-        const retryBatch = failedItems.map(({ remotePath, file, overwrite }) => ({
-          remotePath,
-          file,
-          overwrite,
-        }));
-        pushToast(
-          t('fm.toast_upload_batch_failed', {
-            failed: failedItems.length,
-            total: totalFiles,
-            error: failedItems[0].error,
-            partial: partialSuffix,
-          }),
-          'error',
-          7000,
-          {
-            label: t('fm.retry_failed_uploads_btn', { count: failedItems.length }),
-            testId: 'fs-retry-upload-btn',
-            onClick: () => void performMultiUpload(retryBatch),
-          }
-        );
-      } else if (!pausedForConflict && succeeded.length === 1 && totalFiles === 1) {
-        const only = succeeded[0];
-        pushToast(
-          t('fm.toast_uploaded_one', {
-            path: only.path,
-            chunks: only.chunks,
-            bytes: only.bytes,
-            sha: only.sha256.slice(0, 16),
-          }),
-          'success',
-          4500
-        );
-      } else if (!pausedForConflict && succeeded.length > 0) {
-        pushToast(
-          t('fm.toast_uploaded_many', {
-            ok: succeeded.length,
-            total: totalFiles,
-            names: succeeded.map((s) => s.path.split('/').pop()).join(', '),
-          }),
-          'success',
-          4500
-        );
-      }
-      if (succeeded.length > 0) {
-        await loadDir(listing?.resolved_path || pathInput, page);
-      }
-    } finally {
-      if (uploadAbortRef.current === ctrl) {
-        uploadAbortRef.current = null;
-      }
-      setUploadProgress(null);
-      setBusy(false);
+        if (listing?.resolved_path) {
+          void loadDir(listing.resolved_path, page, pageSize, sortBy, order, false, true);
+        }
+      })();
+      return;
     }
+    void options.transfers.enqueueUploads(items, {
+      onConflict: ({ item, remaining }) => {
+        setOverwriteConfirm({
+          title: t('fm.overwrite_remote_one'),
+          description: t('fm.overwrite_remote_desc', {
+            names: item.file.name,
+            dir: listing?.resolved_path || '',
+          }),
+          onConfirm: async () => {
+            setOverwriteConfirm(null);
+            dispatchAsyncUploads([{ ...item, overwrite: true }, ...remaining]);
+          },
+        });
+      },
+    });
   }
 
   function queueMultiUpload(files: File[]) {
     if (!listing || offlineCachedMode || files.length === 0) return;
+    const validFiles: File[] = [];
+    for (const file of files) {
+      if (file.size > MAX_ASYNC_UPLOAD_BYTES) {
+        pushToast(t('fm.toast_upload_too_large', { name: file.name }), 'error', 5000);
+        continue;
+      }
+      validFiles.push(file);
+    }
+    if (validFiles.length === 0) return;
+
     const existingNames = new Set(listing.entries.map((it) => it.name));
-    const items = files.map((file) => ({
+    const items: UploadQueueItem[] = validFiles.map((file) => ({
       remotePath: joinRemotePath(listing.resolved_path, file.name),
       file,
       overwrite: existingNames.has(file.name),
@@ -694,12 +734,12 @@ export function useFileManagerController(
         }),
         onConfirm: async () => {
           setOverwriteConfirm(null);
-          await performMultiUpload(items);
+          dispatchAsyncUploads(items);
         },
       });
       return;
     }
-    void performMultiUpload(items);
+    dispatchAsyncUploads(items);
   }
 
   function handleUploadChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -711,30 +751,58 @@ export function useFileManagerController(
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragOver(false);
-    if (offlineCachedMode || busy || !listing) return;
+    if (offlineCachedMode || !listing) return;
+    const rawItems = Array.from(e.dataTransfer.items || []);
+    if (rawItems.length > 0) {
+      const files: File[] = [];
+      let skippedDirectory = false;
+      for (const dtItem of rawItems) {
+        if (dtItem.kind !== 'file') continue;
+        const entry = (
+          dtItem as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }
+        ).webkitGetAsEntry?.();
+        if (entry?.isDirectory) {
+          skippedDirectory = true;
+          continue;
+        }
+        const f = dtItem.getAsFile();
+        if (f) files.push(f);
+      }
+      if (skippedDirectory) {
+        pushToast(t('fm.toast_upload_dir_unsupported'), 'error', 4500);
+      }
+      if (files.length > 0) queueMultiUpload(files);
+      return;
+    }
     const files = Array.from(e.dataTransfer.files || []);
     if (files.length > 0) queueMultiUpload(files);
   }
 
-  async function handleSaveDownloadToWorkspace(entry: FsEntry) {
+  function handleSaveDownloadToWorkspace(entry: FsEntry) {
     if (offlineCachedMode) return;
-    setBusy(true);
-    try {
-      const res = await api.fileDownloadSave(site.id, entry.path, entry.name);
-      pushToast(
-        t('fm.toast_saved_workspace', {
-          path: res.local_path,
-          chunks: res.chunks,
-          sha: res.sha256.slice(0, 16),
-        }),
-        'success',
-        4500
-      );
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setBusy(false);
+    if (options?.transfers) {
+      void options.transfers.enqueueDownload({
+        remotePath: entry.path,
+        destination: 'workspace',
+        saveAs: entry.name,
+      });
+      return;
     }
+    void api
+      .fileDownloadSave(site.id, entry.path, entry.name)
+      .then((res) =>
+        pushToast(
+          t('fm.toast_saved_workspace', {
+            path: res.local_path,
+            chunks: res.chunks,
+            algo: t('fm.checksum_sha256'),
+            hash: (res.sha256 || '').slice(0, 16),
+          }),
+          'success',
+          4500
+        )
+      )
+      .catch((err) => pushToast(formatErrorHint(err), 'error'));
   }
 
   async function handleConfirmDelete() {
@@ -747,9 +815,7 @@ export function useFileManagerController(
         'info'
       );
       if (activeFile?.resolved_path === deleteTarget.path) {
-        setActiveFile(null);
-        setEditing(false);
-        setViewerMaximized(false);
+        closeViewer();
       }
       setDeleteTarget(null);
       setDeleteRecursive(false);
@@ -782,9 +848,7 @@ export function useFileManagerController(
           deletedItems++;
           deletedTotal += res.deleted_count;
           if (activeFile?.resolved_path === entry.path) {
-            setActiveFile(null);
-            setEditing(false);
-            setViewerMaximized(false);
+            closeViewer();
           }
         } catch (err) {
           failures.push(`${entry.name}: ${formatErrorHint(err)}`);
@@ -862,9 +926,11 @@ export function useFileManagerController(
     readyForFiles,
     busy,
     refreshingDir,
+    loadingFile,
     dragOver,
     setDragOver,
-    uploadProgress,
+    transferSettingsOpen,
+    setTransferSettingsOpen,
     cachedAt,
     cachedDirs,
     treeOpen,
@@ -902,7 +968,10 @@ export function useFileManagerController(
     navigateDirGuarded,
     activeFile,
     setActiveFile,
+    closeViewer,
     readMode,
+    bytesChunkLimit,
+    linesChunkLimit,
     editing,
     setEditing,
     editorText,
@@ -911,7 +980,12 @@ export function useFileManagerController(
     viewerMaximized,
     setViewerMaximized,
     openFileGuarded,
+    handleLoadFirstChunk,
+    handleLoadPrevChunk,
+    handleLoadNextChunk,
     handleTailFile,
+    handleJumpChunk,
+    handleChangeChunkLimit,
     handleStartEdit,
     handleSaveEdit,
     guardUnsavedChanges,
@@ -922,7 +996,6 @@ export function useFileManagerController(
     uploadInputRef,
     handleUploadChange,
     handleDrop,
-    cancelUpload,
     mkdirModal,
     setMkdirModal,
     mkdirPath,

@@ -126,6 +126,7 @@ type Service struct {
 	transportPools map[string]*pooledSiteTransport
 	draftPSKs      map[string]draftPSKEntry
 	draftPSKSeq    uint64
+	transfers      *transferManager
 }
 
 const (
@@ -415,6 +416,7 @@ func Open(opts Options) (*Service, error) {
 		transportPools: make(map[string]*pooledSiteTransport),
 		draftPSKs:      make(map[string]draftPSKEntry),
 	}
+	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
@@ -472,6 +474,9 @@ func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*nnep.T
 }
 
 func (s *Service) Close() error {
+	if s.transfers != nil {
+		s.transfers.close()
+	}
 	s.mu.Lock()
 	for id, p := range s.transportPools {
 		if p != nil && p.tr != nil {
@@ -1112,6 +1117,9 @@ func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, 
 		return nil, err
 	}
 	s.invalidateSiteCache(site.ID, true)
+	if s.transfers != nil {
+		s.transfers.cancelSite(site.ID, "transfer canceled because site was archived")
+	}
 	s.logActivity(ctx, AdminActor(), "site.archive", site.ID, "", "allow", "ok")
 	return s.store.GetSite(ctx, site.ID)
 }
@@ -1152,6 +1160,9 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	delete(s.transportPools, site.ID)
 	s.mu.Unlock()
 
+	if s.transfers != nil {
+		s.transfers.pruneSite(site.ID)
+	}
 	if site.ID != "" {
 		_ = os.RemoveAll(filepath.Join(s.downloadsDir, "scripts", site.ID))
 	}
@@ -2573,16 +2584,21 @@ func (s *Service) FileWrite(ctx context.Context, actor Actor, siteID string, req
 }
 
 func (s *Service) FilePathExists(ctx context.Context, siteID, remotePath string) (bool, error) {
+	return s.FilePathExistsWithRoots(ctx, siteID, remotePath, nil)
+}
+
+func (s *Service) FilePathExistsWithRoots(ctx context.Context, siteID, remotePath string, allowedRoots []string) (bool, error) {
 	_, cli, cancel, err := s.newFSClient(ctx, siteID)
 	if err != nil {
 		return false, err
 	}
 	defer cancel()
 	_, err = cli.ReadContext(ctx, fsmanager.ReadRequest{
-		Path:   remotePath,
-		Mode:   "bytes",
-		Offset: 0,
-		Limit:  1,
+		Path:         remotePath,
+		Mode:         "bytes",
+		Offset:       0,
+		Limit:        1,
+		AllowedRoots: allowedRoots,
 	})
 	if err == nil {
 		return true, nil
@@ -2594,20 +2610,51 @@ func (s *Service) FilePathExists(ctx context.Context, siteID, remotePath string)
 			return false, nil
 		case "not_a_file":
 			return true, nil
+		case "permission_denied":
+			// Target exists on disk when the plugin specifically reports unreadable file rather than root denial.
+			msg := strings.ToLower(fsErr.Message)
+			if strings.Contains(msg, "not readable") || strings.Contains(msg, "cannot open file") {
+				return true, nil
+			}
 		}
 	}
 	return false, err
 }
 
 func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, remotePath string, r io.Reader, totalSize int64, createParents bool, chunkSize int, allowedRoots []string) (*fsmanager.UploadResponse, error) {
+	if chunkSize <= 0 {
+		chunkSize = fsmanager.DefaultChunkSize
+	}
+	return s.FileUploadReaderWithOptions(ctx, actor, siteID, remotePath, r, totalSize, createParents, fsmanager.TransferOptions{
+		ChunkSize:         chunkSize,
+		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+	}, allowedRoots)
+}
+
+func (s *Service) FileUploadReaderWithOptions(ctx context.Context, actor Actor, siteID, remotePath string, r io.Reader, totalSize int64, createParents bool, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.UploadResponse, error) {
 	reqPath := sanitizePath(remotePath)
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
 	params := map[string]any{
-		"requested_path": reqPath,
-		"source":         "stream",
-		"size_bytes":     totalSize,
-		"create_parents": createParents,
-		"chunk_size":     chunkSize,
+		"requested_path":     reqPath,
+		"source":             "stream",
+		"size_bytes":         totalSize,
+		"create_parents":     createParents,
+		"overwrite":          opts.Overwrite == nil || *opts.Overwrite,
+		"chunk_size":         opts.ChunkSize,
+		"checksum_algorithm": string(opts.ChecksumAlgorithm),
+		"verify_checksum":    opts.ChecksumAlgorithm != fsmanager.ChecksumNone,
+	}
+	if err := fsmanager.ValidateTransferOptions(opts); err != nil {
+		invErr := fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+		s.logActivityWithDetails(ctx, actor, "file.upload", siteID, reqPath, "deny", errorCodeOf(invErr), &store.ActivityDetails{
+			Summary:    "File upload denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(invErr),
+			HighRisk:   true,
+		})
+		return nil, invErr
 	}
 	site, cli, cancel, err := s.newFSClient(ctx, siteID)
 	if err != nil {
@@ -2622,8 +2669,19 @@ func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, rem
 		return nil, err
 	}
 	defer cancel()
-	resp, err := cli.UploadReaderContext(ctx, remotePath, r, totalSize, createParents, chunkSize, allowedRoots, func(sent, total int64) {
-		ReportProgress(ctx, float64(sent), float64(total), fmt.Sprintf("uploaded %d/%d bytes", sent, total))
+	if err := validateTransferCarrierForSite(site, TransferDirectionUpload, opts.ChunkSize); err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File upload exceeds traffic carrier limit",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resp, err := cli.UploadReaderWithOptionsContext(ctx, remotePath, r, totalSize, createParents, opts, allowedRoots, func(p fsmanager.TransferProgress) {
+		ReportProgress(ctx, float64(p.TransferredBytes), float64(p.TotalBytes), fmt.Sprintf("uploaded %d/%d bytes", p.TransferredBytes, p.TotalBytes))
 	})
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
@@ -2643,10 +2701,14 @@ func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, rem
 		TargetPath: resolved,
 		AuthScope:  authScope,
 		Result: map[string]any{
-			"resolved_path":  resolved,
-			"received_bytes": resp.ReceivedBytes,
-			"sha256":         resp.SHA256,
-			"chunks":         resp.Chunks,
+			"resolved_path":      resolved,
+			"received_bytes":     resp.ReceivedBytes,
+			"sha256":             resp.SHA256,
+			"md5":                resp.MD5,
+			"checksum_algorithm": string(resp.ChecksumAlgorithm),
+			"checksum":           resp.Checksum,
+			"checksum_verified":  resp.ChecksumVerified,
+			"chunks":             resp.Chunks,
 		},
 		HighRisk: true,
 	})
@@ -2654,14 +2716,39 @@ func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, rem
 }
 
 func (s *Service) FileUploadLocal(ctx context.Context, actor Actor, siteID, remotePath, localPath string, createParents bool, chunkSize int, allowedRoots []string) (*fsmanager.UploadResponse, error) {
+	if chunkSize <= 0 {
+		chunkSize = fsmanager.DefaultChunkSize
+	}
+	return s.FileUploadLocalWithOptions(ctx, actor, siteID, remotePath, localPath, createParents, fsmanager.TransferOptions{
+		ChunkSize:         chunkSize,
+		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+	}, allowedRoots)
+}
+
+func (s *Service) FileUploadLocalWithOptions(ctx context.Context, actor Actor, siteID, remotePath, localPath string, createParents bool, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.UploadResponse, error) {
 	reqPath := sanitizePath(remotePath)
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
 	params := map[string]any{
-		"requested_path":  reqPath,
-		"source":          "local_file",
-		"local_file_name": filepath.Base(localPath),
-		"create_parents":  createParents,
-		"chunk_size":      chunkSize,
+		"requested_path":     reqPath,
+		"source":             "local_file",
+		"local_file_name":    filepath.Base(localPath),
+		"create_parents":     createParents,
+		"overwrite":          opts.Overwrite == nil || *opts.Overwrite,
+		"chunk_size":         opts.ChunkSize,
+		"checksum_algorithm": string(opts.ChecksumAlgorithm),
+		"verify_checksum":    opts.ChecksumAlgorithm != fsmanager.ChecksumNone,
+	}
+	if err := fsmanager.ValidateTransferOptions(opts); err != nil {
+		invErr := fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+		s.logActivityWithDetails(ctx, actor, "file.upload", siteID, reqPath, "deny", errorCodeOf(invErr), &store.ActivityDetails{
+			Summary:    "Local file upload denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(invErr),
+			HighRisk:   true,
+		})
+		return nil, invErr
 	}
 	site, cli, cancel, err := s.newFSClient(ctx, siteID)
 	if err != nil {
@@ -2676,8 +2763,19 @@ func (s *Service) FileUploadLocal(ctx context.Context, actor Actor, siteID, remo
 		return nil, err
 	}
 	defer cancel()
-	resp, err := cli.UploadFileContext(ctx, remotePath, localPath, createParents, chunkSize, allowedRoots, func(sent, total int64) {
-		ReportProgress(ctx, float64(sent), float64(total), fmt.Sprintf("uploaded %d/%d bytes", sent, total))
+	if err := validateTransferCarrierForSite(site, TransferDirectionUpload, opts.ChunkSize); err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Local file upload exceeds traffic carrier limit",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resp, err := cli.UploadFileWithOptionsContext(ctx, remotePath, localPath, createParents, opts, allowedRoots, func(p fsmanager.TransferProgress) {
+		ReportProgress(ctx, float64(p.TransferredBytes), float64(p.TotalBytes), fmt.Sprintf("uploaded %d/%d bytes", p.TransferredBytes, p.TotalBytes))
 	})
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
@@ -2697,10 +2795,14 @@ func (s *Service) FileUploadLocal(ctx context.Context, actor Actor, siteID, remo
 		TargetPath: resolved,
 		AuthScope:  authScope,
 		Result: map[string]any{
-			"resolved_path":  resolved,
-			"received_bytes": resp.ReceivedBytes,
-			"sha256":         resp.SHA256,
-			"chunks":         resp.Chunks,
+			"resolved_path":      resolved,
+			"received_bytes":     resp.ReceivedBytes,
+			"sha256":             resp.SHA256,
+			"md5":                resp.MD5,
+			"checksum_algorithm": string(resp.ChecksumAlgorithm),
+			"checksum":           resp.Checksum,
+			"checksum_verified":  resp.ChecksumVerified,
+			"chunks":             resp.Chunks,
 		},
 		HighRisk: true,
 	})
@@ -2727,11 +2829,34 @@ func (s *Service) FileDownloadToDir(ctx context.Context, actor Actor, siteID, re
 }
 
 func (s *Service) FileDownloadToFile(ctx context.Context, actor Actor, siteID, remotePath, localDest string, chunkSize int, allowedRoots []string, enforceWorkspaceDownloads bool) (*fsmanager.DownloadResponse, error) {
+	if chunkSize <= 0 {
+		chunkSize = fsmanager.DefaultChunkSize
+	}
+	return s.FileDownloadToFileWithOptions(ctx, actor, siteID, remotePath, localDest, fsmanager.TransferOptions{
+		ChunkSize:         chunkSize,
+		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+	}, allowedRoots, enforceWorkspaceDownloads)
+}
+
+func (s *Service) FileDownloadToFileWithOptions(ctx context.Context, actor Actor, siteID, remotePath, localDest string, opts fsmanager.TransferOptions, allowedRoots []string, enforceWorkspaceDownloads bool) (*fsmanager.DownloadResponse, error) {
 	reqPath := sanitizePath(remotePath)
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, allowedRoots)
 	params := map[string]any{
-		"requested_path": reqPath,
-		"chunk_size":     chunkSize,
+		"requested_path":     reqPath,
+		"chunk_size":         opts.ChunkSize,
+		"checksum_algorithm": string(opts.ChecksumAlgorithm),
+		"verify_checksum":    opts.ChecksumAlgorithm != fsmanager.ChecksumNone,
+	}
+	if err := fsmanager.ValidateTransferOptions(opts); err != nil {
+		invErr := fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+		s.logActivityWithDetails(ctx, actor, "file.download", siteID, reqPath, "deny", errorCodeOf(invErr), &store.ActivityDetails{
+			Summary:    "File download denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(invErr),
+		})
+		return nil, invErr
 	}
 	dest := localDest
 	if enforceWorkspaceDownloads {
@@ -2760,8 +2885,18 @@ func (s *Service) FileDownloadToFile(ctx context.Context, actor Actor, siteID, r
 		return nil, err
 	}
 	defer cancel()
-	resp, err := cli.DownloadToFileContext(ctx, remotePath, dest, chunkSize, allowedRoots, func(got, total int64) {
-		ReportProgress(ctx, float64(got), float64(total), fmt.Sprintf("downloaded %d/%d bytes", got, total))
+	if err := validateTransferCarrierForSite(site, TransferDirectionDownload, opts.ChunkSize); err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.download", site.ID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File download exceeds traffic carrier limit",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	resp, err := cli.DownloadToFileWithOptionsContext(ctx, remotePath, dest, opts, allowedRoots, func(p fsmanager.TransferProgress) {
+		ReportProgress(ctx, float64(p.TransferredBytes), float64(p.TotalBytes), fmt.Sprintf("downloaded %d/%d bytes", p.TransferredBytes, p.TotalBytes))
 	})
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "file.download", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
@@ -2780,10 +2915,14 @@ func (s *Service) FileDownloadToFile(ctx context.Context, actor Actor, siteID, r
 		TargetPath: resolved,
 		AuthScope:  authScope,
 		Result: map[string]any{
-			"resolved_path": resolved,
-			"file_size":     resp.FileSize,
-			"sha256":        resp.SHA256,
-			"chunks":        resp.Chunks,
+			"resolved_path":      resolved,
+			"file_size":          resp.FileSize,
+			"sha256":             resp.SHA256,
+			"md5":                resp.MD5,
+			"checksum_algorithm": string(resp.ChecksumAlgorithm),
+			"checksum":           resp.Checksum,
+			"checksum_verified":  resp.ChecksumVerified,
+			"chunks":             resp.Chunks,
 		},
 	})
 	return resp, nil

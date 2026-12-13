@@ -201,7 +201,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 						"status":     []byte("ok"),
 						"runtime":    []byte("php"),
 						"plugin_id":  []byte(pid),
-						"plugin_ver": []byte("1.0.0"),
+						"plugin_ver": []byte(fsmanager.PluginVer),
 						"result":     encRes,
 					}, true
 				case "download":
@@ -233,7 +233,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 						"status":     []byte("ok"),
 						"runtime":    []byte("php"),
 						"plugin_id":  []byte(pid),
-						"plugin_ver": []byte("1.0.0"),
+						"plugin_ver": []byte(fsmanager.PluginVer),
 						"result":     encRes,
 					}, true
 				}

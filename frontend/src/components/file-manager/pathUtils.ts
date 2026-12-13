@@ -83,6 +83,40 @@ export function splitBreadcrumbs(resolvedPath?: string): Array<{ label: string; 
   }));
 }
 
+export function getRemoteBaseName(rawPath: string): string {
+  const clean = (rawPath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!clean || /^[A-Za-z]:$/.test(clean)) return 'download.bin';
+  const parts = clean.split('/').filter(Boolean);
+  const base = parts[parts.length - 1] || '';
+  if (!base || base === '.' || base === '..') return 'download.bin';
+  return base;
+}
+
+export function getParentRemotePath(rawPath: string): string {
+  const norm = normalizeRemotePath(rawPath);
+  const root = getRootPath(norm);
+  if (norm === root) return root;
+  const sep = isWindowsPath(norm) ? '\\' : '/';
+  const idx = norm.lastIndexOf(sep);
+  if (idx <= 0) return root;
+  const parent = norm.slice(0, idx);
+  if (isWindowsPath(norm) && /^[A-Za-z]:$/.test(parent)) {
+    return `${parent}\\`;
+  }
+  return parent || root;
+}
+
+export function appendDirSeparator(dirPath: string): string {
+  const trimmed = dirPath.trim();
+  if (!trimmed) return '';
+  const win = isWindowsPath(trimmed);
+  const sep = win ? '\\' : '/';
+  const clean = trimmed.replace(/[\\/]+$/, '');
+  if (!clean) return sep;
+  if (win && /^[A-Za-z]:$/.test(clean)) return `${clean}\\`;
+  return `${clean}${sep}`;
+}
+
 export function joinRemotePath(baseDir: string, inputPath: string): string {
   const trimmed = inputPath.trim();
   if (trimmed.startsWith('/') || isWindowsPath(trimmed)) {

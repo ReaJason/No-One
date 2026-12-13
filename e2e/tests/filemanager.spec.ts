@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync, spawn, ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -19,6 +20,7 @@ let sandboxDir = '';
 let targetServer: http.Server | null = null;
 let targetUrl = '';
 let activeMiddleware: ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void) | null = null;
+let targetDelayMs = 0;
 
 function loadNodeMiddleware(code: string) {
   const mod = new (Module as any)('noone-middleware.js');
@@ -79,6 +81,21 @@ test.beforeAll(async () => {
     Array.from({ length: 25 }, (_, i) => `2026-12-10T20:00:${String(i).padStart(2, '0')}Z GET /api/health 200 ok`).join('\n'),
     'utf8'
   );
+  const largePad = 'x'.repeat(300);
+  fs.writeFileSync(
+    path.join(sandboxDir, 'logs', 'large_paged.log'),
+    Array.from({ length: 650 }, (_, i) => {
+      const num = String(i + 1).padStart(4, '0');
+      return `LINE=${num} 2026-12-14T00:00:00Z payload=${largePad} END=${num}`;
+    }).join('\n') + '\n',
+    'utf8'
+  );
+  const largeBin = Buffer.alloc(150 * 1024, 0x00);
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]).copy(largeBin, 0);
+  Buffer.from('CHUNK0MK').copy(largeBin, 16);
+  Buffer.from('CHUNK1MK').copy(largeBin, 65536 + 16);
+  Buffer.from('CHUNK2MK').copy(largeBin, 131072 + 16);
+  fs.writeFileSync(path.join(sandboxDir, 'releases', 'large_blob.bin'), largeBin);
   fs.writeFileSync(path.join(sandboxDir, 'README.md'), '# NoOne Sandbox\nFile manager test fixture.\n', 'utf8');
   fs.writeFileSync(path.join(sandboxDir, 'bundle.zip'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]));
   fs.writeFileSync(path.join(sandboxDir, 'batch_1.txt'), 'batch item 1', 'utf8');
@@ -86,15 +103,22 @@ test.beforeAll(async () => {
 
   // Local Node target server hosting the generated NNEP/1.0 middleware
   targetServer = http.createServer((req, res) => {
-    if (activeMiddleware) {
-      activeMiddleware(req, res, () => {
-        res.writeHead(404);
-        res.end('not handled');
-      });
-      return;
+    const dispatch = () => {
+      if (activeMiddleware) {
+        activeMiddleware(req, res, () => {
+          res.writeHead(404);
+          res.end('not handled');
+        });
+        return;
+      }
+      res.writeHead(503);
+      res.end('middleware not loaded');
+    };
+    if (targetDelayMs > 0) {
+      setTimeout(dispatch, targetDelayMs);
+    } else {
+      dispatch();
     }
-    res.writeHead(503);
-    res.end('middleware not loaded');
   });
   await new Promise<void>((resolve) => targetServer!.listen(0, '127.0.0.1', () => resolve()));
   const addr = targetServer.address();
@@ -183,10 +207,11 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-entry-server.ts')).toBeVisible();
   await expect(page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app', 'config')}`)).toBeVisible();
 
-  // 5. Open server.ts in split code-style viewer, verify line-numbered content & maximize toggle
+  // 5. Open server.ts in split code-style viewer, verify small file hides chunk pagination, line-numbered content & maximize toggle
   await page.getByTestId('fs-name-btn-server.ts').click();
   await expect(page.getByTestId('fs-file-viewer')).toBeVisible();
   await expect(page.getByTestId('fs-file-content')).toContainText('export function start');
+  await expect(page.getByTestId('fs-viewer-pagination')).toHaveCount(0);
 
   // Capture screenshot of the 3-pane workbench (tree + table + split viewer) for visual QA
   if (process.env.CAPTURE_FM_SHOT) {
@@ -198,6 +223,190 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-entries-table')).toHaveCount(0);
   await page.getByTestId('fs-viewer-maximize-btn').click();
   await expect(page.getByTestId('fs-entries-table')).toBeVisible();
+  await page.getByTestId('fs-close-viewer-btn').click();
+  await expect(page.getByTestId('fs-file-viewer')).toHaveCount(0);
+
+  // 5b. Large text file chunk pagination: bytes prev/next/jump/tail/first/chunk-size + lines prev/next/jump/out-of-range/chunk-size
+  await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'logs')}`).getByRole('button', { name: 'logs', exact: true }).click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'logs'));
+  await page.getByTestId('fs-name-btn-large_paged.log').click();
+  await expect(page.getByTestId('fs-viewer-pagination')).toBeVisible();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeDisabled();
+  await expect(page.getByTestId('fs-read-first-btn')).toBeDisabled();
+  await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
+
+  if (process.env.CAPTURE_FM_PAGINATION_SHOT) {
+    fs.mkdirSync(path.dirname(process.env.CAPTURE_FM_PAGINATION_SHOT), { recursive: true });
+    await page.screenshot({ path: process.env.CAPTURE_FM_PAGINATION_SHOT, fullPage: false });
+  }
+
+  // Bytes mode: next -> next -> prev -> jump to last -> first -> tail -> prev from tail
+  await page.getByTestId('fs-read-next-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 2 / 4');
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
+  await expect(page.getByTestId('fs-file-content')).not.toContainText('LINE=0001');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0250');
+
+  await page.getByTestId('fs-read-next-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 3 / 4');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0450');
+
+  await page.getByTestId('fs-read-prev-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 2 / 4');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0250');
+
+  await page.getByTestId('fs-chunk-jump-input').fill('4');
+  await page.getByTestId('fs-chunk-jump-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 4 / 4');
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('EOF');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0650');
+  await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
+
+  await page.getByTestId('fs-read-first-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
+
+  await page.getByTestId('fs-tail-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('EOF');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0650');
+  await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
+
+  await page.getByTestId('fs-read-prev-btn').click();
+  await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
+  await expect(page.getByTestId('fs-file-content')).not.toContainText('LINE=0650');
+
+  // Switch bytes chunk size to 128 KiB and verify actual backend re-read with limit=131072, then back to 64 KiB
+  await page.getByTestId('fs-read-first-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
+  const text128RespPromise = page.waitForResponse(
+    (r) =>
+      r.url().includes('/files/read') &&
+      r.url().includes('limit=131072') &&
+      r.request().method() === 'GET'
+  );
+  await page.getByTestId('fs-chunk-size-select').selectOption('131072');
+  const text128Resp = await text128RespPromise;
+  expect(text128Resp.ok()).toBeTruthy();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 2');
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→131072');
+  const text64RespPromise = page.waitForResponse(
+    (r) =>
+      r.url().includes('/files/read') &&
+      r.url().includes('limit=65536') &&
+      r.request().method() === 'GET'
+  );
+  await page.getByTestId('fs-chunk-size-select').selectOption('65536');
+  const text64Resp = await text64RespPromise;
+  expect(text64Resp.ok()).toBeTruthy();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
+
+  // Lines mode: next -> prev -> line jump -> prev from jump -> out-of-range recovery -> line chunk size change
+  await page.getByTestId('fs-mode-lines').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–200');
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeDisabled();
+  await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0200');
+
+  await page.getByTestId('fs-read-next-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 201–400');
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0201');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0400');
+  await expect(page.getByTestId('fs-file-content').locator('span').first()).toHaveText('201');
+
+  await page.getByTestId('fs-read-prev-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–200');
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeDisabled();
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
+
+  await page.getByTestId('fs-chunk-jump-input').fill('550');
+  await page.getByTestId('fs-chunk-jump-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 550–650');
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('EOF');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0550');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0650');
+  await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
+
+  await page.getByTestId('fs-read-prev-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 350–549');
+  await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0350');
+  await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
+
+  await page.getByTestId('fs-chunk-jump-input').fill('9999');
+  await page.getByTestId('fs-chunk-jump-btn').click();
+  await expect(page.getByTestId('fs-file-content')).toContainText('past EOF');
+  await expect(page.getByTestId('fs-read-first-btn')).toBeEnabled();
+  await page.getByTestId('fs-read-first-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–200');
+
+  await page.getByTestId('fs-chunk-size-select').selectOption('500');
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–500');
+  await page.getByTestId('fs-read-next-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 501–650');
+  await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
+  await page.getByTestId('fs-read-prev-btn').click();
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–500');
+
+  // 5c. Large binary file hex dump chunk pagination (prev/next, chunk-size re-read with full hex dump, lines mode disabled)
+  await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'releases')}`).getByRole('button', { name: 'releases', exact: true }).click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'releases'));
+  await page.getByTestId('fs-name-btn-large_blob.bin').click();
+  await expect(page.getByTestId('fs-binary-notice')).toBeVisible();
+  await expect(page.getByTestId('fs-mode-lines')).toBeDisabled();
+  await expect(page.getByTestId('fs-viewer-pagination')).toBeVisible();
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('00000000');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK0MK');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('0000fff8');
+  await expect(page.getByTestId('fs-hex-dump')).not.toContainText('CHUNK1MK');
+
+  // Switch binary chunk size from 64 KiB -> 128 KiB -> verify actual backend re-read & expanded hex dump containing CHUNK1MK
+  const bin128RespPromise = page.waitForResponse(
+    (r) =>
+      r.url().includes('/files/read') &&
+      r.url().includes('limit=131072') &&
+      r.request().method() === 'GET'
+  );
+  await page.getByTestId('fs-chunk-size-select').selectOption('131072');
+  const bin128Resp = await bin128RespPromise;
+  expect(bin128Resp.ok()).toBeTruthy();
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→131072');
+  await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 2');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK0MK');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK1MK');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('0001fff8');
+
+  // Switch back to 64 KiB and verify prev/next stepping across binary chunks
+  const bin64RespPromise = page.waitForResponse(
+    (r) =>
+      r.url().includes('/files/read') &&
+      r.url().includes('limit=65536') &&
+      r.request().method() === 'GET'
+  );
+  await page.getByTestId('fs-chunk-size-select').selectOption('65536');
+  const bin64Resp = await bin64RespPromise;
+  expect(bin64Resp.ok()).toBeTruthy();
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
+  await expect(page.getByTestId('fs-hex-dump')).not.toContainText('CHUNK1MK');
+
+  await page.getByTestId('fs-read-next-btn').click();
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('65536→131072');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('00010000');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK1MK');
+  await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
+
+  await page.getByTestId('fs-read-prev-btn').click();
+  await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('00000000');
+  await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK0MK');
+
   await page.getByTestId('fs-close-viewer-btn').click();
   await expect(page.getByTestId('fs-file-viewer')).toHaveCount(0);
 
@@ -220,5 +429,141 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-entry-batch_1.txt')).toHaveCount(0);
   await expect(page.getByTestId('fs-entry-batch_2.txt')).toHaveCount(0);
 
+  // 8. Configure custom chunk size (16 KiB) + MD5 verification via Transfer Settings dialog
+  await page.getByTestId('fs-transfer-settings-btn').click();
+  await expect(page.getByTestId('fs-transfer-settings-modal')).toBeVisible();
+  await page.getByTestId('fm-xfer-chunk-preset-16').click();
+  await page.getByTestId('fm-xfer-checksum-algo').selectOption('md5');
+  await page.getByTestId('fm-xfer-done-btn').click();
+  await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('16 KiB');
+  await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('MD5');
+
+  // 9. Async non-blocking upload under throttled target latency: browse & view another file WHILE upload runs!
+  const asyncUploadName = 'async_md5_payload.bin';
+  const asyncUploadTmp = path.join(os.tmpdir(), asyncUploadName);
+  const asyncBuf = crypto.randomBytes(96 * 1024); // 6 chunks at 16 KiB
+  const asyncMd5 = crypto.createHash('md5').update(asyncBuf).digest('hex');
+  fs.writeFileSync(asyncUploadTmp, asyncBuf);
+
+  targetDelayMs = 160;
+  try {
+    await page.getByTestId('fs-upload-input').setInputFiles(asyncUploadTmp);
+    await expect(page.getByTestId('fs-transfer-active-banner')).toBeVisible({ timeout: 10_000 });
+
+    // While upload is actively transferring in the background, navigate into /app and view server.ts without blocking
+    await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`).getByRole('button', { name: 'app', exact: true }).click();
+    await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'app'), { timeout: 10_000 });
+    await page.getByTestId('fs-name-btn-server.ts').click();
+    await expect(page.getByTestId('fs-file-viewer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('fs-file-content')).toContainText('export function start');
+
+    // Wait for background MD5 upload completion toast while staying on /app
+    await expect(page.getByTestId('toast-container')).toContainText(asyncMd5.slice(0, 16), { timeout: 20_000 });
+  } finally {
+    targetDelayMs = 0;
+    fs.rmSync(asyncUploadTmp, { force: true });
+  }
+
+  // Verify uploaded file bytes on sandbox disk match exactly
+  const uploadedOnDisk = fs.readFileSync(path.join(sandboxDir, asyncUploadName));
+  expect(crypto.createHash('md5').update(uploadedOnDisk).digest('hex')).toBe(asyncMd5);
+
+  // Navigate back to sandboxDir and trigger an async workspace download with checksum disabled + 32 KiB chunks
+  await page.getByTestId('fs-close-viewer-btn').click();
+  await page.getByTestId('fs-parent-btn').click();
+  await expect(page.getByTestId(`fs-entry-${asyncUploadName}`)).toBeVisible({ timeout: 10_000 });
+
+  await page.getByTestId('fs-transfer-settings-btn').click();
+  await page.getByTestId('fm-xfer-chunk-input').fill('32');
+  await page.getByTestId('fm-xfer-verify-switch').click();
+  await page.getByTestId('fm-xfer-done-btn').click();
+  await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('32 KiB');
+
+  await page.getByTestId(`fs-save-dl-${asyncUploadName}`).click();
+  await expect(page.getByTestId('toast-container')).toContainText('checksum disabled', { timeout: 15_000 });
+
+  // 10. Open File Transfers Management Page via toolbar button & verify both tasks, parameters, filtering, and actions
+  await page.getByTestId('fs-open-transfers-btn').click();
+  await expect(page.getByTestId('file-transfers-view')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('2');
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`)).toHaveCount(2);
+
+  // Filter uploads vs downloads
+  await page.getByTestId('xfer-tab-uploads').click();
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`)).toHaveCount(1);
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText('16 KiB');
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText('MD5');
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText(asyncMd5.slice(0, 16));
+
+  await page.getByTestId('xfer-tab-downloads').click();
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`)).toHaveCount(1);
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText('32 KiB');
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText('No Verify');
+
+  await page.getByTestId('xfer-tab-all').click();
+
+  // 11. Test mid-flight cancel + retry with updated settings (re-enable checksum + MD5 + 16 KiB) directly on Transfers page
+  await page.getByTestId('xfer-page-verify-switch').click();
+  await page.getByTestId('xfer-page-checksum-algo').selectOption('md5');
+  await page.getByTestId('xfer-page-chunk-preset-16').click();
+
+  targetDelayMs = 350;
+  try {
+    await page.getByTestId('xfer-new-download-btn').click();
+    await expect(page.getByTestId('xfer-download-modal')).toBeVisible();
+    await page.getByTestId('xfer-download-path-input').fill(path.join(sandboxDir, asyncUploadName));
+    await page.getByTestId('xfer-download-dest-select').selectOption('browser');
+    await page.getByTestId('xfer-download-saveas-input').fill('canceled_then_retried.bin');
+    await page.getByTestId('xfer-download-submit-btn').click();
+
+    const cancelBtn = page.locator('[data-testid^="xfer-cancel-"]').first();
+    await expect(cancelBtn).toBeVisible({ timeout: 10_000 });
+    await cancelBtn.click();
+    await expect(page.getByTestId('xfer-stat-failed')).toHaveText('1', { timeout: 10_000 });
+  } finally {
+    targetDelayMs = 0;
+  }
+
+  // Capture screenshot of the File Transfers Management Page if requested
+  if (process.env.CAPTURE_XFERS_SHOT) {
+    fs.mkdirSync(path.dirname(process.env.CAPTURE_XFERS_SHOT), { recursive: true });
+    await page.screenshot({ path: process.env.CAPTURE_XFERS_SHOT, fullPage: false });
+  }
+
+  // Retry canceled task -> completes with MD5 verification and artifact available
+  const retryBtn = page.locator('[data-testid^="xfer-retry-"]').first();
+  await expect(retryBtn).toBeVisible({ timeout: 5_000 });
+  await retryBtn.click();
+  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('3', { timeout: 15_000 });
+
   expect(consoleErrors).toEqual([]);
+
+  // 12. Upload from Transfers page with overwrite unchecked against existing file -> conflict modal -> confirm overwrite
+  const conflictName = 'README.md';
+  const conflictTmp = path.join(os.tmpdir(), `xfer-conflict-${Date.now()}`, conflictName);
+  fs.mkdirSync(path.dirname(conflictTmp), { recursive: true });
+  const overwrittenContent = '# Overwritten via Transfers Conflict Modal\n';
+  fs.writeFileSync(conflictTmp, overwrittenContent, 'utf8');
+  try {
+    await page.getByTestId('xfer-new-upload-btn').click();
+    await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();
+    await page.getByTestId('xfer-upload-dir-input').fill(sandboxDir);
+    await page.getByTestId('xfer-upload-file-input').setInputFiles(conflictTmp);
+    await page.getByTestId('xfer-upload-overwrite-check').click();
+    await page.getByTestId('xfer-upload-submit-btn').click();
+
+    await expect(page.getByTestId('xfer-overwrite-modal')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('xfer-confirm-overwrite-btn').click();
+    await expect(page.getByTestId('xfer-stat-completed')).toHaveText('4', { timeout: 15_000 });
+    expect(fs.readFileSync(path.join(sandboxDir, conflictName), 'utf8')).toBe(overwrittenContent);
+  } finally {
+    fs.rmSync(path.dirname(conflictTmp), { recursive: true, force: true });
+  }
+
+  // Clear finished tasks
+  await page.getByTestId('xfer-clear-finished-btn').click();
+  await expect(page.getByTestId('xfer-empty-state')).toBeVisible({ timeout: 10_000 });
+
+  const unexpectedErrors = consoleErrors.filter((msg) => !msg.includes('409 (Conflict)'));
+  expect(unexpectedErrors).toEqual([]);
 });

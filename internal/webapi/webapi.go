@@ -51,6 +51,10 @@ type FileSaver interface {
 	SaveFile(filename string, data []byte) (savedPath string, canceled bool, err error)
 }
 
+type FilePathSaver interface {
+	SaveFileFromPath(filename, srcPath string) (savedPath string, canceled bool, err error)
+}
+
 type Server struct {
 	app          *app.Service
 	mcp          *mcpserver.Server
@@ -407,9 +411,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "terminal", "plugins":
+	case "", "diagnostics", "files", "transfers", "terminal", "plugins":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, terminal, or plugins")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, or plugins")
 		return
 	}
 	relURL := "/sites/" + url.PathEscape(site.ID)
@@ -1100,11 +1104,12 @@ func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
 	resp, err := s.app.FileRead(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.ReadRequest{
-		Path:      q.Get("path"),
-		Mode:      q.Get("mode"),
-		Offset:    offset,
-		StartLine: queryInt(r, "start_line", 1),
-		Limit:     queryInt(r, "limit", 0),
+		Path:              q.Get("path"),
+		Mode:              q.Get("mode"),
+		Offset:            offset,
+		StartLine:         queryInt(r, "start_line", 1),
+		Limit:             queryInt(r, "limit", 0),
+		MaxBinaryHexBytes: fsmanager.MaxReadBytes,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -1155,8 +1160,18 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Cap total upload body to 32 MiB to bound local staging disk usage
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+	const maxSyncUploadBodyBytes = 32 << 20
+	if r.ContentLength > maxSyncUploadBodyBytes {
+		writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "upload exceeds 32 MiB limit; use async chunked transfer")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSyncUploadBodyBytes)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "upload exceeds 32 MiB limit; use async chunked transfer")
+			return
+		}
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "expected multipart/form-data upload (<= 32 MiB): "+err.Error())
 		return
 	}
@@ -1171,9 +1186,11 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	createParents := r.FormValue("create_parents") == "1" || r.FormValue("create_parents") == "true"
+	createParents := r.FormValue("create_parents") == "1" || strings.EqualFold(r.FormValue("create_parents"), "true")
+	overwrite := true
 	overwriteRaw := strings.TrimSpace(r.FormValue("overwrite"))
 	if overwriteRaw == "0" || strings.EqualFold(overwriteRaw, "false") {
+		overwrite = false
 		exists, err := s.app.FilePathExists(r.Context(), siteID, remotePath)
 		if err != nil {
 			writeErr(w, err)
@@ -1184,10 +1201,12 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	chunkSize := fsmanager.DefaultChunkSize
-	if cs, err := strconv.Atoi(r.FormValue("chunk_size")); err == nil && cs > 0 {
-		chunkSize = cs
+	opts, err := parseTransferOptionsForm(r.FormValue("chunk_size"), r.FormValue("checksum_algorithm"), r.FormValue("verify_checksum"))
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
 	}
+	opts.Overwrite = &overwrite
 
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
@@ -1196,7 +1215,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	resp, err := s.app.FileUploadReader(r.Context(), app.AdminActor(), siteID, remotePath, file, hdr.Size, createParents, chunkSize, nil)
+	resp, err := s.app.FileUploadReaderWithOptions(r.Context(), app.AdminActor(), siteID, remotePath, file, hdr.Size, createParents, opts, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1206,8 +1225,11 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path   string `json:"path"`
-		SaveAs string `json:"save_as"`
+		Path              string `json:"path"`
+		SaveAs            string `json:"save_as"`
+		ChunkSize         int    `json:"chunk_size"`
+		ChecksumAlgorithm string `json:"checksum_algorithm"`
+		VerifyChecksum    *bool  `json:"verify_checksum"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -1218,11 +1240,16 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
+	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum)
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
 	saveAs := strings.TrimSpace(body.SaveAs)
 	if saveAs == "" {
-		saveAs = filepath.Base(remotePath)
+		saveAs = fsmanager.RemoteBaseName(remotePath)
 	}
-	resp, err := s.app.FileDownloadToFile(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, saveAs, fsmanager.DefaultChunkSize, nil, true)
+	resp, err := s.app.FileDownloadToFileWithOptions(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, saveAs, opts, nil, true)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1237,9 +1264,14 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
+	opts, err := parseTransferOptionsForm(q.Get("chunk_size"), q.Get("checksum_algorithm"), q.Get("verify_checksum"))
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
 	saveAs := strings.TrimSpace(q.Get("save_as"))
 	if saveAs == "" {
-		saveAs = filepath.Base(remotePath)
+		saveAs = fsmanager.RemoteBaseName(remotePath)
 	}
 
 	// Download via chunked verified transfer into private workspace staging directory (0700)
@@ -1257,7 +1289,7 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	_ = tmpFile.Close()
 	defer os.Remove(tmpPath)
 
-	resp, err := s.app.FileDownloadToFile(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, tmpPath, fsmanager.DefaultChunkSize, nil, false)
+	resp, err := s.app.FileDownloadToFileWithOptions(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, tmpPath, opts, nil, false)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1269,12 +1301,20 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	filename := sanitizeDownloadName(filepath.Base(remotePath))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-NoOne-SHA256")
+	w.Header().Set("Content-Disposition", formatContentDisposition(saveAs))
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-NoOne-SHA256, X-NoOne-MD5, X-NoOne-Checksum, X-NoOne-Checksum-Algorithm")
 	w.Header().Set("Content-Length", strconv.FormatInt(resp.FileSize, 10))
-	w.Header().Set("X-NoOne-SHA256", resp.SHA256)
+	w.Header().Set("X-NoOne-Checksum-Algorithm", string(resp.ChecksumAlgorithm))
+	if resp.Checksum != "" {
+		w.Header().Set("X-NoOne-Checksum", resp.Checksum)
+	}
+	if resp.SHA256 != "" {
+		w.Header().Set("X-NoOne-SHA256", resp.SHA256)
+	}
+	if resp.MD5 != "" {
+		w.Header().Set("X-NoOne-MD5", resp.MD5)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
 }
@@ -1619,11 +1659,35 @@ func queryInt(r *http.Request, key string, def int) int {
 }
 
 func sanitizeDownloadName(name string) string {
-	name = strings.NewReplacer(`"`, "_", "\r", "_", "\n", "_", "/", "_", "\\", "_").Replace(name)
+	name = strings.TrimSpace(name)
+	name = strings.NewReplacer(`"`, "_", "\r", "_", "\n", "_", "/", "_", "\\", "_", "\x00", "_").Replace(name)
 	if name == "" || name == "." || name == ".." {
 		return "download.bin"
 	}
 	return name
+}
+
+func formatContentDisposition(name string) string {
+	safe := sanitizeDownloadName(name)
+	var asciiBuf strings.Builder
+	hasNonASCII := false
+	for i := 0; i < len(safe); i++ {
+		b := safe[i]
+		if b >= 0x20 && b <= 0x7e && b != '"' && b != '\\' && b != ';' {
+			asciiBuf.WriteByte(b)
+		} else {
+			hasNonASCII = true
+			asciiBuf.WriteByte('_')
+		}
+	}
+	asciiName := strings.Trim(asciiBuf.String(), " ")
+	if asciiName == "" || strings.Trim(asciiName, "_") == "" {
+		asciiName = "download.bin"
+	}
+	if !hasNonASCII {
+		return fmt.Sprintf(`attachment; filename="%s"`, asciiName)
+	}
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(safe))
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

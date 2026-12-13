@@ -325,7 +325,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                               aria-label={t('fm.save_workspace_aria', { name: entry.name })}
                               data-testid={`fs-save-dl-${entry.name}`}
                               onClick={() => onSaveToWorkspace(entry)}
-                              disabled={busy || offlineCachedMode}
+                              disabled={offlineCachedMode}
                             >
                               <HugeiconsIcon icon={CloudDownloadIcon} strokeWidth={2} />
                             </Button>
@@ -337,7 +337,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                               aria-label={t('fm.download_item_aria', { name: entry.name })}
                               data-testid={`fs-download-${entry.name}`}
                               onClick={() => onBrowserDownload(entry)}
-                              disabled={busy || offlineCachedMode}
+                              disabled={offlineCachedMode}
                             >
                               <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
                             </Button>

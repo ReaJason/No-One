@@ -1,6 +1,6 @@
 <?php
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.0.0) for PHP 5.3 - 8.x.
+ * NoOne Official File Manager Plugin (fs.manager v1.1.0) for PHP 5.3 - 8.x.
  * Zero external dependencies; fully stateless for PHP-FPM compatibility.
  */
 return function ($action, $args) {
@@ -361,16 +361,26 @@ return function ($action, $args) {
     if ($op === 'upload') {
         $rawPath = $argStr('path', '');
         $uploadId = $argStr('upload_id', '');
+        $abortUpload = ($argStr('abort', '0') === '1');
+        if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $uploadId) !== 1) return $errOut('invalid_argument', 'invalid upload_id');
+        $tmpPath = rtrim(sys_get_temp_dir(), '/\\') . '/noone-upload-' . $uploadId . '.part';
+        if ($abortUpload) {
+            if (@file_exists($tmpPath) && !@is_link($tmpPath)) @unlink($tmpPath);
+            return array('ok' => '1', 'aborted' => '1');
+        }
+
         $offset = $argInt('offset', -1);
         $isLast = ($argStr('is_last', '0') === '1');
         $expectedSha = strtolower($argStr('expected_sha256', ''));
+        $expectedMd5 = strtolower($argStr('expected_md5', ''));
+        $checksumAlgoReq = strtolower($argStr('checksum_algo', ''));
         $createParents = ($argStr('create_parents', '0') === '1');
+        $overwrite = ($argStr('overwrite', '1') !== '0');
         $chunk = isset($args['chunk']) ? (string) $args['chunk'] : '';
         $chunkLen = $byteLen($chunk);
 
         if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
         if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing to upload through unresolved symlink');
-        if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $uploadId) !== 1) return $errOut('invalid_argument', 'invalid upload_id');
         if ($offset < 0) return $errOut('invalid_range', 'offset must be >= 0');
         if ($chunkLen > $maxChunkBytes) return $errOut('payload_too_large', 'chunk exceeds 1 MiB');
 
@@ -378,12 +388,26 @@ return function ($action, $args) {
         if (!$isWithinRoots($resolved, $allowedRoots)) {
             return $errOut('permission_denied', 'path outside allowed_roots');
         }
-        $tmpPath = rtrim(sys_get_temp_dir(), '/\\') . '/noone-upload-' . $uploadId . '.part';
+        if (@is_link($tmpPath)) {
+            return $errOut('permission_denied', 'refusing symlink temp file');
+        }
+
+        clearstatcache(true, $resolved);
         if ($offset === 0) {
+            if (@is_dir($resolved)) return $errOut('not_a_file', 'target is a directory');
+            if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) {
+                return $errOut('already_exists', 'file already exists');
+            }
+            $preParent = dirname($resolved);
+            if (!@is_dir($preParent) && !$createParents) {
+                return $errOut('path_not_found', 'parent directory does not exist');
+            }
             if (@file_put_contents($tmpPath, $chunk, LOCK_EX) === false) {
                 return $errOut('io_error', 'failed to write upload temp file');
             }
+            @chmod($tmpPath, 0600);
         } else {
+            clearstatcache(true, $tmpPath);
             if (!@file_exists($tmpPath)) return $errOut('invalid_range', 'upload session not found');
             $curSz = (int) @filesize($tmpPath);
             if ($curSz !== $offset) return $errOut('invalid_range', 'offset mismatch');
@@ -400,11 +424,54 @@ return function ($action, $args) {
                 'finished' => '0',
             );
         }
-        $actualSha = @hash_file('sha256', $tmpPath);
-        if ($expectedSha !== '' && $actualSha !== $expectedSha) {
+
+        $algo = $checksumAlgoReq;
+        if ($algo === '') {
+            $algo = ($expectedMd5 !== '' && $expectedSha === '') ? 'md5' : 'sha256';
+        } elseif ($algo !== 'none' && $algo !== 'md5' && $algo !== 'sha256') {
             @unlink($tmpPath);
-            return $errOut('checksum_mismatch', 'sha256 mismatch');
+            return $errOut('invalid_argument', 'unsupported checksum_algo: ' . $algo);
         }
+        if ($algo === 'none' && ($expectedSha !== '' || $expectedMd5 !== '')) {
+            $algo = ($expectedMd5 !== '' && $expectedSha === '') ? 'md5' : 'sha256';
+        }
+
+        $actualSha = '';
+        $actualMd5 = '';
+        if ($algo === 'sha256') {
+            $hashRes = @hash_file('sha256', $tmpPath);
+            if ($hashRes === false) {
+                @unlink($tmpPath);
+                return $errOut('io_error', 'failed to compute sha256 digest');
+            }
+            $actualSha = (string) $hashRes;
+            if ($expectedSha !== '' && $actualSha !== $expectedSha) {
+                @unlink($tmpPath);
+                return $errOut('checksum_mismatch', 'sha256 mismatch');
+            }
+        } elseif ($algo === 'md5') {
+            $hashRes = function_exists('hash_file') ? @hash_file('md5', $tmpPath) : @md5_file($tmpPath);
+            if ($hashRes === false) {
+                @unlink($tmpPath);
+                return $errOut('io_error', 'failed to compute md5 digest');
+            }
+            $actualMd5 = (string) $hashRes;
+            if ($expectedMd5 !== '' && $actualMd5 !== $expectedMd5) {
+                @unlink($tmpPath);
+                return $errOut('checksum_mismatch', 'md5 mismatch');
+            }
+        }
+
+        clearstatcache(true, $resolved);
+        if (@is_dir($resolved)) {
+            @unlink($tmpPath);
+            return $errOut('not_a_file', 'target is a directory');
+        }
+        if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) {
+            @unlink($tmpPath);
+            return $errOut('already_exists', 'file already exists');
+        }
+
         $parent = dirname($resolved);
         if (!@is_dir($parent)) {
             if (!$createParents) {
@@ -421,44 +488,69 @@ return function ($action, $args) {
             if (!@copy($tmpPath, $localTmp) || !@rename($localTmp, $resolved)) {
                 @unlink($localTmp);
                 @unlink($tmpPath);
-                return $errOut('permission_denied', 'failed to commit uploaded file');
+                $errCode = @is_writable($parent) ? 'io_error' : 'permission_denied';
+                return $errOut($errCode, 'failed to commit uploaded file');
             }
             @unlink($tmpPath);
         }
         $real = @realpath($resolved) ?: $resolved;
-        return array(
+        $resp = array(
             'ok' => '1',
             'resolved_path' => str_replace('\\', '/', $real),
             'received_bytes' => (string) $received,
             'finished' => '1',
-            'sha256' => (string) $actualSha,
+            'checksum_algo' => $algo,
         );
+        if ($actualSha !== '') {
+            $resp['sha256'] = $actualSha;
+            $resp['checksum'] = $actualSha;
+        } elseif ($actualMd5 !== '') {
+            $resp['md5'] = $actualMd5;
+            $resp['checksum'] = $actualMd5;
+        }
+        return $resp;
     }
 
     if ($op === 'download') {
         $rawPath = $argStr('path', '');
         if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
+        if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing unresolved symlink');
         $offset = $argInt('offset', 0);
         $chunkSize = max(1, min($maxChunkBytes, $argInt('chunk_size', $defChunkBytes)));
         $withSha = ($argStr('with_sha256', '0') === '1');
+        $withMd5 = ($argStr('with_md5', '0') === '1');
 
         $resolved = $resolvePath($rawPath);
         if (!$isWithinRoots($resolved, $allowedRoots)) {
             return $errOut('permission_denied', 'path outside allowed_roots');
         }
+        clearstatcache(true, $resolved);
         if (!@file_exists($resolved)) return $errOut('path_not_found', 'path not found');
         if (@is_dir($resolved)) return $errOut('not_a_file', 'path is a directory');
         if (!@is_readable($resolved)) return $errOut('permission_denied', 'file not readable');
 
-        $fileSize = (int) @filesize($resolved);
-        $mtime = (int) @filemtime($resolved);
+        $fileSizeRaw = @filesize($resolved);
+        if ($fileSizeRaw === false) return $errOut('io_error', 'failed to stat file size');
+        $fileSize = (int) $fileSizeRaw;
+        $mtime = (int) (@filemtime($resolved) ?: 0);
         if ($offset < 0 || $offset > $fileSize) return $errOut('invalid_range', 'offset out of range');
 
         $toRead = min($chunkSize, $fileSize - $offset);
         $fp = @fopen($resolved, 'rb');
         if ($fp === false) return $errOut('permission_denied', 'cannot open file');
-        if ($offset > 0) fseek($fp, $offset, SEEK_SET);
-        $chunk = ($toRead > 0) ? (string) @fread($fp, $toRead) : '';
+        if ($offset > 0 && @fseek($fp, $offset, SEEK_SET) !== 0) {
+            fclose($fp);
+            return $errOut('io_error', 'failed to seek file');
+        }
+        $chunk = '';
+        if ($toRead > 0) {
+            $readRes = @fread($fp, $toRead);
+            if ($readRes === false) {
+                fclose($fp);
+                return $errOut('io_error', 'failed to read file chunk');
+            }
+            $chunk = $readRes;
+        }
         fclose($fp);
 
         $nextOffset = $offset + $byteLen($chunk);
@@ -473,9 +565,57 @@ return function ($action, $args) {
             'eof' => $eof ? '1' : '0',
             'chunk' => $chunk,
         );
-        if ($withSha && $eof) {
-            $resp['sha256'] = (string) @hash_file('sha256', $resolved);
+        if ($eof) {
+            if ($withSha) {
+                $hashRes = @hash_file('sha256', $resolved);
+                if ($hashRes === false) return $errOut('io_error', 'failed to compute sha256 digest');
+                $resp['sha256'] = (string) $hashRes;
+            }
+            if ($withMd5) {
+                $hashRes = function_exists('hash_file') ? @hash_file('md5', $resolved) : @md5_file($resolved);
+                if ($hashRes === false) return $errOut('io_error', 'failed to compute md5 digest');
+                $resp['md5'] = (string) $hashRes;
+            }
         }
+        return $resp;
+    }
+
+    if ($op === 'hash') {
+        $rawPath = $argStr('path', '');
+        if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
+        if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing unresolved symlink');
+        $algo = strtolower($argStr('algo', 'sha256'));
+        if ($algo !== 'sha256' && $algo !== 'md5') {
+            return $errOut('invalid_argument', 'unsupported checksum algo: ' . $algo);
+        }
+        $resolved = $resolvePath($rawPath);
+        if (!$isWithinRoots($resolved, $allowedRoots)) {
+            return $errOut('permission_denied', 'path outside allowed_roots');
+        }
+        clearstatcache(true, $resolved);
+        if (!@file_exists($resolved)) return $errOut('path_not_found', 'path not found');
+        if (@is_dir($resolved)) return $errOut('not_a_file', 'path is a directory');
+        if (!@is_readable($resolved)) return $errOut('permission_denied', 'file not readable');
+        $fileSizeRaw = @filesize($resolved);
+        if ($fileSizeRaw === false) return $errOut('io_error', 'failed to stat file size');
+        $mtime = (int) (@filemtime($resolved) ?: 0);
+        if ($algo === 'md5') {
+            $digest = function_exists('hash_file') ? @hash_file('md5', $resolved) : @md5_file($resolved);
+        } else {
+            $digest = @hash_file('sha256', $resolved);
+        }
+        if ($digest === false) {
+            return $errOut('io_error', 'failed to compute ' . $algo . ' digest');
+        }
+        $resp = array(
+            'ok' => '1',
+            'resolved_path' => $resolved,
+            'file_size' => (string) ((int) $fileSizeRaw),
+            'mtime' => (string) $mtime,
+            'checksum_algo' => $algo,
+            'checksum' => (string) $digest,
+        );
+        $resp[$algo] = (string) $digest;
         return $resp;
     }
 

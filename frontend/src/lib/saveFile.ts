@@ -50,15 +50,23 @@ function buildPickerTypes(filename: string, contentType: string): SaveFilePicker
   return [{ accept: { [mime]: [ext] } }];
 }
 
+function sanitizeSuggestedFilename(filename: string): string {
+  const clean = (filename || '').trim().replace(/\\/g, '/').split('/').filter(Boolean).pop() || '';
+  const safe = clean.replace(/[\r\n\0]/g, '_');
+  if (!safe || safe === '.' || safe === '..') return 'download.bin';
+  return safe;
+}
+
 function triggerAnchorDownload(filename: string, blob: Blob) {
+  const safeName = sanitizeSuggestedFilename(filename);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = safeName;
   document.body.append(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -75,13 +83,15 @@ async function blobToBase64(blob: Blob): Promise<string> {
 export async function saveBlobWithPicker(
   filename: string,
   blob: Blob,
-  contentType?: string
+  contentType?: string,
+  options?: { preferAnchorFallback?: boolean }
 ): Promise<SaveFileResult> {
+  const safeName = sanitizeSuggestedFilename(filename);
   const resolvedType = contentType || blob.type || 'application/octet-stream';
   if (isDesktopRuntime()) {
     const content = await blobToBase64(blob);
     const res = await api.saveDesktopFile({
-      filename,
+      filename: safeName,
       content,
       encoding: 'base64',
     });
@@ -94,11 +104,11 @@ export async function saveBlobWithPicker(
   const showSaveFilePicker = (
     window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn }
   ).showSaveFilePicker;
-  if (showSaveFilePicker && !navigator.webdriver) {
+  if (showSaveFilePicker && !navigator.webdriver && !options?.preferAnchorFallback) {
     try {
       const handle = await showSaveFilePicker({
-        suggestedName: filename,
-        types: buildPickerTypes(filename, resolvedType),
+        suggestedName: safeName,
+        types: buildPickerTypes(safeName, resolvedType),
       });
       const writable = await handle.createWritable();
       await writable.write(blob);
@@ -108,11 +118,16 @@ export async function saveBlobWithPicker(
       if (err instanceof DOMException && err.name === 'AbortError') {
         return { status: 'canceled' };
       }
+      // Background async downloads finish after user activation expires; fall back to browser download.
+      if (err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+        triggerAnchorDownload(safeName, blob);
+        return { status: 'saved' };
+      }
       throw err;
     }
   }
 
-  triggerAnchorDownload(filename, blob);
+  triggerAnchorDownload(safeName, blob);
   return { status: 'saved' };
 }
 

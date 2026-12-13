@@ -4,15 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -725,5 +731,245 @@ s.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + s.address().port 
 	}
 	if !strings.Contains(strings.ToLower(extractText(connRes)), "node") {
 		t.Fatalf("connect_site response missing node runtime: %s", extractText(connRes))
+	}
+}
+
+func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
+	ctx := context.Background()
+	svc, sec := openTestAppWithSecrets(t)
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "MCPFileBounds", Runtime: "nodejs"})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	psk, err := sec.Get(site.CredentialRef)
+	if err != nil {
+		t.Fatalf("sec.Get: %v", err)
+	}
+	keys, err := nnep.DeriveKeys(psk)
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+
+	var mu sync.Mutex
+	files := map[string][]byte{
+		"/sandbox/existing.txt":       []byte("already-here"),
+		`C:\inetpub\wwwroot\web.conf`: []byte("<configuration/>"),
+	}
+	uploads := map[string]*bytes.Buffer{}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if string(reqKV["op"]) == nnep.OpPluginLoad {
+			wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
+				"status":     []byte("ok"),
+				"runtime":    []byte("node"),
+				"cache_mode": []byte(nnep.CacheModeVMContext),
+			}, uint32(time.Now().Unix()), nil)
+			_, _ = w.Write(wire)
+			return
+		}
+		args, _ := nnep.DecodeKV(reqKV["args"])
+		action := string(args["action"])
+		target := string(args["path"])
+
+		mu.Lock()
+		var res map[string][]byte
+		switch action {
+		case "read":
+			data, ok := files[target]
+			if !ok {
+				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+			} else {
+				res = map[string][]byte{
+					"ok":            []byte("1"),
+					"resolved_path": []byte(target),
+					"file_size":     []byte(strconv.Itoa(len(data))),
+					"offset":        []byte("0"),
+					"next_offset":   []byte("1"),
+					"eof":           []byte("1"),
+					"is_binary":     []byte("0"),
+					"encoding":      []byte("utf-8"),
+					"content":       data[:1],
+				}
+			}
+		case "upload":
+			uid := string(args["upload_id"])
+			if string(args["overwrite"]) == "0" {
+				if _, exists := files[target]; exists {
+					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("already_exists"), "error_message": []byte("exists")}
+					break
+				}
+			}
+			buf, ok := uploads[uid]
+			if !ok {
+				buf = &bytes.Buffer{}
+				uploads[uid] = buf
+			}
+			buf.Write(args["chunk"])
+			if string(args["is_last"]) != "1" {
+				res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+			} else {
+				data := append([]byte(nil), buf.Bytes()...)
+				delete(uploads, uid)
+				files[target] = data
+				sum := sha256.Sum256(data)
+				got := hex.EncodeToString(sum[:])
+				res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "sha256": []byte(got), "checksum": []byte(got), "checksum_algo": []byte("sha256")}
+			}
+		case "download":
+			data, ok := files[target]
+			if !ok {
+				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+			} else {
+				sum := sha256.Sum256(data)
+				res = map[string][]byte{
+					"ok":            []byte("1"),
+					"resolved_path": []byte(target),
+					"file_size":     []byte(strconv.Itoa(len(data))),
+					"mtime":         []byte("1700000001"),
+					"chunk":         data,
+					"eof":           []byte("1"),
+					"sha256":        []byte(hex.EncodeToString(sum[:])),
+				}
+			}
+		default:
+			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+		}
+		mu.Unlock()
+
+		resBytes, _ := nnep.EncodeKV(res)
+		wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
+			"status":      []byte("ok"),
+			"runtime":     []byte("node"),
+			"cache_mode":  []byte(nnep.CacheModeVMContext),
+			"duration_ms": []byte("2"),
+			"result":      resBytes,
+		}, uint32(time.Now().Unix()), nil)
+		_, _ = w.Write(wire)
+	}))
+	defer ts.Close()
+
+	ep := ts.URL
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &ep}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+	if _, err := svc.ConfirmCredentialBinding(ctx, site.ID); err != nil {
+		t.Fatalf("ConfirmCredentialBinding: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeFileRead, app.ScopeFileWrite},
+		AllowedRoots: []string{"/sandbox", `C:\inetpub`},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	// 1. file_upload requires exactly one of local_path or content_base64
+	emptyRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "file_upload",
+		Arguments: map[string]any{"site_id": site.ID, "path": "/sandbox/empty.txt"},
+	})
+	if err != nil || !emptyRes.IsError || !strings.Contains(extractText(emptyRes), "invalid input") {
+		t.Fatalf("expected invalid input when neither local_path nor content_base64 is set: err=%v text=%s", err, extractText(emptyRes))
+	}
+	mcpStageDir := filepath.Join(svc.DownloadsDir(), "mcp", filepath.Base(site.ID))
+	if err := os.MkdirAll(mcpStageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mcpStageDir, "src.txt"), []byte("from-local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bothRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "file_upload",
+		Arguments: map[string]any{
+			"site_id":        site.ID,
+			"path":           "/sandbox/both.txt",
+			"local_path":     "src.txt",
+			"content_base64": base64.StdEncoding.EncodeToString([]byte("inline")),
+		},
+	})
+	if err != nil || !bothRes.IsError || !strings.Contains(extractText(bothRes), "invalid input") {
+		t.Fatalf("expected invalid input when both local_path and content_base64 are set: err=%v text=%s", err, extractText(bothRes))
+	}
+
+	// 2. file_upload overwrite=false rejects existing path and allows new path
+	conflictRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "file_upload",
+		Arguments: map[string]any{
+			"site_id":        site.ID,
+			"path":           "/sandbox/existing.txt",
+			"content_base64": base64.StdEncoding.EncodeToString([]byte("overwrite-attempt")),
+			"overwrite":      false,
+		},
+	})
+	if err != nil || !conflictRes.IsError || !strings.Contains(extractText(conflictRes), "already_exists") {
+		t.Fatalf("expected already_exists for overwrite=false: err=%v text=%s", err, extractText(conflictRes))
+	}
+	okUpload, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "file_upload",
+		Arguments: map[string]any{
+			"site_id":    site.ID,
+			"path":       "/sandbox/from_local.txt",
+			"local_path": "src.txt",
+			"overwrite":  false,
+		},
+	})
+	if err != nil || okUpload.IsError {
+		t.Fatalf("file_upload local_path with overwrite=false failed: err=%v text=%s", err, extractText(okUpload))
+	}
+
+	// 3. file_upload rejects oversized inline content_base64 (> 2 MiB decoded, still inside 4 MiB MCP JSON-RPC HTTP body cap)
+	tooLargeB64 := base64.StdEncoding.EncodeToString(make([]byte, (2<<20)+1024))
+	largeRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "file_upload",
+		Arguments: map[string]any{
+			"site_id":        site.ID,
+			"path":           "/sandbox/huge.bin",
+			"content_base64": tooLargeB64,
+		},
+	})
+	if err != nil || !largeRes.IsError || !strings.Contains(extractText(largeRes), "payload_too_large") {
+		t.Fatalf("expected payload_too_large for >2MiB content_base64: err=%v text=%s", err, extractText(largeRes))
+	}
+
+	// 4. file_download on Windows remote path extracts basename web.conf cleanly
+	winDlRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "file_download",
+		Arguments: map[string]any{
+			"site_id": site.ID,
+			"path":    `C:\inetpub\wwwroot\web.conf`,
+		},
+	})
+	if err != nil || winDlRes.IsError {
+		t.Fatalf("file_download windows path failed: err=%v text=%s", err, extractText(winDlRes))
+	}
+	var dlOut struct {
+		LocalPath string `json:"local_path"`
+	}
+	if err := json.Unmarshal([]byte(extractText(winDlRes)), &dlOut); err != nil {
+		t.Fatalf("decode file_download response: %v", err)
+	}
+	if filepath.Base(dlOut.LocalPath) != "web.conf" {
+		t.Fatalf("expected downloaded filename web.conf, got %q", dlOut.LocalPath)
+	}
+	if raw, err := os.ReadFile(dlOut.LocalPath); err != nil || string(raw) != "<configuration/>" {
+		t.Fatalf("downloaded windows file content mismatch: %q err=%v", string(raw), err)
 	}
 }

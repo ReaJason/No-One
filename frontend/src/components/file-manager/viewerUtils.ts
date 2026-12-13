@@ -8,6 +8,8 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ico: 'image/x-icon',
 };
 
+const HEX_LUT = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
 export function inferImageMime(fileName: string): string | null {
   const idx = fileName.lastIndexOf('.');
   if (idx < 0) return null;
@@ -29,13 +31,16 @@ export function formatHexAsciiDump(
   hex: string,
   baseOffset = 0,
   bytesPerLine = 16,
-  maxBytes = 16384
+  maxBytes = 524288
 ): string {
   if (!hex) return '(empty)';
   const bytes = hexToBytes(hex);
   const shown = Math.min(bytes.length, maxBytes);
   const half = Math.floor(bytesPerLine / 2);
-  const lines: string[] = [];
+  const lineCount = Math.ceil(shown / bytesPerLine);
+  const lines = new Array<string>(lineCount + (bytes.length > maxBytes ? 1 : 0));
+  let lineIdx = 0;
+
   for (let i = 0; i < shown; i += bytesPerLine) {
     const addr = (baseOffset + i).toString(16).padStart(8, '0');
     let hexLeft = '';
@@ -45,7 +50,7 @@ export function formatHexAsciiDump(
       const idx = i + j;
       if (idx < shown) {
         const b = bytes[idx];
-        const h = b.toString(16).padStart(2, '0');
+        const h = HEX_LUT[b];
         if (j < half) hexLeft += `${h} `;
         else hexRight += `${h} `;
         ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '.';
@@ -55,12 +60,11 @@ export function formatHexAsciiDump(
         ascii += ' ';
       }
     }
-    lines.push(`${addr}  ${hexLeft} ${hexRight} |${ascii}|`);
+    lines[lineIdx++] = `${addr}  ${hexLeft} ${hexRight} |${ascii}|`;
   }
   if (bytes.length > maxBytes) {
-    lines.push(
-      `... (${bytes.length - maxBytes} more bytes in chunk; download file for full inspection)`
-    );
+    lines[lineIdx] =
+      `... (${bytes.length - maxBytes} more bytes in chunk; download file for full inspection)`;
   }
   return lines.join('\n');
 }

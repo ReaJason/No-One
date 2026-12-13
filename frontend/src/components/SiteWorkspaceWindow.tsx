@@ -5,6 +5,7 @@ import {
   Alert02Icon,
   AlertCircleIcon,
   AppWindowIcon,
+  ArrowDataTransferVerticalIcon,
   CheckmarkCircle02Icon,
   CommandLineIcon,
   Database01Icon,
@@ -22,7 +23,9 @@ import { ApiError, api, classifyError, formatErrorHint, formatErrorMessage, runt
 import { DiagnosticsView } from '@/components/DiagnosticsView';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { FileManagerView } from '@/components/FileManagerView';
+import { FileTransfersView } from '@/components/FileTransfersView';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { PluginsView } from '@/components/PluginsView';
 import { SiteConfigModal } from '@/components/SiteConfigModal';
@@ -133,7 +136,13 @@ function canUseLiveTools(site: Site | null, cachedMode: boolean): boolean {
 
 function parseInitialTab(): SiteTab | null {
   const raw = new URLSearchParams(window.location.search).get('tab');
-  if (raw === 'diagnostics' || raw === 'files' || raw === 'terminal' || raw === 'plugins') {
+  if (
+    raw === 'diagnostics' ||
+    raw === 'files' ||
+    raw === 'transfers' ||
+    raw === 'terminal' ||
+    raw === 'plugins'
+  ) {
     return raw;
   }
   return null;
@@ -385,6 +394,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setTab((curr) => {
           if (
             (curr === 'files' && !filesOk) ||
+            (curr === 'transfers' && (!liveOk || loaded.runtime === 'asp')) ||
             (curr === 'terminal' && (!liveOk || loaded.runtime === 'asp')) ||
             (curr === 'plugins' && !liveOk)
           ) {
@@ -478,6 +488,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       if (
         detail?.tab === 'diagnostics' ||
         detail?.tab === 'files' ||
+        detail?.tab === 'transfers' ||
         detail?.tab === 'terminal' ||
         detail?.tab === 'plugins'
       ) {
@@ -518,7 +529,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const filesEnabled = !gateActive && canUseFileManager(site, cachedMode, cachedDirCount);
   const filesTooltip = fileManagerDisabledReason(site, cachedMode, cachedDirCount, t);
   const liveToolsEnabled = !gateActive && canUseLiveTools(site, cachedMode);
+  const transfersEnabled = liveToolsEnabled && site?.runtime !== 'asp';
   const terminalEnabled = liveToolsEnabled && site?.runtime !== 'asp';
+  const transfers = useSiteTransfers(
+    site,
+    cachedMode || gateActive,
+    useCallback(() => switchTab('transfers'), [switchTab])
+  );
   const quickPaths = useMemo(() => extractQuickPaths(latestSnapData, t), [latestSnapData, t]);
   const defaultTerminalCwd =
     latestSnapData?.filesystem?.working_dir || latestSnapData?.filesystem?.app_root || '';
@@ -561,6 +578,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const sectionTitles: Record<SiteTab, string> = {
     diagnostics: t('nav.diagnostics'),
     files: t('nav.files'),
+    transfers: t('nav.transfers'),
     terminal: t('nav.terminal'),
     plugins: t('nav.plugins'),
   };
@@ -686,6 +704,36 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} />
                     <span>{t('nav.files')}</span>
                   </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={!gateActive && tab === 'transfers'}
+                    disabled={!transfersEnabled}
+                    tooltip={
+                      site?.runtime === 'asp'
+                        ? t('ws.fm_asp_unsupported')
+                        : cachedMode
+                        ? t('ws.transfers_disabled_cached')
+                        : t('ws.transfers_title')
+                    }
+                    data-testid="site-nav-transfers"
+                    onClick={() => switchTab('transfers')}
+                  >
+                    <HugeiconsIcon icon={ArrowDataTransferVerticalIcon} strokeWidth={2} />
+                    <span>{t('nav.transfers')}</span>
+                  </SidebarMenuButton>
+                  {(transfers.summary.active > 0 || transfers.summary.total > 0) && (
+                    <SidebarMenuBadge
+                      data-testid="site-nav-transfers-badge"
+                      className={cn(
+                        transfers.summary.active > 0 && 'bg-primary/15 text-primary font-semibold'
+                      )}
+                    >
+                      {transfers.summary.active > 0
+                        ? transfers.summary.active
+                        : transfers.summary.total}
+                    </SidebarMenuBadge>
+                  )}
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
@@ -843,7 +891,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       <SidebarInset
         className={cn(
           'min-w-0 overflow-x-clip',
-          tab === 'files' && !gateActive && 'h-svh overflow-hidden'
+          (tab === 'files' || tab === 'transfers') && !gateActive && 'h-svh overflow-hidden'
         )}
         data-testid="site-workspace-window"
       >
@@ -953,7 +1001,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         <div
           className={cn(
             'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-            tab === 'files' && !gateActive && 'min-h-0 overflow-hidden'
+            (tab === 'files' || tab === 'transfers') && !gateActive && 'min-h-0 overflow-hidden'
           )}
         >
           {loading ? (
@@ -1319,7 +1367,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 key={tab}
                 className={cn(
                   'noone-view-enter flex flex-1 flex-col gap-6',
-                  (tab === 'files' || tab === 'terminal') && 'min-h-0'
+                  (tab === 'files' || tab === 'transfers' || tab === 'terminal') && 'min-h-0'
                 )}
               >
                 {tab === 'diagnostics' && (
@@ -1348,6 +1396,22 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     quickPaths={quickPaths}
                     onReconnect={
                       cachedMode ? () => runLiveProbe(site, { background: true }) : undefined
+                    }
+                    transfers={transfers}
+                    onOpenTransfers={transfersEnabled ? () => switchTab('transfers') : undefined}
+                  />
+                )}
+                {tab === 'transfers' && (
+                  <FileTransfersView
+                    key={site.id}
+                    site={site}
+                    offlineCachedMode={cachedMode}
+                    defaultRemoteDir={lastFileManagerPath}
+                    transfers={transfers}
+                    onOpenPathInFiles={
+                      canUseFileManager(site, cachedMode, cachedDirCount)
+                        ? handleOpenPathInFiles
+                        : undefined
                     }
                   />
                 )}

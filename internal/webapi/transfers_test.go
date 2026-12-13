@@ -1,0 +1,327 @@
+package webapi_test
+
+import (
+	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"noone/internal/app"
+	"noone/internal/fsmanager"
+	"noone/internal/nnep"
+)
+
+type fakePathSaver struct {
+	mu           sync.Mutex
+	lastFilename string
+	lastSrcPath  string
+	savedBytes   []byte
+}
+
+func (f *fakePathSaver) SaveFile(filename string, data []byte) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastFilename = filename
+	f.savedBytes = append([]byte(nil), data...)
+	return "/tmp/fake-saved/" + filename, false, nil
+}
+
+func (f *fakePathSaver) SaveFileFromPath(filename, srcPath string) (string, bool, error) {
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return "", false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastFilename = filename
+	f.lastSrcPath = srcPath
+	f.savedBytes = raw
+	return "/tmp/fake-saved/" + filename, false, nil
+}
+
+func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	saver := &fakePathSaver{}
+	srv.SetFileSaver(saver)
+	h := srv.Handler()
+
+	var mu sync.Mutex
+	files := map[string][]byte{
+		"/sandbox/existing.bin": []byte("existing-bytes"),
+	}
+	uploads := map[string]*bytes.Buffer{}
+	var seenChunkSizes []int
+	var seenAlgos []string
+
+	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ nnep.DerivedKeys, _ nnep.Header, req map[string][]byte) (map[string][]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if string(req["op"]) == nnep.OpPluginLoad {
+			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(nnep.CacheModeVMContext)}, nil
+		}
+		args, _ := nnep.DecodeKV(req["args"])
+		action := string(args["action"])
+		target := string(args["path"])
+		var res map[string][]byte
+		switch action {
+		case "read":
+			data, ok := files[target]
+			if !ok {
+				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+			} else {
+				res = map[string][]byte{
+					"ok":            []byte("1"),
+					"resolved_path": []byte(target),
+					"file_size":     []byte(strconv.Itoa(len(data))),
+					"offset":        []byte("0"),
+					"next_offset":   []byte(strconv.Itoa(len(data))),
+					"eof":           []byte("1"),
+					"is_binary":     []byte("0"),
+					"encoding":      []byte("utf-8"),
+					"content":       data,
+				}
+			}
+		case "upload":
+			uid := string(args["upload_id"])
+			if string(args["abort"]) == "1" {
+				delete(uploads, uid)
+				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
+			} else {
+				buf, ok := uploads[uid]
+				if !ok {
+					buf = &bytes.Buffer{}
+					uploads[uid] = buf
+				}
+				buf.Write(args["chunk"])
+				if string(args["is_last"]) == "1" {
+					data := append([]byte(nil), buf.Bytes()...)
+					delete(uploads, uid)
+					algo := string(args["checksum_algo"])
+					seenAlgos = append(seenAlgos, algo)
+					files[target] = data
+					switch algo {
+					case "none":
+						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("none")}
+					case "md5":
+						sum := md5.Sum(data)
+						got := hex.EncodeToString(sum[:])
+						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("md5"), "md5": []byte(got), "checksum": []byte(got)}
+					default:
+						sum := sha256.Sum256(data)
+						got := hex.EncodeToString(sum[:])
+						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
+					}
+				} else {
+					res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+				}
+			}
+		case "download":
+			data, ok := files[target]
+			if !ok {
+				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+			} else {
+				off, _ := strconv.Atoi(string(args["offset"]))
+				cs, _ := strconv.Atoi(string(args["chunk_size"]))
+				seenChunkSizes = append(seenChunkSizes, cs)
+				end := off + cs
+				if end > len(data) {
+					end = len(data)
+				}
+				eof := "0"
+				res = map[string][]byte{
+					"ok":            []byte("1"),
+					"resolved_path": []byte(target),
+					"file_size":     []byte(strconv.Itoa(len(data))),
+					"mtime":         []byte("1700000010"),
+					"chunk":         data[off:end],
+				}
+				if end >= len(data) {
+					eof = "1"
+					if string(args["with_sha256"]) == "1" {
+						sum := sha256.Sum256(data)
+						res["sha256"] = []byte(hex.EncodeToString(sum[:]))
+					}
+					if string(args["with_md5"]) == "1" {
+						sum := md5.Sum(data)
+						res["md5"] = []byte(hex.EncodeToString(sum[:]))
+					}
+				}
+				res["eof"] = []byte(eof)
+			}
+		default:
+			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+		}
+		resBytes, _ := nnep.EncodeKV(res)
+		return map[string][]byte{
+			"status":      []byte("ok"),
+			"runtime":     []byte("node"),
+			"plugin_id":   []byte(fsmanager.PluginID),
+			"plugin_ver":  []byte(fsmanager.PluginVer),
+			"cache_mode":  []byte(nnep.CacheModeVMContext),
+			"duration_ms": []byte("2"),
+			"result":      resBytes,
+		}, nil
+	})
+
+	doReq := func(method, path string, body []byte, ct string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(body))
+		req.Header.Set("X-NoOne-Token", token)
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	makeMultipart := func(fields map[string]string, fileName string, fileBytes []byte) ([]byte, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		if fileName != "" {
+			fw, _ := mw.CreateFormFile("file", fileName)
+			_, _ = fw.Write(fileBytes)
+		}
+		_ = mw.Close()
+		return buf.Bytes(), mw.FormDataContentType()
+	}
+
+	waitDone := func(taskID string) app.FileTransferTask {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := doReq(http.MethodGet, "/api/sites/"+siteID+"/files/transfers/"+taskID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET transfer %s = %d: %s", taskID, rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Transfer app.FileTransferTask `json:"transfer"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode transfer: %v", err)
+			}
+			if resp.Transfer.Status == app.TransferStatusCompleted || resp.Transfer.Status == app.TransferStatusFailed || resp.Transfer.Status == app.TransferStatusCanceled {
+				return resp.Transfer
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for transfer %s", taskID)
+		return app.FileTransferTask{}
+	}
+
+	// 1. Overwrite conflict returns 409 already_exists before starting async upload
+	body, ct := makeMultipart(map[string]string{
+		"path":               "/sandbox/existing.bin",
+		"overwrite":          "0",
+		"chunk_size":         "2048",
+		"checksum_algorithm": "md5",
+	}, "existing.bin", []byte("replacement"))
+	rec := doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", body, ct)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already_exists") {
+		t.Fatalf("conflict upload = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Invalid chunk_size rejected with 400 invalid_input
+	body, ct = makeMultipart(map[string]string{
+		"path":       "/sandbox/bad_chunk.bin",
+		"chunk_size": "256",
+	}, "bad.bin", []byte("x"))
+	rec = doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", body, ct)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid chunk_size = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Async upload with custom chunk_size=2048 and MD5 verification
+	payload := bytes.Repeat([]byte("webapi-async-md5-payload"), 250) // 6000 bytes -> 3 chunks
+	wantMD5Sum := md5.Sum(payload)
+	wantMD5 := hex.EncodeToString(wantMD5Sum[:])
+	body, ct = makeMultipart(map[string]string{
+		"path":               "/sandbox/async_up.bin",
+		"create_parents":     "1",
+		"overwrite":          "1",
+		"chunk_size":         "2048",
+		"checksum_algorithm": "md5",
+		"verify_checksum":    "1",
+	}, "async_up.bin", payload)
+	rec = doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", body, ct)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("async upload = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var upStart struct {
+		Transfer app.FileTransferTask `json:"transfer"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &upStart)
+	doneUp := waitDone(upStart.Transfer.ID)
+	if doneUp.Status != app.TransferStatusCompleted || doneUp.MD5 != wantMD5 || doneUp.CompletedChunks != 3 || !doneUp.ChecksumVerified {
+		t.Fatalf("done upload = %+v", doneUp)
+	}
+
+	// 4. Async download (browser destination) with custom chunk_size=1500 & verify_checksum=false
+	dlBody, _ := json.Marshal(map[string]any{
+		"path":            "/sandbox/async_up.bin",
+		"destination":     "browser",
+		"chunk_size":      1500,
+		"verify_checksum": false,
+	})
+	rec = doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/download", dlBody, "application/json")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("async download = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var dlStart struct {
+		Transfer app.FileTransferTask `json:"transfer"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &dlStart)
+	doneDl := waitDone(dlStart.Transfer.ID)
+	if doneDl.Status != app.TransferStatusCompleted || doneDl.ChecksumVerified || doneDl.ChecksumAlgorithm != fsmanager.ChecksumNone || doneDl.CompletedChunks != 4 || !doneDl.ArtifactAvailable {
+		t.Fatalf("done download = %+v", doneDl)
+	}
+
+	// 5. Stream browser download artifact & desktop save-as
+	artRec := doReq(http.MethodGet, "/api/sites/"+siteID+"/files/transfers/"+doneDl.ID+"/artifact", nil, "")
+	if artRec.Code != http.StatusOK || !bytes.Equal(artRec.Body.Bytes(), payload) {
+		t.Fatalf("GET artifact = %d len=%d", artRec.Code, artRec.Body.Len())
+	}
+	saveRec := doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/"+doneDl.ID+"/save-desktop", nil, "")
+	if saveRec.Code != http.StatusOK || !bytes.Equal(saver.savedBytes, payload) || saver.lastFilename != "async_up.bin" {
+		t.Fatalf("POST save-desktop = %d body=%s filename=%q", saveRec.Code, saveRec.Body.String(), saver.lastFilename)
+	}
+
+	// 6. List transfers + clear finished
+	listRec := doReq(http.MethodGet, "/api/sites/"+siteID+"/files/transfers", nil, "")
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET transfers = %d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listResp app.FileTransferListResponse
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	if len(listResp.Transfers) != 2 || listResp.Summary.Completed != 2 {
+		t.Fatalf("unexpected transfers list: %+v", listResp)
+	}
+
+	clearRec := doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/clear", nil, "")
+	if clearRec.Code != http.StatusOK || !strings.Contains(clearRec.Body.String(), `"removed_count":2`) {
+		t.Fatalf("POST clear = %d body=%s", clearRec.Code, clearRec.Body.String())
+	}
+
+	mu.Lock()
+	gotAlgos := append([]string(nil), seenAlgos...)
+	gotChunkSizes := append([]int(nil), seenChunkSizes...)
+	mu.Unlock()
+	if len(gotAlgos) != 1 || gotAlgos[0] != "md5" {
+		t.Fatalf("expected plugin upload checksum_algo=[md5], got %v", gotAlgos)
+	}
+	if len(gotChunkSizes) != 4 || gotChunkSizes[0] != 1500 {
+		t.Fatalf("expected plugin download chunk_size=1500 x4, got %v", gotChunkSizes)
+	}
+}
