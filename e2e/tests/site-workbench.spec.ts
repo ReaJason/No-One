@@ -1,0 +1,128 @@
+import { expect, test } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  allocateFreePort,
+  startHeadlessServer,
+  stopChildProcess,
+  waitForHTTPReady,
+  type HeadlessServerHandle,
+} from './helpers/server';
+import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+
+test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation', () => {
+  let server: HeadlessServerHandle;
+  let nodeProc: ChildProcess | null = null;
+  let nodeTmpDir = '';
+  let nodeEndpoint = '';
+
+  test.beforeAll(async () => {
+    server = await startHeadlessServer('noone-workbench-');
+    nodeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-node-'));
+  });
+
+  test.afterAll(async () => {
+    await stopChildProcess(nodeProc);
+    if (nodeTmpDir) fs.rmSync(nodeTmpDir, { recursive: true, force: true });
+    if (server) await server.stop();
+  });
+
+  test('live Node.js workbench: terminal execution, tab-switch state preservation, WKWebView click recovery, plugins, and hub navigation', async ({ page }) => {
+    await page.goto(server.baseURL);
+    await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+
+    // 1. Create a Node.js site via 4-step wizard, launch real generated middleware, and connect
+    await page.getByTestId('open-create-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await selectWizardRuntime(page, 'nodejs');
+    await page.getByTestId('create-site-name').fill('Workbench Node');
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+    const previewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('builtin-generate-btn').click();
+    const previewRes = await previewPromise;
+    expect(previewRes.ok()).toBeTruthy();
+    const previewBody = (await previewRes.json()) as { script: { content: string } };
+
+    const mwPath = path.join(nodeTmpDir, 'noone-middleware.js');
+    fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
+
+    const nodePort = await allocateFreePort();
+    nodeEndpoint = `http://127.0.0.1:${nodePort}/`;
+    const srvPath = path.join(nodeTmpDir, 'server.js');
+    fs.writeFileSync(
+      srvPath,
+      `const http = require('node:http');
+const mw = require(${JSON.stringify(mwPath)});
+http.createServer((req, res) => mw(req, res, () => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+})).listen(${nodePort}, '127.0.0.1');
+`,
+      'utf8'
+    );
+    nodeProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
+    await waitForHTTPReady(nodeEndpoint);
+
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
+    await page.getByTestId('create-site-test-btn').click();
+    await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
+
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+    const createPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('create-site-submit').click();
+    const createRes = await createPromise;
+    expect(createRes.status()).toBe(201);
+    const siteId = ((await createRes.json()) as { site: { id: string } }).site.id;
+
+    // 2. Navigate to Site Workspace -> Diagnostics -> Terminal
+    await page.goto(`${server.baseURL}/sites/${siteId}`);
+    await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+
+    await page.getByTestId('site-nav-terminal').click();
+    await expect(page.getByTestId('terminal-view')).toBeVisible();
+    await expect(page.getByTestId('terminal-cmd-input')).toBeFocused();
+
+    await page.getByTestId('terminal-view').getByRole('button', { name: /id & uname/i }).click();
+    await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', { timeout: 15_000 });
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(1);
+
+    // Inverted WKWebView sequence (mouseup before mousedown without click) triggers preset on first tap
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('[data-testid="terminal-view"] button')).find((b) =>
+        /df -h/i.test(b.textContent || '')
+      );
+      if (!btn) throw new Error('df -h preset button not found');
+      btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0 }));
+      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, detail: 0 }));
+      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    });
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(2);
+
+    // 3. Switch to Plugins and back to Terminal -> transcript entries are preserved (P0-3)
+    await page.getByTestId('site-nav-plugins').click();
+    await expect(page.getByTestId('plugins-view')).toBeVisible();
+    await expect(page.getByTestId('plugins-view')).toContainText('cmd.exec');
+
+    await page.getByTestId('site-nav-terminal').click();
+    await expect(page.getByTestId('terminal-view')).toBeVisible();
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(2);
+
+    // 4. Control Hub navigation returns to Home
+    await page.getByTestId('focus-main-window-btn').click();
+    await page.waitForURL(`${server.baseURL}/`);
+    await expect(page.getByTestId('home-view')).toBeVisible();
+  });
+});

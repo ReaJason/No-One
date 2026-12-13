@@ -1,0 +1,118 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"noone/internal/nnep"
+	"noone/internal/store"
+)
+
+func (s *Service) ListTrafficProfiles(ctx context.Context) ([]nnep.TrafficProfile, error) {
+	records, err := s.store.ListTrafficProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	profiles := make([]nnep.TrafficProfile, 0, len(records))
+	for _, record := range records {
+		var profile nnep.TrafficProfile
+		if err := json.Unmarshal([]byte(record.SpecJSON), &profile); err != nil {
+			return nil, fmt.Errorf("decode traffic profile %s: %w", record.ID, err)
+		}
+		profile.ID = record.ID
+		profile.Name = record.Name
+		profile.Description = record.Description
+		profile.Builtin = record.Builtin
+		profile.Hash = record.ContractHash
+		profiles = append(profiles, profile)
+	}
+	return profiles, nil
+}
+
+func (s *Service) GetTrafficProfile(ctx context.Context, id string) (*nnep.TrafficProfile, error) {
+	return s.resolveTrafficProfile(ctx, id)
+}
+
+func (s *Service) CreateTrafficProfile(ctx context.Context, profile nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
+	if strings.TrimSpace(profile.Name) == "" {
+		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
+	}
+	if err := profile.ValidateForStorage(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if strings.TrimSpace(profile.ID) == "" {
+		profile.ID = newID("traffic")
+	}
+	profile.Builtin = false
+	withHash, err := profile.WithHash()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	raw, err := json.Marshal(withHash)
+	if err != nil {
+		return nil, err
+	}
+	now := nowRFC3339()
+	if err := s.store.CreateTrafficProfile(ctx, store.TrafficProfileRecord{ID: withHash.ID, Name: withHash.Name, Description: withHash.Description, SpecJSON: string(raw), ContractHash: withHash.Hash, CreatedAt: now, UpdatedAt: now}); err != nil {
+		return nil, err
+	}
+	s.logActivity(ctx, AdminActor(), "traffic_profile.create", withHash.ID, "", "allow", "ok")
+	return &withHash, nil
+}
+
+func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
+	record, err := s.store.GetTrafficProfile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if record.Builtin {
+		return nil, fmt.Errorf("%w: cannot modify builtin traffic profile", ErrAccessDenied)
+	}
+	profile.ID = id
+	profile.Builtin = false
+	if strings.TrimSpace(profile.Name) == "" {
+		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
+	}
+	if err := profile.ValidateForStorage(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	withHash, err := profile.WithHash()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	raw, err := json.Marshal(withHash)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.UpdateTrafficProfile(ctx, store.TrafficProfileRecord{ID: id, Name: withHash.Name, Description: withHash.Description, SpecJSON: string(raw), ContractHash: withHash.Hash, UpdatedAt: nowRFC3339()}); err != nil {
+		return nil, err
+	}
+	s.logActivity(ctx, AdminActor(), "traffic_profile.update", id, "", "allow", "ok")
+	return &withHash, nil
+}
+
+func (s *Service) DeleteTrafficProfile(ctx context.Context, id string) error {
+	record, err := s.store.GetTrafficProfile(ctx, id)
+	if err != nil {
+		return err
+	}
+	if record.Builtin {
+		return fmt.Errorf("%w: cannot delete builtin traffic profile", ErrAccessDenied)
+	}
+	if err := s.store.DeleteTrafficProfile(ctx, id); err != nil {
+		return err
+	}
+	s.logActivity(ctx, AdminActor(), "traffic_profile.delete", id, "", "allow", "ok")
+	return nil
+}
+
+func (s *Service) PreviewTrafficProfile(profile nnep.TrafficProfile, sample []byte, now time.Time) (nnep.HTTPExchangePreview, error) {
+	preview, err := nnep.PreviewHTTPExchange(profile, sample, now)
+	if err != nil {
+		return nnep.HTTPExchangePreview{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	return preview, nil
+}

@@ -1,0 +1,282 @@
+name: Interop & Lab Verification
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - 'cmd/**'
+      - 'connectors/**'
+      - 'plugins/**'
+      - 'internal/**'
+      - 'frontend/**'
+      - 'javagen-cli/**'
+      - 'lab/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'e2e/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/interop-lab.yml'
+  pull_request:
+    paths:
+      - 'cmd/**'
+      - 'connectors/**'
+      - 'plugins/**'
+      - 'internal/**'
+      - 'frontend/**'
+      - 'javagen-cli/**'
+      - 'lab/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'e2e/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/interop-lab.yml'
+  schedule:
+    # 每周一 03:00 UTC 定时验证跨语言互通与四语言 Docker 靶场，提前暴露上游基础镜像变更。
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      run_java_matrix:
+        description: 'Run Testcontainers Java server matrix (Tomcat, Jetty, GlassFish, WildFly)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: interop-lab-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  interop:
+    name: 5-runtime interop
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup JDK 8 (Java 1.5 connector compiler)
+        id: jdk8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Record JDK8_HOME
+        run: echo "JDK8_HOME=${{ steps.jdk8.outputs.path }}" >> "$GITHUB_ENV"
+
+      - name: Setup JDK 17 (modern JVM verification)
+        id: jdk17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Record MODERN_JAVA
+        run: echo "MODERN_JAVA=${{ steps.jdk17.outputs.path }}/bin/java" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify embedded connectors and plugins across 5 runtimes
+        timeout-minutes: 25
+        run: ./scripts/run-interop.sh --skip-build
+
+      - name: Verify clean rebuild of connectors and plugins
+        timeout-minutes: 10
+        run: |
+          ./scripts/build-assets.sh
+          CGO_ENABLED=0 go test -v -count=1 ./internal/guardrails \
+            -run '^Test(JavaSingleClassAndBytecodeVersions|DistSourceParityAndZeroExternalNodeDeps|CompiledAndScriptAssetsMatchSourceManifest)$'
+
+  lab-integration:
+    name: 4-runtime lab integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Stage pending javagen payload and host JRE
+        timeout-minutes: 15
+        run: |
+          ./scripts/build-javagen.sh build/javagen pending
+          ./scripts/build-jre.sh
+
+      - name: Start 4-runtime Docker lab
+        timeout-minutes: 10
+        run: |
+          ./scripts/deploy-lab.sh --up-only
+          ./scripts/seed-sandbox.sh
+
+      - name: Run integration tests against live lab
+        timeout-minutes: 20
+        env:
+          NOONE_REQUIRE_LAB: '1'
+        run: |
+          go test -v -count=1 -timeout 20m ./tests/integration \
+            -run '^(TestFullMVPLifecycle|TestJavaGenWebAPIAndMCPIntegration|TestCustomQueryParams|TestRotateSiteKeyWithOptionsFailurePreservesPSK|TestMCPDownloadUpdateAndConnectSiteFlow)$'
+
+      - name: Dump lab logs on failure
+        if: failure()
+        run: docker compose -f lab/compose.yaml logs --tail=200 || true
+
+      - name: Tear down Docker lab
+        if: always()
+        run: |
+          ./scripts/rollback-lab.sh || true
+          docker compose -f lab/compose.yaml down -v || true
+
+  lab-e2e:
+    name: 4-runtime lab E2E (chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install frontend and e2e dependencies
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
+
+      - name: Build binary, frontend, and pending javagen runtime
+        timeout-minutes: 15
+        run: |
+          pnpm --dir frontend build
+          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+          ./scripts/build-javagen.sh build/javagen pending
+          ./scripts/build-jre.sh
+
+      - name: Install Playwright Chromium
+        timeout-minutes: 10
+        run: pnpm --dir e2e exec playwright install --with-deps chromium
+
+      - name: Start 4-runtime Docker lab
+        timeout-minutes: 10
+        run: |
+          ./scripts/deploy-lab.sh --up-only
+          ./scripts/seed-sandbox.sh
+
+      - name: Run lab Playwright E2E specs
+        timeout-minutes: 20
+        env:
+          NOONE_REQUIRE_LAB: '1'
+        run: |
+          pnpm --dir e2e exec playwright test \
+            --project=chromium \
+            --retries=1 \
+            tests/mvp.spec.ts \
+            tests/javagen.spec.ts
+
+      - name: Dump lab logs on failure
+        if: failure()
+        run: docker compose -f lab/compose.yaml logs --tail=200 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-e2e-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Tear down Docker lab
+        if: always()
+        run: |
+          ./scripts/rollback-lab.sh || true
+          docker compose -f lab/compose.yaml down -v || true
+
+  java-container-matrix:
+    name: java matrix (${{ matrix.suite }})
+    if: github.event_name == 'workflow_dispatch' && inputs.run_java_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: tomcat
+            test: TestTomcatMatrixScriptToDiagnostics
+          - suite: jetty
+            test: TestJettyMatrixScriptToDiagnostics
+          - suite: glassfish
+            test: TestGlassFishMatrixScriptToDiagnostics
+          - suite: wildfly
+            test: TestWildFlyMatrixScriptToDiagnostics
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Stage pending javagen payload and host JRE
+        timeout-minutes: 15
+        run: |
+          ./scripts/build-javagen.sh build/javagen pending
+          ./scripts/build-jre.sh
+
+      - name: Run ${{ matrix.suite }} container matrix
+        timeout-minutes: 45
+        run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'

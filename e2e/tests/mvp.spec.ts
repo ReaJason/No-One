@@ -1,0 +1,897 @@
+import { test, expect } from '@playwright/test';
+import { execFileSync, spawn, ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import http from 'node:http';
+
+import {
+  closeScriptPreviewDrawer,
+  ensureAdvancedOptionsExpanded,
+  openScriptPreviewDrawer,
+  selectWizardRuntime,
+  wizardNext,
+} from './helpers/siteWizard';
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const E2E_PORT = 18771;
+const E2E_MCP_PORT = 18775;
+const BASE_URL = `http://127.0.0.1:${E2E_PORT}`;
+
+let serverProc: ChildProcess | null = null;
+let workspaceDir = '';
+let httpProxyServer: http.Server | null = null;
+let httpProxyUrl = '';
+let httpProxyHits = 0;
+
+function startLocalHTTPProxy(): Promise<{ server: http.Server; url: string }> {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      if (!req.url || !req.url.startsWith('http://')) {
+        res.writeHead(400);
+        res.end('expected absolute http url');
+        return;
+      }
+      httpProxyHits++;
+      const target = new URL(req.url);
+      const fwdHeaders: Record<string, string | string[] | undefined> = { ...req.headers };
+      delete fwdHeaders['proxy-connection'];
+      delete fwdHeaders['proxy-authorization'];
+      const upstream = http.request(
+        {
+          hostname: target.hostname,
+          port: target.port || 80,
+          path: target.pathname + target.search,
+          method: req.method,
+          headers: fwdHeaders,
+        },
+        (upRes) => {
+          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          upRes.pipe(res);
+        }
+      );
+      upstream.on('error', (err) => {
+        res.writeHead(502);
+        res.end(err.message);
+      });
+      req.pipe(upstream);
+    });
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        reject(new Error('unexpected proxy address'));
+        return;
+      }
+      resolve({ server: srv, url: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+const tempDirsToClean: string[] = [];
+
+function deployGeneratedScript(runtime: string, content: string) {
+  const runtimeDir = path.join(REPO_ROOT, 'lab', 'runtime');
+  if (runtime === 'php') {
+    const dst = path.join(runtimeDir, 'php', 'web', 'noone.php');
+    const tmp = `${dst}.tmp.${Date.now()}`;
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, dst);
+  } else if (runtime === 'java') {
+    const dst = path.join(runtimeDir, 'java', 'web', 'noone.jsp');
+    const tmp = `${dst}.tmp.${Date.now()}`;
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, dst);
+  } else if (runtime === 'nodejs') {
+    const dst = path.join(runtimeDir, 'node', 'deploy', 'noone-middleware.js');
+    const tmp = `${dst}.tmp.${Date.now()}`;
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, dst);
+  } else if (runtime === 'dotnet') {
+    const csPath = path.join(runtimeDir, 'dotnet', 'deploy', 'NoOneMiddleware.cs');
+    fs.writeFileSync(csPath, content, 'utf8');
+    const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-dotnet-'));
+    tempDirsToClean.push(tmpOut);
+    const proj = path.join(REPO_ROOT, 'lab', 'hosts', 'dotnet-middleware', 'NoOneMiddleware.csproj');
+    execFileSync('dotnet', ['build', proj, '-c', 'Release', `-p:MiddlewareSource=${csPath}`, '-o', tmpOut, '--nologo', '-v', 'quiet']);
+    const dstDll = path.join(runtimeDir, 'dotnet', 'deploy', 'NoOneMiddleware.dll');
+    fs.copyFileSync(path.join(tmpOut, 'NoOneMiddleware.dll'), dstDll);
+    const future = new Date(Date.now() + 2000);
+    fs.utimesSync(dstDll, future, future);
+  }
+}
+
+async function waitForServer(url: string, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${url}/api/workspace`);
+      if (r.ok) return;
+    } catch {
+      // Server still booting; retry until deadline.
+    }
+    await new Promise((res) => setTimeout(res, 200));
+  }
+  throw new Error(`Timed out waiting for NoOne server at ${url}`);
+}
+
+let builtBinPath = '';
+
+test.beforeAll(async () => {
+  // Build Go desktop binary once for the suite
+  builtBinPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
+  execFileSync('go', ['build', '-o', builtBinPath, './cmd/noone-desktop'], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, CGO_ENABLED: '0' },
+    stdio: 'inherit',
+  });
+
+  const proxy = await startLocalHTTPProxy();
+  httpProxyServer = proxy.server;
+  httpProxyUrl = proxy.url;
+});
+
+test.beforeEach(async () => {
+  // Isolate workspace, sandbox seed, and proxy counter per test
+  httpProxyHits = 0;
+  execFileSync(path.join(REPO_ROOT, 'scripts', 'seed-sandbox.sh'), { stdio: 'inherit' });
+
+  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-ws-'));
+  serverProc = spawn(
+    builtBinPath,
+    [
+      '-headless',
+      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
+      '-workspace', workspaceDir,
+      '-http-addr', `127.0.0.1:${E2E_PORT}`,
+      '-mcp-addr', `127.0.0.1:${E2E_MCP_PORT}`,
+      '-secret-mode', 'file',
+    ],
+    { cwd: REPO_ROOT, stdio: 'pipe' }
+  );
+
+  await waitForServer(BASE_URL);
+});
+
+test.afterEach(async () => {
+  if (serverProc) {
+    serverProc.kill('SIGTERM');
+    await new Promise((res) => setTimeout(res, 300));
+    serverProc = null;
+  }
+  if (workspaceDir) {
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    workspaceDir = '';
+  }
+  try {
+    execFileSync(path.join(REPO_ROOT, 'scripts', 'rollback-lab.sh'), { stdio: 'ignore' });
+  } catch (err) {
+    console.warn('rollback-lab.sh failed during cleanup:', err);
+  }
+});
+
+test.afterAll(async () => {
+  if (httpProxyServer) {
+    httpProxyServer.close();
+    httpProxyServer = null;
+  }
+  for (const d of tempDirsToClean) {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -> File Manager -> MCP -> Export & Archive', async ({ page, context }) => {
+  const consoleErrors: string[] = [];
+  const attachErrorListeners = (p: typeof page) => {
+    p.on('pageerror', (e) => consoleErrors.push(e.message));
+    p.on('console', (m) => {
+      if (m.type() === 'error') consoleErrors.push(m.text());
+    });
+  };
+  attachErrorListeners(page);
+
+  // Verify P0 session token guard: unauthenticated direct API POST must be rejected with 401
+  const unauthRes = await fetch(`${BASE_URL}/api/sites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'unauth', runtime: 'php' }),
+  });
+  expect(unauthRes.status).toBe(401);
+
+  await page.goto(BASE_URL);
+  await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+
+  const caCertPEM = fs.readFileSync(path.join(REPO_ROOT, 'lab', 'certs', 'generated', 'ca.crt'), 'utf8');
+
+  // 1. Register all 4 runtime sites in Control Hub, then enter each in a dedicated site window
+  const siteSpecs: Array<{
+    name: string;
+    runtime: 'php' | 'java' | 'dotnet' | 'nodejs';
+    runtimeLabel: string;
+    runtimeFullLabel: string;
+    sidebarRuntimeLabel: string;
+    scriptFilename: string;
+    scriptMarker: string;
+    deployGuideKeyword: string;
+    namePlaceholder: string;
+    endpointPlaceholder: string;
+    endpoint: string;
+    tlsBadge: string;
+    caPem?: string;
+    expectedMemModel: string;
+  }> = [
+    {
+      name: 'Lab PHP-FPM',
+      runtime: 'php',
+      runtimeLabel: 'PHP',
+      runtimeFullLabel: 'PHP (PHP-FPM)',
+      sidebarRuntimeLabel: 'PHP · PHP-FPM',
+      scriptFilename: 'noone.php',
+      scriptMarker: '<?php',
+      deployGuideKeyword: 'PHP',
+      namePlaceholder: 'e.g. Lab PHP Site',
+      endpointPlaceholder: 'http://127.0.0.1:28081/noone.php',
+      endpoint: 'http://127.0.0.1:28081/noone.php',
+      tlsBadge: 'HTTP',
+      expectedMemModel: 'request_scoped',
+    },
+    {
+      name: 'Lab Tomcat HTTPS',
+      runtime: 'java',
+      runtimeLabel: 'Java',
+      runtimeFullLabel: 'Java (Tomcat)',
+      sidebarRuntimeLabel: 'Java · Tomcat',
+      scriptFilename: 'noone.jsp',
+      scriptMarker: 'NN_PSK_HEX',
+      deployGuideKeyword: 'Java',
+      namePlaceholder: 'e.g. Lab Tomcat Site',
+      endpointPlaceholder: 'http://127.0.0.1:8080/noone.jsp',
+      endpoint: 'https://127.0.0.1:28443/noone.jsp',
+      tlsBadge: 'HTTPS (Skip Cert Verify)',
+      expectedMemModel: 'process_heap',
+    },
+    {
+      name: 'Lab DotNet CA',
+      runtime: 'dotnet',
+      runtimeLabel: '.NET',
+      runtimeFullLabel: '.NET (ASP.NET Core)',
+      sidebarRuntimeLabel: '.NET · ASP.NET Core',
+      scriptFilename: 'NoOneMiddleware.cs',
+      scriptMarker: 'NoOneManagementExtensions',
+      deployGuideKeyword: '.NET',
+      namePlaceholder: 'e.g. Lab .NET Site',
+      endpointPlaceholder: 'https://127.0.0.1:5001/',
+      endpoint: 'https://127.0.0.1:28445/',
+      tlsBadge: 'HTTPS (Custom CA Verified)',
+      caPem: caCertPEM,
+      expectedMemModel: 'process_heap',
+    },
+    {
+      name: 'Lab Node22',
+      runtime: 'nodejs',
+      runtimeLabel: 'Node.js',
+      runtimeFullLabel: 'Node.js',
+      sidebarRuntimeLabel: 'Node.js · CommonJS',
+      scriptFilename: 'noone-middleware.js',
+      scriptMarker: 'NOONE_PSK_HEX',
+      deployGuideKeyword: 'Node.js',
+      namePlaceholder: 'e.g. Lab Node.js Site',
+      endpointPlaceholder: 'http://127.0.0.1:3000/',
+      endpoint: 'http://127.0.0.1:28084/',
+      tlsBadge: 'HTTP',
+      expectedMemModel: 'process_heap',
+    },
+  ];
+
+  const createdSiteIds: Record<string, string> = {};
+
+  for (const spec of siteSpecs) {
+    await page.getByTestId('nav-home').click();
+    await page.getByTestId('open-create-site-btn').click();
+    // Wizard always resets to default runtime ('java') on reopen, never leaking previous selection
+    await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+
+    // Step 1: select runtime & name
+    let scriptPayload: { runtime: string; filename: string; content: string };
+    if (spec.runtime === 'java') {
+      await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
+      await page.getByTestId('create-site-name').fill(spec.name);
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+      const regenPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+      await page.getByTestId('create-site-regen-psk').click();
+      const regenResp = await regenPromise;
+      expect(regenResp.ok()).toBeTruthy();
+      scriptPayload = (await regenResp.json()).script;
+    } else {
+      const previewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+      await selectWizardRuntime(page, spec.runtime);
+      const previewResp = await previewPromise;
+      expect(previewResp.ok()).toBeTruthy();
+      scriptPayload = (await previewResp.json()).script;
+      await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
+      await page.getByTestId('create-site-name').fill(spec.name);
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+    }
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    expect(scriptPayload.runtime).toBe(spec.runtime);
+    expect(scriptPayload.filename).toBe(spec.scriptFilename);
+    expect(scriptPayload.content).toContain(spec.scriptMarker);
+
+    // Inspect source, deploy & rollback guides in independent preview drawer
+    await openScriptPreviewDrawer(page);
+    await expect(page.getByTestId('script-content-box')).toContainText(spec.scriptMarker);
+    await page.getByTestId('tab-deploy-guide').click();
+    await expect(page.getByTestId('deploy-guide-box')).toContainText(spec.deployGuideKeyword);
+    await expect(page.getByTestId('deploy-guide-box')).toContainText('Deployment Guide');
+    await page.getByTestId('tab-rollback-guide').click();
+    await expect(page.getByTestId('rollback-guide-box')).toContainText(spec.deployGuideKeyword);
+    await expect(page.getByTestId('rollback-guide-box')).toContainText('Rollback Guide');
+    await closeScriptPreviewDrawer(page);
+
+    // Deploy the generated inline-PSK script to the live Docker container BEFORE saving!
+    deployGeneratedScript(spec.runtime, scriptPayload.content);
+
+    // Step 3: Configure Endpoint, optional HTTP Proxy (PHP), and optional Custom CA PEM (.NET)
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await expect(page.getByTestId('create-site-endpoint')).toHaveAttribute(
+      'placeholder',
+      `${spec.endpointPlaceholder} or https://...`
+    );
+    await page.getByTestId('create-site-endpoint').fill(spec.endpoint);
+    if (spec.runtime === 'php' || spec.caPem) {
+      await ensureAdvancedOptionsExpanded(page);
+    }
+    if (spec.runtime === 'php') {
+      await page.getByTestId('create-site-proxy').fill(httpProxyUrl);
+    }
+    if (spec.caPem) {
+      await page.getByTestId('toggle-tls-options-btn').click();
+      await page.getByTestId('create-site-ca-pem').fill(spec.caPem);
+    }
+
+    // Test Connection directly inside New Site wizard before saving
+    const draftTestPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST');
+    await page.getByTestId('create-site-test-btn').click();
+    const draftTestResp = await draftTestPromise;
+    expect(draftTestResp.ok(), await draftTestResp.text()).toBeTruthy();
+    await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
+
+    // Step 4: Review & Save Site -> keeps user on Control Hub with exact runtime & TLS badges
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+    const createRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST');
+    await page.getByTestId('create-site-submit').click();
+    const createResp = await createRespPromise;
+    expect(createResp.ok()).toBeTruthy();
+    const created = await createResp.json();
+    const siteId: string = created.site.id;
+    createdSiteIds[spec.runtime] = siteId;
+
+    await expect(page.getByTestId('sites-view')).toBeVisible();
+    await expect(page.getByTestId('toast-container')).toContainText(spec.name);
+    await expect(page.getByTestId(`site-row-${siteId}`)).toBeVisible();
+    await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(spec.runtimeFullLabel);
+    await expect(page.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
+
+    // Click Enter Site -> opens dedicated Site Management window, runs Connection Gate & initial auto-diagnostics!
+    const [sitePage] = await Promise.all([
+      context.waitForEvent('page'),
+      page.getByTestId(`enter-site-${siteId}`).click(),
+    ]);
+    attachErrorListeners(sitePage);
+    await sitePage.waitForLoadState('domcontentloaded');
+    expect(sitePage.url()).toContain(`/sites/${siteId}`);
+
+    // Control Hub immediately reflects that this site window is open
+    await expect(page.getByTestId(`site-window-open-${siteId}`)).toBeVisible();
+
+    // Site Manager has NO Script & Connection tab (only Diagnostics & File Manager)
+    await expect(sitePage.getByTestId('site-workspace-window')).toBeVisible();
+    await expect(sitePage.getByTestId('site-nav-connect')).toHaveCount(0);
+    await expect(sitePage).toHaveTitle(`${spec.name} [${spec.runtimeLabel}] — NoOne`);
+    await expect(sitePage.getByTestId('site-window-name')).toHaveText(spec.name);
+    await expect(sitePage.getByTestId('site-window-runtime')).toHaveText(spec.sidebarRuntimeLabel);
+    await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeFullLabel);
+
+    // Connection Gate connects & auto-collects initial diagnostic snapshot!
+    await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+    await expect(sitePage.getByTestId(`site-status-${siteId}`)).toHaveCount(1);
+    await expect(sitePage.getByTestId(`site-status-${siteId}`)).toHaveText('Connected');
+    await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveCount(1);
+    await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
+    await expect(sitePage.getByTestId('site-target-endpoint')).toHaveText(spec.endpoint);
+    await expect(sitePage.getByTestId('site-nav-files')).toBeEnabled();
+    await expect(sitePage.getByTestId('site-nav-diag-count')).toHaveText('1');
+
+    if (spec.runtime === 'php') {
+      expect(httpProxyHits).toBeGreaterThan(0);
+      await expect(sitePage.getByTestId(`site-proxy-${siteId}`)).toHaveText('HTTP Proxy');
+      await expect(sitePage.getByTestId('site-target-proxy')).toHaveText(httpProxyUrl);
+      await expect(page.getByTestId(`site-proxy-${siteId}`)).toHaveText('HTTP Proxy');
+    }
+
+    // Cross-window live sync: Control Hub updates to Connected without manual refresh!
+    await expect(page.getByTestId(`site-status-${siteId}`)).toHaveText('Connected');
+    await expect(page.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
+
+    // Verify initial auto-collected diagnostic snapshot rendered cleanly
+    await expect(sitePage.getByTestId('collect-snapshot-btn')).toBeEnabled();
+    await expect(sitePage.getByTestId('snap-memory-model')).toContainText(spec.expectedMemModel);
+    await expect(sitePage.getByTestId('ai-summary-box')).toContainText('run_id=');
+
+    // Verify full environment variables are collected and displayed directly without allowlist restriction
+    await sitePage.getByTestId('diag-tab-env').click();
+    const envPanel = sitePage.getByTestId('snap-env-tags');
+    await expect(envPanel).toBeVisible();
+    await expect(envPanel).not.toContainText('Only allowlisted deployment tags');
+    await expect(envPanel).toContainText('SERVICE_NAME');
+    await expect(envPanel).toContainText('TEST_SECRET_CANARY');
+    await expect(envPanel).toContainText('lab-secret-must-not-leak-');
+
+    await sitePage.close();
+  }
+
+  // Verify persistence across full browser reload + protocol/TLS badges on Sites list
+  await page.reload();
+  await expect(page.getByTestId('sites-table')).toBeVisible();
+  for (const spec of siteSpecs) {
+    const id = createdSiteIds[spec.runtime];
+    await expect(page.getByTestId(`site-status-${id}`)).toHaveText('Connected');
+    await expect(page.getByTestId(`site-tls-${id}`)).toHaveText(spec.tlsBadge);
+  }
+
+  // 2. Concurrent Multi-Window Management: open PHP and Java site windows simultaneously!
+  const [phpPage] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByTestId(`enter-site-${createdSiteIds.php}`).click(),
+  ]);
+  attachErrorListeners(phpPage);
+  await phpPage.waitForLoadState('domcontentloaded');
+
+  const [javaPage] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByTestId(`enter-site-${createdSiteIds.java}`).click(),
+  ]);
+  attachErrorListeners(javaPage);
+  await javaPage.waitForLoadState('domcontentloaded');
+
+  // Control Hub shows 2 site windows open simultaneously
+  await expect(page.getByTestId('open-windows-count')).toContainText('2 site windows open');
+  await expect(page.getByTestId(`site-window-open-${createdSiteIds.php}`)).toBeVisible();
+  await expect(page.getByTestId(`site-window-open-${createdSiteIds.java}`)).toBeVisible();
+
+  // Already-connected sites default directly to System Diagnostics when entered!
+  await expect(phpPage.getByTestId('diagnostics-view')).toBeVisible();
+  await expect(javaPage.getByTestId('diagnostics-view')).toBeVisible();
+
+  // Manual Diagnostics Refresh on PHP window while Java window stays open
+  await phpPage.getByTestId('collect-snapshot-btn').click();
+  await expect(phpPage.getByTestId('toast-container')).toContainText('Snapshot collected successfully');
+  await expect(phpPage.getByTestId('latest-succeeded-card')).toContainText('2 saved');
+
+  // 3. File Manager GUI full flow across BOTH simultaneously open windows (PHP & Java)
+  for (const { rt, sitePage } of [
+    { rt: 'php' as const, sitePage: phpPage },
+    { rt: 'java' as const, sitePage: javaPage },
+  ]) {
+    await sitePage.getByTestId('site-nav-files').click();
+    await expect(sitePage.getByTestId('file-manager-view')).toBeVisible();
+
+    // Browse /sandbox/many (>250 files) with pagination
+    await sitePage.getByTestId('fs-path-input').fill('/sandbox/many');
+    await sitePage.getByTestId('fs-go-btn').click();
+    await expect(sitePage.getByTestId('fs-total-count')).toContainText('260 items');
+    await expect(sitePage.getByTestId('fs-page-info')).toContainText('Page 1');
+    await sitePage.getByTestId('fs-next-page').click();
+    await expect(sitePage.getByTestId('fs-page-info')).toContainText('Page 2');
+
+    // Navigate back to /sandbox
+    await sitePage.getByTestId('fs-parent-btn').click();
+    await expect(sitePage.getByTestId('fs-resolved-path')).toHaveText('/sandbox');
+
+    // View large.log with byte pagination and line pagination
+    await sitePage.getByTestId('fs-view-large.log').click();
+    await expect(sitePage.getByTestId('fs-file-content')).toContainText('line=00001');
+    await sitePage.getByTestId('fs-mode-lines').click();
+    await expect(sitePage.getByTestId('fs-file-content')).toContainText('line=00001');
+    await sitePage.getByTestId('fs-read-next-btn').click();
+    await expect(sitePage.getByTestId('fs-file-content')).toContainText('line=00201');
+
+    // View binary sample.png -> read-only binary warning
+    await sitePage.getByTestId('fs-view-sample.png').click();
+    await expect(sitePage.getByTestId('fs-binary-notice')).toContainText('is_binary=1');
+
+    // Create new text file via modal & edit it online
+    await sitePage.getByTestId('fs-new-file-btn').click();
+    await sitePage.getByTestId('fs-new-file-path').fill(`gui_${rt}.txt`);
+    await sitePage.getByTestId('fs-new-file-content').fill('initial gui content');
+    await sitePage.getByTestId('fs-new-file-submit').click();
+    await expect(sitePage.getByTestId('toast-container')).toContainText(`gui_${rt}.txt`);
+
+    await sitePage.getByTestId(`fs-view-gui_${rt}.txt`).click();
+    await sitePage.getByTestId('fs-edit-btn').click();
+    await sitePage.getByTestId('fs-editor-textarea').fill('updated via gui editor!');
+    await sitePage.getByTestId('fs-save-edit-btn').click();
+    await expect(sitePage.getByTestId('fs-file-content')).toContainText('updated via gui editor!');
+
+    // Verify P1 #3 anti-truncation: edit a 90 KiB text file (>64 KiB initial preview) and confirm tail marker survives!
+    const largeTextName = `big_edit_${rt}.txt`;
+    const tailMarker = `TAIL_PRESERVED_${rt}_END`;
+    const bigText = 'HEADER_LINE\n' + 'A'.repeat(90 * 1024) + '\n' + tailMarker;
+    const bigTextHostPath = path.join(REPO_ROOT, 'lab', 'runtime', rt, 'sandbox', largeTextName);
+    fs.writeFileSync(bigTextHostPath, bigText, 'utf8');
+    await sitePage.getByTestId('fs-go-btn').click();
+    await sitePage.getByTestId(`fs-view-${largeTextName}`).click();
+    await expect(sitePage.getByTestId('fs-file-content')).toContainText('HEADER_LINE');
+    await sitePage.getByTestId('fs-edit-btn').click();
+    await expect(sitePage.getByTestId('fs-editor-textarea')).toHaveValue(bigText);
+    await sitePage.getByTestId('fs-save-edit-btn').click();
+    await expect(sitePage.getByTestId('toast-container')).toContainText(largeTextName);
+    expect(fs.readFileSync(bigTextHostPath, 'utf8')).toContain(tailMarker);
+    fs.rmSync(bigTextHostPath, { force: true });
+
+    // Chunked upload of >1.5 MiB binary file via GUI file input
+    const uploadTmp = path.join(os.tmpdir(), `e2e_upload_${rt}.bin`);
+    const bigBuf = crypto.randomBytes(1600 * 1024);
+    const bigSha = crypto.createHash('sha256').update(bigBuf).digest('hex');
+    fs.writeFileSync(uploadTmp, bigBuf);
+    await sitePage.getByTestId('fs-upload-input').setInputFiles(uploadTmp);
+    await expect(sitePage.getByTestId('toast-container')).toContainText(bigSha.slice(0, 16));
+    fs.rmSync(uploadTmp, { force: true });
+
+    // Chunked download to workspace downloads via GUI button
+    await sitePage.getByTestId(`fs-save-dl-e2e_upload_${rt}.bin`).click();
+    await expect(sitePage.getByTestId('toast-container')).toContainText(bigSha.slice(0, 16));
+
+    // Delete created file via confirmation modal
+    await sitePage.getByTestId(`fs-delete-gui_${rt}.txt`).click();
+    await expect(sitePage.getByTestId('fs-delete-modal')).toBeVisible();
+    await sitePage.getByTestId('fs-confirm-delete-btn').click();
+    await expect(sitePage.getByTestId('toast-container')).toContainText('Deleted');
+  }
+
+  await phpPage.close();
+  await javaPage.close();
+
+  // 4. MCP GUI: Verify loopback server auto-started on launch, toggle stop/start, generate Platform Key, authorize per-site plugins & revoke
+  await page.getByTestId('nav-mcp').click();
+  await expect(page.getByTestId('mcp-view')).toBeVisible();
+  await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${E2E_MCP_PORT}`);
+  await expect(page.getByTestId('mcp-listen-addr')).toBeDisabled();
+  await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Stop Server');
+  await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${E2E_MCP_PORT}`);
+  await page.getByTestId('mcp-toggle-btn').click();
+  await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Start Server');
+  await page.getByTestId('mcp-listen-addr').fill(`127.0.0.1:${E2E_MCP_PORT}`);
+  await page.getByTestId('mcp-toggle-btn').click();
+  await expect(page.getByTestId('toast-container')).toContainText(`127.0.0.1:${E2E_MCP_PORT}/mcp`);
+  await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Stop Server');
+
+  await expect(page.getByTestId('mcp-key-status')).toHaveText('Not Generated');
+  const rotateKeyPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/mcp/key/rotate') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('mcp-rotate-key-btn').click();
+  const rotateKeyResp = await rotateKeyPromise;
+  expect(rotateKeyResp.ok()).toBeTruthy();
+  const rotateKeyData = (await rotateKeyResp.json()) as { token: string };
+  expect(rotateKeyData.token.startsWith('noone_')).toBeTruthy();
+  await expect(page.getByTestId('mcp-token-card')).toBeVisible();
+  await expect(page.getByTestId('mcp-created-token')).toHaveCount(0);
+  await expect(page.getByTestId('mcp-token-masked')).toBeVisible();
+  await expect(page.getByTestId('mcp-setup-preview')).not.toContainText(rotateKeyData.token);
+  await expect(page.getByTestId('mcp-key-status')).toHaveText('Active');
+
+  // By default, newly registered sites have no plugin permissions
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('Denied');
+
+  // Grant file:read + file:write with /sandbox root strictly on PHP site
+  await page.getByTestId(`edit-mcp-site-perm-${createdSiteIds.php}`).click();
+  await expect(page.getByTestId('mcp-site-perm-modal')).toBeVisible();
+  await page.getByTestId('mcp-scope-file:read').check();
+  await page.getByTestId('mcp-scope-file:write').check();
+  await expect(page.getByTestId('file-write-risk-warning')).toBeVisible();
+  await page.getByTestId('mcp-site-allowed-roots').fill('/sandbox');
+  await page.getByTestId('mcp-site-perm-submit').click();
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:read');
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:write');
+  // Other sites remain unaffected (denied by default)
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.java}`)).toContainText('Denied');
+
+  // Narrow PHP site permissions: remove file:write while retaining file:read
+  await page.getByTestId(`edit-mcp-site-perm-${createdSiteIds.php}`).click();
+  await page.getByTestId('mcp-scope-file:write').uncheck();
+  await page.getByTestId('mcp-site-perm-submit').click();
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).not.toContainText('file:write');
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:read');
+
+  // Revoke PHP site plugin permissions via GUI
+  await page.getByTestId(`revoke-mcp-site-perm-${createdSiteIds.php}`).click();
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('Denied');
+
+  // Disable & re-enable single Platform Key
+  await page.getByTestId('mcp-key-toggle-btn').click();
+  await expect(page.getByTestId('mcp-key-status')).toHaveText('Disabled');
+  await page.getByTestId('mcp-key-toggle-btn').click();
+  await expect(page.getByTestId('mcp-key-status')).toHaveText('Active');
+
+  // 5. Local Data & Activity GUI: export DB with VACUUM INTO & verify activity table
+  await page.getByTestId('nav-local').click();
+  await expect(page.getByTestId('local-data-view')).toBeVisible();
+  await page.getByTestId('export-db-btn').click();
+  await expect(page.getByTestId('toast-container')).toContainText('Excludes site PSKs');
+  await expect(page.getByTestId('activity-table')).toContainText('workspace.export_db');
+
+  // 6. Endpoint rebind state transition (credential_unbound -> confirm -> re-enabled) via Settings modal & Archive site
+  await page.getByTestId('nav-home').click();
+  const [nodeRebindPage] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByTestId(`enter-site-${createdSiteIds.nodejs}`).click(),
+  ]);
+  attachErrorListeners(nodeRebindPage);
+  await nodeRebindPage.waitForLoadState('domcontentloaded');
+  await expect(nodeRebindPage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 15_000 });
+  await nodeRebindPage.getByTestId('site-settings-btn').click();
+  await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
+  await nodeRebindPage.getByTestId('create-site-endpoint').fill('http://127.0.0.1:28084/rebound');
+  await nodeRebindPage.getByTestId('create-site-submit').click();
+  await expect(nodeRebindPage.getByTestId('unbound-credential-banner')).toBeVisible();
+  await expect(nodeRebindPage.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Rebind Required');
+  await expect(nodeRebindPage.getByTestId('site-nav-files')).toBeDisabled();
+  await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Rebind Required');
+  await nodeRebindPage.getByTestId('confirm-credential-btn').click();
+  await expect(nodeRebindPage.getByTestId('unbound-credential-banner')).toBeHidden();
+  await expect(nodeRebindPage.getByTestId('site-nav-files')).toBeEnabled();
+  // Verify SOCKS5 proxy configuration & credential redaction on Node.js site before archiving
+  await nodeRebindPage.getByTestId('site-settings-btn').click();
+  await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
+  await nodeRebindPage.getByTestId('create-site-proxy').fill('socks5://ops:supersecret@127.0.0.1:1080');
+  await nodeRebindPage.getByTestId('create-site-submit').click();
+  await expect(nodeRebindPage.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
+  await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText('socks5://127.0.0.1:1080');
+  await expect(page.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
+  await nodeRebindPage.close();
+
+  await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
+  await page.getByTestId(`archive-site-${createdSiteIds.nodejs}`).click();
+  await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Archived');
+
+  const [nodePage] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByTestId(`enter-site-${createdSiteIds.nodejs}`).click(),
+  ]);
+  attachErrorListeners(nodePage);
+  await nodePage.waitForLoadState('domcontentloaded');
+  await expect(nodePage.getByTestId('site-nav-files')).toBeDisabled();
+  await expect(nodePage.getByTestId('snapshot-detail-panel')).toBeVisible();
+  await expect(nodePage.getByTestId('collect-snapshot-btn')).toBeDisabled();
+
+  // 7. Delete site with double confirmation: Cancel keeps site; Confirm removes site, closes its window, and logs audit
+  await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
+  await page.getByTestId(`delete-site-${createdSiteIds.nodejs}`).click();
+  await expect(page.getByTestId('delete-site-modal')).toBeVisible();
+  await expect(page.getByTestId('delete-site-modal')).toContainText('Lab Node22');
+  await page.getByTestId('delete-site-cancel-btn').click();
+  await expect(page.getByTestId('delete-site-modal')).toBeHidden();
+  await expect(page.getByTestId(`site-row-${createdSiteIds.nodejs}`)).toBeVisible();
+
+  await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
+  await page.getByTestId(`delete-site-${createdSiteIds.nodejs}`).click();
+  await expect(page.getByTestId('delete-site-modal')).toBeVisible();
+  const nodeClosedPromise = nodePage.waitForEvent('close');
+  await page.getByTestId('delete-site-confirm-btn').click();
+  await nodeClosedPromise;
+  await expect(page.getByTestId(`site-row-${createdSiteIds.nodejs}`)).toHaveCount(0);
+
+  // Confirm deletion persists across reload and is recorded in activity audit log
+  await page.reload();
+  await expect(page.getByTestId('sites-table')).toBeVisible();
+  await expect(page.getByTestId(`site-row-${createdSiteIds.nodejs}`)).toHaveCount(0);
+  await page.getByTestId('nav-local').click();
+  await expect(page.getByTestId('activity-table')).toContainText('site.delete');
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection Gate & Cached Offline Mode + Hub/Diag/FS Tools', async ({ page, context }) => {
+  const consoleErrors: string[] = [];
+  const attachErrorListeners = (p: typeof page) => {
+    p.on('pageerror', (e) => consoleErrors.push(e.message));
+    p.on('console', (m) => {
+      if (m.type() === 'error') consoleErrors.push(m.text());
+    });
+  };
+  attachErrorListeners(page);
+
+  await page.goto(BASE_URL);
+
+  // Verify theme icon switch toggles cleanly between dark and light
+  const themeSwitch = page.getByTestId('theme-switcher');
+  await expect(themeSwitch).toBeVisible();
+  const initiallyDark = (await themeSwitch.getAttribute('data-theme')) === 'dark';
+  await themeSwitch.click();
+  if (initiallyDark) {
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+  } else {
+    await expect(page.locator('html')).toHaveClass(/dark/);
+  }
+  await themeSwitch.click();
+  if (initiallyDark) {
+    await expect(page.locator('html')).toHaveClass(/dark/);
+  } else {
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+  }
+
+  // 1. New Site opens progressive 4-step wizard with auto-previewed inline-PSK script
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('create-site-name').fill('Draft Onboarded PHP');
+
+  // Switch to PHP runtime and verify preview switches to noone.php
+  const phpPreviewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+  await selectWizardRuntime(page, 'php');
+  expect((await phpPreviewPromise).ok()).toBeTruthy();
+
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
+
+  // Capture draft PHP script preview via preview API response when regenerating a fresh PSK
+  const previewRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+  await page.getByTestId('create-site-regen-psk').click();
+  const previewResp = await previewRespPromise;
+  expect(previewResp.ok()).toBeTruthy();
+  const previewData = await previewResp.json();
+  expect(previewData.draft_id).toMatch(/^draft_/);
+  expect(previewData.psk_hex).toBeUndefined();
+  expect(previewData.script.filename).toBe('noone.php');
+  await openScriptPreviewDrawer(page);
+  await expect(page.getByTestId('script-content-box')).toContainText('<SITE_PSK_REDACTED>');
+  await closeScriptPreviewDrawer(page);
+  await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+  // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!
+  deployGeneratedScript('php', previewData.script.content);
+
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:28081/noone.php');
+
+  const draftTestPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST');
+  await page.getByTestId('create-site-test-btn').click();
+  const draftTestResp = await draftTestPromise;
+  expect(draftTestResp.ok(), await draftTestResp.text()).toBeTruthy();
+  await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
+  await expect(page.getByTestId('create-site-test-result')).toContainText('ms');
+
+  // Step 4: Save & Enter Site -> opens site window directly, runs connection gate, and lands on Diagnostics!
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+  const [sitePage] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByTestId('create-site-submit-enter').click(),
+  ]);
+  attachErrorListeners(sitePage);
+  await sitePage.waitForLoadState('domcontentloaded');
+
+  // Site connects automatically via Connection Gate (which auto-collects snapshot #1); collect snapshot #2 for Diff
+  await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 15_000 });
+  await expect(sitePage.getByTestId('site-live-rtt')).toBeVisible();
+  await expect(sitePage.getByTestId('latest-succeeded-card')).toContainText('1 saved');
+  await sitePage.getByTestId('collect-snapshot-btn').click();
+  await expect(sitePage.getByTestId('latest-succeeded-card')).toContainText('2 saved');
+
+  // Verify Snapshot Compare / Diff panel opens cleanly
+  await sitePage.getByTestId('diag-compare-btn').click();
+  await expect(sitePage.getByTestId('diag-diff-panel')).toBeVisible();
+
+  // Visit File Manager so directory metadata is cached & verify mtime column, clickable filename, header sort, mkdir, rename, multi-upload & dirty guard
+  await sitePage.getByTestId('site-nav-files').click();
+  await expect(sitePage.getByTestId('file-manager-view')).toBeVisible();
+  await sitePage.getByTestId('fs-path-input').fill('/sandbox');
+  await sitePage.getByTestId('fs-go-btn').click();
+  await expect(sitePage.getByTestId('fs-mtime-large.log')).toBeVisible();
+
+  // Sortable table header click (Size)
+  await sitePage.getByTestId('fs-sort-header-size').click();
+  await expect(sitePage.getByTestId('fs-sort-select')).toHaveValue('size');
+  await sitePage.getByTestId('fs-sort-header-name').click();
+  await expect(sitePage.getByTestId('fs-sort-select')).toHaveValue('name');
+
+  // Clickable filename button opens file directly (consistent with directory button) + Tail 64K
+  await sitePage.getByTestId('fs-name-btn-large.log').click();
+  await expect(sitePage.getByTestId('fs-tail-btn')).toBeVisible();
+  await sitePage.getByTestId('fs-tail-btn').click();
+  await expect(sitePage.getByTestId('fs-file-content')).toContainText('line=');
+
+  // New Folder (mkdir) + Rename / Move via GUI modals
+  await sitePage.getByTestId('fs-mkdir-btn').click();
+  await expect(sitePage.getByTestId('fs-mkdir-modal')).toBeVisible();
+  await sitePage.getByTestId('fs-mkdir-path').fill('ux_folder');
+  await sitePage.getByTestId('fs-mkdir-submit').click();
+  await expect(sitePage.getByTestId('fs-entry-ux_folder')).toBeVisible();
+
+  await sitePage.getByTestId('fs-rename-ux_folder').click();
+  await expect(sitePage.getByTestId('fs-rename-modal')).toBeVisible();
+  await sitePage.getByTestId('fs-rename-input').fill('ux_folder_renamed');
+  await sitePage.getByTestId('fs-rename-submit').click();
+  await expect(sitePage.getByTestId('fs-entry-ux_folder_renamed')).toBeVisible();
+
+  // Multi-file upload via <input multiple>
+  const multiA = path.join(os.tmpdir(), 'e2e_multi_a.txt');
+  const multiB = path.join(os.tmpdir(), 'e2e_multi_b.txt');
+  fs.writeFileSync(multiA, 'alpha-file', 'utf8');
+  fs.writeFileSync(multiB, 'beta-file', 'utf8');
+  await sitePage.getByTestId('fs-upload-input').setInputFiles([multiA, multiB]);
+  await expect(sitePage.getByTestId('toast-container')).toContainText('2/2');
+  await expect(sitePage.getByTestId('fs-entry-e2e_multi_a.txt')).toBeVisible();
+  await expect(sitePage.getByTestId('fs-entry-e2e_multi_b.txt')).toBeVisible();
+  fs.rmSync(multiA, { force: true });
+  fs.rmSync(multiB, { force: true });
+
+  // Editor dirty guard: unsaved edit blocks closing viewer until confirmed
+  await sitePage.getByTestId('fs-name-btn-e2e_multi_a.txt').click();
+  await sitePage.getByTestId('fs-edit-btn').click();
+  await sitePage.getByTestId('fs-editor-textarea').fill('unsaved-dirty-change');
+  await expect(sitePage.getByTestId('fs-editor-dirty-badge')).toBeVisible();
+  await sitePage.getByTestId('fs-close-viewer-btn').click();
+  await expect(sitePage.getByTestId('fs-unsaved-modal')).toBeVisible();
+  await sitePage.getByTestId('fs-unsaved-keep-btn').click();
+  await expect(sitePage.getByTestId('fs-editor-textarea')).toHaveValue('unsaved-dirty-change');
+  await sitePage.getByTestId('fs-close-viewer-btn').click();
+  await sitePage.getByTestId('fs-unsaved-discard-btn').click();
+  await expect(sitePage.getByTestId('fs-file-viewer')).toHaveCount(0);
+
+  // 2. Point site to an unreachable local port via Settings modal and confirm credential rebind
+  await sitePage.getByTestId('site-settings-btn').click();
+  await expect(sitePage.getByTestId('edit-site-modal')).toBeVisible();
+  await sitePage.getByTestId('create-site-endpoint').fill('http://127.0.0.1:19999/dead.php');
+  await sitePage.getByTestId('create-site-submit').click();
+  await expect(sitePage.getByTestId('unbound-credential-banner')).toBeVisible();
+  await sitePage.getByTestId('confirm-credential-btn').click();
+  await expect(sitePage.getByTestId('unbound-credential-banner')).toBeHidden();
+  const deadSiteUrl = sitePage.url().replace(/\?.*$/, '');
+  await sitePage.close();
+
+  // Reopen the unreachable site -> Connection Gate fails and offers Enter Cached Site (Read-Only)!
+  const offlinePage = await context.newPage();
+  attachErrorListeners(offlinePage);
+  await offlinePage.goto(deadSiteUrl);
+  await expect(offlinePage.getByTestId('site-connect-failed')).toBeVisible({ timeout: 15_000 });
+  await expect(offlinePage.getByTestId('enter-cached-mode-btn')).toBeVisible();
+  await offlinePage.getByTestId('enter-cached-mode-btn').click();
+
+  // Verify Cached Offline Mode: banner shown, Diagnostics snapshots readable, Collect disabled
+  await expect(offlinePage.getByTestId('cached-mode-banner')).toBeVisible();
+  await expect(offlinePage.getByTestId('snapshot-detail-panel')).toBeVisible();
+  await expect(offlinePage.getByTestId('collect-snapshot-btn')).toBeDisabled();
+
+  // Verify File Manager cached directory view (metadata-only, read-only)
+  await offlinePage.getByTestId('site-nav-files').click();
+  await expect(offlinePage.getByTestId('fs-cached-notice')).toBeVisible();
+  await expect(offlinePage.getByTestId('fs-entry-large.log')).toBeVisible();
+  await expect(offlinePage.getByTestId('fs-view-large.log')).toBeDisabled();
+  await offlinePage.close();
+
+  // 3. Control Hub search, filter pills, and Cmd+K Quick Switcher
+  await page.getByTestId('nav-home').click();
+  await page.getByTestId('sites-search-input').fill('Draft Onboarded');
+  await expect(page.getByTestId('sites-table')).toContainText('Draft Onboarded PHP');
+  await page.getByTestId('sites-search-input').fill('');
+  await page.getByTestId('quick-switcher-trigger').click();
+  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
+  await page.getByTestId('quick-switcher-input').fill('Draft Onboarded');
+  await expect(page.getByTestId('quick-switcher-modal')).toContainText('Draft Onboarded PHP');
+  await page.keyboard.press('Escape');
+
+  const unexpectedErrors = consoleErrors.filter(
+    (e) => !e.includes('status of 502 (Bad Gateway)')
+  );
+  expect(unexpectedErrors).toEqual([]);
+});

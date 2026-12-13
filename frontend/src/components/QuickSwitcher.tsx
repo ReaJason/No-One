@@ -1,0 +1,379 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Activity01Icon,
+  ArrowUpRight01Icon,
+  CommandLineIcon,
+  Database01Icon,
+  Folder01Icon,
+  Home01Icon,
+  McpServerIcon,
+  PuzzleIcon,
+  Search01Icon,
+  SlidersHorizontalIcon,
+} from '@hugeicons/core-free-icons';
+
+import type { HubTab } from '@/App';
+import { useI18n } from '@/lib/i18n';
+import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { flattenGroupOptions, getGroupPathLabel } from '@/lib/siteGroups';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { TooltipGroup, TooltipGroupStrip, TooltipLabel } from '@/components/ui/tooltip';
+import { DEFAULT_GROUP_ID, type Site, type SiteGroup, type SiteTab } from '@/types';
+import { cn } from 'cn';
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  sites: Site[];
+  groups: SiteGroup[];
+  openSiteIds: Set<string>;
+  onEnterSite: (site: Site, tab?: SiteTab) => void;
+  onSelectGroup: (groupId: string) => void;
+  onSwitchHubTab: (tab: HubTab) => void;
+}
+
+export const QuickSwitcher: React.FC<Props> = ({
+  open,
+  onOpenChange,
+  sites,
+  groups,
+  openSiteIds,
+  onEnterSite,
+  onSelectGroup,
+  onSwitchHubTab,
+}) => {
+  const { t } = useI18n();
+  const defaultGroupLabel = t('groups.default_name');
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setActiveIndex(0);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const groupPathById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const g of groups) {
+      m.set(g.id, getGroupPathLabel(groups, g.id, defaultGroupLabel));
+    }
+    return m;
+  }, [groups, defaultGroupLabel]);
+
+  const filteredSites = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sites;
+    return sites.filter((s) => {
+      const gPath = (
+        groupPathById.get(s.group_id) ||
+        (s.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : s.group_name) ||
+        ''
+      ).toLowerCase();
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        s.runtime.toLowerCase().includes(q) ||
+        gPath.includes(q) ||
+        (s.endpoint || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sites, query, groupPathById, defaultGroupLabel]);
+
+  const filteredGroups = useMemo(() => {
+    const allOpts = flattenGroupOptions(groups, {
+      includeDefault: true,
+      defaultLabel: defaultGroupLabel,
+    });
+    const q = query.trim().toLowerCase();
+    if (!q) return allOpts.length > 1 ? allOpts : [];
+    return allOpts.filter((g) => g.pathLabel.toLowerCase().includes(q));
+  }, [groups, query, defaultGroupLabel]);
+
+  const navItems: Array<{ id: HubTab; label: string; icon: typeof Home01Icon }> = [
+    { id: 'home', label: t('nav.home'), icon: Home01Icon },
+    { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: SlidersHorizontalIcon },
+    { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
+    { id: 'local', label: t('nav.local_data'), icon: Database01Icon },
+  ];
+
+  const filteredNav = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return navItems;
+    return navItems.filter((n) => n.label.toLowerCase().includes(q));
+  }, [query, t]);
+
+  const flatActions = useMemo(() => {
+    const out: Array<{ key: string; run: () => void }> = [];
+    for (const st of filteredSites) {
+      out.push({
+        key: `site:${st.id}`,
+        run: () => {
+          onOpenChange(false);
+          onEnterSite(st);
+        },
+      });
+    }
+    for (const g of filteredGroups) {
+      out.push({
+        key: `group:${g.id}`,
+        run: () => {
+          onOpenChange(false);
+          onSelectGroup(g.id);
+        },
+      });
+    }
+    for (const item of filteredNav) {
+      out.push({
+        key: `nav:${item.id}`,
+        run: () => {
+          onOpenChange(false);
+          onSwitchHubTab(item.id);
+        },
+      });
+    }
+    return out;
+  }, [filteredSites, filteredGroups, filteredNav, onOpenChange, onEnterSite, onSelectGroup, onSwitchHubTab]);
+
+  const activeKey = flatActions[activeIndex]?.key ?? '';
+
+  function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (flatActions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % flatActions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + flatActions.length) % flatActions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      flatActions[activeIndex]?.run();
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg" data-testid="quick-switcher-modal">
+        <DialogHeader>
+          <DialogTitle>{t('quick.title')}</DialogTitle>
+        </DialogHeader>
+
+        <InputGroup>
+          <InputGroupAddon align="inline-start">
+            <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+          </InputGroupAddon>
+          <InputGroupInput
+            autoFocus
+            placeholder={t('quick.placeholder')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            data-testid="quick-switcher-input"
+          />
+        </InputGroup>
+
+        <div className="flex max-h-80 flex-col gap-4 overflow-y-auto pr-0.5">
+          {filteredSites.length > 0 && (
+            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-0.5">
+              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                {t('nav.sites')}
+              </div>
+              {filteredSites.map((st) => {
+                const isOpen = openSiteIds.has(st.id);
+                const canFiles =
+                  !st.archived_at &&
+                  Boolean(st.endpoint) &&
+                  st.credential_bound &&
+                  st.status !== 'pending_deploy';
+                const groupLabel =
+                  groupPathById.get(st.group_id) ||
+                  (st.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name);
+                return (
+                  <div
+                    key={st.id}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-muted/60',
+                      activeKey === `site:${st.id}` && 'bg-muted/80'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 flex-col items-start text-left"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onEnterSite(st);
+                      }}
+                    >
+                      <div className="flex items-center gap-2">
+                        {isOpen && (
+                          <span
+                            aria-hidden="true"
+                            className="size-1.5 shrink-0 rounded-full bg-primary"
+                          />
+                        )}
+                        <span className="truncate font-medium text-foreground">{st.name}</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {getRuntimeMeta(st.runtime, t).label}
+                          {groupLabel ? ` · ${groupLabel}` : ''}
+                        </span>
+                      </div>
+                      <span className="max-w-full truncate font-mono text-[11px] text-muted-foreground">
+                        {st.endpoint || st.id}
+                      </span>
+                    </button>
+
+                    <TooltipGroupStrip className="flex shrink-0 items-center gap-1">
+                      <TooltipLabel content={t('quick.open_diagnostics')}>
+                        <button
+                          type="button"
+                          aria-label={t('quick.open_diagnostics')}
+                          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                          onClick={() => {
+                            onOpenChange(false);
+                            onEnterSite(st, 'diagnostics');
+                          }}
+                        >
+                          <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} className="size-3.5" />
+                        </button>
+                      </TooltipLabel>
+                      {canFiles && st.runtime !== 'asp' && (
+                        <>
+                          <TooltipLabel content={t('quick.open_files')}>
+                            <button
+                              type="button"
+                              aria-label={t('quick.open_files')}
+                              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                              onClick={() => {
+                                onOpenChange(false);
+                                onEnterSite(st, 'files');
+                              }}
+                            >
+                              <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5" />
+                            </button>
+                          </TooltipLabel>
+                          <TooltipLabel content={t('quick.open_terminal')}>
+                            <button
+                              type="button"
+                              aria-label={t('quick.open_terminal')}
+                              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                              onClick={() => {
+                                onOpenChange(false);
+                                onEnterSite(st, 'terminal');
+                              }}
+                            >
+                              <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} className="size-3.5" />
+                            </button>
+                          </TooltipLabel>
+                        </>
+                      )}
+                      {canFiles && (
+                        <TooltipLabel content={t('quick.open_plugins')}>
+                          <button
+                            type="button"
+                            aria-label={t('quick.open_plugins')}
+                            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                            onClick={() => {
+                              onOpenChange(false);
+                              onEnterSite(st, 'plugins');
+                            }}
+                          >
+                            <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="size-3.5" />
+                          </button>
+                        </TooltipLabel>
+                      )}
+                    </TooltipGroupStrip>
+                  </div>
+                );
+              })}
+            </TooltipGroup>
+          )}
+
+          {filteredGroups.length > 0 && (
+            <div className="flex flex-col gap-0.5">
+              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                {t('nav.groups')}
+              </div>
+              {filteredGroups.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={cn(
+                    'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60',
+                    activeKey === `group:${g.id}` && 'bg-muted/80'
+                  )}
+                  onClick={() => {
+                    onOpenChange(false);
+                    onSelectGroup(g.id);
+                  }}
+                >
+                  <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                    <HugeiconsIcon
+                      icon={Folder01Icon}
+                      strokeWidth={2}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                    <span className="truncate">{g.pathLabel}</span>
+                  </span>
+                  <HugeiconsIcon
+                    icon={ArrowUpRight01Icon}
+                    strokeWidth={2}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {filteredNav.length > 0 && (
+            <div className="flex flex-col gap-0.5">
+              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                {t('nav.views')}
+              </div>
+              {filteredNav.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={cn(
+                    'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60',
+                    activeKey === `nav:${item.id}` && 'bg-muted/80'
+                  )}
+                  onClick={() => {
+                    onOpenChange(false);
+                    onSwitchHubTab(item.id);
+                  }}
+                >
+                  <span className="flex items-center gap-2 font-medium text-foreground">
+                    <HugeiconsIcon
+                      icon={item.icon}
+                      strokeWidth={2}
+                      className="size-3.5 text-muted-foreground"
+                    />
+                    {item.label}
+                  </span>
+                  <HugeiconsIcon
+                    icon={ArrowUpRight01Icon}
+                    strokeWidth={2}
+                    className="size-3.5 text-muted-foreground"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {filteredSites.length === 0 && filteredGroups.length === 0 && filteredNav.length === 0 && (
+            <div className="py-6 text-center text-xs text-muted-foreground">
+              {t('quick.no_matches', { query })}
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+};

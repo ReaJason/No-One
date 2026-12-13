@@ -1,0 +1,262 @@
+import { test, expect } from '@playwright/test';
+import { execFileSync, spawn, ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  closeScriptPreviewDrawer,
+  openScriptPreviewDrawer,
+  wizardNext,
+} from './helpers/siteWizard';
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+
+let serverProc: ChildProcess | null = null;
+let workspaceDir = '';
+let baseURL = '';
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close();
+        reject(new Error('failed to allocate free port'));
+        return;
+      }
+      const { port } = addr;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForServer(url: string, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${url}/api/workspace`);
+      if (r.ok) return;
+    } catch (err) {
+      lastError = err;
+    }
+    await new Promise((res) => setTimeout(res, 150));
+  }
+  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
+  throw new Error(`Timed out waiting for NoOne server at ${url}${suffix}`);
+}
+
+test.beforeAll(async () => {
+  const binPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
+  if (!fs.existsSync(binPath)) {
+    execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, CGO_ENABLED: '0' },
+      stdio: 'inherit',
+    });
+  }
+
+  const httpPort = await getFreePort();
+  const mcpPort = await getFreePort();
+  baseURL = `http://127.0.0.1:${httpPort}`;
+
+  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-webkit-'));
+  serverProc = spawn(
+    binPath,
+    [
+      '-headless',
+      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
+      '-workspace', workspaceDir,
+      '-http-addr', `127.0.0.1:${httpPort}`,
+      '-mcp-addr', `127.0.0.1:${mcpPort}`,
+      '-secret-mode', 'file',
+    ],
+    { cwd: REPO_ROOT, stdio: 'pipe' }
+  );
+  await waitForServer(baseURL);
+});
+
+test.afterAll(async () => {
+  if (serverProc) {
+    const proc = serverProc;
+    serverProc = null;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 2000);
+      proc.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      proc.kill('SIGTERM');
+    });
+  }
+  if (workspaceDir) {
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script preview, theme switcher, and persistent app.log', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (e) => consoleErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error') consoleErrors.push(m.text());
+  });
+
+  await page.goto(baseURL);
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+
+  // 1. Open Create Site wizard, verify runtime order & version labels, preview script in drawer across tabs, and close cleanly
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+  const runtimeCardLabels = await page
+    .locator('[data-testid^="wizard-runtime-card-"] span.font-heading')
+    .allTextContents();
+  expect(runtimeCardLabels.map((s) => s.trim())).toEqual([
+    'Java (JDK 1.5+)',
+    '.NET (.NET 3.5+)',
+    'Node.js (Node 16+)',
+    'PHP (PHP 5.3+)',
+    'Classic ASP (JScript 5+)',
+  ]);
+  await page.getByTestId('create-site-name').fill('WebKit Probe');
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  await page.getByTestId('builtin-generate-btn').click();
+  await expect(page.getByTestId('create-site-copy-script')).toBeVisible();
+  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
+  await page.getByTestId('site-config-discard-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  // 2. Open and close Quick Switcher modal
+  await page.getByTestId('quick-switcher-trigger').click();
+  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
+  await expect(page.getByTestId('quick-switcher-input')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
+
+  // 3. Navigate through sidebar views (Traffic Profiles -> MCP Access -> Local Data -> back to Default group)
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await expect(page.locator('[data-testid^="traffic-profile-card-"]').first()).toBeVisible();
+
+  await page.getByTestId('nav-mcp').click();
+  await expect(page.getByTestId('mcp-view')).toBeVisible();
+
+  await page.getByTestId('nav-local').click();
+  await expect(page.getByTestId('theme-switcher')).toBeVisible();
+
+  // Clicking footer MCP status navigates back to MCP Access cleanly
+  await page.getByTestId('footer-mcp-status').click();
+  await expect(page.getByTestId('mcp-view')).toBeVisible();
+
+  await page.getByTestId('group-select-default').click();
+  await expect(page.getByTestId('sites-view')).toBeVisible();
+
+  // 4. Verify persistent applog file was created inside workspace/logs/app.log
+  const appLogPath = path.join(workspaceDir, 'logs', 'app.log');
+  expect(fs.existsSync(appLogPath)).toBe(true);
+  const logText = fs.readFileSync(appLogPath, 'utf8');
+  expect(logText).toContain('NoOne Desktop API listening');
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('WKWebView sidebar click recovery: inverted up->down tap, dropped click, missing pointerdown, and drag-off cancel', async ({ page }) => {
+  await page.goto(baseURL);
+  await expect(page.getByTestId('home-view')).toBeVisible();
+
+  // 1. Inverted up(detail=0) -> down(detail=1) on nav-mcp (WKWebView NSTextInputContext race)
+  const invertedClicks = await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="nav-mcp"]')!;
+    let count = 0;
+    const onClick = () => { count++; };
+    btn.addEventListener('click', onClick);
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: x, clientY: y }));
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    const md = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y });
+    btn.dispatchEvent(md);
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    btn.removeEventListener('click', onClick);
+    return { count, mousedownPrevented: md.defaultPrevented };
+  });
+  expect(invertedClicks).toEqual({ count: 1, mousedownPrevented: true });
+  await expect(page.getByTestId('mcp-view')).toBeVisible();
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-sidebar-nav-active', 'true');
+
+  // 2. Dropped native click after normal pointerdown -> pointerup on same nav row (nav-local)
+  const droppedClicks = await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="nav-local"]')!;
+    let count = 0;
+    const onClick = () => { count++; };
+    btn.addEventListener('click', onClick);
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    btn.removeEventListener('click', onClick);
+    return count;
+  });
+  expect(droppedClicks).toBe(1);
+  await expect(page.getByTestId('nav-local')).toHaveAttribute('data-sidebar-nav-active', 'true');
+
+  // 3. Click where WebKit skips pointerdown and fires mousedown -> pointerup -> mouseup -> click
+  await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="nav-traffic-profiles"]')!;
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+  // 4. Drag-off cancel must NOT activate target nav item
+  await page.evaluate(async () => {
+    const mcp = document.querySelector<HTMLElement>('[data-testid="nav-mcp"]')!;
+    const sites = document.querySelector<HTMLElement>('[data-testid="nav-home"]')!;
+    const mr = mcp.getBoundingClientRect();
+    const sr = sites.getBoundingClientRect();
+    mcp.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: mr.left + 20, clientY: mr.top + 10 }));
+    sites.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: sr.left + 20, clientY: sr.top + 10 }));
+    sites.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: sr.left + 20, clientY: sr.top + 10 }));
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await expect(page.getByTestId('nav-traffic-profiles')).toHaveAttribute('data-sidebar-nav-active', 'true');
+
+  // 5. External drag (pointerdown in main content, pointerup on nav-mcp) must NOT record an orphanUp
+  await page.evaluate(async () => {
+    const main = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')!;
+    const mcp = document.querySelector<HTMLElement>('[data-testid="nav-mcp"]')!;
+    const sites = document.querySelector<HTMLElement>('[data-testid="nav-home"]')!;
+    const mr = mcp.getBoundingClientRect();
+    const sr = sites.getBoundingClientRect();
+    main.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: 500, clientY: 200 }));
+    mcp.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: mr.left + 20, clientY: mr.top + 10 }));
+    // Immediately press down on nav-mcp and drag off: must NOT falsely trigger inverted recovery
+    mcp.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: mr.left + 20, clientY: mr.top + 10 }));
+    sites.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: sr.left + 20, clientY: sr.top + 10 }));
+    sites.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: sr.left + 20, clientY: sr.top + 10 }));
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+});

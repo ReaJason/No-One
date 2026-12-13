@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  ApiError,
+  classifyError,
+  formatErrorMessage,
+  runtimesMatch,
+  type ErrorCategory,
+} from './errors.ts';
+
+test('classifies all required connection and runtime error categories with actionable next steps', () => {
+  const cases: Array<{
+    name: string;
+    input: unknown;
+    wantCategory: ErrorCategory;
+  }> = [
+    {
+      name: 'structured connection_refused',
+      input: new ApiError('connection_refused', 'dial tcp 127.0.0.1:19999: connect: connection refused', 502),
+      wantCategory: 'connection_refused',
+    },
+    {
+      name: 'legacy network_error with Go connection refused',
+      input: new ApiError(
+        'network_error',
+        'Post "http://127.0.0.1:19999/dead.php": dial tcp 127.0.0.1:19999: connect: connection refused',
+        502
+      ),
+      wantCategory: 'connection_refused',
+    },
+    {
+      name: 'structured dns_failed',
+      input: new ApiError('dns_failed', 'dial tcp: lookup missing.invalid: no such host', 502),
+      wantCategory: 'dns_failed',
+    },
+    {
+      name: 'legacy network_error with Go DNS error',
+      input: new ApiError('network_error', 'Post "http://bad.invalid": dial tcp: lookup bad.invalid: no such host', 502),
+      wantCategory: 'dns_failed',
+    },
+    {
+      name: 'timeout',
+      input: new ApiError('timeout', 'context deadline exceeded (Client.Timeout exceeded)', 504),
+      wantCategory: 'timeout',
+    },
+    {
+      name: 'tls_verify_failed',
+      input: new ApiError('tls_verify_failed', 'x509: certificate signed by unknown authority', 502),
+      wantCategory: 'tls_failed',
+    },
+    {
+      name: 'auth_failed via unauthenticated_response',
+      input: new ApiError('unauthenticated_response', 'invalid NNEP response frame', 502),
+      wantCategory: 'auth_failed',
+    },
+    {
+      name: 'auth_failed via credential_missing',
+      input: new ApiError('credential_missing', 'secret not found', 412),
+      wantCategory: 'auth_failed',
+    },
+    {
+      name: 'runtime_mismatch',
+      input: { code: 'runtime_mismatch', message: 'expected=php, reported=java-17' },
+      wantCategory: 'runtime_mismatch',
+    },
+    {
+      name: 'script_not_deployed structured',
+      input: new ApiError('script_not_deployed', 'endpoint returned HTTP 404 (text/html)', 502),
+      wantCategory: 'script_not_deployed',
+    },
+    {
+      name: 'script_not_deployed from legacy unauthenticated_response 404',
+      input: new ApiError(
+        'unauthenticated_response',
+        'endpoint returned invalid NNEP response HTTP 404 (text/html): bad status',
+        502
+      ),
+      wantCategory: 'script_not_deployed',
+    },
+    {
+      name: 'proxy_failed structured',
+      input: new ApiError('proxy_failed', 'proxyconnect tcp: dial tcp 127.0.0.1:8080: connect: connection refused', 502),
+      wantCategory: 'proxy_failed',
+    },
+    {
+      name: 'proxy_failed from legacy network_error proxyconnect',
+      input: new ApiError(
+        'network_error',
+        'Post "http://target/noone.php": proxyconnect tcp: dial tcp 127.0.0.1:8080: connect: connection refused',
+        502
+      ),
+      wantCategory: 'proxy_failed',
+    },
+    {
+      name: 'proxy_failed from socks connect failure',
+      input: new ApiError(
+        'network_error',
+        'Post "http://target/noone.php": socks connect tcp 127.0.0.1:1080->target:80: dial tcp 127.0.0.1:1080: connect: connection refused',
+        502
+      ),
+      wantCategory: 'proxy_failed',
+    },
+    {
+      name: 'proxy_failed from invalid_proxy',
+      input: new ApiError('invalid_proxy', 'proxy scheme must be http://, https://, socks5://, or socks5h://', 400),
+      wantCategory: 'proxy_failed',
+    },
+  ];
+
+  for (const tc of cases) {
+    for (const locale of ['zh', 'en'] as const) {
+      const info = classifyError(tc.input, locale);
+      assert.equal(info.category, tc.wantCategory, `${tc.name} (${locale})`);
+      assert.ok(info.title.length > 0, `${tc.name} (${locale}) missing title`);
+      assert.ok(info.summary.length > 0, `${tc.name} (${locale}) missing summary`);
+      assert.ok(info.nextSteps.length > 0, `${tc.name} (${locale}) missing nextSteps`);
+      assert.equal(info.nextStep, info.nextSteps[0]);
+      const formatted = formatErrorMessage(info, locale);
+      assert.ok(!formatted.includes('dial tcp'), `${tc.name} (${locale}) leaked Go dial error: ${formatted}`);
+      assert.ok(!formatted.includes('network_error'), `${tc.name} (${locale}) leaked raw error code: ${formatted}`);
+      assert.ok(!formatted.startsWith('['), `${tc.name} (${locale}) used [code] prefix: ${formatted}`);
+    }
+  }
+});
+
+test('unknown errors do not display raw [code] message to end users while preserving technicalDetail', () => {
+  const err = new ApiError('mystery_backend_fault', 'internal panic at line 42', 500);
+
+  const zh = classifyError(err, 'zh');
+  assert.equal(zh.category, 'unknown');
+  assert.ok(!zh.summary.includes('mystery_backend_fault'));
+  assert.ok(!zh.summary.includes('internal panic'));
+  assert.ok(zh.nextSteps.length > 0);
+  assert.equal(zh.technicalDetail, '[mystery_backend_fault] internal panic at line 42');
+  const zhFormatted = formatErrorMessage(zh, 'zh');
+  assert.ok(!zhFormatted.includes('[mystery_backend_fault]'));
+
+  const en = classifyError(err, 'en');
+  assert.equal(en.category, 'unknown');
+  assert.ok(!en.summary.includes('mystery_backend_fault'));
+  assert.ok(en.nextSteps.length > 0);
+  assert.equal(en.technicalDetail, '[mystery_backend_fault] internal panic at line 42');
+});
+
+test('bare stored error codes like site.last_error classify cleanly', () => {
+  const info = classifyError('connection_refused', 'zh');
+  assert.equal(info.category, 'connection_refused');
+  assert.equal(info.title, '连接被拒绝');
+  assert.equal(info.technicalDetail, 'connection_refused');
+
+  const legacy = classifyError('network_error', 'zh');
+  assert.equal(legacy.category, 'network_error');
+  assert.equal(legacy.title, '网络连接异常');
+});
+
+test('runtimesMatch normalizes runtime families consistently with Go backend', () => {
+  assert.equal(runtimesMatch('nodejs', 'node-22.1.0'), true);
+  assert.equal(runtimesMatch('nodejs', 'node v22.1.0'), true);
+  assert.equal(runtimesMatch('php', 'PHP 8.4.1'), true);
+  assert.equal(runtimesMatch('php', 'php 8.3.6'), true);
+  assert.equal(runtimesMatch('java', 'java-17'), true);
+  assert.equal(runtimesMatch('java', 'java 1.8.0_342'), true);
+  assert.equal(runtimesMatch('dotnet', '.NET 8.0'), true);
+  assert.equal(runtimesMatch('dotnet', 'dotnet 8.0.0'), true);
+  assert.equal(runtimesMatch('asp', 'JScript 5.8'), true);
+  assert.equal(runtimesMatch('java', '1.8.0_342'), true);
+  assert.equal(runtimesMatch('php', '8.3.6'), true);
+  assert.equal(runtimesMatch('nodejs', '1.8.0_342'), false);
+  assert.equal(runtimesMatch('dotnet', '8.3.6'), false);
+  assert.equal(runtimesMatch('asp', '1.8.0_342'), false);
+  assert.equal(runtimesMatch('php', 'java-17'), false);
+  assert.equal(runtimesMatch('php', 'java 1.8.0_342'), false);
+  assert.equal(runtimesMatch('java', 'php 8.3.6'), false);
+  assert.equal(runtimesMatch('nodejs', 'php-8.3'), false);
+});

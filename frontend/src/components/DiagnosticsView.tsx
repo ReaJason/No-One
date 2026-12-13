@@ -1,0 +1,1891 @@
+import React, { memo, useEffect, useMemo, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Activity01Icon,
+  Copy01Icon,
+  Download01Icon,
+  Folder01Icon,
+  InformationCircleIcon,
+  RefreshIcon,
+  Search01Icon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { copyText } from '@/lib/clipboard';
+import {
+  flattenRuntimeProperties,
+  formatBytes,
+  formatTimestamp,
+  formatUptimeSeconds,
+  type SysInfoSnapshotData,
+} from '@/components/diagnostics/formatters';
+import { KeyValueList } from '@/components/diagnostics/KeyValueList';
+import { MemoryCharts, type DonutMetric } from '@/components/diagnostics/MemoryCharts';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { pushToast } from '@/components/ui/toast';
+import {
+  DisabledTooltipWrapper,
+  TooltipGroup,
+  TooltipLabel,
+  TruncatedTooltip,
+} from '@/components/ui/tooltip';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
+import type { CollectionRun, Site, Snapshot } from '@/types';
+
+interface Props {
+  site: Site;
+  offlineCachedMode?: boolean;
+  onRefreshSites: () => Promise<void>;
+  onLatestSnapshotLoaded?: (data: SysInfoSnapshotData | null) => void;
+  onOpenPathInFiles?: (path: string) => void;
+}
+
+function thresholdColor(pct: number, defaultToken: string): string {
+  if (pct >= 90) return 'var(--destructive)';
+  if (pct >= 75) return 'var(--status-warn)';
+  return defaultToken;
+}
+
+function fmtText(v: unknown, t: TranslateFn, fallback = '-'): string {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v === 'boolean') return v ? t('common.yes') : t('common.no');
+  if (Array.isArray(v)) return v.length ? v.join(', ') : fallback;
+  return String(v);
+}
+
+/* ==================== OsWidget ==================== */
+const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData }) {
+  const { t } = useI18n();
+  const host = data.host ?? {};
+  const container = data.container;
+  const runtime = data.runtime ?? {};
+  const meta = data.meta;
+
+  const hostname = fmtText(host.hostname, t);
+  const platform = host.os_family
+    ? runtime.bitness
+      ? `${host.os_family} (${t('diag.bitness', { bits: runtime.bitness })})`
+      : host.os_family
+    : '-';
+  const osName = fmtText(host.os_name, t);
+  const archText = host.arch
+    ? host.cpu_cores
+      ? t('diag.arch_cores', { arch: host.arch, cores: host.cpu_cores })
+      : host.arch
+    : '-';
+  const kernelVersion =
+    host.kernel_version && host.os_version && host.kernel_version !== host.os_version
+      ? `${host.os_version} (${host.kernel_version})`
+      : fmtText(host.kernel_version || host.os_version, t);
+
+  const loadAvgText =
+    host.load_avg && host.load_avg.length > 0
+      ? host.load_avg.map((n) => n.toFixed(2)).join(' / ')
+      : null;
+
+  const extraSpecs: Array<{ label: string; value: string; mono?: boolean }> = [
+    { label: t('diag.kernel'), value: kernelVersion, mono: true },
+  ];
+  if (host.uptime_sec !== undefined) {
+    extraSpecs.push({ label: t('diag.uptime'), value: formatUptimeSeconds(host.uptime_sec) });
+  }
+  if (loadAvgText) {
+    extraSpecs.push({ label: t('diag.load'), value: loadAvgText, mono: true });
+  }
+  if (host.total_memory_bytes !== undefined) {
+    extraSpecs.push({
+      label: t('diag.host_memory'),
+      value:
+        host.free_memory_bytes !== undefined
+          ? t('diag.host_memory_free', {
+              free: formatBytes(host.free_memory_bytes),
+              total: formatBytes(host.total_memory_bytes),
+            })
+          : formatBytes(host.total_memory_bytes),
+      mono: true,
+    });
+  }
+  if (container?.cgroup_mem_limit_bytes !== undefined) {
+    extraSpecs.push({
+      label: t('diag.cgroup_memory'),
+      value: `${
+        container.cgroup_mem_usage_bytes !== undefined
+          ? `${formatBytes(container.cgroup_mem_usage_bytes)} / `
+          : ''
+      }${formatBytes(container.cgroup_mem_limit_bytes)}`,
+      mono: true,
+    });
+  }
+  if (container?.k8s_namespace) {
+    extraSpecs.push({
+      label: t('diag.kubernetes'),
+      value: `${container.k8s_namespace}${container.k8s_pod_name ? ` / ${container.k8s_pod_name}` : ''}`,
+      mono: true,
+    });
+  }
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-heading text-sm font-semibold text-foreground">{t('diag.os')}</h2>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          {container?.is_container && (
+            <span className="font-medium text-primary">
+              {container.k8s_detected
+                ? t('diag.kubernetes')
+                : fmtText(container.runtime, t, t('diag.container_fallback'))}
+              {container.cgroup_version ? ` · cgroup v${container.cgroup_version}` : ''}
+            </span>
+          )}
+          {meta?.probe_duration_ms !== undefined && meta.probe_duration_ms > 0 && (
+            <span className="font-mono tabular-nums">{meta.probe_duration_ms} ms</span>
+          )}
+        </div>
+      </div>
+
+      <TooltipGroup
+        side="top"
+        sideOffset={4}
+        className="grid grid-cols-2 gap-x-6 gap-y-3 lg:grid-cols-4"
+      >
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.hostname')}</div>
+          <TruncatedTooltip
+            as="div"
+            className="text-sm font-medium text-foreground"
+            content={hostname !== '-' ? hostname : undefined}
+          >
+            {hostname}
+          </TruncatedTooltip>
+        </div>
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.platform')}</div>
+          <div className="truncate text-sm font-medium text-foreground">{platform}</div>
+        </div>
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.os_name')}</div>
+          <TruncatedTooltip
+            as="div"
+            className="text-sm font-medium text-foreground"
+            content={osName !== '-' ? osName : undefined}
+          >
+            {osName}
+          </TruncatedTooltip>
+        </div>
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.architecture')}</div>
+          <div className="truncate text-sm font-medium text-foreground">{archText}</div>
+        </div>
+      </TooltipGroup>
+
+      <TooltipGroup
+        side="top"
+        sideOffset={4}
+        className="grid grid-cols-1 gap-x-6 gap-y-2 pt-1 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        {extraSpecs.map((item) => (
+          <div key={item.label} className="min-w-0">
+            <div className="text-[11px] text-muted-foreground">{item.label}</div>
+            <TruncatedTooltip
+              as="div"
+              className={cn(
+                'text-xs text-foreground',
+                item.mono && 'font-mono tabular-nums'
+              )}
+              content={item.value}
+            >
+              {item.value}
+            </TruncatedTooltip>
+          </div>
+        ))}
+      </TooltipGroup>
+    </section>
+  );
+});
+
+/* ==================== ProcessWidget ==================== */
+const ProcessWidget = memo(function ProcessWidget({
+  data,
+  onOpenPathInFiles,
+}: {
+  data: SysInfoSnapshotData;
+  onOpenPathInFiles?: (path: string) => void;
+}) {
+  const { t } = useI18n();
+  const proc = data.process ?? {};
+  const rt = data.runtime ?? {};
+  const fs = data.filesystem ?? {};
+  const caps = data.capabilities ?? {};
+  const identity = data.identity ?? {};
+
+  const runtimeVer = `${fmtText(rt.language, t)} ${fmtText(rt.language_version, t)}`.trim();
+  const userDisplay = proc.user
+    ? proc.uid !== undefined
+      ? `${proc.user} (${proc.uid})`
+      : proc.user
+    : proc.uid !== undefined
+    ? `uid:${proc.uid}`
+    : '-';
+  const pidDisplay = proc.pid !== undefined ? String(proc.pid) : '-';
+  const uptimeDisplay =
+    proc.uptime_sec !== undefined
+      ? formatUptimeSeconds(proc.uptime_sec)
+      : proc.max_execution_time_sec !== undefined
+      ? t('diag.max_exec_sec', { sec: proc.max_execution_time_sec })
+      : '-';
+
+  const jvmArgs = rt.details?.jvm?.input_args;
+  const configPaths = rt.config_paths;
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-heading text-sm font-semibold text-foreground">
+          {t('diag.process_runtime')}
+        </h2>
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          {rt.framework && <span className="text-muted-foreground">{rt.framework}</span>}
+          {rt.sapi_or_host && rt.sapi_or_host !== rt.framework && (
+            <span className="font-mono text-muted-foreground">{rt.sapi_or_host}</span>
+          )}
+          {proc.is_privileged === true && (
+            <span className="font-medium text-destructive">{t('diag.privileged_root')}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-x-6 gap-y-3 lg:grid-cols-4">
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.runtime')}</div>
+          <TruncatedTooltip
+            as="div"
+            className="text-sm font-medium text-foreground"
+            data-testid="snap-runtime-version"
+            content={runtimeVer}
+          >
+            {runtimeVer}
+          </TruncatedTooltip>
+          {rt.implementation && (
+            <TruncatedTooltip
+              as="div"
+              className="text-[11px] text-muted-foreground"
+              content={rt.implementation}
+            >
+              {rt.implementation}
+            </TruncatedTooltip>
+          )}
+        </div>
+
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.user')}</div>
+          <TruncatedTooltip
+            as="div"
+            className="text-sm font-medium text-foreground"
+            content={userDisplay}
+          >
+            {userDisplay}
+          </TruncatedTooltip>
+          {proc.group && (
+            <div className="truncate text-[11px] text-muted-foreground">{proc.group}</div>
+          )}
+        </div>
+
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.pid')}</div>
+          <div className="font-mono text-sm font-semibold tabular-nums text-foreground">
+            {pidDisplay}
+          </div>
+          {(proc.ppid !== undefined || proc.thread_count !== undefined) && (
+            <div className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+              {proc.ppid !== undefined ? `PPID ${proc.ppid}` : ''}
+              {proc.ppid !== undefined && proc.thread_count !== undefined ? ' · ' : ''}
+              {proc.thread_count !== undefined
+                ? t('diag.threads_count', { count: proc.thread_count })
+                : ''}
+            </div>
+          )}
+        </div>
+
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">
+            {proc.uptime_sec !== undefined ? t('diag.uptime') : t('diag.execution_limit')}
+          </div>
+          <div className="truncate text-sm font-medium text-foreground">{uptimeDisplay}</div>
+          {proc.cpu_time_ms !== undefined && (
+            <div className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+              CPU {(proc.cpu_time_ms / 1000).toFixed(2)}s
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 pt-1 md:grid-cols-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span>{t('diag.working_dir')}</span>
+            {fs.working_dir && (
+              <>
+                <TooltipLabel content={t('diag.copy_path')}>
+                  <button
+                    type="button"
+                    aria-label={t('diag.copy_path')}
+                    className="text-muted-foreground/70 hover:text-foreground"
+                    onClick={async () => {
+                      if (await copyText(fs.working_dir!)) {
+                        pushToast(t('diag.toast_copied_cwd'), 'success');
+                      }
+                    }}
+                  >
+                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
+                  </button>
+                </TooltipLabel>
+                {onOpenPathInFiles && (
+                  <TooltipLabel content={t('diag.open_in_files')}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                      onClick={() => onOpenPathInFiles(fs.working_dir!)}
+                    >
+                      <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
+                      {t('diag.files_btn')}
+                    </button>
+                  </TooltipLabel>
+                )}
+              </>
+            )}
+          </div>
+          <div className="font-mono text-xs break-all text-foreground">
+            {fmtText(fs.working_dir, t)}
+          </div>
+        </div>
+
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span>{t('diag.temp_dir')}</span>
+            {fs.temp_writable !== undefined && (
+              <span className={fs.temp_writable ? 'text-status-ok' : 'text-status-warn'}>
+                {fs.temp_writable ? t('diag.writable') : t('diag.readonly')}
+              </span>
+            )}
+            {fs.temp_dir && onOpenPathInFiles && (
+              <TooltipLabel content={t('diag.open_in_files')}>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  onClick={() => onOpenPathInFiles(fs.temp_dir!)}
+                >
+                  <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
+                  {t('diag.files_btn')}
+                </button>
+              </TooltipLabel>
+            )}
+          </div>
+          <div className="font-mono text-xs break-all text-foreground">
+            {fmtText(fs.temp_dir, t)}
+          </div>
+        </div>
+
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span>{t('diag.app_root')}</span>
+            {fs.app_root && (
+              <>
+                <TooltipLabel content={t('diag.copy_path')}>
+                  <button
+                    type="button"
+                    aria-label={t('diag.copy_path')}
+                    className="text-muted-foreground/70 hover:text-foreground"
+                    onClick={async () => {
+                      if (await copyText(fs.app_root!)) {
+                        pushToast(t('diag.toast_copied_app_root'), 'success');
+                      }
+                    }}
+                  >
+                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
+                  </button>
+                </TooltipLabel>
+                {onOpenPathInFiles && (
+                  <TooltipLabel content={t('diag.open_in_files')}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                      onClick={() => onOpenPathInFiles(fs.app_root!)}
+                    >
+                      <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
+                      {t('diag.files_btn')}
+                    </button>
+                  </TooltipLabel>
+                )}
+              </>
+            )}
+          </div>
+          <div className="font-mono text-xs break-all text-foreground">
+            {fmtText(fs.app_root, t)}
+          </div>
+        </div>
+
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted-foreground">{t('diag.staging_fingerprint')}</div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs break-all text-foreground">
+            <span>
+              <span className="font-sans text-[11px] text-muted-foreground">
+                {t('diag.field_load_mode')}:{' '}
+              </span>
+              {fmtText(caps.staging_mode, t)}
+            </span>
+            <span>
+              <span className="font-sans text-[11px] text-muted-foreground">
+                {t('diag.field_cap_hash')}:{' '}
+              </span>
+              {fmtText(caps.capabilities_hash, t)}
+            </span>
+            {identity.instance_fingerprint && (
+              <span>
+                <span className="font-sans text-[11px] text-muted-foreground">
+                  {t('diag.field_instance_fp')}:{' '}
+                </span>
+                {identity.instance_fingerprint}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {jvmArgs && jvmArgs.length > 0 && (
+          <div className="min-w-0 md:col-span-2">
+            <div className="text-[11px] text-muted-foreground">{t('diag.jvm_args')}</div>
+            <code className="font-mono text-xs break-all text-muted-foreground">
+              {jvmArgs.join(' ')}
+            </code>
+          </div>
+        )}
+
+        {configPaths && configPaths.length > 0 && (
+          <div className="min-w-0 md:col-span-2">
+            <div className="text-[11px] text-muted-foreground">{t('diag.config_paths')}</div>
+            <div className="font-mono text-xs break-all text-foreground">
+              {configPaths.join('  |  ')}
+            </div>
+          </div>
+        )}
+
+        {fs.open_basedir && (
+          <div className="min-w-0 md:col-span-2">
+            <div className="text-[11px] text-muted-foreground">{t('diag.php_open_basedir')}</div>
+            <div className="font-mono text-xs break-all text-foreground">{fs.open_basedir}</div>
+          </div>
+        )}
+
+        {rt.details?.php?.ini_loaded_file && (
+          <div className="min-w-0 md:col-span-2">
+            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span>{t('diag.php_ini')}</span>
+              {onOpenPathInFiles && (
+                <TooltipLabel content={t('diag.open_parent_in_files')}>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                    onClick={() => {
+                      const p = rt.details!.php!.ini_loaded_file!;
+                      const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) || '/' : p;
+                      onOpenPathInFiles(dir);
+                    }}
+                  >
+                    <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
+                    {t('diag.files_btn')}
+                  </button>
+                </TooltipLabel>
+              )}
+            </div>
+            <div className="font-mono text-xs break-all text-foreground">
+              {rt.details.php.ini_loaded_file}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+});
+
+/* ==================== MemoryWidget ==================== */
+const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapshotData }) {
+  const { t } = useI18n();
+  const rt = data.runtime ?? {};
+  const mem = data.memory ?? {};
+  const container = data.container;
+  const lang = (rt.language || '').toLowerCase();
+  const model = mem.model || 'unavailable';
+
+  const isJava = lang === 'java';
+  const isDotnet = lang === 'dotnet';
+  const isNode = lang === 'nodejs' || lang === 'node';
+  const isRequestScoped = model === 'request_scoped';
+
+  const title = isRequestScoped
+    ? t('diag.mem_php_title')
+    : isJava
+    ? t('diag.mem_jvm_title')
+    : isDotnet
+    ? t('diag.mem_dotnet_title')
+    : isNode
+    ? t('diag.mem_node_title')
+    : t('diag.mem_runtime_title');
+
+  const { primaryDonut, secondaryDonut, headlinePct, rows } = useMemo(() => {
+    const statRows: Array<{ label: string; value: string; divider?: boolean }> = [];
+    let primary: DonutMetric;
+    let secondary: DonutMetric | null = null;
+    let pctNum = 0;
+
+    if (isRequestScoped) {
+      const alloc = mem.request_allocated_bytes ?? 0;
+      const peak = mem.request_peak_bytes ?? alloc;
+      const limit = mem.request_limit_bytes ?? 0;
+      pctNum = limit > 0 ? (peak / limit) * 100 : 0;
+      const pctStr = pctNum.toFixed(1);
+      primary = {
+        label: t('diag.mem_req_peak_short'),
+        used: peak,
+        total: limit > 0 ? limit : Math.max(peak, 1),
+        usagePercent: limit > 0 ? pctStr : '-',
+        strokeColor: thresholdColor(pctNum, 'var(--chart-3)'),
+        testId: 'heap-used',
+      };
+      statRows.push({ label: t('diag.mem_req_allocated'), value: formatBytes(mem.request_allocated_bytes) });
+      statRows.push({ label: t('diag.mem_req_peak'), value: formatBytes(mem.request_peak_bytes) });
+      statRows.push({ label: 'memory_limit', value: formatBytes(mem.request_limit_bytes) });
+      if (rt.details?.php?.opcache) {
+        const oc = rt.details.php.opcache;
+        statRows.push({
+          label: 'OPcache',
+          value: oc.enabled
+            ? `${
+                oc.hit_rate_pct !== undefined
+                  ? t('diag.mem_opcache_hit', { pct: oc.hit_rate_pct })
+                  : t('diag.mem_enabled')
+              }${oc.mem_used_bytes !== undefined ? ` · ${formatBytes(oc.mem_used_bytes)}` : ''}`
+            : t('diag.mem_disabled'),
+          divider: true,
+        });
+      }
+    } else {
+      const heapUsed = mem.heap_used_bytes ?? 0;
+      const heapMax = mem.heap_max_bytes ?? mem.heap_committed_bytes ?? mem.rss_bytes ?? 0;
+      pctNum =
+        mem.heap_utilization_pct !== undefined
+          ? mem.heap_utilization_pct
+          : heapMax > 0
+          ? (heapUsed / heapMax) * 100
+          : 0;
+      const pctStr = pctNum.toFixed(1);
+      primary = {
+        label: isJava
+          ? t('diag.mem_heap_short')
+          : isDotnet
+          ? t('diag.mem_managed_short')
+          : t('diag.mem_v8_short'),
+        used: heapUsed,
+        total: heapMax,
+        usagePercent: pctStr,
+        strokeColor: thresholdColor(pctNum, isJava ? 'var(--primary)' : 'var(--status-ok)'),
+        testId: 'heap-used',
+      };
+
+      statRows.push({ label: t('diag.mem_heap_used'), value: formatBytes(mem.heap_used_bytes) });
+      if (mem.heap_committed_bytes !== undefined) {
+        statRows.push({
+          label: t('diag.mem_heap_committed'),
+          value: formatBytes(mem.heap_committed_bytes),
+        });
+      }
+      if (mem.heap_max_bytes !== undefined) {
+        statRows.push({ label: t('diag.mem_heap_max'), value: formatBytes(mem.heap_max_bytes) });
+      }
+      if (mem.non_heap_used_bytes !== undefined) {
+        statRows.push({
+          label: t('diag.mem_non_heap_used'),
+          value: formatBytes(mem.non_heap_used_bytes),
+          divider: true,
+        });
+      }
+      if (mem.rss_bytes !== undefined) {
+        statRows.push({
+          label: isDotnet ? t('diag.mem_working_set') : t('diag.mem_rss'),
+          value: formatBytes(mem.rss_bytes),
+          divider: mem.non_heap_used_bytes === undefined,
+        });
+      }
+      if (isNode && rt.details?.node) {
+        if (rt.details.node.external_bytes !== undefined) {
+          statRows.push({
+            label: t('diag.mem_external'),
+            value: formatBytes(rt.details.node.external_bytes),
+          });
+        }
+        if (rt.details.node.array_buffers_bytes !== undefined) {
+          statRows.push({
+            label: t('diag.mem_array_buffers'),
+            value: formatBytes(rt.details.node.array_buffers_bytes),
+          });
+        }
+      }
+      if (mem.gc) {
+        const gc = mem.gc;
+        if (gc.total_count !== undefined) {
+          statRows.push({
+            label: t('diag.mem_gc_count_pause'),
+            value: `${gc.total_count}${gc.total_pause_ms !== undefined ? ` / ${gc.total_pause_ms} ms` : ''}`,
+            divider: true,
+          });
+        } else if (gc.gen0_count !== undefined) {
+          statRows.push({
+            label: t('diag.mem_gc_gen'),
+            value: `${gc.gen0_count ?? 0} / ${gc.gen1_count ?? 0} / ${gc.gen2_count ?? 0}`,
+            divider: true,
+          });
+        }
+      }
+      if (isJava && rt.details?.jvm) {
+        if (rt.details.jvm.loaded_class_count !== undefined) {
+          statRows.push({
+            label: t('diag.mem_loaded_classes'),
+            value: rt.details.jvm.loaded_class_count.toLocaleString(),
+          });
+        }
+        if (rt.details.jvm.deadlocked_thread_count !== undefined && rt.details.jvm.deadlocked_thread_count > 0) {
+          statRows.push({
+            label: t('diag.mem_deadlocked_threads'),
+            value: String(rt.details.jvm.deadlocked_thread_count),
+          });
+        }
+      }
+      if (isDotnet && rt.details?.dotnet) {
+        if (
+          rt.details.dotnet.threadpool_worker_avail !== undefined &&
+          rt.details.dotnet.threadpool_worker_max !== undefined
+        ) {
+          statRows.push({
+            label: t('diag.mem_threadpool_workers'),
+            value: `${rt.details.dotnet.threadpool_worker_avail} / ${rt.details.dotnet.threadpool_worker_max}`,
+          });
+        }
+        if (rt.details.dotnet.gc_latency_mode) {
+          statRows.push({
+            label: t('diag.mem_gc_mode'),
+            value: `${
+              mem.gc?.server_gc ? t('diag.mem_gc_server') : t('diag.mem_gc_workstation')
+            } · ${rt.details.dotnet.gc_latency_mode}`,
+          });
+        }
+      }
+    }
+
+    if (
+      container?.cgroup_mem_limit_bytes &&
+      container.cgroup_mem_limit_bytes > 0 &&
+      container.cgroup_mem_usage_bytes !== undefined
+    ) {
+      const cgPct = (container.cgroup_mem_usage_bytes / container.cgroup_mem_limit_bytes) * 100;
+      secondary = {
+        label: t('diag.mem_cgroup_short'),
+        used: container.cgroup_mem_usage_bytes,
+        total: container.cgroup_mem_limit_bytes,
+        usagePercent: cgPct.toFixed(1),
+        strokeColor: thresholdColor(cgPct, 'var(--chart-4)'),
+        testId: 'cgroup-mem-used',
+      };
+    }
+
+    return {
+      primaryDonut: primary,
+      secondaryDonut: secondary,
+      headlinePct: pctNum > 0 || model !== 'unavailable' ? `${pctNum.toFixed(1)}%` : '',
+      rows: statRows,
+    };
+  }, [mem, rt, container, isJava, isDotnet, isNode, isRequestScoped, model, t]);
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="font-heading text-sm font-semibold text-foreground">{title}</h2>
+        <span
+          className={cn(
+            'font-mono text-xs tabular-nums',
+            isRequestScoped ? 'text-primary' : 'text-status-ok'
+          )}
+          data-testid="snap-memory-model"
+        >
+          {headlinePct ? `${headlinePct} · ${model}` : model}
+        </span>
+      </div>
+
+      <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+        <MemoryCharts primary={primaryDonut} secondary={secondaryDonut} />
+        <div className="flex w-full min-w-0 flex-1 flex-col gap-1.5">
+          {rows.map((r) => (
+            <div
+              key={r.label}
+              className={cn(
+                'flex items-baseline justify-between gap-2 text-xs',
+                r.divider && 'pt-2'
+              )}
+            >
+              <span className="whitespace-nowrap text-muted-foreground">{r.label}</span>
+              <span className="font-mono font-medium tabular-nums break-all text-foreground">
+                {r.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+});
+
+/* ==================== NetworkWidget ==================== */
+const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnapshotData }) {
+  const { t } = useI18n();
+  const net = data.network ?? {};
+  const interfaces = net.interfaces ?? [];
+  const localIps = net.local_ips ?? [];
+
+  const rows = useMemo(() => {
+    if (interfaces.length > 0) {
+      return interfaces.map((ni) => ({
+        name: ni.name,
+        ips: ni.ips ?? [],
+        isUp: ni.is_up !== false,
+        isLoopback: Boolean(ni.is_loopback),
+      }));
+    }
+    if (localIps.length > 0) {
+      return [{ name: 'local_ips', ips: localIps, isUp: true, isLoopback: false }];
+    }
+    return [];
+  }, [interfaces, localIps]);
+
+  const hasHttpMeta = Boolean(
+    net.http_server_software ||
+      net.http_protocol ||
+      net.http_listen_port ||
+      net.proxy_detected ||
+      (net.affinity_cookie_names && net.affinity_cookie_names.length > 0)
+  );
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="font-heading text-sm font-semibold text-foreground">{t('diag.network')}</h2>
+        <div className="flex items-center gap-2 text-xs">
+          {net.proxy_detected && <span className="text-status-warn">{t('diag.proxy_detected')}</span>}
+          <span className="font-mono tabular-nums text-muted-foreground">{rows.length}</span>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="max-h-60 overflow-auto">
+          {rows.length > 0 ? (
+            <Table>
+              <TableBody>
+                {rows.map((ni) => (
+                  <TableRow key={ni.name}>
+                    <TableCell className="w-1/3 pl-0 align-top font-medium text-foreground">
+                      <div className="flex items-center gap-1.5">
+                        <TooltipLabel content={ni.isUp ? 'UP' : 'DOWN'} touchBehavior="tap">
+                          <span
+                            tabIndex={0}
+                            role="img"
+                            aria-label={ni.isUp ? 'UP' : 'DOWN'}
+                            className={cn(
+                              'inline-flex size-3 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-1 focus-visible:ring-ring/50'
+                            )}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'size-1.5 rounded-full',
+                                ni.isUp ? 'bg-status-ok' : 'bg-muted-foreground/40'
+                              )}
+                            />
+                          </span>
+                        </TooltipLabel>
+                        <span>{ni.name}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="pr-0 font-mono text-xs break-all whitespace-normal text-muted-foreground">
+                      {ni.ips.length > 0 ? (
+                        <div className="flex flex-col gap-0.5">
+                          {ni.ips.map((ip) => (
+                            <div key={ip}>{ip}</div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span>-</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="py-6 text-xs text-muted-foreground">{t('diag.no_interfaces')}</div>
+          )}
+        </div>
+
+        {hasHttpMeta && (
+          <div className="flex flex-col gap-1 pt-1 font-mono text-[11px] text-muted-foreground">
+            {net.http_server_software && (
+              <div>
+                HTTP {net.http_server_software}
+                {net.http_listen_port ? `:${net.http_listen_port}` : ''}
+              </div>
+            )}
+            {net.proxy_header_names && net.proxy_header_names.length > 0 && (
+              <div>
+                {t('diag.net_headers')} {net.proxy_header_names.join(', ')}
+              </div>
+            )}
+            {net.affinity_cookie_names && net.affinity_cookie_names.length > 0 && (
+              <div>
+                {t('diag.net_cookie')} {net.affinity_cookie_names.join(', ')}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+});
+
+/* ==================== FileSystemWidget ==================== */
+const FileSystemWidget = memo(function FileSystemWidget({
+  data,
+  onOpenPathInFiles,
+}: {
+  data: SysInfoSnapshotData;
+  onOpenPathInFiles?: (path: string) => void;
+}) {
+  const { t } = useI18n();
+  const fs = data.filesystem ?? {};
+  const mounts = fs.mounts ?? [];
+
+  const processed = useMemo(() => {
+    return mounts
+      .map((m) => {
+        const total = m.total_bytes ?? 0;
+        const free = m.free_bytes ?? 0;
+        const used = Math.max(0, total - free);
+        const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+        return { path: m.path, used, total, free, pct, writable: m.writable };
+      })
+      .sort((a, b) => {
+        const aHas = a.total > 0 ? 1 : 0;
+        const bHas = b.total > 0 ? 1 : 0;
+        if (aHas !== bHas) return bHas - aHas;
+        return b.total - a.total;
+      });
+  }, [mounts]);
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="font-heading text-sm font-semibold text-foreground">
+          {t('diag.filesystems')}
+        </h2>
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {processed.length}
+        </span>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <div className="flex max-h-56 flex-col gap-3 overflow-y-auto pr-1">
+          {processed.length > 0 ? (
+            processed.map((m) => {
+              const barColorClass =
+                m.pct > 90
+                  ? 'bg-destructive'
+                  : m.pct > 75
+                  ? 'bg-status-warn'
+                  : 'bg-primary';
+              return (
+                <div key={m.path} className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {onOpenPathInFiles ? (
+                        <TooltipLabel content={t('diag.open_path_in_files', { path: m.path })}>
+                          <button
+                            type="button"
+                            className="truncate font-mono font-medium text-foreground hover:text-primary hover:underline"
+                            onClick={() => onOpenPathInFiles(m.path)}
+                          >
+                            {m.path}
+                          </button>
+                        </TooltipLabel>
+                      ) : (
+                        <span className="truncate font-mono font-medium text-foreground">
+                          {m.path}
+                        </span>
+                      )}
+                      {m.writable === false && (
+                        <span className="font-mono text-[10px] text-muted-foreground">RO</span>
+                      )}
+                    </div>
+                    <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+                      {m.total > 0
+                        ? `${formatBytes(m.used)} / ${formatBytes(m.total)} (${m.pct}%)`
+                        : 'N/A'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={cn('h-full transition-all', barColorClass)}
+                      style={{ width: `${m.pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="py-6 text-xs text-muted-foreground">{t('diag.no_mounts')}</div>
+          )}
+        </div>
+
+        {fs.known_log_dirs && fs.known_log_dirs.length > 0 && (
+          <div className="flex flex-wrap gap-3 pt-1">
+            {fs.known_log_dirs.map((dir) =>
+              onOpenPathInFiles ? (
+                <TooltipLabel key={dir} content={t('diag.open_path_in_files', { path: dir })}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPathInFiles(dir)}
+                    className="inline-flex items-center gap-1 font-mono text-[11px] text-primary hover:underline"
+                  >
+                    <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
+                    {dir}
+                  </button>
+                </TooltipLabel>
+              ) : (
+                <span key={dir} className="font-mono text-[11px] text-muted-foreground">
+                  {dir}
+                </span>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+});
+
+/* ==================== CapabilitiesAndExtensionsPanel ==================== */
+const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPanel({
+  data,
+}: {
+  data: SysInfoSnapshotData;
+}) {
+  const { t } = useI18n();
+  const [modFilter, setModFilter] = useState('');
+  const [expandDisabledFns, setExpandDisabledFns] = useState(false);
+  const caps = data.capabilities;
+  const ext = data.extensions;
+
+  const capFlags = useMemo(() => {
+    if (!caps) return [];
+    return [
+      { label: t('diag.cap_memory_resident'), on: Boolean(caps.memory_resident) },
+      { label: t('diag.cap_collectible_loader'), on: Boolean(caps.collectible_plugin_loader) },
+      { label: t('diag.cap_non_blocking'), on: Boolean(caps.non_blocking_only) },
+      { label: t('diag.cap_websocket'), on: Boolean(caps.websocket_upgrade) },
+      { label: t('diag.cap_http2'), on: Boolean(caps.http2_supported) },
+      { label: t('diag.cap_chunked'), on: Boolean(caps.downstream_chunked_streaming) },
+      { label: t('diag.cap_outbound_http'), on: Boolean(caps.outbound_http) },
+      { label: t('diag.cap_outbound_tcp'), on: Boolean(caps.outbound_tcp) },
+      { label: t('diag.cap_dns'), on: Boolean(caps.dns_resolve) },
+      { label: t('diag.cap_exec'), on: Boolean(caps.exec_subprocess) },
+      { label: t('diag.cap_fs_read'), on: Boolean(caps.fs_read) },
+      { label: t('diag.cap_temp_write'), on: Boolean(caps.fs_write_temp) },
+    ];
+  }, [caps, t]);
+
+  const filteredModules = useMemo(() => {
+    const mods = ext?.modules ?? [];
+    const q = modFilter.trim().toLowerCase();
+    if (!q) return mods;
+    return mods.filter((m) => m.toLowerCase().includes(q));
+  }, [ext?.modules, modFilter]);
+
+  return (
+    <div className="flex flex-col gap-4 pt-2">
+      {ext?.modules && ext.modules.length > 0 && (
+        <div className="flex justify-end">
+          <InputGroup className="w-48 sm:w-60">
+            <InputGroupAddon align="inline-start">
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+            </InputGroupAddon>
+            <InputGroupInput
+              placeholder={t('diag.filter_modules')}
+              value={modFilter}
+              onChange={(e) => setModFilter(e.target.value)}
+            />
+          </InputGroup>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3 lg:grid-cols-4">
+        {capFlags.map((c) => (
+          <div
+            key={c.label}
+            className={cn(
+              'flex items-center gap-2 text-xs',
+              c.on ? 'text-foreground' : 'text-muted-foreground/60'
+            )}
+          >
+            <span
+              className={cn(
+                'size-1.5 shrink-0 rounded-full',
+                c.on ? 'bg-status-ok' : 'bg-muted-foreground/30'
+              )}
+            />
+            <span>{c.label}</span>
+          </div>
+        ))}
+      </div>
+
+      {(caps?.local_cache_store ||
+        (caps?.crypto_native && caps.crypto_native.length > 0) ||
+        (ext?.db_drivers && ext.db_drivers.length > 0) ||
+        (ext?.web_frameworks && ext.web_frameworks.length > 0) ||
+        (ext?.disabled_functions && ext.disabled_functions.length > 0)) && (
+        <div className="flex flex-col gap-1.5 font-mono text-xs">
+          {caps?.local_cache_store && (
+            <div>
+              <span className="font-sans text-muted-foreground">{t('diag.cache_store')}</span>
+              {caps.local_cache_store}
+            </div>
+          )}
+          {caps?.crypto_native && caps.crypto_native.length > 0 && (
+            <div>
+              <span className="font-sans text-muted-foreground">{t('diag.native_crypto')}</span>
+              {caps.crypto_native.join(', ')}
+            </div>
+          )}
+          {ext?.db_drivers && ext.db_drivers.length > 0 && (
+            <div>
+              <span className="font-sans text-muted-foreground">{t('diag.db_drivers')}</span>
+              {ext.db_drivers.join(', ')}
+            </div>
+          )}
+          {ext?.web_frameworks && ext.web_frameworks.length > 0 && (
+            <div>
+              <span className="font-sans text-muted-foreground">{t('diag.web_frameworks')}</span>
+              {ext.web_frameworks.join(', ')}
+            </div>
+          )}
+          {ext?.disabled_functions && ext.disabled_functions.length > 0 && (
+            <div className="text-status-warn">
+              <span className="font-sans">
+                {t('diag.disabled_functions', { count: ext.disabled_functions.length })}
+              </span>
+              {(expandDisabledFns
+                ? ext.disabled_functions
+                : ext.disabled_functions.slice(0, 12)
+              ).join(', ')}
+              {ext.disabled_functions.length > 12 && (
+                <button
+                  type="button"
+                  className="ml-2 font-sans text-[11px] text-primary hover:underline"
+                  onClick={() => setExpandDisabledFns((v) => !v)}
+                >
+                  {expandDisabledFns
+                    ? t('diag.show_less')
+                    : t('diag.show_all_count', { count: ext.disabled_functions.length })}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {ext?.modules && ext.modules.length > 0 && (
+        <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-1 overflow-y-auto pt-1 font-mono text-xs text-muted-foreground">
+          {filteredModules.map((m) => (
+            <span key={m}>{m}</span>
+          ))}
+          {filteredModules.length === 0 && <span>{t('common.no_matches')}</span>}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/* ==================== Snapshot Diff Helpers ==================== */
+function flattenSnapshotForDiff(data: SysInfoSnapshotData): Record<string, string> {
+  const out: Record<string, string> = { ...flattenRuntimeProperties(data) };
+  if (data.host) {
+    if (data.host.hostname) out['host.hostname'] = data.host.hostname;
+    if (data.host.os_name) out['host.os_name'] = data.host.os_name;
+    if (data.host.kernel_version) out['host.kernel_version'] = data.host.kernel_version;
+    if (data.host.cpu_cores !== undefined) out['host.cpu_cores'] = String(data.host.cpu_cores);
+    if (data.host.total_memory_bytes !== undefined)
+      out['host.total_memory'] = formatBytes(data.host.total_memory_bytes);
+  }
+  if (data.process) {
+    if (data.process.pid !== undefined) out['process.pid'] = String(data.process.pid);
+    if (data.process.user) out['process.user'] = data.process.user;
+    if (data.process.is_privileged !== undefined)
+      out['process.is_privileged'] = String(data.process.is_privileged);
+  }
+  if (data.memory) {
+    if (data.memory.model) out['memory.model'] = data.memory.model;
+    if (data.memory.heap_used_bytes !== undefined)
+      out['memory.heap_used'] = formatBytes(data.memory.heap_used_bytes);
+    if (data.memory.heap_max_bytes !== undefined)
+      out['memory.heap_max'] = formatBytes(data.memory.heap_max_bytes);
+    if (data.memory.rss_bytes !== undefined) out['memory.rss'] = formatBytes(data.memory.rss_bytes);
+  }
+  if (data.filesystem) {
+    if (data.filesystem.working_dir) out['fs.working_dir'] = data.filesystem.working_dir;
+    if (data.filesystem.app_root) out['fs.app_root'] = data.filesystem.app_root;
+    if (data.filesystem.temp_dir) out['fs.temp_dir'] = data.filesystem.temp_dir;
+    if (data.filesystem.temp_writable !== undefined)
+      out['fs.temp_writable'] = String(data.filesystem.temp_writable);
+  }
+  if (data.env) {
+    for (const [k, v] of Object.entries(data.env)) {
+      out[`env.${k}`] = String(v);
+    }
+  }
+  if (data.extensions?.loaded_count !== undefined) {
+    out['extensions.loaded_count'] = String(data.extensions.loaded_count);
+  }
+  return out;
+}
+
+/* ==================== Main DiagnosticsView ==================== */
+export const DiagnosticsView: React.FC<Props> = ({
+  site,
+  offlineCachedMode = false,
+  onRefreshSites,
+  onLatestSnapshotLoaded,
+  onOpenPathInFiles,
+}) => {
+  const { t, locale } = useI18n();
+  const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [snapshotBodies, setSnapshotBodies] = useState<Record<string, Snapshot>>({});
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyLoadedOnce, setHistoryLoadedOnce] = useState(false);
+  const [historyError, setHistoryError] = useState<AppError | null>(null);
+  const [loadingBody, setLoadingBody] = useState(false);
+  const [bodyError, setBodyError] = useState<AppError | null>(null);
+  const [bodyRetryNonce, setBodyRetryNonce] = useState(0);
+  const [runs, setRuns] = useState<CollectionRun[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string>('');
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareBaseRunId, setCompareBaseRunId] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<string>('props');
+  const [busy, setBusy] = useState(false);
+  const showCollectSpinner = useDelayedLoading(busy);
+
+  async function loadHistory() {
+    if (!historyLoadedOnce) {
+      setHistoryLoading(true);
+    }
+    try {
+      const [snRes, runRes] = await Promise.all([
+        api.listSnapshots(site.id),
+        api.listRuns(site.id),
+      ]);
+      const list = snRes.snapshots || [];
+      setSnapshots(list);
+      setRuns(runRes.runs || []);
+      setHistoryError(null);
+      setHistoryLoadedOnce(true);
+      if (list.length > 0) {
+        setSelectedRunId((prev) =>
+          list.some((s) => s.run_id === prev) ? prev : list[0].run_id
+        );
+        if (list.length > 1) {
+          setCompareBaseRunId((prev) =>
+            list.some((s) => s.run_id === prev) ? prev : list[1].run_id
+          );
+        }
+      } else {
+        setSelectedRunId('');
+        setCompareBaseRunId('');
+      }
+    } catch (err) {
+      setHistoryError(classifyError(err, locale));
+      if (historyLoadedOnce) {
+        pushToast(formatErrorHint(err), 'error');
+      }
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    setSnapshotBodies({});
+    setSelectedRunId('');
+    setCompareMode(false);
+    setCompareBaseRunId('');
+    setHistoryLoadedOnce(false);
+    setHistoryLoading(true);
+    setHistoryError(null);
+    setBodyError(null);
+    void loadHistory();
+  }, [site.id]);
+
+  // Lazy-load full snapshot body_json for selectedRunId and (when comparing) compareBaseRunId.
+  useEffect(() => {
+    const needed = [selectedRunId, ...(compareMode && compareBaseRunId ? [compareBaseRunId] : [])].filter(
+      Boolean
+    );
+    const missing = needed.filter((id) => {
+      if (snapshotBodies[id]?.body_json) return false;
+      const fromList = snapshots.find((s) => s.run_id === id);
+      if (fromList?.body_json) {
+        setSnapshotBodies((prev) => ({ ...prev, [id]: fromList }));
+        return false;
+      }
+      return true;
+    });
+    if (missing.length === 0) {
+      setBodyError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingBody(true);
+    setBodyError(null);
+    Promise.all(missing.map((id) => api.getSnapshot(site.id, id)))
+      .then((results) => {
+        if (cancelled) return;
+        setSnapshotBodies((prev) => {
+          const next = { ...prev };
+          for (const res of results) {
+            if (res.snapshot?.run_id) next[res.snapshot.run_id] = res.snapshot;
+          }
+          return next;
+        });
+        setBodyError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setBodyError(classifyError(err, locale));
+        pushToast(formatErrorHint(err), 'error');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingBody(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [site.id, selectedRunId, compareMode, compareBaseRunId, snapshots, snapshotBodies, bodyRetryNonce, locale]);
+
+  async function handleCollect() {
+    setBusy(true);
+    try {
+      const res = await api.collectSnapshot(site.id);
+      if (res.snapshot?.run_id) {
+        setSnapshotBodies((prev) => ({ ...prev, [res.snapshot.run_id]: res.snapshot }));
+      }
+      pushToast(t('diag.toast_collected', { runId: res.snapshot.run_id }), 'success');
+      await Promise.all([loadHistory(), onRefreshSites()]);
+      setSelectedRunId(res.snapshot.run_id);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+      await Promise.all([loadHistory(), onRefreshSites()]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeSnap = useMemo(() => {
+    const meta = snapshots.find((s) => s.run_id === selectedRunId) || snapshots[0] || null;
+    if (!meta) return null;
+    return snapshotBodies[meta.run_id] || meta;
+  }, [snapshots, snapshotBodies, selectedRunId]);
+
+  const parsedBody = useMemo<SysInfoSnapshotData | null>(() => {
+    if (!activeSnap?.body_json) return null;
+    try {
+      return JSON.parse(activeSnap.body_json) as SysInfoSnapshotData;
+    } catch {
+      return null;
+    }
+  }, [activeSnap]);
+
+  useEffect(() => {
+    if (onLatestSnapshotLoaded && parsedBody) {
+      onLatestSnapshotLoaded(parsedBody);
+    }
+  }, [onLatestSnapshotLoaded, parsedBody]);
+
+  const compareBaseBody = useMemo<SysInfoSnapshotData | null>(() => {
+    if (!compareMode || !compareBaseRunId) return null;
+    const baseSnap = snapshotBodies[compareBaseRunId];
+    if (!baseSnap?.body_json) return null;
+    try {
+      return JSON.parse(baseSnap.body_json) as SysInfoSnapshotData;
+    } catch {
+      return null;
+    }
+  }, [compareMode, compareBaseRunId, snapshotBodies]);
+
+  const snapshotDiffRows = useMemo(() => {
+    if (!compareMode || !parsedBody || !compareBaseBody) return [];
+    const baseMap = flattenSnapshotForDiff(compareBaseBody);
+    const currMap = flattenSnapshotForDiff(parsedBody);
+    const keys = Array.from(new Set([...Object.keys(baseMap), ...Object.keys(currMap)])).sort();
+    const diffs: Array<{ key: string; before?: string; after?: string; kind: 'added' | 'removed' | 'changed' }> = [];
+    for (const k of keys) {
+      if (k === 'meta.sample_id' || k === 'meta.probe_duration_ms') continue;
+      const b = baseMap[k];
+      const a = currMap[k];
+      if (b === a) continue;
+      if (b === undefined) diffs.push({ key: k, after: a, kind: 'added' });
+      else if (a === undefined) diffs.push({ key: k, before: b, kind: 'removed' });
+      else diffs.push({ key: k, before: b, after: a, kind: 'changed' });
+    }
+    return diffs;
+  }, [compareMode, parsedBody, compareBaseBody]);
+
+  const envRecord = useMemo<Record<string, string>>(() => {
+    if (!parsedBody?.env) return {};
+    return Object.fromEntries(
+      Object.entries(parsedBody.env)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, String(v)])
+    );
+  }, [parsedBody]);
+
+  const runtimeProps = useMemo<Record<string, string>>(
+    () => (parsedBody ? flattenRuntimeProperties(parsedBody) : {}),
+    [parsedBody]
+  );
+
+  const prettyRawJson = useMemo(
+    () => (parsedBody ? JSON.stringify(parsedBody, null, 2) : activeSnap?.body_json || ''),
+    [parsedBody, activeSnap]
+  );
+
+  const summaryByteLength = useMemo(
+    () => (activeSnap ? new Blob([activeSnap.summary_text]).size : 0),
+    [activeSnap]
+  );
+
+  const latestRun = runs[0] || null;
+  const latestRunError = useMemo(() => {
+    if (!latestRun?.error_code && !latestRun?.error_detail) return null;
+    return classifyError(
+      { code: latestRun.error_code, message: latestRun.error_detail },
+      locale
+    );
+  }, [latestRun?.error_code, latestRun?.error_detail, locale]);
+
+  function formatRunStatus(status: CollectionRun['status']): string {
+    switch (status) {
+      case 'succeeded':
+        return t('diag.status_succeeded');
+      case 'running':
+        return t('diag.status_running');
+      case 'failed':
+        return t('diag.status_failed');
+      case 'interrupted':
+        return t('diag.status_interrupted');
+      default:
+        return status;
+    }
+  }
+  const archived = Boolean(site.archived_at);
+  const isOffline = offlineCachedMode || site.status === 'offline';
+  const canCollect = !archived && !isOffline && Boolean(site.endpoint) && site.credential_bound;
+
+  async function handleCopySummary() {
+    if (!activeSnap) return;
+    if (await copyText(activeSnap.summary_text)) {
+      pushToast(t('diag.toast_copied_summary', { bytes: summaryByteLength }), 'success');
+    }
+  }
+
+  async function handleCopyRawJson() {
+    if (!prettyRawJson) return;
+    if (await copyText(prettyRawJson)) {
+      pushToast(t('diag.toast_copied_json'), 'success');
+    }
+  }
+
+  function handleExportSnapshotJson() {
+    if (!activeSnap || !prettyRawJson) return;
+    const blob = new Blob([prettyRawJson], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = site.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const filename = `${safeName}-${activeSnap.run_id}.json`;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast(t('diag.toast_exported', { filename }), 'success');
+  }
+
+  return (
+    <div className="flex flex-col gap-6" data-testid="diagnostics-view">
+      {archived && (
+        <Alert>
+          <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} />
+          <AlertDescription>{t('diag.archived_notice')}</AlertDescription>
+        </Alert>
+      )}
+
+      {/* Top Control & Status Strip */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {snapshots.length > 0 && (
+              <NativeSelect
+                size="sm"
+                className="w-96 max-w-full font-mono"
+                data-testid="snapshot-history-select"
+                value={activeSnap?.run_id || ''}
+                onChange={(e) => setSelectedRunId(e.target.value)}
+                aria-label={t('diag.select_snapshot_aria')}
+              >
+                {snapshots.map((sn, idx) => (
+                  <NativeSelectOption key={sn.run_id} value={sn.run_id}>
+                    #{snapshots.length - idx} · {formatTimestamp(sn.received_at)} ({sn.run_id})
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {snapshots.length >= 2 && (
+              <Button
+                variant={compareMode ? 'default' : 'outline'}
+                size="sm"
+                data-testid="diag-compare-btn"
+                onClick={() => setCompareMode((v) => !v)}
+              >
+                {compareMode ? t('diag.exit_compare') : t('diag.compare')}
+              </Button>
+            )}
+            {activeSnap && parsedBody && (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="diag-export-json-btn"
+                onClick={handleExportSnapshotJson}
+              >
+                <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('diag.export_json')}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={loadHistory} disabled={busy}>
+              {t('common.refresh')}
+            </Button>
+            <DisabledTooltipWrapper
+              reason={isOffline ? t('diag.collect_offline_tooltip') : undefined}
+            >
+              <Button
+                size="sm"
+                data-testid="collect-snapshot-btn"
+                onClick={handleCollect}
+                disabled={busy || !canCollect}
+              >
+                {showCollectSpinner ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {showCollectSpinner ? t('diag.collecting') : t('diag.collect')}
+              </Button>
+            </DisabledTooltipWrapper>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-x-8 gap-y-1.5 text-xs lg:grid-cols-2">
+          <div className="flex flex-wrap items-baseline gap-2" data-testid="latest-attempt-card">
+            <span className="text-muted-foreground">{t('diag.latest_attempt')}</span>
+            {latestRun ? (
+              <>
+                <span
+                  className={cn(
+                    'font-medium',
+                    latestRun.status === 'succeeded'
+                      ? 'text-status-ok'
+                      : latestRun.status === 'running'
+                      ? 'text-foreground'
+                      : 'text-destructive'
+                  )}
+                  data-testid="latest-run-status"
+                >
+                  {formatRunStatus(latestRun.status)}
+                </span>
+                <span className="font-mono text-muted-foreground">{latestRun.id}</span>
+                <span className="tabular-nums text-muted-foreground">
+                  {formatTimestamp(latestRun.started_at)}
+                </span>
+                {latestRunError && (
+                  <TooltipLabel
+                    content={latestRunError.technicalDetail || undefined}
+                    touchBehavior="tap"
+                  >
+                    <span
+                      tabIndex={latestRunError.technicalDetail ? 0 : undefined}
+                      className="rounded-xs break-words text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      data-testid="latest-run-error"
+                    >
+                      {latestRunError.nextStep
+                        ? t('common.title_next_step', {
+                            title: latestRunError.title,
+                            nextStep: latestRunError.nextStep,
+                          })
+                        : latestRunError.title}
+                    </span>
+                  </TooltipLabel>
+                )}
+              </>
+            ) : (
+              <span className="text-muted-foreground">{t('common.none')}</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-baseline gap-2" data-testid="latest-succeeded-card">
+            <span className="text-muted-foreground">{t('diag.latest_snapshot')}</span>
+            {snapshots.length > 0 ? (
+              <>
+                <span className="font-medium text-status-ok">
+                  {t('diag.saved_count', { count: snapshots.length })}
+                </span>
+                <span className="font-mono text-muted-foreground" data-testid="latest-snapshot-id">
+                  {snapshots[0].run_id}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {formatTimestamp(snapshots[0].received_at)} · {snapshots[0].runtime}
+                </span>
+              </>
+            ) : (
+              <span className="text-muted-foreground">{t('common.none')}</span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {historyError && snapshots.length > 0 && (
+        <div
+          className="flex flex-col gap-2"
+          data-testid="diag-history-inline-error"
+        >
+          <ErrorFeedbackPanel error={historyError} />
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={historyLoading}
+              onClick={() => void loadHistory()}
+            >
+              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('common.retry')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(() => {
+        if (historyLoading && !historyLoadedOnce) {
+          return (
+            <div className="flex flex-col gap-4" data-testid="diag-history-loading">
+              <Skeleton className="h-28 w-full" />
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+                <Skeleton className="h-40 w-full" />
+                <Skeleton className="h-40 w-full" />
+                <Skeleton className="h-40 w-full" />
+              </div>
+            </div>
+          );
+        }
+        if (historyError && snapshots.length === 0) {
+          return (
+            <div
+              className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8"
+              data-testid="diag-history-error"
+            >
+              <ErrorFeedbackPanel error={historyError} />
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="diag-history-retry-btn"
+                  onClick={() => void loadHistory()}
+                >
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('common.retry')}
+                </Button>
+              </div>
+            </div>
+          );
+        }
+        if (loadingBody && activeSnap && !parsedBody) {
+          return (
+            <div className="flex flex-col gap-4" data-testid="snapshot-loading">
+              <Skeleton className="h-28 w-full" />
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+                <Skeleton className="h-40 w-full" />
+                <Skeleton className="h-40 w-full" />
+                <Skeleton className="h-40 w-full" />
+              </div>
+            </div>
+          );
+        }
+        if (bodyError && activeSnap && !parsedBody) {
+          return (
+            <div
+              className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8"
+              data-testid="diag-body-error"
+            >
+              <ErrorFeedbackPanel error={bodyError} />
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="diag-body-retry-btn"
+                  onClick={() => setBodyRetryNonce((n) => n + 1)}
+                >
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('common.retry')}
+                </Button>
+              </div>
+            </div>
+          );
+        }
+        if (!activeSnap || !parsedBody) {
+          return (
+            <Empty className="py-16" data-testid="no-snapshot-hint">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
+                </EmptyMedia>
+                <EmptyTitle>{t('diag.no_snapshots')}</EmptyTitle>
+              </EmptyHeader>
+              {canCollect && (
+                <div className="pt-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleCollect()}
+                  >
+                    {showCollectSpinner && <Spinner data-icon="inline-start" />}
+                    {t('diag.collect')}
+                  </Button>
+                </div>
+              )}
+            </Empty>
+          );
+        }
+        return (
+        <div className="flex flex-col gap-8" data-testid="snapshot-detail-panel">
+          {/* Snapshot Diff */}
+          {compareMode && snapshots.length >= 2 && (
+            <section className="flex flex-col gap-3" data-testid="diag-diff-panel">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-heading text-sm font-semibold text-foreground">
+                    {t('diag.diff_title')}
+                  </h2>
+                  <NativeSelect
+                    size="sm"
+                    className="w-80 max-w-full font-mono"
+                    value={compareBaseRunId}
+                    onChange={(e) => setCompareBaseRunId(e.target.value)}
+                    aria-label={t('diag.baseline_snapshot_aria')}
+                  >
+                    {snapshots.map((sn, idx) => (
+                      <NativeSelectOption key={sn.run_id} value={sn.run_id}>
+                        #{snapshots.length - idx} · {formatTimestamp(sn.received_at)} ({sn.run_id})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    → {activeSnap.run_id}
+                  </span>
+                </div>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {t('diag.diff_changes', { count: snapshotDiffRows.length })}
+                </span>
+              </div>
+
+              {!compareBaseBody ? (
+                <div className="py-4 text-xs text-muted-foreground">{t('diag.diff_loading')}</div>
+              ) : snapshotDiffRows.length === 0 ? (
+                <div className="py-4 text-xs text-muted-foreground">{t('diag.diff_none')}</div>
+              ) : (
+                <div className="max-h-64 overflow-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead className="pl-2">{t('diag.diff_col_field')}</TableHead>
+                        <TableHead>{t('diag.diff_col_baseline')}</TableHead>
+                        <TableHead className="pr-2">{t('diag.diff_col_current')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {snapshotDiffRows.map((row) => (
+                        <TableRow key={row.key}>
+                          <TableCell className="pl-2 font-mono text-xs font-medium">
+                            {row.key}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs break-all text-destructive">
+                            {row.before ?? t('diag.diff_val_none')}
+                          </TableCell>
+                          <TableCell className="pr-2 font-mono text-xs break-all text-status-ok">
+                            {row.after ?? t('diag.diff_val_removed')}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Operating System */}
+          <OsWidget data={parsedBody} />
+
+          {/* Process & Runtime */}
+          <ProcessWidget data={parsedBody} onOpenPathInFiles={onOpenPathInFiles} />
+
+          {/* Memory, Network, File Systems */}
+          <div className="grid grid-cols-1 gap-8 xl:grid-cols-3">
+            <MemoryWidget data={parsedBody} />
+            <NetworkWidget data={parsedBody} />
+            <FileSystemWidget data={parsedBody} onOpenPathInFiles={onOpenPathInFiles} />
+          </div>
+
+          {/* Searchable Tables */}
+          <Tabs value={activeTab} onValueChange={setActiveTab}>
+            <TabsList>
+              <TabsTrigger value="props" data-testid="diag-tab-props">
+                {t('diag.tab_props')}
+                <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
+                  {Object.keys(runtimeProps).length}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="env" data-testid="diag-tab-env">
+                {t('diag.tab_env')}
+                <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
+                  {Object.keys(envRecord).length}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="caps" data-testid="diag-tab-caps">
+                {t('diag.tab_caps')}
+                {(parsedBody.extensions?.loaded_count ?? 0) > 0 && (
+                  <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
+                    {parsedBody.extensions?.loaded_count}
+                  </span>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="raw" data-testid="diag-tab-raw">
+                {t('diag.tab_raw')}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="props">
+              <KeyValueList
+                data={runtimeProps}
+                emptyText={t('diag.empty_props')}
+                enableSecretMask={Boolean(
+                  parsedBody.properties && Object.keys(parsedBody.properties).length > 0
+                )}
+              />
+            </TabsContent>
+
+            <TabsContent value="env">
+              <KeyValueList
+                data={envRecord}
+                emptyText={t('diag.empty_env')}
+                testId="snap-env-tags"
+                enableSecretMask
+              />
+            </TabsContent>
+
+            <TabsContent value="caps">
+              <CapabilitiesAndExtensionsPanel data={parsedBody} />
+            </TabsContent>
+
+            <TabsContent value="raw">
+              <div className="flex flex-col gap-2.5 pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {t('diag.schema_label', { version: activeSnap.schema_version })}
+                  </span>
+                  <Button size="xs" variant="ghost" onClick={handleCopyRawJson}>
+                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                    {t('diag.copy_json')}
+                  </Button>
+                </div>
+                <pre className="max-h-96 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed text-foreground">
+                  {prettyRawJson}
+                </pre>
+              </div>
+            </TabsContent>
+          </Tabs>
+
+          {/* AI Compact Summary */}
+          <section className="flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-baseline gap-3">
+                <h2 className="font-heading text-sm font-semibold text-foreground">
+                  {t('diag.ai_summary')}
+                </h2>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {summaryByteLength} / 2048 B · {activeSnap.run_id}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {t('diag.ai_summary_hint')}
+                </span>
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="copy-ai-summary-btn"
+                onClick={handleCopySummary}
+              >
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('common.copy')}
+              </Button>
+            </div>
+            <pre
+              className="max-h-56 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground"
+              data-testid="ai-summary-box"
+            >
+              {activeSnap.summary_text}
+            </pre>
+          </section>
+        </div>
+        );
+      })()}
+    </div>
+  );
+};

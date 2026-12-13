@@ -1,0 +1,286 @@
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Hashtable;
+import java.util.List;
+
+/**
+ * NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for Java 5+ (bytecode 49.0).
+ * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO lambdas.
+ */
+public final class CmdExecPlugin {
+
+    private static final int DEFAULT_TIMEOUT_MS = 10000;
+    private static final int MAX_TIMEOUT_MS = 25000;
+    private static final int MAX_STDOUT_BYTES = 256 * 1024;
+    private static final int MAX_STDERR_BYTES = 128 * 1024;
+
+    public boolean equals(Object obj) {
+        if (obj == this) return true;
+        if (!(obj instanceof Object[])) return false;
+        Object[] ctx = (Object[]) obj;
+        if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
+        String action = (String) ctx[0];
+        if ("close".equals(action)) return true;
+        if (!"exec".equals(action) || ctx.length < 3) return false;
+        if (!(ctx[1] instanceof Hashtable) || !(ctx[2] instanceof Hashtable)) return false;
+        runExec((Hashtable) ctx[1], (Hashtable) ctx[2]);
+        return true;
+    }
+
+    private static void runExec(Hashtable args, Hashtable out) {
+        long t0 = System.currentTimeMillis();
+        String cmd = argStr(args, "cmd", "").trim();
+        if (cmd.length() == 0) {
+            setErr(out, "invalid_command", "command is required");
+            return;
+        }
+        String cwdArg = argStr(args, "cwd", "").trim();
+        String shell = argStr(args, "shell", "auto").trim().toLowerCase();
+        int timeoutMs = argInt(args, "timeout_ms", DEFAULT_TIMEOUT_MS);
+        if (timeoutMs < 500) timeoutMs = 500;
+        if (timeoutMs > MAX_TIMEOUT_MS) timeoutMs = MAX_TIMEOUT_MS;
+
+        File cwdFile = resolveCwd(cwdArg);
+        if (cwdFile == null || !cwdFile.exists() || !cwdFile.isDirectory()) {
+            setErr(out, "invalid_cwd", "working directory does not exist: " + cwdArg);
+            return;
+        }
+        String resolvedCwd = safeCanonical(cwdFile);
+
+        // Handle standalone "cd <dir>" cleanly so interactive terminal cwd persists.
+        if (isStandaloneCd(cmd)) {
+            String target = extractCdTarget(cmd);
+            File nextDir;
+            if (target.length() == 0 || "~".equals(target)) {
+                String home = System.getProperty("user.home", resolvedCwd);
+                nextDir = new File(home);
+            } else {
+                File raw = new File(target);
+                nextDir = raw.isAbsolute() ? raw : new File(cwdFile, target);
+            }
+            if (!nextDir.exists() || !nextDir.isDirectory()) {
+                putStr(out, "ok", "1");
+                putStr(out, "exit_code", "1");
+                putStr(out, "stdout", "");
+                putStr(out, "stderr", "cd: no such directory: " + target + "\n");
+                putStr(out, "cwd", resolvedCwd);
+                putStr(out, "backend", "builtin-cd");
+                putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
+                putStr(out, "truncated", "0");
+                return;
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "exit_code", "0");
+            putStr(out, "stdout", "");
+            putStr(out, "stderr", "");
+            putStr(out, "cwd", safeCanonical(nextDir));
+            putStr(out, "backend", "builtin-cd");
+            putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
+            putStr(out, "truncated", "0");
+            return;
+        }
+
+        boolean isWin = System.getProperty("os.name", "").toLowerCase().indexOf("win") >= 0;
+        List argv = buildCommand(cmd, shell, isWin);
+        Process proc = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(argv);
+            pb.directory(cwdFile);
+            proc = pb.start();
+            try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
+
+            InputStream inStd = proc.getInputStream();
+            InputStream inErr = proc.getErrorStream();
+            ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            boolean truncated = false;
+            boolean timedOut = false;
+            long deadline = t0 + timeoutMs;
+            byte[] tmp = new byte[4096];
+
+            while (true) {
+                boolean progressed = false;
+                if (drainAvailable(inStd, stdBuf, tmp, MAX_STDOUT_BYTES)) {
+                    progressed = true;
+                }
+                if (drainAvailable(inErr, errBuf, tmp, MAX_STDERR_BYTES)) {
+                    progressed = true;
+                }
+                if (!isProcessAlive(proc)) {
+                    // Drain any remaining buffered bytes after process exit.
+                    if (drainAll(inStd, stdBuf, tmp, MAX_STDOUT_BYTES)) truncated = true;
+                    if (drainAll(inErr, errBuf, tmp, MAX_STDERR_BYTES)) truncated = true;
+                    break;
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    timedOut = true;
+                    destroyProcess(proc);
+                    try { proc.waitFor(); } catch (Throwable ignored) {}
+                    try { drainAvailable(inStd, stdBuf, tmp, MAX_STDOUT_BYTES); } catch (Throwable ignored) {}
+                    try { drainAvailable(inErr, errBuf, tmp, MAX_STDERR_BYTES); } catch (Throwable ignored) {}
+                    break;
+                }
+                if (!progressed) {
+                    try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
+                }
+            }
+            if (stdBuf.size() >= MAX_STDOUT_BYTES || errBuf.size() >= MAX_STDERR_BYTES) {
+                truncated = true;
+            }
+            if (timedOut) {
+                putStr(out, "ok", "0");
+                putStr(out, "error_code", "exec_timeout");
+                putStr(out, "error_message", "command exceeded timeout (" + timeoutMs + " ms)");
+                out.put("stdout", stdBuf.toByteArray());
+                out.put("stderr", errBuf.toByteArray());
+                putStr(out, "cwd", resolvedCwd);
+                putStr(out, "backend", "ProcessBuilder");
+                putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
+                putStr(out, "truncated", truncated ? "1" : "0");
+                return;
+            }
+            int code = proc.exitValue();
+            putStr(out, "ok", "1");
+            putStr(out, "exit_code", String.valueOf(code));
+            out.put("stdout", stdBuf.toByteArray());
+            out.put("stderr", errBuf.toByteArray());
+            putStr(out, "cwd", resolvedCwd);
+            putStr(out, "backend", "ProcessBuilder");
+            putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
+            putStr(out, "truncated", truncated ? "1" : "0");
+        } catch (Throwable t) {
+            if (proc != null) {
+                destroyProcess(proc);
+            }
+            setErr(out, "exec_failed", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static boolean isProcessAlive(Process p) {
+        try {
+            p.exitValue();
+            return false;
+        } catch (IllegalThreadStateException alive) {
+            return true;
+        }
+    }
+
+    private static void destroyProcess(Process p) {
+        try {
+            Method m = Process.class.getMethod("destroyForcibly", new Class[0]);
+            m.invoke(p, new Object[0]);
+            return;
+        } catch (Throwable ignored) {}
+        try {
+            p.destroy();
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean drainAvailable(InputStream in, ByteArrayOutputStream dst, byte[] buf, int cap) throws Exception {
+        boolean any = false;
+        while (in.available() > 0) {
+            int toRead = Math.min(buf.length, in.available());
+            int n = in.read(buf, 0, toRead);
+            if (n <= 0) break;
+            any = true;
+            int rem = cap - dst.size();
+            if (rem > 0) {
+                dst.write(buf, 0, Math.min(n, rem));
+            }
+        }
+        return any;
+    }
+
+    private static boolean drainAll(InputStream in, ByteArrayOutputStream dst, byte[] buf, int cap) throws Exception {
+        boolean truncated = false;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            int rem = cap - dst.size();
+            if (rem > 0) {
+                int w = Math.min(n, rem);
+                dst.write(buf, 0, w);
+                if (w < n) truncated = true;
+            } else {
+                truncated = true;
+            }
+        }
+        return truncated;
+    }
+
+    private static List buildCommand(String cmd, String shell, boolean isWin) {
+        List argv = new ArrayList();
+        if ("powershell".equals(shell)) {
+            argv.add("powershell.exe");
+            argv.add("-NoProfile");
+            argv.add("-NonInteractive");
+            argv.add("-Command");
+            argv.add(cmd);
+        } else if ("cmd".equals(shell) || ("auto".equals(shell) && isWin)) {
+            argv.add("cmd.exe");
+            argv.add("/c");
+            argv.add(cmd);
+        } else if ("bash".equals(shell)) {
+            argv.add("/bin/bash");
+            argv.add("-c");
+            argv.add(cmd);
+        } else {
+            argv.add("/bin/sh");
+            argv.add("-c");
+            argv.add(cmd);
+        }
+        return argv;
+    }
+
+    private static boolean isStandaloneCd(String cmd) {
+        if ("cd".equals(cmd)) return true;
+        if (!cmd.startsWith("cd ")) return false;
+        return cmd.indexOf("&&") < 0 && cmd.indexOf("||") < 0 && cmd.indexOf(';') < 0 && cmd.indexOf('|') < 0 && cmd.indexOf('\n') < 0;
+    }
+
+    private static String extractCdTarget(String cmd) {
+        if (cmd.length() <= 2) return "";
+        String t = cmd.substring(2).trim();
+        if ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'"))) {
+            if (t.length() >= 2) t = t.substring(1, t.length() - 1);
+        }
+        return t;
+    }
+
+    private static File resolveCwd(String cwdArg) {
+        if (cwdArg == null || cwdArg.length() == 0) {
+            return new File(System.getProperty("user.dir", "."));
+        }
+        return new File(cwdArg);
+    }
+
+    private static String safeCanonical(File f) {
+        try { return f.getCanonicalPath(); } catch (Throwable ignored) { return f.getAbsolutePath(); }
+    }
+
+    private static String argStr(Hashtable args, String key, String def) {
+        Object v = args.get(key);
+        if (!(v instanceof byte[])) return def;
+        byte[] b = (byte[]) v;
+        if (b.length == 0) return def;
+        try { return new String(b, "UTF-8"); } catch (Throwable ignored) { return new String(b); }
+    }
+
+    private static int argInt(Hashtable args, String key, int def) {
+        String s = argStr(args, key, "").trim();
+        if (s.length() == 0) return def;
+        try { return Integer.parseInt(s); } catch (Throwable ignored) { return def; }
+    }
+
+    private static void putStr(Hashtable out, String key, String val) {
+        try { out.put(key, val.getBytes("UTF-8")); } catch (Throwable ignored) { out.put(key, val.getBytes()); }
+    }
+
+    private static void setErr(Hashtable out, String code, String msg) {
+        putStr(out, "ok", "0");
+        putStr(out, "error_code", code);
+        putStr(out, "error_message", msg != null ? msg : code);
+    }
+}

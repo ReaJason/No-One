@@ -1,0 +1,153 @@
+package nnep
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestDiagSchemaInvariantsAndLLMSummaryBudget(t *testing.T) {
+	heap := int64(999999)
+	reqAlloc := int64(2097152)
+
+	// 1. Valid PHP-FPM request_scoped snapshot passes Normalize + Validate, strips control chars, caps LLM summary <= 2048B.
+	validPHP := &SysInfoSnapshot{
+		SchemaVersion: "1.0",
+		Runtime: RuntimeInfo{
+			Language:        "php",
+			LanguageVersion: "8.4.5",
+			SAPIOrHost:      "fpm-fcgi",
+		},
+		Host: HostInfo{
+			OSFamily: "linux",
+			Arch:     "amd64",
+		},
+		Memory: &MemoryInfo{
+			Model:                 MemoryModelRequestScoped,
+			RequestAllocatedBytes: &reqAlloc,
+		},
+		Extensions: &ExtensionsInfo{},
+		Env: map[string]string{
+			"APP_ENV":     "prod\x00\x07",
+			"CUSTOM_FLAG": "keep-value",
+		},
+	}
+	for i := 0; i < 200; i++ {
+		validPHP.Extensions.Modules = append(validPHP.Extensions.Modules, fmt.Sprintf("module_%03d_%s", i, strings.Repeat("x", 40)))
+		validPHP.Meta.ProbeWarnings = append(validPHP.Meta.ProbeWarnings, fmt.Sprintf("warning_%03d_%s", i, strings.Repeat("w", 50)))
+	}
+	NormalizeSnapshot(validPHP, ParseDiagOptions{})
+	if err := ValidateSysInfo(validPHP); err != nil {
+		t.Fatalf("ValidateSysInfo(validPHP) failed: %v", err)
+	}
+	if validPHP.Env["APP_ENV"] != "prod" {
+		t.Fatalf("expected control chars stripped from env, got %q", validPHP.Env["APP_ENV"])
+	}
+	if validPHP.Env["CUSTOM_FLAG"] != "keep-value" {
+		t.Fatalf("expected normal env value preserved, got %q", validPHP.Env["CUSTOM_FLAG"])
+	}
+	compact, err := BuildLLMCompactView(validPHP, 2048)
+	if err != nil {
+		t.Fatalf("BuildLLMCompactView: %v", err)
+	}
+	if len(compact) > 2048 {
+		t.Fatalf("LLMCompactView length = %d bytes, exceeds 2048-byte hard cap", len(compact))
+	}
+
+	// 2. PHP-FPM reporting process_heap must be rejected.
+	badPHPFPM := *validPHP
+	badPHPFPM.Memory = &MemoryInfo{Model: MemoryModelProcessHeap, HeapUsedBytes: &heap}
+	if err := ValidateSysInfo(&badPHPFPM); err == nil {
+		t.Fatalf("expected ValidateSysInfo to reject php-fpm with process_heap memory model")
+	}
+
+	// 3. request_scoped with heap_used_bytes must be rejected.
+	badMixed := *validPHP
+	badMixed.Memory = &MemoryInfo{Model: MemoryModelRequestScoped, HeapUsedBytes: &heap}
+	if err := ValidateSysInfo(&badMixed); err == nil {
+		t.Fatalf("expected ValidateSysInfo to reject request_scoped with heap_used_bytes")
+	}
+}
+
+func TestDiagCanonicalizesIPv6AndDeduplicatesLinuxMounts(t *testing.T) {
+	totalA := int64(100_000_000)
+	freeA := int64(40_000_000)
+	totalB := int64(64_000_000)
+	freeB := int64(50_000_000)
+	snap := &SysInfoSnapshot{
+		SchemaVersion: "1.0",
+		Runtime:       RuntimeInfo{Language: "dotnet", LanguageVersion: ".NET 8.0.34", SAPIOrHost: "aspnet-core"},
+		Host:          HostInfo{OSFamily: "linux", Arch: "arm64"},
+		Filesystem: &FilesystemInfo{
+			Mounts: []MountInfo{
+				{Path: "/app", TotalBytes: &totalA, FreeBytes: &freeA},
+				{Path: "/sandbox", TotalBytes: &totalA, FreeBytes: &freeA},
+				{Path: "/dev", TotalBytes: &totalB, FreeBytes: &freeB},
+				{Path: "/proc", TotalBytes: &totalB, FreeBytes: &freeB},
+				{Path: "/", TotalBytes: &totalB, FreeBytes: &freeB},
+			},
+		},
+		Network: &NetworkInfo{
+			LocalIPs: []string{"0:0:0:0:0:0:0:1", "172.18.0.5"},
+			Interfaces: []InterfaceInfo{
+				{Name: "lo", IPs: []string{"0:0:0:0:0:0:0:1", "127.0.0.1"}, IsLoopback: true, IsUp: true},
+			},
+		},
+	}
+	NormalizeSnapshot(snap, ParseDiagOptions{})
+
+	if len(snap.Network.Interfaces[0].IPs) != 2 || snap.Network.Interfaces[0].IPs[1] != "::1" {
+		t.Fatalf("expected compressed ::1, got %v", snap.Network.Interfaces[0].IPs)
+	}
+	if len(snap.Filesystem.Mounts) != 2 {
+		t.Fatalf("expected 2 deduplicated non-pseudo mounts (/app and /), got %+v", snap.Filesystem.Mounts)
+	}
+	if snap.Filesystem.Mounts[0].Path != "/app" || snap.Filesystem.Mounts[1].Path != "/" {
+		t.Fatalf("unexpected mounts: %+v", snap.Filesystem.Mounts)
+	}
+}
+
+func TestDiagPreservesAndSanitizesJavaSystemProperties(t *testing.T) {
+	raw := []byte(`{
+		"runtime":{"language":"java","language_version":"1.8.0_342","framework":"servlet","sapi_or_host":"servlet-javax"},
+		"host":{"hostname":"app-01","os_name":"Linux","arch":"amd64"},
+		"capabilities":{"memory_resident":true,"collectible_plugin_loader":true},
+		"properties":{
+			"java.version":"1.8.0_342",
+			"line.separator":"\r\n",
+			"custom.flag":"ok\u0000\u0007",
+			"empty.flag":""
+		}
+	}`)
+	res, err := ParseAndValidateSysInfo(map[string][]byte{"data": raw}, ParseDiagOptions{Scope: ProbeScopeFull})
+	if err != nil {
+		t.Fatalf("ParseAndValidateSysInfo: %v", err)
+	}
+	snap := res.Snapshot
+	if snap.Properties["java.version"] != "1.8.0_342" {
+		t.Fatalf("java.version = %q, want 1.8.0_342", snap.Properties["java.version"])
+	}
+	if snap.Properties["line.separator"] != "\r\n" {
+		t.Fatalf("line.separator = %q, want \\r\\n", snap.Properties["line.separator"])
+	}
+	if snap.Properties["custom.flag"] != "ok" {
+		t.Fatalf("custom.flag = %q, want ok", snap.Properties["custom.flag"])
+	}
+	if v, ok := snap.Properties["empty.flag"]; !ok || v != "" {
+		t.Fatalf("empty.flag = (%q, %v), want (\"\", true)", v, ok)
+	}
+	hasPropsSection := false
+	for _, sec := range snap.Meta.SectionsIncluded {
+		if sec == "properties" {
+			hasPropsSection = true
+			break
+		}
+	}
+	if !hasPropsSection {
+		t.Fatalf("sections_included = %v, want properties included", snap.Meta.SectionsIncluded)
+	}
+	compact, err := BuildLLMCompactView(snap, 2048)
+	if err != nil || len(compact) > 2048 {
+		t.Fatalf("BuildLLMCompactView len=%d err=%v", len(compact), err)
+	}
+}

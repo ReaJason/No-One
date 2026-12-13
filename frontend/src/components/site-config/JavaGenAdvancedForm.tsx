@@ -1,0 +1,1118 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  CheckmarkCircle02Icon,
+  GhostIcon,
+  InformationCircleIcon,
+  PackageIcon,
+  RefreshIcon,
+  ShuffleIcon,
+} from '@hugeicons/core-free-icons';
+
+import { PackerSelector } from '@/components/site-config/PackerSelector';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Separator } from '@/components/ui/separator';
+import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
+import {
+  DisabledTooltipWrapper,
+  TooltipGroup,
+  TooltipLabel,
+  TruncatedTooltip,
+} from '@/components/ui/tooltip';
+import { useI18n } from '@/lib/i18n';
+import type {
+  JavaComponent,
+  JavaContainer,
+  JavaGenServer,
+  JavaGenOptions,
+  JavaPackerCategory,
+  JavaTrafficMatchMode,
+} from '@/types';
+
+const JAVA_COMPONENTS_BY_CONTAINER: Record<
+  string,
+  { id: JavaComponent; labelKey: string }[]
+> = {
+  tomcat: [
+    { id: 'filter', labelKey: 'modal.javagen_component_filter' },
+    { id: 'jakarta_filter', labelKey: 'modal.javagen_component_jakarta_filter' },
+    { id: 'valve', labelKey: 'modal.javagen_component_valve' },
+    { id: 'jakarta_valve', labelKey: 'modal.javagen_component_jakarta_valve' },
+    { id: 'listener', labelKey: 'modal.javagen_component_listener' },
+    { id: 'jakarta_listener', labelKey: 'modal.javagen_component_jakarta_listener' },
+    { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
+    { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
+    { id: 'upgrade', labelKey: 'modal.javagen_component_upgrade' },
+    { id: 'agent_filter_chain', labelKey: 'modal.javagen_component_agent_filter_chain' },
+    {
+      id: 'catalina_agent_context_valve',
+      labelKey: 'modal.javagen_component_agent_context_valve',
+    },
+    { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
+    { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
+  ],
+  spring_mvc: [
+    { id: 'spring_interceptor', labelKey: 'modal.javagen_component_interceptor' },
+    { id: 'spring_jakarta_interceptor', labelKey: 'modal.javagen_component_jakarta_interceptor' },
+    { id: 'spring_controller', labelKey: 'modal.javagen_component_controller' },
+    { id: 'spring_jakarta_controller', labelKey: 'modal.javagen_component_jakarta_controller' },
+    {
+      id: 'spring_agent_framework_servlet',
+      labelKey: 'modal.javagen_component_agent_framework_servlet',
+    },
+  ],
+  spring_webflux: [
+    { id: 'spring_webflux_filter', labelKey: 'modal.javagen_component_web_filter' },
+    { id: 'spring_webflux_netty_handler', labelKey: 'modal.javagen_component_netty_handler' },
+    {
+      id: 'spring_webflux_handler_method',
+      labelKey: 'modal.javagen_component_handler_method',
+    },
+    {
+      id: 'spring_webflux_handler_function',
+      labelKey: 'modal.javagen_component_handler_function',
+    },
+  ],
+  jetty: [
+    { id: 'filter', labelKey: 'modal.javagen_component_filter' },
+    { id: 'jakarta_filter', labelKey: 'modal.javagen_component_jakarta_filter' },
+    { id: 'listener', labelKey: 'modal.javagen_component_listener' },
+    { id: 'jakarta_listener', labelKey: 'modal.javagen_component_jakarta_listener' },
+    { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
+    { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
+    { id: 'customizer', labelKey: 'modal.javagen_component_customizer' },
+    { id: 'jetty_agent_handler', labelKey: 'modal.javagen_component_agent_handler' },
+    { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
+    { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
+  ],
+  undertow: [
+    { id: 'filter', labelKey: 'modal.javagen_component_filter' },
+    { id: 'jakarta_filter', labelKey: 'modal.javagen_component_jakarta_filter' },
+    { id: 'listener', labelKey: 'modal.javagen_component_listener' },
+    { id: 'jakarta_listener', labelKey: 'modal.javagen_component_jakarta_listener' },
+    { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
+    { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
+    {
+      id: 'undertow_agent_servlet_handler',
+      labelKey: 'modal.javagen_component_agent_servlet_handler',
+    },
+    { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
+    { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
+  ],
+  struts2: [{ id: 'struts2_action', labelKey: 'modal.javagen_component_struts2_action' }],
+};
+
+const JAVA_CONTAINER_LABELS: Record<string, string> = {
+  tomcat: 'Tomcat',
+  spring_mvc: 'Spring MVC',
+  spring_webflux: 'Spring WebFlux',
+  jetty: 'Jetty',
+  undertow: 'Undertow',
+  struts2: 'Struts2',
+};
+
+const JAVA_CONTAINER_OPTIONS = Object.keys(JAVA_COMPONENTS_BY_CONTAINER).map((value) => ({
+  value,
+  label: JAVA_CONTAINER_LABELS[value] || value,
+}));
+
+function serverContainerId(name: string): JavaContainer {
+  const normalized = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  return normalized === 'springwebmvc'
+    ? 'spring_mvc'
+    : normalized === 'springwebflux'
+      ? 'spring_webflux'
+      : normalized === 'xxljob'
+        ? 'xxljob'
+        : (normalized as JavaContainer);
+}
+
+function componentIdForShellType(container: JavaContainer, shellType: string): JavaComponent {
+  const normalized = shellType.trim();
+  const generic: Record<string, JavaComponent> = {
+    Filter: 'filter',
+    JakartaFilter: 'jakarta_filter',
+    Valve: 'valve',
+    JakartaValve: 'jakarta_valve',
+    Listener: 'listener',
+    JakartaListener: 'jakarta_listener',
+    Servlet: 'servlet',
+    JakartaServlet: 'jakarta_servlet',
+    Upgrade: 'upgrade',
+    AgentFilterChain: 'agent_filter_chain',
+    AgentContextValve: 'catalina_agent_context_valve',
+    RawWebSocket: 'raw_websocket',
+    JakartaRawWebSocket: 'jakarta_raw_websocket',
+    Customizer: 'customizer',
+    AgentHandler: 'jetty_agent_handler',
+    AgentServletHandler: 'undertow_agent_servlet_handler',
+    Interceptor: 'spring_interceptor',
+    JakartaInterceptor: 'spring_jakarta_interceptor',
+    ControllerHandler: 'spring_controller',
+    JakartaControllerHandler: 'spring_jakarta_controller',
+    AgentFrameworkServlet: 'spring_agent_framework_servlet',
+    WebFilter: 'spring_webflux_filter',
+    HandlerMethod: 'spring_webflux_handler_method',
+    HandlerFunction: 'spring_webflux_handler_function',
+    Action: 'struts2_action',
+  };
+  if (normalized === 'NettyHandler') {
+    return container === 'xxljob' ? 'xxljob_netty_handler' : 'spring_webflux_netty_handler';
+  }
+  return generic[normalized] || normalized.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+}
+
+function labelKeyForComponent(component: JavaComponent): string {
+  const keys: Record<string, string> = {
+    filter: 'modal.javagen_component_filter',
+    jakarta_filter: 'modal.javagen_component_jakarta_filter',
+    valve: 'modal.javagen_component_valve',
+    jakarta_valve: 'modal.javagen_component_jakarta_valve',
+    listener: 'modal.javagen_component_listener',
+    jakarta_listener: 'modal.javagen_component_jakarta_listener',
+    servlet: 'modal.javagen_component_servlet',
+    jakarta_servlet: 'modal.javagen_component_jakarta_servlet',
+    upgrade: 'modal.javagen_component_upgrade',
+    agent_filter_chain: 'modal.javagen_component_agent_filter_chain',
+    catalina_agent_context_valve: 'modal.javagen_component_agent_context_valve',
+    raw_websocket: 'modal.javagen_component_raw_websocket',
+    jakarta_raw_websocket: 'modal.javagen_component_jakarta_raw_websocket',
+    customizer: 'modal.javagen_component_customizer',
+    jetty_agent_handler: 'modal.javagen_component_agent_handler',
+    undertow_agent_servlet_handler: 'modal.javagen_component_agent_servlet_handler',
+    spring_interceptor: 'modal.javagen_component_interceptor',
+    spring_jakarta_interceptor: 'modal.javagen_component_jakarta_interceptor',
+    spring_controller: 'modal.javagen_component_controller',
+    spring_jakarta_controller: 'modal.javagen_component_jakarta_controller',
+    spring_agent_framework_servlet: 'modal.javagen_component_agent_framework_servlet',
+    spring_webflux_filter: 'modal.javagen_component_web_filter',
+    spring_webflux_netty_handler: 'modal.javagen_component_netty_handler',
+    spring_webflux_handler_method: 'modal.javagen_component_handler_method',
+    spring_webflux_handler_function: 'modal.javagen_component_handler_function',
+    xxljob_netty_handler: 'modal.javagen_component_netty_handler',
+    struts2_action: 'modal.javagen_component_struts2_action',
+  };
+  return keys[component] || component;
+}
+
+function componentsForServer(server: JavaGenServer): { id: JavaComponent; labelKey: string }[] {
+  const container = serverContainerId(server.name);
+  return server.shell_types.map((shellType) => {
+    const id = componentIdForShellType(container, shellType);
+    return { id, labelKey: labelKeyForComponent(id) };
+  });
+}
+
+function componentUrlPattern(component: JavaComponent): string | undefined {
+  if (component === 'raw_websocket' || component === 'jakarta_raw_websocket') return '/ws';
+  if (
+    component === 'servlet' ||
+    component === 'jakarta_servlet' ||
+    component === 'spring_controller' ||
+    component === 'spring_jakarta_controller' ||
+    component === 'struts2_action' ||
+    component === 'spring_webflux_handler_method' ||
+    component === 'spring_webflux_handler_function'
+  ) {
+    return '/noone';
+  }
+  if (
+    component === 'filter' ||
+    component === 'jakarta_filter' ||
+    component === 'spring_webflux_filter'
+  ) {
+    return '/*';
+  }
+  return undefined;
+}
+
+function isStandaloneComponent(component: JavaComponent): boolean {
+  return (
+    component === 'servlet' ||
+    component === 'jakarta_servlet' ||
+    component === 'spring_controller' ||
+    component === 'spring_jakarta_controller'
+  );
+}
+
+function isJakartaComponent(component: JavaComponent): boolean {
+  return component.includes('jakarta');
+}
+
+function supportsUrlPattern(component: JavaComponent): boolean {
+  return componentUrlPattern(component) !== undefined;
+}
+
+function isAgentComponent(component: JavaComponent): boolean {
+  return component.includes('agent');
+}
+
+function isAgentPacker(name: string): boolean {
+  return name.startsWith('Agent') || name === 'FilelessAgent';
+}
+
+const DEFAULT_HEADER_GATE_NAME = 'User-Agent';
+const GATE_TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+
+function resetTrafficForComponent(
+  previous: JavaGenOptions,
+  component: JavaComponent
+): JavaGenOptions['traffic_match'] {
+  if (isStandaloneComponent(component)) {
+    return { mode: 'none' };
+  }
+  return {
+    mode: previous.traffic_match?.mode === 'req_param' ? 'req_param' : 'header',
+    name: previous.traffic_match?.name || DEFAULT_HEADER_GATE_NAME,
+    value: previous.traffic_match?.value || randomGateToken(6),
+  };
+}
+
+function applyComponentSelection(
+  previous: JavaGenOptions,
+  component: JavaComponent
+): JavaGenOptions {
+  const jakartaChanged = isJakartaComponent(component) !== isJakartaComponent(previous.component);
+  return {
+    ...previous,
+    component,
+    ...(jakartaChanged ? { target_jdk: isJakartaComponent(component) ? 17 : 6 } : {}),
+    url_pattern: componentUrlPattern(component),
+    traffic_match: resetTrafficForComponent(previous, component),
+  };
+}
+
+function randomGateToken(length = 6): string {
+  const limit = Math.floor(256 / GATE_TOKEN_ALPHABET.length) * GATE_TOKEN_ALPHABET.length;
+  const buf = new Uint8Array(Math.max(length * 2, 16));
+  let out = '';
+  while (out.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < length; i++) {
+      if (buf[i] < limit) {
+        out += GATE_TOKEN_ALPHABET[buf[i] % GATE_TOKEN_ALPHABET.length];
+      }
+    }
+  }
+  return out;
+}
+
+export function defaultJavaOptions(): JavaGenOptions {
+  return {
+    container: 'tomcat',
+    component: 'filter',
+    server_version: '',
+    target_jdk: 6,
+    shrink: true,
+    static_initialize: true,
+    debug: false,
+    by_pass_java_module: false,
+    lambda_suffix: false,
+    obfuscation: { enabled: false },
+    obfuscation_scope: 'ALL',
+    packer: 'DefaultBase64',
+    url_pattern: '/*',
+    traffic_match: {
+      mode: 'header',
+      name: DEFAULT_HEADER_GATE_NAME,
+      value: randomGateToken(6),
+    },
+  };
+}
+
+interface Props {
+  javaGenAvailable: boolean;
+  javaGenPackers: JavaPackerCategory[];
+  javaGenServers: JavaGenServer[];
+  javaGenMode: 'builtin' | 'advanced';
+  javaOpts: JavaGenOptions;
+  isDirty: boolean;
+  hasGenerated: boolean;
+  scriptLoading: boolean;
+  generateDisabled?: boolean;
+  hideModeHeader?: boolean;
+  afterTrafficGate?: React.ReactNode;
+  onChangeMode: (mode: 'builtin' | 'advanced') => void;
+  onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
+  onGenerate: () => void;
+}
+
+const InfoTooltip: React.FC<{ label: string; text: string }> = ({ label, text }) => {
+  const { t } = useI18n();
+  return (
+    <TooltipLabel content={text} side="top" touchBehavior="tap">
+      <button
+        type="button"
+        aria-label={t('common.info_aria', { label })}
+        className="inline-flex size-4 shrink-0 cursor-help items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} className="size-3.5" />
+      </button>
+    </TooltipLabel>
+  );
+};
+
+const SwitchRow: React.FC<{
+  id: string;
+  testId?: string;
+  icon: IconSvgElement;
+  label: string;
+  checked: boolean;
+  expanded?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  children?: React.ReactNode;
+}> = ({ id, testId, icon, label, checked, expanded = false, onCheckedChange, children }) => (
+  <div className="flex flex-col gap-2.5">
+    <div className="flex items-center justify-between gap-3">
+      <label
+        htmlFor={id}
+        className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
+      >
+        <HugeiconsIcon icon={icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
+        <span>{label}</span>
+      </label>
+      <Switch
+        id={id}
+        data-testid={testId}
+        checked={checked}
+        onCheckedChange={(value) => onCheckedChange(Boolean(value))}
+      />
+    </div>
+    {expanded && children}
+  </div>
+);
+
+const CheckboxOption: React.FC<{
+  id: string;
+  checked: boolean;
+  label: string;
+  tooltip: string;
+  onCheckedChange: (checked: boolean) => void;
+}> = ({ id, checked, label, tooltip, onCheckedChange }) => (
+  <div className="flex items-center gap-2">
+    <Checkbox
+      id={id}
+      checked={checked}
+      onCheckedChange={(value) => onCheckedChange(Boolean(value))}
+    />
+    <label
+      htmlFor={id}
+      className="cursor-pointer text-xs font-medium text-foreground select-none"
+    >
+      {label}
+    </label>
+    <InfoTooltip label={label} text={tooltip} />
+  </div>
+);
+
+const RequiredMark: React.FC = () => (
+  <span aria-hidden="true" className="ml-0.5 text-destructive">
+    *
+  </span>
+);
+
+function countCustomizedBuildOptions(javaOpts: JavaGenOptions, autoClassName: boolean): number {
+  const checks = [
+    !autoClassName || Boolean(javaOpts.class_name || javaOpts.injector_helper_class_name),
+    Boolean(javaOpts.obfuscation?.enabled),
+    Boolean(javaOpts.debug),
+    Boolean(javaOpts.by_pass_java_module),
+    Boolean(javaOpts.lambda_suffix),
+    javaOpts.shrink === false,
+    javaOpts.static_initialize === false,
+  ];
+  return checks.filter(Boolean).length;
+}
+
+function formatTrafficGateSummary(
+  trafficMatch: JavaGenOptions['traffic_match'],
+  labels: { header: string; query: string; none: string }
+): string {
+  const mode = trafficMatch?.mode || 'header';
+  if (mode === 'none') return labels.none;
+  const modeLabel = mode === 'req_param' ? labels.query : labels.header;
+  const name = trafficMatch?.name?.trim();
+  return name ? `${modeLabel} · ${name}` : modeLabel;
+}
+
+const JavaGenTrafficGateSection: React.FC<{
+  javaOpts: JavaGenOptions;
+  isStandalone: boolean;
+  onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
+}> = ({ javaOpts, isStandalone, onChangeOpts }) => {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const gateMode = javaOpts.traffic_match?.mode || 'header';
+  const gateSummary = formatTrafficGateSummary(javaOpts.traffic_match, {
+    header: t('modal.javagen_gate_header'),
+    query: t('modal.javagen_gate_query'),
+    none: t('modal.javagen_gate_none'),
+  });
+
+  function updateTrafficField(field: 'name' | 'value', nextValue: string) {
+    onChangeOpts((prev) => ({
+      ...prev,
+      traffic_match: {
+        mode: prev.traffic_match?.mode || 'header',
+        name: field === 'name' ? nextValue : prev.traffic_match?.name || DEFAULT_HEADER_GATE_NAME,
+        value: field === 'value' ? nextValue : prev.traffic_match?.value || '',
+      },
+    }));
+  }
+
+  return (
+    <div
+      className="overflow-hidden rounded-md border border-border/80 bg-muted/15"
+      data-testid="javagen-traffic-gate-section"
+    >
+      <button
+        type="button"
+        data-testid="javagen-traffic-gate-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <span>{t('modal.javagen_traffic_gate')}</span>
+        </span>
+        <span
+          className="max-w-56 shrink-0 truncate font-mono text-[10px] font-normal text-muted-foreground"
+          data-testid="javagen-traffic-gate-badge"
+        >
+          {gateSummary}
+        </span>
+      </button>
+
+      {open && (
+        <div
+          className="flex flex-col gap-3 border-t border-border/70 px-3.5 py-3"
+          data-testid="javagen-traffic-gate-content"
+        >
+          <FieldDescription>{t('modal.javagen_traffic_gate_desc')}</FieldDescription>
+
+          <Field className="gap-1.5">
+            <FieldLabel htmlFor="javagen-traffic-mode-select">
+              {t('modal.javagen_gate_mode')}
+            </FieldLabel>
+            <NativeSelect
+              id="javagen-traffic-mode-select"
+              aria-label={t('modal.javagen_traffic_gate')}
+              data-testid="javagen-traffic-mode"
+              size="sm"
+              className="w-full sm:w-1/2"
+              value={gateMode}
+              onChange={(e) => {
+                const mode = e.target.value as JavaTrafficMatchMode;
+                onChangeOpts((prev) => ({
+                  ...prev,
+                  traffic_match:
+                    mode === 'none'
+                      ? { mode: 'none' }
+                      : {
+                          mode,
+                          name: mode === 'req_param' ? 'nn_gate' : DEFAULT_HEADER_GATE_NAME,
+                          value: prev.traffic_match?.value || randomGateToken(6),
+                        },
+                }));
+              }}
+            >
+              <NativeSelectOption value="header">{t('modal.javagen_gate_header')}</NativeSelectOption>
+              <NativeSelectOption value="req_param">
+                {t('modal.javagen_gate_query')}
+              </NativeSelectOption>
+              {isStandalone && (
+                <NativeSelectOption value="none">{t('modal.javagen_gate_none')}</NativeSelectOption>
+              )}
+            </NativeSelect>
+          </Field>
+
+          {gateMode !== 'none' && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="javagen-traffic-name-input">
+                  {t('modal.javagen_gate_name')}
+                </FieldLabel>
+                <Input
+                  id="javagen-traffic-name-input"
+                  data-testid="javagen-traffic-name"
+                  className="font-mono text-xs"
+                  value={javaOpts.traffic_match?.name || ''}
+                  onChange={(e) => updateTrafficField('name', e.target.value)}
+                />
+              </Field>
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="javagen-traffic-value-input">
+                  {t('modal.javagen_gate_value')}
+                </FieldLabel>
+                <div className="flex items-center gap-1">
+                  <Input
+                    id="javagen-traffic-value-input"
+                    data-testid="javagen-traffic-value"
+                    className="min-w-0 flex-1 font-mono text-xs"
+                    value={javaOpts.traffic_match?.value || ''}
+                    onChange={(e) => updateTrafficField('value', e.target.value)}
+                  />
+                  <TooltipLabel content={t('modal.javagen_regen_gate_value')} side="top">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="outline"
+                      className="shrink-0"
+                      data-testid="javagen-regen-gate-value-btn"
+                      aria-label={t('modal.javagen_regen_gate_value')}
+                      onClick={() => updateTrafficField('value', randomGateToken(6))}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-3.5" />
+                    </Button>
+                  </TooltipLabel>
+                </div>
+              </Field>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const JavaGenBuildOptionsSection: React.FC<{
+  javaOpts: JavaGenOptions;
+  onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
+}> = ({ javaOpts, onChangeOpts }) => {
+  const { t } = useI18n();
+  const hasCustomClassNames = Boolean(javaOpts.class_name || javaOpts.injector_helper_class_name);
+  const [autoClassName, setAutoClassName] = useState(() => !hasCustomClassNames);
+  const customizedCount = countCustomizedBuildOptions(javaOpts, autoClassName);
+  const [open, setOpen] = useState(() => customizedCount > 0);
+
+  useEffect(() => {
+    if (hasCustomClassNames) {
+      setAutoClassName(false);
+    }
+  }, [hasCustomClassNames]);
+
+  useEffect(() => {
+    if (customizedCount > 0) {
+      setOpen(true);
+    }
+  }, [customizedCount]);
+
+  return (
+    <div className="overflow-hidden rounded-md border border-border/80 bg-muted/15">
+      <button
+        type="button"
+        data-testid="javagen-build-options-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <span>{t('modal.javagen_build_options')}</span>
+        </span>
+        <span
+          className={
+            customizedCount > 0
+              ? 'rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary'
+              : 'font-mono text-[10px] text-muted-foreground'
+          }
+          data-testid="javagen-build-options-badge"
+        >
+          {customizedCount > 0
+            ? t('modal.javagen_build_options_custom', { count: customizedCount })
+            : t('modal.javagen_build_options_default')}
+        </span>
+      </button>
+
+      {open && (
+        <div
+          className="flex flex-col gap-3 border-t border-border/70 px-3.5 py-3"
+          data-testid="javagen-build-options-content"
+        >
+          <SwitchRow
+            id="javagen-auto-class-name"
+            testId="javagen-auto-class-name-switch"
+            icon={ShuffleIcon}
+            label={t('modal.javagen_auto_class_name')}
+            checked={autoClassName}
+            expanded={!autoClassName}
+            onCheckedChange={(checked) => {
+              setAutoClassName(checked);
+              if (checked) {
+                onChangeOpts((prev) => ({
+                  ...prev,
+                  class_name: undefined,
+                  injector_helper_class_name: undefined,
+                }));
+              }
+            }}
+          >
+            <div className="grid grid-cols-1 gap-3 pl-6 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="javagen-class-name-input">
+                  {t('modal.javagen_class_name')}
+                </FieldLabel>
+                <Input
+                  id="javagen-class-name-input"
+                  data-testid="javagen-class-name"
+                  className="font-mono text-xs"
+                  value={javaOpts.class_name || ''}
+                  onChange={(e) =>
+                    onChangeOpts((prev) => ({
+                      ...prev,
+                      class_name: e.target.value || undefined,
+                    }))
+                  }
+                  placeholder="com.example.NoOneAdapter"
+                />
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="javagen-injector-helper-input">
+                  {t('modal.javagen_injector_helper_class')}
+                </FieldLabel>
+                <Input
+                  id="javagen-injector-helper-input"
+                  data-testid="javagen-injector-helper-class"
+                  className="font-mono text-xs"
+                  value={javaOpts.injector_helper_class_name || ''}
+                  onChange={(e) =>
+                    onChangeOpts((prev) => ({
+                      ...prev,
+                      injector_helper_class_name: e.target.value || undefined,
+                    }))
+                  }
+                  placeholder="com.example.NoOneHelper"
+                />
+              </Field>
+            </div>
+          </SwitchRow>
+
+          <SwitchRow
+            id="javagen-obfuscation"
+            testId="javagen-obfuscation-switch"
+            icon={GhostIcon}
+            label={t('modal.javagen_obfuscation')}
+            checked={Boolean(javaOpts.obfuscation?.enabled)}
+            expanded={Boolean(javaOpts.obfuscation?.enabled)}
+            onCheckedChange={(checked) =>
+              onChangeOpts((prev) => ({ ...prev, obfuscation: { enabled: checked } }))
+            }
+          >
+            <div className="pl-6">
+              <Field>
+                <FieldLabel htmlFor="javagen-obfuscation-scope">
+                  {t('modal.javagen_obfuscation_scope')}
+                </FieldLabel>
+                <NativeSelect
+                  id="javagen-obfuscation-scope"
+                  data-testid="javagen-obfuscation-scope"
+                  className="w-full sm:w-1/2"
+                  value={javaOpts.obfuscation_scope || 'ALL'}
+                  onChange={(e) =>
+                    onChangeOpts((prev) => ({
+                      ...prev,
+                      obfuscation_scope: e.target.value as JavaGenOptions['obfuscation_scope'],
+                    }))
+                  }
+                >
+                  <NativeSelectOption value="ALL">{t('modal.obf_scope_all')}</NativeSelectOption>
+                  <NativeSelectOption value="MEMSHELL_INJECTOR">
+                    {t('modal.obf_scope_memshell_injector')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="INJECTOR">
+                    {t('modal.obf_scope_injector')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="MEMSHELL">
+                    {t('modal.obf_scope_memshell')}
+                  </NativeSelectOption>
+                </NativeSelect>
+              </Field>
+            </div>
+          </SwitchRow>
+
+          <Separator />
+
+          <TooltipGroup
+            side="top"
+            sideOffset={4}
+            className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2"
+          >
+            <CheckboxOption
+              id="javagen-debug"
+              checked={Boolean(javaOpts.debug)}
+              label={t('modal.javagen_debug')}
+              tooltip={t('modal.javagen_debug_tip')}
+              onCheckedChange={(checked) => onChangeOpts((prev) => ({ ...prev, debug: checked }))}
+            />
+            <CheckboxOption
+              id="javagen-bypass-module"
+              checked={Boolean(javaOpts.by_pass_java_module)}
+              label={t('modal.javagen_bypass_module')}
+              tooltip={t('modal.javagen_bypass_module_tip')}
+              onCheckedChange={(checked) =>
+                onChangeOpts((prev) => ({ ...prev, by_pass_java_module: checked }))
+              }
+            />
+            <CheckboxOption
+              id="javagen-lambda-suffix"
+              checked={Boolean(javaOpts.lambda_suffix)}
+              label={t('modal.javagen_lambda_suffix')}
+              tooltip={t('modal.javagen_lambda_suffix_tip')}
+              onCheckedChange={(checked) =>
+                onChangeOpts((prev) => ({ ...prev, lambda_suffix: checked }))
+              }
+            />
+            <CheckboxOption
+              id="javagen-shrink"
+              checked={javaOpts.shrink !== false}
+              label={t('modal.javagen_shrink')}
+              tooltip={t('modal.javagen_shrink_tip')}
+              onCheckedChange={(checked) => onChangeOpts((prev) => ({ ...prev, shrink: checked }))}
+            />
+            <CheckboxOption
+              id="javagen-static-initialize"
+              checked={javaOpts.static_initialize !== false}
+              label={t('modal.javagen_static_initialize')}
+              tooltip={t('modal.javagen_static_initialize_tip')}
+              onCheckedChange={(checked) =>
+                onChangeOpts((prev) => ({ ...prev, static_initialize: checked }))
+              }
+            />
+          </TooltipGroup>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const JavaGenAdvancedForm: React.FC<Props> = ({
+  javaGenAvailable,
+  javaGenPackers,
+  javaGenServers,
+  javaGenMode,
+  javaOpts,
+  isDirty,
+  hasGenerated,
+  scriptLoading,
+  generateDisabled = false,
+  hideModeHeader = false,
+  afterTrafficGate,
+  onChangeMode,
+  onChangeOpts,
+  onGenerate,
+}) => {
+  const { t } = useI18n();
+
+  const hasUrlPattern = supportsUrlPattern(javaOpts.component);
+  const isStandalone = isStandaloneComponent(javaOpts.component);
+  const isWebFlux =
+    javaOpts.container === 'spring_webflux' || javaOpts.component === 'xxljob_netty_handler';
+
+  const packerCategories = useMemo<JavaPackerCategory[]>(() => {
+    const agentComponent = isAgentComponent(javaOpts.component);
+    const filtered = javaGenPackers.filter(({ name }) =>
+      agentComponent
+        ? isAgentPacker(name)
+        : !isAgentPacker(name) && !name.toLowerCase().startsWith('xxl')
+    );
+    if (agentComponent || javaGenPackers.length === 0) return filtered;
+    if (filtered.some(({ name }) => name === 'class')) return filtered;
+    return [...filtered, { name: 'class', children: [] }];
+  }, [javaGenPackers, javaOpts.component]);
+
+  const serverOptions = useMemo(() => {
+    if (javaGenServers.length === 0) return JAVA_CONTAINER_OPTIONS;
+    return javaGenServers.map((server) => {
+      const value = serverContainerId(server.name);
+      return { value, label: JAVA_CONTAINER_LABELS[value] || server.name };
+    });
+  }, [javaGenServers]);
+
+  const componentsByContainer = useMemo(() => {
+    if (javaGenServers.length === 0) return JAVA_COMPONENTS_BY_CONTAINER;
+    return Object.fromEntries(
+      javaGenServers.map((server) => [serverContainerId(server.name), componentsForServer(server)])
+    ) as Record<string, { id: JavaComponent; labelKey: string }[]>;
+  }, [javaGenServers]);
+
+  const availableComponents = componentsByContainer[javaOpts.container] || [];
+
+  const urlPatternHint = isWebFlux
+    ? t('modal.javagen_url_pattern_webflux')
+    : t('modal.javagen_url_pattern_global');
+
+  const formBody = javaGenAvailable && javaGenMode === 'advanced' && (
+    <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="javagen-container-select">
+            <span>
+              {t('modal.javagen_container')}
+              <RequiredMark />
+            </span>
+          </FieldLabel>
+          <NativeSelect
+            id="javagen-container-select"
+            data-testid="javagen-container"
+            className="w-full"
+            value={javaOpts.container}
+            aria-required="true"
+            onChange={(e) => {
+              const nextContainer = e.target.value as JavaContainer;
+              const comps = componentsByContainer[nextContainer] || [];
+              const nextComp = comps[0].id;
+              onChangeOpts((prev) => ({
+                ...applyComponentSelection(prev, nextComp),
+                container: nextContainer,
+              }));
+            }}
+          >
+            {serverOptions.map(({ value, label }) => (
+              <NativeSelectOption key={value} value={value}>
+                {value === 'spring_webflux' ? t('modal.javagen_container_webflux') : label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </Field>
+
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="javagen-server-version-input">
+            {t('modal.javagen_server_version')}
+          </FieldLabel>
+          <Input
+            id="javagen-server-version-input"
+            data-testid="javagen-server-version"
+            className="font-mono text-xs"
+            value={javaOpts.server_version || ''}
+            onChange={(e) =>
+              onChangeOpts((prev) => ({
+                ...prev,
+                server_version: e.target.value || undefined,
+              }))
+            }
+            placeholder={t('modal.javagen_server_version_placeholder')}
+          />
+        </Field>
+
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="javagen-component-select">
+            <span>
+              {t('modal.javagen_component')}
+              <RequiredMark />
+            </span>
+          </FieldLabel>
+          <NativeSelect
+            id="javagen-component-select"
+            data-testid="javagen-component"
+            className="w-full"
+            value={javaOpts.component}
+            aria-required="true"
+            onChange={(e) => {
+              const nextComp = e.target.value as JavaComponent;
+              onChangeOpts((prev) => applyComponentSelection(prev, nextComp));
+            }}
+          >
+            {availableComponents.map((c) => (
+              <NativeSelectOption key={c.id} value={c.id}>
+                {t(c.labelKey as Parameters<typeof t>[0])}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </Field>
+
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="javagen-target-jdk-select">
+            {t('modal.javagen_target_jdk')}
+          </FieldLabel>
+          <NativeSelect
+            id="javagen-target-jdk-select"
+            data-testid="javagen-target-jdk"
+            className="w-full"
+            value={String(javaOpts.target_jdk)}
+            onChange={(e) =>
+              onChangeOpts((prev) => ({ ...prev, target_jdk: Number(e.target.value) }))
+            }
+          >
+            <NativeSelectOption value="6">{t('modal.javagen_jdk_6')}</NativeSelectOption>
+            <NativeSelectOption value="8">{t('modal.javagen_jdk_8')}</NativeSelectOption>
+            <NativeSelectOption value="11">{t('modal.javagen_jdk_11')}</NativeSelectOption>
+            <NativeSelectOption value="17">{t('modal.javagen_jdk_17')}</NativeSelectOption>
+          </NativeSelect>
+        </Field>
+
+        {hasUrlPattern ? (
+          <Field className="gap-1.5 sm:col-span-2">
+            <FieldLabel htmlFor="javagen-url-pattern-input">
+              {t('modal.javagen_url_pattern')}
+            </FieldLabel>
+            <Input
+              id="javagen-url-pattern-input"
+              data-testid="javagen-url-pattern"
+              className="font-mono text-xs"
+              value={javaOpts.url_pattern || ''}
+              onChange={(e) => onChangeOpts((prev) => ({ ...prev, url_pattern: e.target.value }))}
+              placeholder={componentUrlPattern(javaOpts.component) || (isStandalone ? '/noone' : '/*')}
+            />
+          </Field>
+        ) : (
+          <Field className="gap-1.5 sm:col-span-2">
+            <FieldLabel className="text-muted-foreground">
+              {t('modal.javagen_url_pattern')}
+            </FieldLabel>
+            <div className="flex h-8 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-2.5 text-[11px] text-muted-foreground">
+              <TruncatedTooltip content={urlPatternHint} className="min-w-0 flex-1">
+                {urlPatternHint}
+              </TruncatedTooltip>
+            </div>
+          </Field>
+        )}
+      </div>
+
+      <Separator />
+
+      <div className="flex flex-col gap-2.5">
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {t('modal.gate_precedence_note')}
+        </p>
+
+        <JavaGenTrafficGateSection
+          javaOpts={javaOpts}
+          isStandalone={isStandalone}
+          onChangeOpts={onChangeOpts}
+        />
+
+        {afterTrafficGate}
+
+        <JavaGenBuildOptionsSection javaOpts={javaOpts} onChangeOpts={onChangeOpts} />
+      </div>
+
+      <Separator />
+
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-2.5" data-testid="javagen-packaging-section">
+          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+            <HugeiconsIcon
+              icon={PackageIcon}
+              strokeWidth={2}
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+            <span>{t('modal.javagen_section_packaging')}</span>
+          </div>
+          <PackerSelector
+            categories={packerCategories}
+            value={javaOpts.packer}
+            onChange={(packer) => onChangeOpts((prev) => ({ ...prev, packer }))}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          {isDirty && hasGenerated && (
+            <span className="text-[11px] text-status-warn" data-testid="javagen-dirty-hint">
+              {t('modal.javagen_dirty_hint')}
+            </span>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={isDirty ? 'default' : 'outline'}
+              data-testid="javagen-generate-btn"
+              data-dirty={isDirty ? 'true' : 'false'}
+              disabled={scriptLoading || generateDisabled}
+              onClick={onGenerate}
+            >
+              {scriptLoading ? (
+                <Spinner data-icon="inline-start" />
+              ) : !isDirty && hasGenerated ? (
+                <HugeiconsIcon
+                  icon={CheckmarkCircle02Icon}
+                  strokeWidth={2}
+                  data-icon="inline-start"
+                  className="text-status-ok"
+                />
+              ) : (
+                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+              )}
+              {!hasGenerated
+                ? t('modal.javagen_generate')
+                : isDirty
+                  ? t('modal.javagen_regenerate')
+                  : t('modal.javagen_generated')}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (hideModeHeader) {
+    return (
+      <>
+        {!javaGenAvailable && (
+          <p className="text-xs text-muted-foreground" data-testid="javagen-unavailable-hint">
+            {t('modal.javagen_unavailable')}
+          </p>
+        )}
+        {formBody}
+      </>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-foreground">{t('modal.javagen_mode')}</span>
+        <div className="inline-flex items-center gap-0.5 rounded-md bg-muted/60 p-0.5">
+          <Button
+            type="button"
+            size="xs"
+            variant={javaGenMode === 'builtin' ? 'default' : 'ghost'}
+            data-testid="javagen-mode-builtin"
+            onClick={() => onChangeMode('builtin')}
+          >
+            {t('modal.javagen_builtin')}
+          </Button>
+          <DisabledTooltipWrapper
+            reason={!javaGenAvailable ? t('modal.javagen_unavailable') : undefined}
+          >
+            <Button
+              type="button"
+              size="xs"
+              variant={javaGenMode === 'advanced' ? 'default' : 'ghost'}
+              data-testid="javagen-mode-advanced"
+              disabled={!javaGenAvailable}
+              onClick={() => onChangeMode('advanced')}
+            >
+              {t('modal.javagen_advanced')}
+            </Button>
+          </DisabledTooltipWrapper>
+        </div>
+      </div>
+
+      {!javaGenAvailable && (
+        <span className="text-[11px] text-muted-foreground" data-testid="javagen-unavailable-hint">
+          {t('modal.javagen_unavailable')}
+        </span>
+      )}
+
+      {formBody}
+    </div>
+  );
+};

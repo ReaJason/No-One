@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a new capability or workflow improvement for NoOne
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: Problem or goal
+      description: Describe what you want to achieve and which subsystem or runtime it involves.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: Current workaround
+      description: Describe how you handle this today, if applicable.

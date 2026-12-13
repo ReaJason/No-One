@@ -1,0 +1,1407 @@
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.lang.reflect.Array;
+import java.lang.reflect.Method;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Hashtable;
+import java.util.List;
+
+/**
+ * NoOne Official File Manager Plugin (fs.manager v1.0.0) for Java 5+ (bytecode 49.0).
+ * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO external dependencies.
+ * Uses java.nio.file.* dynamically via reflection on Java 7+ for exact symlink & atomic move semantics,
+ * with clean java.io.File fallbacks on Java 5-6.
+ */
+public final class FsManagerPlugin {
+
+    private static final int MAX_WRITE_BYTES = 512 * 1024;
+    private static final int MAX_READ_BYTES = 512 * 1024;
+    private static final int DEFAULT_READ_BYTES = 64 * 1024;
+    private static final int MAX_READ_LINES = 1000;
+    private static final int DEFAULT_READ_LINES = 200;
+    private static final int MAX_CHUNK_BYTES = 1024 * 1024;
+    private static final int DEFAULT_CHUNK_BYTES = 256 * 1024;
+    private static final int MAX_PAGE_SIZE = 500;
+    private static final int DEFAULT_PAGE_SIZE = 100;
+
+    // Optional Java 7+ NIO reflection handles (all null on Java 5-6)
+    private static final boolean HAS_NIO;
+    private static final Method M_FILE_TO_PATH;
+    private static final Method M_PATH_TO_REAL;
+    private static final Method M_FILES_IS_SYMLINK;
+    private static final Method M_FILES_READ_SYMLINK;
+    private static final Method M_FILES_EXISTS;
+    private static final Method M_FILES_IS_DIR;
+    private static final Method M_FILES_IS_READABLE;
+    private static final Method M_FILES_IS_WRITABLE;
+    private static final Method M_FILES_DELETE;
+    private static final Method M_FILES_CREATE_DIR;
+    private static final Method M_FILES_CREATE_DIRS;
+    private static final Method M_FILES_MOVE;
+    private static final Method M_FILES_COPY;
+    private static final Object EMPTY_LINK_OPTS;
+    private static final Object NOFOLLOW_LINK_OPTS;
+    private static final Object EMPTY_FILE_ATTRS;
+    private static final Object OPT_COPY_NONE;
+    private static final Object OPT_COPY_REPLACE;
+    private static final Object OPT_COPY_ATOMIC_REPLACE;
+
+    static {
+        boolean ok = false;
+        Method fileToPath = null;
+        Method pathToReal = null;
+        Method isSymlink = null;
+        Method readSymlink = null;
+        Method exists = null;
+        Method isDir = null;
+        Method isReadable = null;
+        Method isWritable = null;
+        Method del = null;
+        Method createDir = null;
+        Method createDirs = null;
+        Method move = null;
+        Method copy = null;
+        Object emptyLinkOpts = null;
+        Object nofollowOpts = null;
+        Object emptyAttrs = null;
+        Object copyNone = null;
+        Object copyReplace = null;
+        Object copyAtomicReplace = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Class copyOptCls = Class.forName("java.nio.file.CopyOption");
+            Class stdCopyOptCls = Class.forName("java.nio.file.StandardCopyOption");
+            Class fileAttrCls = Class.forName("java.nio.file.attribute.FileAttribute");
+
+            Class linkOptArrCls = Array.newInstance(linkOptCls, 0).getClass();
+            Class copyOptArrCls = Array.newInstance(copyOptCls, 0).getClass();
+            Class fileAttrArrCls = Array.newInstance(fileAttrCls, 0).getClass();
+
+            fileToPath = File.class.getMethod("toPath", new Class[0]);
+            pathToReal = pathCls.getMethod("toRealPath", new Class[]{linkOptArrCls});
+            isSymlink = filesCls.getMethod("isSymbolicLink", new Class[]{pathCls});
+            readSymlink = filesCls.getMethod("readSymbolicLink", new Class[]{pathCls});
+            exists = filesCls.getMethod("exists", new Class[]{pathCls, linkOptArrCls});
+            isDir = filesCls.getMethod("isDirectory", new Class[]{pathCls, linkOptArrCls});
+            isReadable = filesCls.getMethod("isReadable", new Class[]{pathCls});
+            isWritable = filesCls.getMethod("isWritable", new Class[]{pathCls});
+            del = filesCls.getMethod("delete", new Class[]{pathCls});
+            createDir = filesCls.getMethod("createDirectory", new Class[]{pathCls, fileAttrArrCls});
+            createDirs = filesCls.getMethod("createDirectories", new Class[]{pathCls, fileAttrArrCls});
+            move = filesCls.getMethod("move", new Class[]{pathCls, pathCls, copyOptArrCls});
+            copy = filesCls.getMethod("copy", new Class[]{pathCls, pathCls, copyOptArrCls});
+
+            emptyLinkOpts = Array.newInstance(linkOptCls, 0);
+            nofollowOpts = Array.newInstance(linkOptCls, 1);
+            Array.set(nofollowOpts, 0, Enum.valueOf(linkOptCls, "NOFOLLOW_LINKS"));
+            emptyAttrs = Array.newInstance(fileAttrCls, 0);
+
+            Object replaceEnum = Enum.valueOf(stdCopyOptCls, "REPLACE_EXISTING");
+            Object atomicEnum = Enum.valueOf(stdCopyOptCls, "ATOMIC_MOVE");
+            copyNone = Array.newInstance(copyOptCls, 0);
+            copyReplace = Array.newInstance(copyOptCls, 1);
+            Array.set(copyReplace, 0, replaceEnum);
+            copyAtomicReplace = Array.newInstance(copyOptCls, 2);
+            Array.set(copyAtomicReplace, 0, atomicEnum);
+            Array.set(copyAtomicReplace, 1, replaceEnum);
+
+            ok = true;
+        } catch (Throwable ignored) {
+            ok = false;
+        }
+        HAS_NIO = ok;
+        M_FILE_TO_PATH = fileToPath;
+        M_PATH_TO_REAL = pathToReal;
+        M_FILES_IS_SYMLINK = isSymlink;
+        M_FILES_READ_SYMLINK = readSymlink;
+        M_FILES_EXISTS = exists;
+        M_FILES_IS_DIR = isDir;
+        M_FILES_IS_READABLE = isReadable;
+        M_FILES_IS_WRITABLE = isWritable;
+        M_FILES_DELETE = del;
+        M_FILES_CREATE_DIR = createDir;
+        M_FILES_CREATE_DIRS = createDirs;
+        M_FILES_MOVE = move;
+        M_FILES_COPY = copy;
+        EMPTY_LINK_OPTS = emptyLinkOpts;
+        NOFOLLOW_LINK_OPTS = nofollowOpts;
+        EMPTY_FILE_ATTRS = emptyAttrs;
+        OPT_COPY_NONE = copyNone;
+        OPT_COPY_REPLACE = copyReplace;
+        OPT_COPY_ATOMIC_REPLACE = copyAtomicReplace;
+    }
+
+    public boolean equals(Object obj) {
+        if (obj == this) return true;
+        if (!(obj instanceof Object[])) return false;
+        Object[] ctx = (Object[]) obj;
+        if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
+        String action = (String) ctx[0];
+        if ("close".equals(action)) return true;
+        if (!"exec".equals(action) || ctx.length < 3) return false;
+        if (!(ctx[1] instanceof Hashtable) || !(ctx[2] instanceof Hashtable)) return false;
+        runExec((Hashtable) ctx[1], (Hashtable) ctx[2]);
+        return true;
+    }
+
+    private static void runExec(Hashtable args, Hashtable out) {
+        String op = argStr(args, "action", "");
+        String allowedRoots = argStr(args, "allowed_roots", "");
+        if ("list".equals(op)) {
+            handleList(args, allowedRoots, out);
+        } else if ("read".equals(op)) {
+            handleRead(args, allowedRoots, out);
+        } else if ("write".equals(op)) {
+            handleWrite(args, allowedRoots, out);
+        } else if ("upload".equals(op)) {
+            handleUpload(args, allowedRoots, out);
+        } else if ("download".equals(op)) {
+            handleDownload(args, allowedRoots, out);
+        } else if ("delete".equals(op)) {
+            handleDelete(args, allowedRoots, out);
+        } else if ("mkdir".equals(op)) {
+            handleMkdir(args, allowedRoots, out);
+        } else if ("rename".equals(op)) {
+            handleRename(args, allowedRoots, out);
+        } else {
+            putErr(out, "invalid_argument", "unknown action: " + op);
+        }
+    }
+
+    private static void handleList(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            rawPath = System.getProperty("user.dir", "/");
+        }
+        int page = Math.max(1, argInt(args, "page", 1));
+        int pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, argInt(args, "page_size", DEFAULT_PAGE_SIZE)));
+        String sortBy = argStr(args, "sort", "name");
+        boolean desc = "desc".equals(argStr(args, "order", "asc"));
+
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File dir = new File(resolved);
+        if (!dir.exists()) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        if (!dir.isDirectory()) {
+            putErr(out, "not_a_directory", "path is not a directory");
+            return;
+        }
+        File[] children = dir.listFiles();
+        if (children == null) {
+            putErr(out, "permission_denied", "cannot read directory");
+            return;
+        }
+        if (children.length > 50000) {
+            putErr(out, "payload_too_large", "directory exceeds 50000 entry listing cap");
+            return;
+        }
+
+        // Store entries in Object[8] to avoid inner classes:
+        // [0]=name(String), [1]=path(String), [2]=type(String), [3]=size(Long),
+        // [4]=mtime(Long), [5]=readable(Boolean), [6]=writable(Boolean), [7]=symlinkTarget(String)
+        List<Object[]> entries = new ArrayList<Object[]>(children.length);
+        for (int i = 0; i < children.length; i++) {
+            File f = children[i];
+            String name = f.getName();
+            String full = f.getPath();
+            boolean isLink = nioIsSymbolicLink(f);
+            String symTarget = isLink ? nioReadSymbolicLink(f) : "";
+            boolean isDir = f.isDirectory();
+            boolean isFile = f.isFile();
+            String type = "other";
+            if (isLink && !isDir && !isFile) {
+                type = "symlink";
+            } else if (isDir) {
+                type = "dir";
+            } else if (isFile) {
+                type = "file";
+            }
+            long sz = isDir ? 0L : f.length();
+            long mt = f.lastModified() / 1000L;
+            boolean readable = nioIsReadable(f);
+            boolean writable = nioIsWritable(f);
+            entries.add(new Object[]{
+                name, full, type, Long.valueOf(sz), Long.valueOf(mt),
+                Boolean.valueOf(readable), Boolean.valueOf(writable), symTarget
+            });
+        }
+
+        sortEntries(entries, sortBy, desc);
+
+        int total = entries.size();
+        int start = (page - 1) * pageSize;
+        int end = Math.min(total, start + pageSize);
+        boolean hasMore = end < total;
+
+        StringBuilder sb = new StringBuilder(Math.max(64, (end > start ? (end - start) * 96 : 16)));
+        sb.append('[');
+        if (start < total) {
+            for (int i = start; i < end; i++) {
+                if (i > start) sb.append(',');
+                Object[] e = entries.get(i);
+                sb.append("{\"name\":").append(js((String) e[0]))
+                  .append(",\"path\":").append(js((String) e[1]))
+                  .append(",\"type\":").append(js((String) e[2]))
+                  .append(",\"size\":").append(((Long) e[3]).longValue())
+                  .append(",\"mtime\":").append(((Long) e[4]).longValue())
+                  .append(",\"readable\":").append(((Boolean) e[5]).booleanValue() ? "true" : "false")
+                  .append(",\"writable\":").append(((Boolean) e[6]).booleanValue() ? "true" : "false")
+                  .append(",\"symlink_target\":").append(js((String) e[7]))
+                  .append('}');
+            }
+        }
+        sb.append(']');
+
+        String parentPath = "";
+        if (!isRootPath(resolved)) {
+            File pf = dir.getParentFile();
+            if (pf != null) parentPath = pf.getPath();
+        }
+
+        putStr(out, "ok", "1");
+        putStr(out, "resolved_path", resolved);
+        putStr(out, "parent_path", parentPath);
+        putStr(out, "total", Integer.toString(total));
+        putStr(out, "page", Integer.toString(page));
+        putStr(out, "page_size", Integer.toString(pageSize));
+        putStr(out, "has_more", hasMore ? "1" : "0");
+        putStr(out, "entries", sb.toString());
+    }
+
+    private static void handleRead(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        String mode = argStr(args, "mode", "bytes");
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File f = new File(resolved);
+        if (!f.exists()) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        if (f.isDirectory()) {
+            putErr(out, "not_a_file", "path is a directory");
+            return;
+        }
+        if (!nioIsReadable(f)) {
+            putErr(out, "permission_denied", "file not readable");
+            return;
+        }
+
+        long fileSize = f.length();
+
+        if ("lines".equals(mode)) {
+            int startLine = Math.max(1, argInt(args, "start_line", 1));
+            int maxLines = Math.max(1, Math.min(MAX_READ_LINES, argInt(args, "limit", DEFAULT_READ_LINES)));
+            FileInputStream fis = null;
+            try {
+                fis = new FileInputStream(f);
+                int probeLen = (int) Math.min(8192L, fileSize);
+                byte[] probe = new byte[probeLen];
+                int pr = 0;
+                while (pr < probeLen) {
+                    int n = fis.read(probe, pr, probeLen - pr);
+                    if (n < 0) break;
+                    pr += n;
+                }
+                if (pr < probeLen) {
+                    byte[] trimmed = new byte[pr];
+                    System.arraycopy(probe, 0, trimmed, 0, pr);
+                    probe = trimmed;
+                }
+                if (detectBinary(probe)) {
+                    putStr(out, "ok", "1");
+                    putStr(out, "resolved_path", resolved);
+                    putStr(out, "file_size", Long.toString(fileSize));
+                    putStr(out, "offset", "0");
+                    putStr(out, "next_offset", Integer.toString(probe.length));
+                    putStr(out, "eof", probe.length >= fileSize ? "1" : "0");
+                    putStr(out, "is_binary", "1");
+                    putStr(out, "encoding", "binary");
+                    out.put("content", probe);
+                    return;
+                }
+                fis.close();
+                fis = new FileInputStream(f);
+
+                ByteArrayOutputStream result = new ByteArrayOutputStream();
+                ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(256);
+                byte[] ioBuf = new byte[65536];
+                int curLine = 1;
+                int linesRead = 0;
+                boolean hitCap = false;
+                boolean streamEof = false;
+                int n;
+                while (!hitCap && linesRead < maxLines && (n = fis.read(ioBuf)) != -1) {
+                    for (int i = 0; i < n; i++) {
+                        byte b = ioBuf[i];
+                        if (curLine >= startLine) {
+                            lineBuf.write(b);
+                            if (lineBuf.size() > MAX_READ_BYTES) {
+                                if (linesRead == 0) {
+                                    putErr(out, "payload_too_large", "single line exceeds 512 KiB; use bytes mode");
+                                    return;
+                                }
+                                hitCap = true;
+                                lineBuf.reset();
+                                break;
+                            }
+                        }
+                        if (b == '\n') {
+                            if (curLine >= startLine) {
+                                byte[] lb = lineBuf.toByteArray();
+                                if (result.size() + lb.length > MAX_READ_BYTES) {
+                                    if (linesRead == 0) {
+                                        putErr(out, "payload_too_large", "single line exceeds 512 KiB; use bytes mode");
+                                        return;
+                                    }
+                                    hitCap = true;
+                                    lineBuf.reset();
+                                    break;
+                                }
+                                result.write(lb, 0, lb.length);
+                                linesRead++;
+                                if (linesRead >= maxLines) {
+                                    lineBuf.reset();
+                                    if (i == n - 1 && fis.read() == -1) {
+                                        streamEof = true;
+                                    }
+                                    break;
+                                }
+                            }
+                            curLine++;
+                            lineBuf.reset();
+                        }
+                    }
+                    if (hitCap || linesRead >= maxLines) break;
+                }
+                if (!hitCap && linesRead < maxLines) {
+                    streamEof = true;
+                    if (lineBuf.size() > 0 && curLine >= startLine) {
+                        byte[] lb = lineBuf.toByteArray();
+                        if (result.size() + lb.length <= MAX_READ_BYTES) {
+                            result.write(lb, 0, lb.length);
+                            linesRead++;
+                        } else {
+                            streamEof = false;
+                        }
+                    }
+                }
+                putStr(out, "ok", "1");
+                putStr(out, "resolved_path", resolved);
+                putStr(out, "file_size", Long.toString(fileSize));
+                putStr(out, "offset", Integer.toString(startLine));
+                putStr(out, "next_offset", Integer.toString(startLine + linesRead));
+                putStr(out, "eof", (!hitCap && streamEof) ? "1" : "0");
+                putStr(out, "is_binary", "0");
+                putStr(out, "encoding", "utf-8");
+                out.put("content", result.toByteArray());
+                return;
+            } catch (Throwable t) {
+                putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+                return;
+            } finally {
+                if (fis != null) { try { fis.close(); } catch (Throwable ignored) {} }
+            }
+        }
+
+        // Default: bytes mode
+        long offset = argLong(args, "offset", 0L);
+        int limit = Math.max(1, Math.min(MAX_READ_BYTES, argInt(args, "limit", DEFAULT_READ_BYTES)));
+        if (offset < 0L || offset > fileSize) {
+            putErr(out, "invalid_range", "offset out of range");
+            return;
+        }
+        int toRead = (int) Math.min((long) limit, fileSize - offset);
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(f, "r");
+            byte[] buf = new byte[toRead];
+            int totalRead = 0;
+            if (toRead > 0) {
+                raf.seek(offset);
+                while (totalRead < toRead) {
+                    int n = raf.read(buf, totalRead, toRead - totalRead);
+                    if (n < 0) break;
+                    totalRead += n;
+                }
+            }
+            byte[] content = buf;
+            if (totalRead < toRead) {
+                content = new byte[totalRead];
+                System.arraycopy(buf, 0, content, 0, totalRead);
+            }
+            boolean isBin = detectBinary(content);
+            if (!isBin && offset > 0L && fileSize > 0L) {
+                raf.seek(0L);
+                int hLen = (int) Math.min(8192L, fileSize);
+                byte[] head = new byte[hLen];
+                int hn = 0;
+                while (hn < hLen) {
+                    int r = raf.read(head, hn, hLen - hn);
+                    if (r < 0) break;
+                    hn += r;
+                }
+                if (hn < hLen) {
+                    byte[] hTrim = new byte[hn];
+                    System.arraycopy(head, 0, hTrim, 0, hn);
+                    head = hTrim;
+                }
+                isBin = detectBinary(head);
+            }
+            long nextOffset = offset + content.length;
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", resolved);
+            putStr(out, "file_size", Long.toString(fileSize));
+            putStr(out, "offset", Long.toString(offset));
+            putStr(out, "next_offset", Long.toString(nextOffset));
+            putStr(out, "eof", nextOffset >= fileSize ? "1" : "0");
+            putStr(out, "is_binary", isBin ? "1" : "0");
+            putStr(out, "encoding", isBin ? "binary" : "utf-8");
+            out.put("content", content);
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        } finally {
+            if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static void handleWrite(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing to write through unresolved symlink");
+            return;
+        }
+        byte[] content = (byte[]) args.get("content");
+        if (content == null) content = new byte[0];
+        if (content.length > MAX_WRITE_BYTES) {
+            putErr(out, "payload_too_large", "content exceeds 512 KiB");
+            return;
+        }
+        boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+        boolean overwrite = !"0".equals(argStr(args, "overwrite", "1"));
+
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File f = new File(resolved);
+        if (f.exists()) {
+            if (f.isDirectory()) {
+                putErr(out, "not_a_file", "target is a directory");
+                return;
+            }
+            if (!overwrite) {
+                putErr(out, "already_exists", "file already exists");
+                return;
+            }
+        }
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) {
+            if (!createParents) {
+                putErr(out, "path_not_found", "parent directory does not exist");
+                return;
+            }
+            if (!parent.mkdirs() && !parent.isDirectory()) {
+                putErr(out, "permission_denied", "failed to create parent directory");
+                return;
+            }
+        }
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(f, false);
+            if (content.length > 0) fos.write(content);
+            fos.flush();
+            fos.close();
+            fos = null;
+            String real = resolveRealOrParent(f.getPath());
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", real);
+            putStr(out, "bytes_written", Integer.toString(content.length));
+            putStr(out, "mtime", Long.toString(f.lastModified() / 1000L));
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        } finally {
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static void handleUpload(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        String uploadId = argStr(args, "upload_id", "");
+        long offset = argLong(args, "offset", -1L);
+        boolean isLast = "1".equals(argStr(args, "is_last", "0"));
+        String expectedSha = argStr(args, "expected_sha256", "").toLowerCase();
+        boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+        byte[] chunk = (byte[]) args.get("chunk");
+        if (chunk == null) chunk = new byte[0];
+
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing to upload through unresolved symlink");
+            return;
+        }
+        if (!isValidUploadId(uploadId)) {
+            putErr(out, "invalid_argument", "invalid upload_id");
+            return;
+        }
+        if (offset < 0L) {
+            putErr(out, "invalid_range", "offset must be >= 0");
+            return;
+        }
+        if (chunk.length > MAX_CHUNK_BYTES) {
+            putErr(out, "payload_too_large", "chunk exceeds 1 MiB");
+            return;
+        }
+
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+
+        File tmpFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), "noone-upload-" + uploadId + ".part");
+        FileOutputStream fos = null;
+        try {
+            if (offset == 0L) {
+                fos = new FileOutputStream(tmpFile, false);
+                if (chunk.length > 0) fos.write(chunk);
+                fos.flush();
+                fos.close();
+                fos = null;
+            } else {
+                if (!tmpFile.exists()) {
+                    putErr(out, "invalid_range", "upload session not found");
+                    return;
+                }
+                long curSz = tmpFile.length();
+                if (curSz != offset) {
+                    putErr(out, "invalid_range", "expected offset " + curSz + ", got " + offset);
+                    return;
+                }
+                fos = new FileOutputStream(tmpFile, true);
+                if (chunk.length > 0) fos.write(chunk);
+                fos.flush();
+                fos.close();
+                fos = null;
+            }
+        } catch (Throwable t) {
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
+            putErr(out, "io_error", String.valueOf(t.getMessage()));
+            return;
+        }
+
+        long received = offset + chunk.length;
+        if (!isLast) {
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", resolved);
+            putStr(out, "received_bytes", Long.toString(received));
+            putStr(out, "finished", "0");
+            return;
+        }
+
+        try {
+            String actualSha = sha256File(tmpFile);
+            if (expectedSha.length() > 0 && !actualSha.equals(expectedSha)) {
+                tmpFile.delete();
+                putErr(out, "checksum_mismatch", "expected " + expectedSha + ", got " + actualSha);
+                return;
+            }
+            File target = new File(resolved);
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) {
+                if (!createParents) {
+                    tmpFile.delete();
+                    putErr(out, "path_not_found", "parent directory does not exist");
+                    return;
+                }
+                if (!parent.mkdirs() && !parent.isDirectory()) {
+                    tmpFile.delete();
+                    putErr(out, "permission_denied", "failed to create parent directory");
+                    return;
+                }
+            }
+            try {
+                nioMove(tmpFile, target, true, true);
+            } catch (Throwable moveErr) {
+                File localTmp = new File(parent != null ? parent : new File("."), ".noone-tmp-" + uploadId);
+                try {
+                    nioCopyReplace(tmpFile, localTmp);
+                    try {
+                        nioMove(localTmp, target, true, true);
+                    } catch (Throwable atomicErr) {
+                        nioMove(localTmp, target, false, true);
+                    }
+                    tmpFile.delete();
+                } catch (Throwable copyErr) {
+                    localTmp.delete();
+                    tmpFile.delete();
+                    putErr(out, mapExceptionCode(copyErr), String.valueOf(copyErr.getMessage()));
+                    return;
+                }
+            }
+            String real = resolveRealOrParent(target.getPath());
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", real);
+            putStr(out, "received_bytes", Long.toString(received));
+            putStr(out, "finished", "1");
+            putStr(out, "sha256", actualSha);
+        } catch (Throwable t) {
+            tmpFile.delete();
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static void handleDownload(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        long offset = argLong(args, "offset", 0L);
+        int chunkSize = Math.max(1, Math.min(MAX_CHUNK_BYTES, argInt(args, "chunk_size", DEFAULT_CHUNK_BYTES)));
+        boolean withSha = "1".equals(argStr(args, "with_sha256", "0"));
+
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File f = new File(resolved);
+        if (!f.exists()) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        if (f.isDirectory()) {
+            putErr(out, "not_a_file", "path is a directory");
+            return;
+        }
+        if (!nioIsReadable(f)) {
+            putErr(out, "permission_denied", "file not readable");
+            return;
+        }
+
+        long fileSize = f.length();
+        long mtime = f.lastModified() / 1000L;
+        if (offset < 0L || offset > fileSize) {
+            putErr(out, "invalid_range", "offset out of range");
+            return;
+        }
+        int toRead = (int) Math.min((long) chunkSize, fileSize - offset);
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(f, "r");
+            byte[] buf = new byte[toRead];
+            int totalRead = 0;
+            if (toRead > 0) {
+                raf.seek(offset);
+                while (totalRead < toRead) {
+                    int n = raf.read(buf, totalRead, toRead - totalRead);
+                    if (n < 0) break;
+                    totalRead += n;
+                }
+            }
+            raf.close();
+            raf = null;
+            byte[] chunk = buf;
+            if (totalRead < toRead) {
+                chunk = new byte[totalRead];
+                System.arraycopy(buf, 0, chunk, 0, totalRead);
+            }
+            long nextOffset = offset + chunk.length;
+            boolean eof = nextOffset >= fileSize;
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", resolved);
+            putStr(out, "file_size", Long.toString(fileSize));
+            putStr(out, "mtime", Long.toString(mtime));
+            putStr(out, "offset", Long.toString(offset));
+            putStr(out, "next_offset", Long.toString(nextOffset));
+            putStr(out, "eof", eof ? "1" : "0");
+            out.put("chunk", chunk);
+            if (withSha && eof) {
+                putStr(out, "sha256", sha256File(f));
+            }
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        } finally {
+            if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static void handleDelete(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        boolean recursive = "1".equals(argStr(args, "recursive", "0"));
+
+        String absStr = normalizeAbsPath(rawPath);
+        File absFile = new File(absStr);
+        File absParent = absFile.getParentFile();
+        String baseName = absFile.getName();
+        if (isRootPath(absStr) || absParent == null || baseName == null || baseName.length() == 0) {
+            putErr(out, "permission_denied", "refusing to delete root directory");
+            return;
+        }
+        // Authorize parent directory without dereferencing the final symlink component
+        String parentReal = resolveRealOrParent(absParent.getPath());
+        File targetFile = new File(parentReal, baseName);
+        String targetStr = normalizeAbsPath(targetFile.getPath());
+        targetFile = new File(targetStr);
+        if (isRootPath(targetStr)) {
+            putErr(out, "permission_denied", "refusing to delete root directory");
+            return;
+        }
+        if (!isWithinAllowedRoots(parentReal, allowedRoots) || !isWithinAllowedRoots(targetStr, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+
+        if (!nioExistsNoFollow(targetFile)) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        try {
+            if (nioIsSymbolicLink(targetFile) || !nioIsDirectoryNoFollow(targetFile)) {
+                nioDelete(targetFile);
+                putStr(out, "ok", "1");
+                putStr(out, "resolved_path", targetStr);
+                putStr(out, "deleted_count", "1");
+                return;
+            }
+            File[] children = targetFile.listFiles();
+            if (children == null) {
+                putErr(out, "permission_denied", "cannot read directory");
+                return;
+            }
+            if (children.length > 0 && !recursive) {
+                putErr(out, "dir_not_empty", "directory is not empty");
+                return;
+            }
+            int count = deleteTree(targetFile);
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", targetStr);
+            putStr(out, "deleted_count", Integer.toString(count));
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static void handleMkdir(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        boolean createParents = !"0".equals(argStr(args, "create_parents", "1"));
+
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File target = new File(resolved);
+        if (nioExistsNoFollow(target)) {
+            putErr(out, "already_exists", "path already exists");
+            return;
+        }
+        File parent = target.getParentFile();
+        if (!createParents && parent != null && !parent.exists()) {
+            putErr(out, "path_not_found", "parent directory does not exist");
+            return;
+        }
+        try {
+            nioCreateDir(target, createParents);
+            String real = resolveRealOrParent(target.getPath());
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", real);
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static void handleRename(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawSrc = argStr(args, "path", "");
+        String rawDst = argStr(args, "new_path", "");
+        if (rawSrc.length() == 0 || rawDst.length() == 0) {
+            putErr(out, "invalid_argument", "path and new_path are required");
+            return;
+        }
+        boolean overwrite = "1".equals(argStr(args, "overwrite", "0"));
+
+        String srcAbsStr = normalizeAbsPath(rawSrc);
+        String dstAbsStr = normalizeAbsPath(rawDst);
+        File srcAbs = new File(srcAbsStr);
+        File dstAbs = new File(dstAbsStr);
+        if (isRootPath(srcAbsStr) || srcAbs.getParentFile() == null || srcAbs.getName().length() == 0 ||
+            isRootPath(dstAbsStr) || dstAbs.getParentFile() == null || dstAbs.getName().length() == 0) {
+            putErr(out, "permission_denied", "refusing to rename root directory");
+            return;
+        }
+        String srcParentReal = resolveRealOrParent(srcAbs.getParentFile().getPath());
+        String srcTargetStr = normalizeAbsPath(new File(srcParentReal, srcAbs.getName()).getPath());
+        File srcTarget = new File(srcTargetStr);
+
+        String dstParentReal = resolveRealOrParent(dstAbs.getParentFile().getPath());
+        String dstTargetStr = normalizeAbsPath(new File(dstParentReal, dstAbs.getName()).getPath());
+        File dstTarget = new File(dstTargetStr);
+
+        if (isRootPath(srcTargetStr) || isRootPath(dstTargetStr)) {
+            putErr(out, "permission_denied", "refusing to rename root directory");
+            return;
+        }
+        if (!isWithinAllowedRoots(srcParentReal, allowedRoots) ||
+            !isWithinAllowedRoots(srcTargetStr, allowedRoots) ||
+            !isWithinAllowedRoots(dstParentReal, allowedRoots) ||
+            !isWithinAllowedRoots(dstTargetStr, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (!nioExistsNoFollow(srcTarget)) {
+            putErr(out, "path_not_found", "source path not found");
+            return;
+        }
+        if (srcTargetStr.equals(dstTargetStr)) {
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", dstTargetStr);
+            return;
+        }
+        File dstParentFile = new File(dstParentReal);
+        if (!dstParentFile.isDirectory()) {
+            putErr(out, "path_not_found", "destination parent directory does not exist");
+            return;
+        }
+        String srcPrefix = srcTargetStr.endsWith(File.separator) ? srcTargetStr : srcTargetStr + File.separator;
+        if (nioIsDirectoryNoFollow(srcTarget) && !nioIsSymbolicLink(srcTarget) && dstTargetStr.startsWith(srcPrefix)) {
+            putErr(out, "invalid_argument", "cannot move directory into itself");
+            return;
+        }
+        if (nioExistsNoFollow(dstTarget) && !overwrite) {
+            putErr(out, "already_exists", "destination already exists");
+            return;
+        }
+        try {
+            nioMove(srcTarget, dstTarget, false, overwrite);
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", dstTargetStr);
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static int deleteTree(File f) throws Exception {
+        if (nioIsSymbolicLink(f) || !nioIsDirectoryNoFollow(f)) {
+            nioDelete(f);
+            return 1;
+        }
+        int cnt = 0;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (int i = 0; i < children.length; i++) {
+                cnt += deleteTree(children[i]);
+            }
+        }
+        nioDelete(f);
+        return cnt + 1;
+    }
+
+    // ==================== Java 5+ / Optional Java 7+ NIO Bridge ====================
+
+    private static Object toNioPath(File f) throws Exception {
+        return M_FILE_TO_PATH.invoke(f, new Object[0]);
+    }
+
+    private static Throwable unwrapReflect(Throwable t) {
+        if (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) {
+            return t.getCause();
+        }
+        return t;
+    }
+
+    private static boolean nioIsSymbolicLink(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                return Boolean.TRUE.equals(M_FILES_IS_SYMLINK.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        // Java 5-6 fallback: canonical path differs from normalized absolute path when symlinked
+        try {
+            File canonParent = f.getParentFile() != null ? f.getParentFile().getCanonicalFile() : null;
+            File testFile = canonParent != null ? new File(canonParent, f.getName()) : f;
+            return !testFile.getCanonicalFile().equals(testFile.getAbsoluteFile());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String nioReadSymbolicLink(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                Object target = M_FILES_READ_SYMLINK.invoke(null, new Object[]{p});
+                return target != null ? target.toString() : "";
+            } catch (Throwable ignored) {}
+        }
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean nioExistsNoFollow(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                return Boolean.TRUE.equals(M_FILES_EXISTS.invoke(null, new Object[]{p, NOFOLLOW_LINK_OPTS}));
+            } catch (Throwable ignored) {}
+        }
+        return f.exists() || nioIsSymbolicLink(f);
+    }
+
+    private static boolean nioIsDirectoryNoFollow(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                return Boolean.TRUE.equals(M_FILES_IS_DIR.invoke(null, new Object[]{p, NOFOLLOW_LINK_OPTS}));
+            } catch (Throwable ignored) {}
+        }
+        return f.isDirectory() && !nioIsSymbolicLink(f);
+    }
+
+    private static boolean nioIsReadable(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                return Boolean.TRUE.equals(M_FILES_IS_READABLE.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return f.canRead();
+    }
+
+    private static boolean nioIsWritable(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                return Boolean.TRUE.equals(M_FILES_IS_WRITABLE.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return f.canWrite();
+    }
+
+    private static String nioToRealPath(File f) throws Exception {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                Object real = M_PATH_TO_REAL.invoke(p, new Object[]{EMPTY_LINK_OPTS});
+                if (real != null) return real.toString();
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw new IOException(String.valueOf(cause));
+            }
+        }
+        if (!f.exists()) throw new IOException("NoSuchFile: " + f.getPath());
+        return f.getCanonicalPath();
+    }
+
+    private static void nioDelete(File f) throws Exception {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                M_FILES_DELETE.invoke(null, new Object[]{p});
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw new IOException(String.valueOf(cause));
+            }
+        }
+        if (!f.delete()) {
+            throw new IOException("permission denied or cannot delete: " + f.getPath());
+        }
+    }
+
+    private static void nioCreateDir(File f, boolean parents) throws Exception {
+        if (HAS_NIO) {
+            try {
+                Object p = toNioPath(f);
+                if (parents) {
+                    M_FILES_CREATE_DIRS.invoke(null, new Object[]{p, EMPTY_FILE_ATTRS});
+                } else {
+                    M_FILES_CREATE_DIR.invoke(null, new Object[]{p, EMPTY_FILE_ATTRS});
+                }
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw new IOException(String.valueOf(cause));
+            }
+        }
+        boolean ok = parents ? f.mkdirs() : f.mkdir();
+        if (!ok && !f.isDirectory()) {
+            throw new IOException("permission denied: failed to create directory " + f.getPath());
+        }
+    }
+
+    private static void nioCopyReplace(File src, File dst) throws Exception {
+        if (HAS_NIO) {
+            try {
+                M_FILES_COPY.invoke(null, new Object[]{toNioPath(src), toNioPath(dst), OPT_COPY_REPLACE});
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw new IOException(String.valueOf(cause));
+            }
+        }
+        FileInputStream fis = null;
+        FileOutputStream fos = null;
+        try {
+            fis = new FileInputStream(src);
+            fos = new FileOutputStream(dst, false);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+        } finally {
+            if (fis != null) { try { fis.close(); } catch (Throwable ignored) {} }
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static void nioMove(File src, File dst, boolean atomic, boolean overwrite) throws Exception {
+        if (HAS_NIO) {
+            try {
+                Object opts = atomic ? OPT_COPY_ATOMIC_REPLACE : (overwrite ? OPT_COPY_REPLACE : OPT_COPY_NONE);
+                M_FILES_MOVE.invoke(null, new Object[]{toNioPath(src), toNioPath(dst), opts});
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw new IOException(String.valueOf(cause));
+            }
+        }
+        if (overwrite && dst.exists()) {
+            dst.delete();
+        }
+        if (src.renameTo(dst)) return;
+        if (atomic) {
+            throw new IOException("atomic rename unsupported across filesystems");
+        }
+        nioCopyReplace(src, dst);
+        src.delete();
+    }
+
+    // ==================== Sorting (no inner Comparator classes) ====================
+
+    private static void sortEntries(List<Object[]> list, String sortBy, boolean desc) {
+        int n = list.size();
+        if (n <= 1) return;
+        int[] gaps = new int[]{701, 301, 132, 57, 23, 10, 4, 1};
+        for (int g = 0; g < gaps.length; g++) {
+            int gap = gaps[g];
+            for (int i = gap; i < n; i++) {
+                Object[] temp = list.get(i);
+                int j = i;
+                while (j >= gap && compareEntries(list.get(j - gap), temp, sortBy, desc) > 0) {
+                    list.set(j, list.get(j - gap));
+                    j -= gap;
+                }
+                list.set(j, temp);
+            }
+        }
+    }
+
+    private static int compareEntries(Object[] a, Object[] b, String sortBy, boolean desc) {
+        int cmp;
+        if ("size".equals(sortBy)) {
+            long sa = ((Long) a[3]).longValue();
+            long sb = ((Long) b[3]).longValue();
+            cmp = sa < sb ? -1 : (sa > sb ? 1 : 0);
+        } else if ("mtime".equals(sortBy)) {
+            long ma = ((Long) a[4]).longValue();
+            long mb = ((Long) b[4]).longValue();
+            cmp = ma < mb ? -1 : (ma > mb ? 1 : 0);
+        } else {
+            cmp = ((String) a[0]).compareTo((String) b[0]);
+        }
+        if (cmp != 0) return desc ? -cmp : cmp;
+        return ((String) a[0]).compareTo((String) b[0]);
+    }
+
+    // ==================== Path & Security Helpers ====================
+
+    private static String normalizeAbsPath(String raw) {
+        String p = (raw != null && raw.length() > 0) ? raw : System.getProperty("user.dir", "/");
+        File f = new File(p);
+        String abs = f.getAbsolutePath();
+        boolean isWin = File.separatorChar == '\\';
+        String unified = abs.replace('\\', '/');
+        String prefix = "";
+        String rest = unified;
+        if (unified.length() >= 2 && Character.isLetter(unified.charAt(0)) && unified.charAt(1) == ':') {
+            prefix = unified.substring(0, 2);
+            rest = unified.substring(2);
+            if (rest.startsWith("/")) {
+                prefix = prefix + "/";
+                rest = rest.substring(1);
+            }
+        } else if (unified.startsWith("//")) {
+            prefix = "//";
+            rest = unified.substring(2);
+        } else if (unified.startsWith("/")) {
+            prefix = "/";
+            rest = unified.substring(1);
+        }
+        String[] segs = rest.split("/");
+        List<String> stack = new ArrayList<String>(segs.length);
+        for (int i = 0; i < segs.length; i++) {
+            String s = segs[i];
+            if (s.length() == 0 || ".".equals(s)) continue;
+            if ("..".equals(s)) {
+                if (!stack.isEmpty()) stack.remove(stack.size() - 1);
+                continue;
+            }
+            stack.add(s);
+        }
+        StringBuilder sb = new StringBuilder(abs.length());
+        sb.append(prefix);
+        for (int i = 0; i < stack.size(); i++) {
+            if (i > 0) sb.append('/');
+            sb.append(stack.get(i));
+        }
+        String out = sb.length() == 0 ? "/" : sb.toString();
+        return isWin ? out.replace('/', '\\') : out;
+    }
+
+    private static boolean isDanglingSymlink(String raw) {
+        if (raw == null || raw.length() == 0) return false;
+        File abs = new File(normalizeAbsPath(raw));
+        if (nioIsSymbolicLink(abs)) {
+            try {
+                nioToRealPath(abs);
+                return false;
+            } catch (Throwable t) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String resolveRealOrParent(String raw) {
+        String absStr = normalizeAbsPath(raw);
+        File abs = new File(absStr);
+        try {
+            return nioToRealPath(abs);
+        } catch (Throwable ignored) {}
+        List<String> tail = new ArrayList<String>();
+        File cur = abs;
+        while (true) {
+            File parent = cur.getParentFile();
+            if (parent == null) {
+                return absStr;
+            }
+            String fn = cur.getName();
+            if (fn != null && fn.length() > 0) tail.add(0, fn);
+            cur = parent;
+            try {
+                String realAnc = nioToRealPath(cur);
+                File rebuilt = new File(realAnc);
+                for (int i = 0; i < tail.size(); i++) {
+                    rebuilt = new File(rebuilt, tail.get(i));
+                }
+                return normalizeAbsPath(rebuilt.getPath());
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean isWithinAllowedRoots(String resolved, String allowedRootsRaw) {
+        if (allowedRootsRaw == null || allowedRootsRaw.length() == 0) return true;
+        String[] lines = allowedRootsRaw.split("\n");
+        List<String> roots = new ArrayList<String>();
+        for (int i = 0; i < lines.length; i++) {
+            String t = lines[i].trim();
+            if (t.length() > 0) roots.add(t);
+        }
+        if (roots.isEmpty()) return true;
+        String normTarget = trimTrailingSep(resolved);
+        for (int i = 0; i < roots.size(); i++) {
+            String normRoot = trimTrailingSep(resolveRealOrParent(roots.get(i)));
+            if (normTarget.equals(normRoot)) return true;
+            String prefix = "/".equals(normRoot) || normRoot.endsWith(File.separator)
+                ? normRoot : (normRoot + File.separator);
+            if (normTarget.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    private static String trimTrailingSep(String p) {
+        if (p == null || p.length() == 0) return "/";
+        while (p.length() > 1 && (p.endsWith("/") || p.endsWith("\\"))) {
+            if (p.length() == 3 && p.charAt(1) == ':') break;
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static boolean isRootPath(String p) {
+        if (p == null) return false;
+        String s = p.replace('\\', '/');
+        if ("/".equals(s)) return true;
+        if (s.length() == 2 && Character.isLetter(s.charAt(0)) && s.charAt(1) == ':') return true;
+        if (s.length() == 3 && Character.isLetter(s.charAt(0)) && s.charAt(1) == ':' && s.charAt(2) == '/') return true;
+        return false;
+    }
+
+    private static boolean isValidUploadId(String s) {
+        if (s == null || s.length() == 0 || s.length() > 64) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean detectBinary(byte[] buf) {
+        int n = Math.min(buf.length, 8192);
+        if (n == 0) return false;
+        int ctrl = 0;
+        for (int i = 0; i < n; i++) {
+            int b = buf[i] & 0xff;
+            if (b == 0) return true;
+            if (b < 7 || (b > 13 && b < 32 && b != 27)) ctrl++;
+        }
+        return ((double) ctrl / (double) n) > 0.1;
+    }
+
+    private static String sha256File(File f) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        FileInputStream fis = new FileInputStream(f);
+        try {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+        } finally {
+            fis.close();
+        }
+        byte[] d = md.digest();
+        char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[d.length * 2];
+        for (int i = 0; i < d.length; i++) {
+            int v = d[i] & 0xff;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0f];
+        }
+        return new String(out);
+    }
+
+    private static String mapExceptionCode(Throwable t) {
+        if (t == null) return "io_error";
+        String cn = t.getClass().getName();
+        String msg = t.getMessage() != null ? t.getMessage().toLowerCase() : "";
+        if (cn.indexOf("NoSuchFile") >= 0 || cn.indexOf("FileNotFound") >= 0) {
+            if (msg.indexOf("permission") >= 0 || msg.indexOf("denied") >= 0) return "permission_denied";
+            return "path_not_found";
+        }
+        if (cn.indexOf("AccessDenied") >= 0 || cn.indexOf("SecurityException") >= 0 || msg.indexOf("permission") >= 0 || msg.indexOf("denied") >= 0) {
+            return "permission_denied";
+        }
+        if (cn.indexOf("DirectoryNotEmpty") >= 0) return "dir_not_empty";
+        if (cn.indexOf("NotDirectory") >= 0) return "not_a_directory";
+        if (cn.indexOf("FileAlreadyExists") >= 0) return "already_exists";
+        return "io_error";
+    }
+
+    private static String argStr(Hashtable a, String k, String def) {
+        byte[] b = (byte[]) a.get(k);
+        if (b == null || b.length == 0) return def;
+        try { return new String(b, "UTF-8"); } catch (Throwable t) { return def; }
+    }
+
+    private static int argInt(Hashtable a, String k, int def) {
+        String s = argStr(a, k, "");
+        if (s.length() == 0) return def;
+        try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    private static long argLong(Hashtable a, String k, long def) {
+        String s = argStr(a, k, "");
+        if (s.length() == 0) return def;
+        try { return Long.parseLong(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    private static void putStr(Hashtable out, String k, String v) {
+        try { out.put(k, v.getBytes("UTF-8")); } catch (Throwable t) { out.put(k, v.getBytes()); }
+    }
+
+    private static void putErr(Hashtable out, String code, String msg) {
+        putStr(out, "ok", "0");
+        putStr(out, "error_code", code);
+        putStr(out, "error_message", msg != null ? msg : code);
+    }
+
+    private static String js(String s) {
+        if (s == null) return "\"\"";
+        StringBuilder sb = new StringBuilder(s.length() + 4);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') sb.append("\\\"");
+            else if (c == '\\') sb.append("\\\\");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) {
+                String h = Integer.toHexString(c);
+                sb.append("\\u00").append(h.length() < 2 ? "0" : "").append(h);
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.append('"').toString();
+    }
+}

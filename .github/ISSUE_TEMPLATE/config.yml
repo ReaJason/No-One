@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Known issues
+    url: https://github.com/ReaJason/No-One/issues?q=is%3Aissue+is%3Aopen+label%3Abug
+    about: Check whether the issue has already been reported before opening a new one.

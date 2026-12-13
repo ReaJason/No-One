@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a defect in NoOne desktop app, headless mode, connectors, or MCP server
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: NoOne version / commit
+      description: Release tag (e.g. v0.1.0) or git commit SHA.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - macOS Desktop (mygo)
+        - Cross-platform / Headless Web UI
+        - MCP Server
+        - Connectors / Plugins
+        - JavaGen CLI / Packaging
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Host OS & architecture
+      placeholder: macOS 15 (arm64) / Ubuntu 24.04 (amd64) / Windows 11 (amd64)
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Target runtime (if applicable)
+      options:
+        - N/A
+        - Java (JSP / Servlet / Spring / Container)
+        - PHP
+        - .NET / ASP.NET Core
+        - Node.js
+        - Classic ASP
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Actual vs expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output or logs
+      description: Paste relevant logs from `<workspace>/logs/app.log` or terminal. Redact any PSK, session token, credentials, or private URLs first.
+      render: text

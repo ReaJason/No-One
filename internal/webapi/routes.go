@@ -1,0 +1,128 @@
+package webapi
+
+import "net/http"
+
+type RouteAuth string
+
+const (
+	RouteAuthSession   RouteAuth = "session"
+	RouteAuthPublic    RouteAuth = "public"
+	RouteAuthDevOrigin RouteAuth = "dev_origin"
+)
+
+type RouteAudit string
+
+const (
+	RouteAuditNone     RouteAudit = "none"
+	RouteAuditRecorded RouteAudit = "recorded"
+)
+
+type RouteSpec struct {
+	Method       string
+	Path         string
+	Category     string
+	Auth         RouteAuth
+	Audit        RouteAudit
+	AuditActions []string
+	Handler      http.HandlerFunc
+}
+
+func (r RouteSpec) Pattern() string {
+	return r.Method + " " + r.Path
+}
+
+func (s *Server) allowsUnauthenticated(auth RouteAuth) bool {
+	switch auth {
+	case RouteAuthPublic:
+		return true
+	case RouteAuthDevOrigin:
+		return s.devOrigin != ""
+	default:
+		return false
+	}
+}
+
+func (s *Server) registerRoutes(mux *http.ServeMux) map[string]RouteAuth {
+	routes := s.Routes()
+	routeAuth := make(map[string]RouteAuth, len(routes))
+	for _, rt := range routes {
+		mux.HandleFunc(rt.Pattern(), rt.Handler)
+		routeAuth[rt.Pattern()] = rt.Auth
+	}
+	return routeAuth
+}
+
+func (s *Server) Routes() []RouteSpec {
+	return []RouteSpec{
+		{Method: http.MethodGet, Path: "/api/workspace", Category: "workspace", Auth: RouteAuthPublic, Audit: RouteAuditNone, Handler: s.handleGetWorkspace},
+		{Method: http.MethodPost, Path: "/api/dev/session", Category: "workspace", Auth: RouteAuthDevOrigin, Audit: RouteAuditNone, Handler: s.handleDevBrowserSession},
+		{Method: http.MethodPost, Path: "/api/workspace/export", Category: "workspace", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"workspace.export_db"}, Handler: s.handleExportDatabase},
+		{Method: http.MethodGet, Path: "/api/activity", Category: "activity", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListActivity},
+		{Method: http.MethodGet, Path: "/api/activity/export", Category: "activity", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"activity.export"}, Handler: s.handleExportActivity},
+
+		{Method: http.MethodGet, Path: "/api/windows", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListWindows},
+		{Method: http.MethodPost, Path: "/api/windows/main", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleFocusMainWindow},
+		{Method: http.MethodPost, Path: "/api/windows/site/{id}", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleOpenSiteWindow},
+		{Method: http.MethodPost, Path: "/api/theme", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSetTheme},
+		{Method: http.MethodPost, Path: "/api/desktop/save-file", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSaveDesktopFile},
+
+		{Method: http.MethodGet, Path: "/api/groups", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListGroups},
+		{Method: http.MethodPost, Path: "/api/groups", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"group.create"}, Handler: s.handleCreateGroup},
+		{Method: http.MethodPatch, Path: "/api/groups/{id}", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"group.update"}, Handler: s.handleUpdateGroup},
+		{Method: http.MethodDelete, Path: "/api/groups/{id}", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"group.delete"}, Handler: s.handleDeleteGroup},
+
+		{Method: http.MethodGet, Path: "/api/traffic-profiles", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListTrafficProfiles},
+		{Method: http.MethodPost, Path: "/api/traffic-profiles", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.create"}, Handler: s.handleCreateTrafficProfile},
+		{Method: http.MethodPatch, Path: "/api/traffic-profiles/{id}", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.update"}, Handler: s.handleUpdateTrafficProfile},
+		{Method: http.MethodDelete, Path: "/api/traffic-profiles/{id}", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.delete"}, Handler: s.handleDeleteTrafficProfile},
+		{Method: http.MethodPost, Path: "/api/traffic-profiles/preview", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewTrafficProfile},
+
+		{Method: http.MethodGet, Path: "/api/javagen/status", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleJavaGenStatus},
+		{Method: http.MethodPost, Path: "/api/scripts/preview", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewScript},
+		{Method: http.MethodPost, Path: "/api/sites/test-draft", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleTestDraftConnection},
+		{Method: http.MethodGet, Path: "/api/sites", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListSites},
+		{Method: http.MethodPost, Path: "/api/sites", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.create"}, Handler: s.handleCreateSite},
+		{Method: http.MethodGet, Path: "/api/sites/{id}", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetSite},
+		{Method: http.MethodPatch, Path: "/api/sites/{id}", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.update"}, Handler: s.handleUpdateSite},
+		{Method: http.MethodDelete, Path: "/api/sites/{id}", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.delete"}, Handler: s.handleDeleteSite},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/archive", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.archive"}, Handler: s.handleArchiveSite},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/unarchive", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.unarchive"}, Handler: s.handleUnarchiveSite},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/confirm-credential", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.bind_credential"}, Handler: s.handleConfirmCredential},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/script", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.generate_script"}, Handler: s.handleGenerateScript},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/deployment/confirm", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.deployment.confirm"}, Handler: s.handleConfirmDeployment},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/rotate-key", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.rotate_key"}, Handler: s.handleRotateKey},
+
+		{Method: http.MethodPost, Path: "/api/sites/{id}/connect", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.check_connection", "diag.collect"}, Handler: s.handleConnectSite},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/check", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.check_connection"}, Handler: s.handleCheckConnection},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/collect", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"diag.collect"}, Handler: s.handleCollectSnapshot},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/snapshots", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListSnapshots},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/snapshots/{runId}", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetSnapshot},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/runs", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListRuns},
+
+		{Method: http.MethodGet, Path: "/api/sites/{id}/files/list", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.list"}, Handler: s.handleFileList},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/files/read", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.read"}, Handler: s.handleFileRead},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/write", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.write"}, Handler: s.handleFileWrite},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/upload", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.upload"}, Handler: s.handleFileUpload},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/files/download", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.download"}, Handler: s.handleFileDownload},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/download-to-workspace", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.download"}, Handler: s.handleFileDownloadToWorkspace},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/delete", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.delete"}, Handler: s.handleFileDelete},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/mkdir", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.mkdir"}, Handler: s.handleFileMkdir},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/rename", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.rename"}, Handler: s.handleFileRename},
+
+		{Method: http.MethodPost, Path: "/api/sites/{id}/cmd/exec", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"cmd.exec"}, Handler: s.handleCmdExec},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/plugins", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.list"}, Handler: s.handleListSitePlugins},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/load", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.load"}, Handler: s.handleLoadSitePlugin},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/unload", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.unload"}, Handler: s.handleUnloadSitePlugin},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/exec", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.exec"}, Handler: s.handleExecSitePlugin},
+
+		{Method: http.MethodGet, Path: "/api/mcp/status", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleMCPStatus},
+		{Method: http.MethodPost, Path: "/api/mcp/start", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp.start"}, Handler: s.handleMCPStart},
+		{Method: http.MethodPost, Path: "/api/mcp/stop", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp.stop"}, Handler: s.handleMCPStop},
+		{Method: http.MethodGet, Path: "/api/mcp/key", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetMCPKey},
+		{Method: http.MethodPost, Path: "/api/mcp/key/rotate", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_key.generate", "mcp_key.rotate"}, Handler: s.handleRotateMCPKey},
+		{Method: http.MethodPatch, Path: "/api/mcp/key", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_key.enable", "mcp_key.disable"}, Handler: s.handleUpdateMCPKey},
+		{Method: http.MethodGet, Path: "/api/mcp/permissions", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListMCPPermissions},
+		{Method: http.MethodPut, Path: "/api/mcp/permissions/{siteId}", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_site_perm.update", "mcp_site_perm.revoke"}, Handler: s.handleSetMCPPermission},
+		{Method: http.MethodDelete, Path: "/api/mcp/permissions/{siteId}", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_site_perm.revoke"}, Handler: s.handleRevokeMCPPermission},
+	}
+}

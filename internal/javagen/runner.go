@@ -1,0 +1,966 @@
+package javagen
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"noone/internal/assets"
+	"noone/internal/nnep"
+)
+
+const (
+	defaultTimeout     = 15 * time.Second
+	defaultWaitDelay   = 2 * time.Second
+	maxStdoutBytes     = 16 * 1024 * 1024
+	maxStderrBytes     = 64 * 1024
+	maxConcurrency     = 2
+	cliJarName         = "javagen-cli.jar"
+	manifestName       = "manifest.json"
+	disabledPluginsDir = "/nonexistent-noone-disabled"
+	pluginsDirEnvVar   = "MEMSHELL_PLUGINS_DIR"
+)
+
+var rePSKHex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+var reSHA256Hex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+var reClassName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$`)
+var rePackerName = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+
+var jvmModuleFlags = []string{
+	"--add-exports", "java.xml/com.sun.org.apache.xalan.internal.xsltc.trax=ALL-UNNAMED",
+	"--add-exports", "java.xml/com.sun.org.apache.xalan.internal.xsltc.runtime=ALL-UNNAMED",
+	"--add-opens", "java.xml/com.sun.org.apache.xalan.internal.xsltc=ALL-UNNAMED",
+	"--add-opens", "java.base/java.util=ALL-UNNAMED",
+	"--add-opens", "java.base/java.lang=ALL-UNNAMED",
+}
+
+var defaultRunner = NewRunner()
+
+// DefaultRunner returns the process-wide runner shared by all generation requests.
+func DefaultRunner() *Runner { return defaultRunner }
+
+// Runner executes javagen-cli.jar in an isolated short-lived subprocess.
+type Runner struct {
+	sem       chan struct{}
+	timeout   time.Duration
+	waitDelay time.Duration
+
+	integrityMu    sync.Mutex
+	integrityCache map[string]string
+
+	packerMu  sync.Mutex
+	packerDir string
+	packers   []PackerCategory
+	serverMu  sync.Mutex
+	serverDir string
+	servers   []ServerCatalogEntry
+}
+
+// NewRunner creates a Runner with bounded concurrency and default 15s timeout.
+func NewRunner() *Runner {
+	return &Runner{
+		sem:            make(chan struct{}, maxConcurrency),
+		timeout:        defaultTimeout,
+		waitDelay:      defaultWaitDelay,
+		integrityCache: make(map[string]string),
+	}
+}
+
+func runtimeIntegrityFingerprint(dir string) (string, error) {
+	var b strings.Builder
+	statFile := func(label, p string) error {
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s:%d:%d;", label, info.Size(), info.ModTime().UnixNano())
+		return nil
+	}
+	if err := statFile(manifestName, filepath.Join(dir, manifestName)); err != nil {
+		return "", err
+	}
+	if err := statFile(cliJarName, filepath.Join(dir, cliJarName)); err != nil {
+		return "", err
+	}
+	libDir := filepath.Join(dir, "lib")
+	entries, err := os.ReadDir(libDir)
+	if err == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if strings.HasSuffix(strings.ToLower(e.Name()), ".jar") {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := statFile("lib/"+name, filepath.Join(libDir, name)); err != nil {
+				return "", err
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func (r *Runner) verifyIntegrityCached(dir, expectedConnSHA string) error {
+	fp, fpErr := runtimeIntegrityFingerprint(dir)
+	cacheKey := dir + "|" + expectedConnSHA
+	if fpErr == nil {
+		r.integrityMu.Lock()
+		cachedFP := r.integrityCache[cacheKey]
+		r.integrityMu.Unlock()
+		if cachedFP != "" && cachedFP == fp {
+			return nil
+		}
+	}
+	if err := verifyRuntimeIntegrity(dir, expectedConnSHA); err != nil {
+		r.integrityMu.Lock()
+		delete(r.integrityCache, cacheKey)
+		r.integrityMu.Unlock()
+		return err
+	}
+	if fpErr == nil {
+		r.integrityMu.Lock()
+		if r.integrityCache == nil {
+			r.integrityCache = make(map[string]string)
+		}
+		r.integrityCache[cacheKey] = fp
+		r.integrityMu.Unlock()
+	}
+	return nil
+}
+
+// Status returns whether a javagen runtime directory and CLI jar are available and pass integrity checks.
+func (r *Runner) Status() Status {
+	connHex, err := expectedConnectorSHA256()
+	if err != nil {
+		return Status{
+			Available: false,
+			Reason:    err.Error(),
+		}
+	}
+	dir, _, _, err := discoverRuntime()
+	if err != nil {
+		return Status{
+			Available:       false,
+			ConnectorSHA256: connHex,
+			Reason:          err.Error(),
+		}
+	}
+	if err := r.verifyIntegrityCached(dir, connHex); err != nil {
+		return Status{
+			Available:       false,
+			Dir:             dir,
+			ConnectorSHA256: connHex,
+			Reason:          err.Error(),
+		}
+	}
+	return Status{
+		Available:       true,
+		Dir:             dir,
+		ConnectorSHA256: connHex,
+	}
+}
+
+// StatusWithCatalogs checks runtime availability once and populates packer/server catalogs.
+func (r *Runner) StatusWithCatalogs(ctx context.Context) Status {
+	st := r.Status()
+	if !st.Available {
+		return st
+	}
+	if packers, err := r.PackerCatalog(ctx); err == nil {
+		st.Packers = packers
+	}
+	if servers, err := r.ServerCatalog(ctx); err == nil {
+		st.Servers = servers
+	}
+	return st
+}
+
+func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, maxOut int, stdin []byte, redactSecret string, extraArgs ...string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	waitDelay := r.waitDelay
+	if waitDelay <= 0 {
+		waitDelay = defaultWaitDelay
+	}
+
+	cmdArgs := []string{
+		"-XX:TieredStopAtLevel=1",
+		"-XX:+UseSerialGC",
+		"-Djava.awt.headless=true",
+		"-Dmemshell.plugins.dir=" + disabledPluginsDir,
+	}
+	cmdArgs = append(cmdArgs, jvmModuleFlags...)
+	cmdArgs = append(cmdArgs, "-jar", jarPath)
+	cmdArgs = append(cmdArgs, extraArgs...)
+
+	cmd := exec.CommandContext(runCtx, javaBin, cmdArgs...)
+	cmd.WaitDelay = waitDelay
+	pg := configureProcGroup(cmd)
+	defer pg.Close()
+	cmd.Env = sanitizedSubprocessEnv(os.Environ())
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+
+	var stdoutBuf, stderrBuf limitedBuffer
+	stdoutBuf.limit = maxOut
+	stderrBuf.limit = maxStderrBytes
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", label, err)
+	}
+	pg.Attach(cmd)
+
+	waitErr := cmd.Wait()
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%w: %s timed out after %s (%w)", ErrTimeout, label, r.timeout, context.DeadlineExceeded)
+	}
+	if runCtx.Err() != nil {
+		return nil, runCtx.Err()
+	}
+	if stdoutBuf.overflow {
+		return nil, fmt.Errorf("%s stdout exceeded %d bytes", label, maxOut)
+	}
+	if waitErr != nil {
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			return nil, fmt.Errorf("%w: %s descendant process held stdio pipes open past %s", ErrTimeout, label, waitDelay)
+		}
+		errMsg := sanitizeLog(stderrBuf.String(), redactSecret)
+		if errMsg == "" {
+			errMsg = waitErr.Error()
+		}
+		return nil, fmt.Errorf("%s failed: %s", label, errMsg)
+	}
+	return bytes.TrimSpace(stdoutBuf.Bytes()), nil
+}
+
+// Generate runs javagen-cli.jar via stdin/stdout JSON and validates the response.
+func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) (*Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pskHex = strings.ToLower(strings.TrimSpace(pskHex))
+	if !rePSKHex.MatchString(pskHex) {
+		return nil, fmt.Errorf("%w: invalid psk_hex: must be 64 hex characters", ErrInvalidInput)
+	}
+	if opts.TrafficProfile != nil {
+		withHash, hashErr := opts.TrafficProfile.WithHash()
+		if hashErr != nil {
+			return nil, fmt.Errorf("%w: traffic_profile: %v", ErrInvalidInput, hashErr)
+		}
+		opts.TrafficProfile = &withHash
+	}
+	if err := ValidateOptions(opts); err != nil {
+		return nil, err
+	}
+
+	expectedConnSHA, err := expectedConnectorSHA256()
+	if err != nil {
+		return nil, err
+	}
+
+	dir, javaBin, jarPath, err := discoverRuntime()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.verifyIntegrityCached(dir, expectedConnSHA); err != nil {
+		return nil, err
+	}
+
+	select {
+	case r.sem <- struct{}{}:
+		defer func() { <-r.sem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	req := Request{
+		SchemaVersion:           SchemaVersion,
+		Container:               canonicalContainer(opts.Container),
+		Component:               canonicalComponent(opts.Component),
+		ServerVersion:           strings.TrimSpace(opts.ServerVersion),
+		TargetJDK:               opts.TargetJDK,
+		Debug:                   opts.Debug,
+		BypassJavaModule:        opts.BypassJavaModule,
+		Shrink:                  opts.Shrink,
+		LambdaSuffix:            opts.LambdaSuffix,
+		StaticInitialize:        opts.StaticInitialize,
+		InjectorHelperClassName: strings.TrimSpace(opts.InjectorHelperClassName),
+		Obfuscation:             opts.Obfuscation,
+		ObfuscationScope:        strings.TrimSpace(opts.ObfuscationScope),
+		Packer:                  normalizePacker(opts.Packer),
+		URLPattern:              strings.TrimSpace(opts.URLPattern),
+		ClassName:               strings.TrimSpace(opts.ClassName),
+		TrafficMatch:            opts.TrafficMatch,
+		TrafficProfile:          opts.TrafficProfile,
+		PSKHex:                  pskHex,
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal javagen request: %w", err)
+	}
+	reqBytes = append(reqBytes, '\n')
+
+	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli", maxStdoutBytes, reqBytes, pskHex)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp Response
+	if err := json.Unmarshal(outBytes, &resp); err != nil {
+		return nil, fmt.Errorf("decode javagen-cli response: %w", err)
+	}
+	var expectedProfileID, expectedProfileHash string
+	if opts.TrafficProfile != nil {
+		withHash, hashErr := opts.TrafficProfile.WithHash()
+		if hashErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, hashErr)
+		}
+		expectedProfileID = withHash.ID
+		expectedProfileHash = withHash.Hash
+	}
+	if err := validateResponse(&resp, expectedConnSHA, expectedProfileID, expectedProfileHash); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// ValidateOptions validates JavaOptions before invoking the CLI.
+func ValidateOptions(opts JavaOptions) error {
+	c := canonicalContainer(opts.Container)
+	comp := canonicalComponent(opts.Component)
+	packer := normalizePacker(opts.Packer)
+	if err := validateCapabilityCombination(c, comp, opts.TargetJDK, packer); err != nil {
+		return err
+	}
+
+	if className := strings.TrimSpace(opts.ClassName); className != "" {
+		if !reClassName.MatchString(className) {
+			return fmt.Errorf("%w: invalid class_name: must be a valid Java FQCN", ErrInvalidInput)
+		}
+	}
+	if helper := strings.TrimSpace(opts.InjectorHelperClassName); helper != "" && !reClassName.MatchString(helper) {
+		return fmt.Errorf("%w: invalid injector_helper_class_name: must be a valid Java FQCN", ErrInvalidInput)
+	}
+	if scope := strings.ToUpper(strings.TrimSpace(opts.ObfuscationScope)); scope != "" {
+		switch scope {
+		case "ALL", "MEMSHELL_INJECTOR", "INJECTOR", "MEMSHELL":
+		default:
+			return fmt.Errorf("%w: unsupported obfuscation_scope=%s", ErrInvalidInput, opts.ObfuscationScope)
+		}
+	}
+	if opts.TrafficProfile != nil {
+		if err := opts.TrafficProfile.Validate(); err != nil {
+			return fmt.Errorf("%w: traffic_profile: %v", ErrInvalidInput, err)
+		}
+		if err := validateJavaTrafficProfile(*opts.TrafficProfile); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+	}
+
+	isStandalone := comp == "servlet" || comp == "jakarta_servlet" || comp == "spring_controller" || comp == "spring_jakarta_controller"
+	if isStandalone && strings.TrimSpace(opts.URLPattern) == "" {
+		return fmt.Errorf("%w: url_pattern is required for %s", ErrInvalidInput, comp)
+	}
+
+	if opts.TrafficMatch != nil {
+		mode := strings.ToLower(strings.TrimSpace(opts.TrafficMatch.Mode))
+		switch mode {
+		case "none":
+			if !isStandalone {
+				return fmt.Errorf("%w: traffic_match.mode=none is only allowed for standalone components (servlet, jakarta_servlet, spring_controller, spring_jakarta_controller)", ErrInvalidInput)
+			}
+		case "header", "req_param":
+			if strings.TrimSpace(opts.TrafficMatch.Name) == "" {
+				return fmt.Errorf("%w: traffic_match.name is required for mode %s", ErrInvalidInput, mode)
+			}
+		case "":
+			return fmt.Errorf("%w: traffic_match.mode is required", ErrInvalidInput)
+		default:
+			return fmt.Errorf("%w: unsupported traffic_match.mode: %s", ErrInvalidInput, opts.TrafficMatch.Mode)
+		}
+	} else if !isStandalone && !trafficProfileHasNonBodyMatch(opts.TrafficProfile) {
+		return fmt.Errorf("%w: traffic_match is required for %s", ErrInvalidInput, comp)
+	}
+
+	return nil
+}
+
+func canonicalContainer(value string) string {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	switch strings.NewReplacer("-", "", "_", "", " ", "").Replace(normalized) {
+	case "springmvc":
+		return "spring_mvc"
+	case "springwebflux":
+		return "spring_webflux"
+	case "xxljob":
+		return "xxljob"
+	default:
+		return normalized
+	}
+}
+
+func validateJavaTrafficProfile(profile nnep.TrafficProfile) error {
+	for _, rule := range profile.Request.Match {
+		location := strings.ToLower(strings.TrimSpace(rule.Location))
+		if location != "header" && location != "query" && location != "cookie" && location != "content_type" && location != "path" {
+			return fmt.Errorf("unsupported_combination match.location=%s", location)
+		}
+	}
+	requestCarrier := strings.ToLower(strings.TrimSpace(profile.Request.Carrier.Type))
+	responseCarrier := strings.ToLower(strings.TrimSpace(profile.Response.Carrier.Type))
+	if responseCarrier != nnep.CarrierRawBody && responseCarrier != nnep.CarrierTemplate && responseCarrier != nnep.CarrierHeader && responseCarrier != nnep.CarrierCookie {
+		return fmt.Errorf("unsupported_combination response.carrier.type=%s", responseCarrier)
+	}
+	if requestCarrier != nnep.CarrierRawBody && requestCarrier != nnep.CarrierTemplate && requestCarrier != nnep.CarrierFormField && requestCarrier != nnep.CarrierMultipartField && requestCarrier != nnep.CarrierHeader && requestCarrier != nnep.CarrierCookie && requestCarrier != nnep.CarrierQuery {
+		return fmt.Errorf("unsupported_combination request.carrier.type=%s", requestCarrier)
+	}
+	if profile.Response.Carrier.Type == nnep.CarrierTemplate {
+		template := profile.Response.Carrier.Template
+		for _, token := range []string{"{{timestamp}}", "{{timestamp_ms}}", "{{uuid}}", "{{rand_hex:"} {
+			if strings.Contains(template, token) {
+				return fmt.Errorf("unsupported_combination response.template dynamic placeholder")
+			}
+		}
+	}
+	return nil
+}
+
+func normalizePacker(packer string) string {
+	value := strings.TrimSpace(packer)
+	switch strings.ToLower(value) {
+	case "", "base64":
+		return "DefaultBase64"
+	case "jsp":
+		return "ClassLoaderJSP"
+	case "class":
+		return "class"
+	default:
+		return value
+	}
+}
+
+var componentAliases = map[string]string{
+	"jakartafilter":              "jakarta_filter",
+	"jakartavalve":               "jakarta_valve",
+	"jakartalistener":            "jakarta_listener",
+	"jakartaservlet":             "jakarta_servlet",
+	"interceptor":                "spring_interceptor",
+	"jakartainterceptor":         "spring_jakarta_interceptor",
+	"jakarta_interceptor":        "spring_jakarta_interceptor",
+	"jakarta_spring_interceptor": "spring_jakarta_interceptor",
+	"controller":                 "spring_controller",
+	"controllerhandler":          "spring_controller",
+	"controller_handler":         "spring_controller",
+	"jakartacontroller":          "spring_jakarta_controller",
+	"jakartacontrollerhandler":   "spring_jakarta_controller",
+	"jakarta_controller":         "spring_jakarta_controller",
+	"jakarta_controller_handler": "spring_jakarta_controller",
+	"jakarta_spring_controller":  "spring_jakarta_controller",
+	"webfilter":                  "spring_webflux_filter",
+	"webflux_filter":             "spring_webflux_filter",
+	"web_filter":                 "spring_webflux_filter",
+	"spring_webflux_web_filter":  "spring_webflux_filter",
+	"nettyhandler":               "spring_webflux_netty_handler",
+	"webflux_netty_handler":      "spring_webflux_netty_handler",
+	"netty_handler":              "spring_webflux_netty_handler",
+	"handlermethod":              "spring_webflux_handler_method",
+	"webflux_handler_method":     "spring_webflux_handler_method",
+	"handler_method":             "spring_webflux_handler_method",
+	"handlerfunction":            "spring_webflux_handler_function",
+	"webflux_handler_function":   "spring_webflux_handler_function",
+	"handler_function":           "spring_webflux_handler_function",
+	"xxljob_netty_handler":       "xxljob_netty_handler",
+	"agentfilterchain":           "agent_filter_chain",
+	"filter_chain":               "agent_filter_chain",
+	"agentcontextvalve":          "catalina_agent_context_valve",
+	"context_valve":              "catalina_agent_context_valve",
+	"agenthandler":               "jetty_agent_handler",
+	"agent_handler":              "jetty_agent_handler",
+	"agentservlethandler":        "undertow_agent_servlet_handler",
+	"agent_servlet_handler":      "undertow_agent_servlet_handler",
+	"servlet_handler_agent":      "undertow_agent_servlet_handler",
+	"agentframeworkservlet":      "spring_agent_framework_servlet",
+	"framework_servlet":          "spring_agent_framework_servlet",
+	"action":                     "struts2_action",
+	"rawwebsocket":               "raw_websocket",
+	"jakartarawwebsocket":        "jakarta_raw_websocket",
+}
+
+var supportedContainerComponents = map[string]map[string]bool{
+	"tomcat": {
+		"filter":                       true,
+		"jakarta_filter":               true,
+		"valve":                        true,
+		"jakarta_valve":                true,
+		"listener":                     true,
+		"jakarta_listener":             true,
+		"servlet":                      true,
+		"jakarta_servlet":              true,
+		"upgrade":                      true,
+		"agent_filter_chain":           true,
+		"catalina_agent_context_valve": true,
+		"raw_websocket":                true,
+		"jakarta_raw_websocket":        true,
+	},
+	"jetty": {
+		"filter":                true,
+		"jakarta_filter":        true,
+		"listener":              true,
+		"jakarta_listener":      true,
+		"servlet":               true,
+		"jakarta_servlet":       true,
+		"customizer":            true,
+		"jetty_agent_handler":   true,
+		"raw_websocket":         true,
+		"jakarta_raw_websocket": true,
+	},
+	"undertow": {
+		"filter":                         true,
+		"jakarta_filter":                 true,
+		"listener":                       true,
+		"jakarta_listener":               true,
+		"servlet":                        true,
+		"jakarta_servlet":                true,
+		"undertow_agent_servlet_handler": true,
+		"raw_websocket":                  true,
+		"jakarta_raw_websocket":          true,
+	},
+	"spring_mvc": {
+		"spring_interceptor":             true,
+		"spring_jakarta_interceptor":     true,
+		"spring_controller":              true,
+		"spring_jakarta_controller":      true,
+		"spring_agent_framework_servlet": true,
+	},
+	"spring_webflux": {
+		"spring_webflux_filter":           true,
+		"spring_webflux_netty_handler":    true,
+		"spring_webflux_handler_method":   true,
+		"spring_webflux_handler_function": true,
+	},
+	"struts2": {
+		"struts2_action": true,
+	},
+	"jetty5": {"filter": true, "listener": true, "servlet": true},
+	"jboss": {
+		"listener": true, "filter": true, "valve": true,
+		"agent_filter_chain": true, "catalina_agent_context_valve": true, "raw_websocket": true,
+	},
+	"resin": {
+		"listener": true, "filter": true, "raw_websocket": true, "servlet": true, "agent_filter_chain": true,
+	},
+	"resin2": {"filter": true, "servlet": true},
+	"weblogic": {
+		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
+		"servlet": true, "jakarta_servlet": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+	},
+	"websphere": {"listener": true, "filter": true, "servlet": true, "raw_websocket": true},
+	"glassfish": {
+		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
+		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
+		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+	},
+	"tongweb": {
+		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
+		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
+		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+	},
+	"bes": {
+		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
+		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
+		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+	},
+	"inforsuite": {
+		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
+		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
+		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+	},
+	"apusic": {
+		"listener": true, "filter": true, "servlet": true, "agent_filter_chain": true, "raw_websocket": true,
+	},
+	"xxljob": {"xxljob_netty_handler": true},
+}
+
+func canonicalComponent(component string) string {
+	comp := strings.ToLower(strings.TrimSpace(component))
+	if mapped, ok := componentAliases[comp]; ok {
+		return mapped
+	}
+	return comp
+}
+
+// The first release matrix is deliberately finite. A generated artifact is
+// accepted only when every axis is represented by a tested adapter path.
+func validateCapabilityCombination(container, component string, targetJDK int, packer string) error {
+	components, ok := supportedContainerComponents[container]
+	if !ok {
+		return fmt.Errorf("%w: unsupported_combination container=%s", ErrInvalidInput, container)
+	}
+	if !rePackerName.MatchString(packer) {
+		return fmt.Errorf("%w: unsupported_combination packer=%s", ErrInvalidInput, packer)
+	}
+	if targetJDK != 0 && targetJDK != 6 && targetJDK != 8 && targetJDK != 11 && targetJDK != 17 && targetJDK != 21 {
+		return fmt.Errorf("%w: unsupported_combination target_jdk=%d", ErrInvalidInput, targetJDK)
+	}
+	if !components[component] {
+		return fmt.Errorf("%w: unsupported_combination container=%s component=%s", ErrInvalidInput, container, component)
+	}
+	return nil
+}
+
+func trafficProfileHasNonBodyMatch(profile *nnep.TrafficProfile) bool {
+	if profile == nil {
+		return false
+	}
+	for _, rule := range profile.Request.Match {
+		loc := strings.ToLower(strings.TrimSpace(rule.Location))
+		if loc == "header" || loc == "query" || loc == "cookie" || loc == "path" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateResponse(resp *Response, expectedConnSHA, expectedProfileID, expectedProfileHash string) error {
+	if resp.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("%w: unexpected javagen schema_version: %q", ErrIntegrity, resp.SchemaVersion)
+	}
+	if resp.Protocol != ProtocolName {
+		return fmt.Errorf("%w: unexpected javagen protocol: %q", ErrIntegrity, resp.Protocol)
+	}
+	if !strings.EqualFold(strings.TrimSpace(resp.ConnectorSHA256), expectedConnSHA) {
+		return fmt.Errorf("%w: connector_sha256 mismatch: got %s, want %s", ErrIntegrity, resp.ConnectorSHA256, expectedConnSHA)
+	}
+	if expectedProfileID != "" && resp.TrafficProfileID != expectedProfileID {
+		return fmt.Errorf("%w: traffic_profile_id mismatch: got %s, want %s", ErrIntegrity, resp.TrafficProfileID, expectedProfileID)
+	}
+	if expectedProfileHash != "" && !strings.EqualFold(strings.TrimSpace(resp.TrafficProfileHash), expectedProfileHash) {
+		return fmt.Errorf("%w: traffic_profile_hash mismatch: got %s, want %s", ErrIntegrity, resp.TrafficProfileHash, expectedProfileHash)
+	}
+	if len(resp.Artifacts) == 0 {
+		return fmt.Errorf("%w: javagen-cli returned no artifacts", ErrIntegrity)
+	}
+	for i, art := range resp.Artifacts {
+		if strings.TrimSpace(art.Filename) == "" {
+			return fmt.Errorf("%w: artifact[%d] missing filename", ErrIntegrity, i)
+		}
+		var raw []byte
+		switch strings.ToLower(strings.TrimSpace(art.Encoding)) {
+		case "utf8":
+			raw = []byte(art.Content)
+		case "base64":
+			var err error
+			raw, err = base64.StdEncoding.DecodeString(art.Content)
+			if err != nil {
+				return fmt.Errorf("%w: artifact[%d] (%s) invalid base64: %v", ErrIntegrity, i, art.Filename, err)
+			}
+		default:
+			return fmt.Errorf("%w: artifact[%d] (%s) unsupported encoding: %q", ErrIntegrity, i, art.Filename, art.Encoding)
+		}
+		sum := sha256.Sum256(raw)
+		gotSHA := hex.EncodeToString(sum[:])
+		if !strings.EqualFold(strings.TrimSpace(art.SHA256), gotSHA) {
+			return fmt.Errorf("%w: artifact[%d] (%s) sha256 mismatch: got %s, computed %s", ErrIntegrity, i, art.Filename, art.SHA256, gotSHA)
+		}
+	}
+	return nil
+}
+
+func verifyRuntimeIntegrity(dir, expectedConnSHA string) error {
+	manifestPath := filepath.Join(dir, manifestName)
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return fmt.Errorf("%w: read %s: %v", ErrIntegrity, manifestName, err)
+	}
+	var mf Manifest
+	if err := json.Unmarshal(raw, &mf); err != nil {
+		return fmt.Errorf("%w: parse %s: %v", ErrIntegrity, manifestName, err)
+	}
+	if strings.TrimSpace(mf.SchemaVersion) != SchemaVersion {
+		return fmt.Errorf("%w: manifest schema_version mismatch: got %q, want %q", ErrIntegrity, mf.SchemaVersion, SchemaVersion)
+	}
+	if expectedConnSHA != "" && !strings.EqualFold(strings.TrimSpace(mf.ConnectorSHA256), expectedConnSHA) {
+		return fmt.Errorf("%w: manifest connector_sha256 mismatch: got %s, want %s", ErrIntegrity, mf.ConnectorSHA256, expectedConnSHA)
+	}
+	wantJarSHA := strings.TrimSpace(mf.JarSHA256)
+	if !reSHA256Hex.MatchString(wantJarSHA) {
+		return fmt.Errorf("%w: manifest cli_jar_sha256 is missing or invalid", ErrIntegrity)
+	}
+	gotJarSHA, err := fileSHA256Hex(filepath.Join(dir, cliJarName))
+	if err != nil {
+		return fmt.Errorf("%w: hash %s: %v", ErrIntegrity, cliJarName, err)
+	}
+	if !strings.EqualFold(gotJarSHA, wantJarSHA) {
+		return fmt.Errorf("%w: %s sha256 mismatch: got %s, want %s", ErrIntegrity, cliJarName, gotJarSHA, wantJarSHA)
+	}
+	return verifyManifestLibs(filepath.Join(dir, "lib"), mf.LibsSHA256)
+}
+
+func verifyManifestLibs(libDir string, declared map[string]string) error {
+	entries, readLibErr := os.ReadDir(libDir)
+	if readLibErr != nil {
+		if !errors.Is(readLibErr, os.ErrNotExist) || len(declared) > 0 {
+			return fmt.Errorf("%w: read lib directory: %v", ErrIntegrity, readLibErr)
+		}
+		return nil
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".jar") {
+			continue
+		}
+		if _, ok := declared[name]; !ok {
+			return fmt.Errorf("%w: undeclared jar in lib/: %s", ErrIntegrity, name)
+		}
+	}
+
+	declaredNames := make([]string, 0, len(declared))
+	for name := range declared {
+		declaredNames = append(declaredNames, name)
+	}
+	sort.Strings(declaredNames)
+	for _, name := range declaredNames {
+		if !isSafeJarFilename(name) {
+			return fmt.Errorf("%w: invalid lib jar entry in manifest: %q", ErrIntegrity, name)
+		}
+		wantSHA := strings.TrimSpace(declared[name])
+		if !reSHA256Hex.MatchString(wantSHA) {
+			return fmt.Errorf("%w: invalid sha256 for lib/%s in manifest", ErrIntegrity, name)
+		}
+		gotSHA, err := fileSHA256Hex(filepath.Join(libDir, name))
+		if err != nil {
+			return fmt.Errorf("%w: hash lib/%s: %v", ErrIntegrity, name, err)
+		}
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			return fmt.Errorf("%w: lib/%s sha256 mismatch: got %s, want %s", ErrIntegrity, name, gotSHA, wantSHA)
+		}
+	}
+	return nil
+}
+
+func isSafeJarFilename(name string) bool {
+	return name != "" &&
+		filepath.Base(name) == name &&
+		!strings.ContainsAny(name, `/\`) &&
+		strings.HasSuffix(strings.ToLower(name), ".jar")
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%s is a directory", path)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func sanitizedSubprocessEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, pluginsDirEnvVar) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func expectedConnectorSHA256() (string, error) {
+	b, err := assets.ConnectorArtifact("java")
+	if err != nil {
+		return "", fmt.Errorf("load builtin java connector: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+type runtimeCandidate struct {
+	dir             string
+	allowSystemJava bool
+}
+
+func discoverRuntime() (dir, javaBin, jarPath string, err error) {
+	exePath, _ := os.Executable()
+	wd, _ := os.Getwd()
+	return discoverRuntimeWith(exePath, wd)
+}
+
+func discoverRuntimeWith(exePath, wd string) (dir, javaBin, jarPath string, err error) {
+	javaExe := "java"
+	if runtime.GOOS == "windows" {
+		javaExe = "java.exe"
+	}
+
+	if envDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")); envDir != "" {
+		return resolveCandidate(runtimeCandidate{dir: envDir, allowSystemJava: true}, javaExe)
+	}
+
+	var candidates []runtimeCandidate
+	seen := make(map[string]struct{})
+	addCandidate := func(c string, allowSystemJava bool) {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			return
+		}
+		clean := filepath.Clean(c)
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		candidates = append(candidates, runtimeCandidate{dir: clean, allowSystemJava: allowSystemJava})
+	}
+
+	if exePath != "" {
+		exeDir := filepath.Dir(exePath)
+		addCandidate(filepath.Join(exeDir, "javagen"), false)
+		addCandidate(filepath.Join(exeDir, "..", "Resources", "javagen"), false)
+	}
+
+	if isDevMode(exePath) {
+		for _, root := range devProjectRoots(exePath, wd) {
+			addCandidate(filepath.Join(root, "build", "javagen"), true)
+			addCandidate(filepath.Join(root, "javagen-cli", "build", "javagen-dist"), true)
+		}
+	}
+
+	for _, c := range candidates {
+		if d, jb, jp, resolveErr := resolveCandidate(c, javaExe); resolveErr == nil {
+			return d, jb, jp, nil
+		}
+	}
+	return "", "", "", ErrUnavailable
+}
+
+func resolveCandidate(c runtimeCandidate, javaExe string) (dir, javaBin, jarPath string, err error) {
+	jar := filepath.Join(c.dir, cliJarName)
+	if info, statErr := os.Stat(jar); statErr != nil || info.IsDir() {
+		return "", "", "", ErrUnavailable
+	}
+	bundledJava := filepath.Join(c.dir, "jre", "bin", javaExe)
+	if info, statErr := os.Stat(bundledJava); statErr == nil && !info.IsDir() {
+		return c.dir, bundledJava, jar, nil
+	}
+	if c.allowSystemJava {
+		if sysJava, ok := findSystemJava(javaExe); ok {
+			return c.dir, sysJava, jar, nil
+		}
+	}
+	return "", "", "", ErrUnavailable
+}
+
+func isDevMode(exePath string) bool {
+	return strings.TrimSpace(os.Getenv("MYGO_DEV")) != "" ||
+		strings.TrimSpace(os.Getenv("MYGO_DEV_URL")) != "" ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("MYGO_ENV")), "development") ||
+		mygoDevRootFromExecutable(exePath) != ""
+}
+
+func mygoDevRootFromExecutable(exePath string) string {
+	if exePath == "" {
+		return ""
+	}
+	slashed := filepath.ToSlash(filepath.Clean(exePath))
+	const marker = "/.mygo/dev/"
+	idx := strings.Index(slashed, marker)
+	if idx <= 0 {
+		return ""
+	}
+	return filepath.FromSlash(slashed[:idx])
+}
+
+func devProjectRoots(exePath, wd string) []string {
+	var roots []string
+	seen := make(map[string]struct{})
+	addRoot := func(r string) {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			return
+		}
+		clean := filepath.Clean(r)
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	addRoot(mygoDevRootFromExecutable(exePath))
+	addRoot(wd)
+	return roots
+}
+
+func findSystemJava(javaExe string) (string, bool) {
+	if javaHome := strings.TrimSpace(os.Getenv("JAVA_HOME")); javaHome != "" {
+		candidate := filepath.Join(javaHome, "bin", javaExe)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, true
+		}
+	}
+	if pathJava, err := exec.LookPath(javaExe); err == nil {
+		return pathJava, true
+	}
+	return "", false
+}
+
+func sanitizeLog(s, pskHex string) string {
+	s = strings.TrimSpace(s)
+	if pskHex != "" {
+		s = strings.ReplaceAll(s, pskHex, "[REDACTED]")
+		s = strings.ReplaceAll(s, strings.ToUpper(pskHex), "[REDACTED]")
+	}
+	return s
+}
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		b.overflow = true
+		remaining := b.limit - b.buf.Len()
+		if remaining > 0 {
+			b.buf.Write(p[:remaining])
+		}
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *limitedBuffer) String() string { return b.buf.String() }

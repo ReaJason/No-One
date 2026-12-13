@@ -1,0 +1,268 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"noone/internal/app"
+	"noone/internal/applog"
+	"noone/internal/mcpserver"
+	"noone/internal/secrets"
+	"noone/internal/uiassets"
+	"noone/internal/webapi"
+)
+
+type desktopRunConfig struct {
+	uiBaseURL    string
+	uiURL        string
+	apiURL       string
+	sessionToken string
+	apiSrv       *webapi.Server
+	shutdown     func()
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func frontendDevURL(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || !isLoopbackHost(u.Hostname()) {
+		return "", fmt.Errorf("development frontend must be a loopback HTTP URL")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func devBrowserDebugURL(uiBaseURL, sessionToken string) string {
+	base := strings.TrimRight(strings.TrimSpace(uiBaseURL), "/")
+	token := strings.TrimSpace(sessionToken)
+	if base == "" || token == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/#noone-dev-token=%s", base, url.QueryEscape(token))
+}
+
+func frontendPreload(devOrigin, apiBaseURL, token string) (string, error) {
+	resolvedAPIBaseURL := ""
+	if devOrigin == "" {
+		resolvedAPIBaseURL = strings.TrimRight(strings.TrimSpace(apiBaseURL), "/")
+	}
+	config, err := json.Marshal(map[string]string{
+		"apiBaseURL": resolvedAPIBaseURL,
+		"token":      token,
+	})
+	if err != nil {
+		return "", err
+	}
+	allowedOrigins := []string{"mygo://localhost"}
+	if devOrigin != "" {
+		allowedOrigins = append(allowedOrigins, devOrigin)
+	}
+	origins, err := json.Marshal(allowedOrigins)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`(() => {
+  if (!%s.includes(location.origin) || window.top !== window) return;
+  Object.defineProperty(window, '__NOONE__', {
+    value: Object.freeze(%s),
+    writable: false,
+  });
+})();`, origins, config), nil
+}
+
+func generateSessionToken() string {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		log.Fatalf("generate session token: %v", err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func main() {
+	// The CLI generates bindings by running the app with MYGO_GENERATE set.
+	// NoOne uses its typed REST client, not mygo.Bind, so skip app startup.
+	if os.Getenv("MYGO_GENERATE") != "" {
+		return
+	}
+
+	home, _ := os.UserHomeDir()
+	defaultWorkspace := filepath.Join(home, ".noone")
+	defaultSecretMode := "file"
+	if runtime.GOOS == "darwin" {
+		defaultSecretMode = "keychain"
+	}
+	defaultHTTPAddr := ""
+	if os.Getenv("MYGO_DEV_URL") != "" {
+		defaultWorkspace = filepath.Join(home, ".noone", "development")
+		defaultSecretMode = "file"
+		defaultHTTPAddr = "127.0.0.1:18760"
+	}
+
+	embeddedUI := uiassets.FS()
+	defaultHeadless := !desktopGUIAvailable && embeddedUI == nil
+
+	workspaceDir := flag.String("workspace", defaultWorkspace, "Path to local NoOne workspace directory")
+	frontendURL := flag.String("dev-url", os.Getenv("MYGO_DEV_URL"), "Loopback Vite URL for development")
+	httpAddr := flag.String("http-addr", defaultHTTPAddr, "Loopback HTTP address for Desktop API")
+	mcpAddr := flag.String("mcp-addr", "127.0.0.1:18765", "Loopback address for Streamable HTTP MCP server")
+	mcpAutoStart := flag.Bool("mcp-auto-start", true, "Automatically start Streamable HTTP MCP server on launch")
+	staticDir := flag.String("static-dir", "", "Serve frontend assets from this directory in headless mode")
+	secretMode := flag.String("secret-mode", defaultSecretMode, "Secret storage backend: keychain or file")
+	headless := flag.Bool("headless", defaultHeadless, "Run loopback HTTP server without opening a native desktop window or system browser")
+	flag.Parse()
+
+	appLogger, err := applog.Install(*workspaceDir, applog.Options{
+		AlsoStderr:   true,
+		CaptureCrash: true,
+	})
+	if err != nil {
+		log.Printf("warning: persistent log unavailable: %v", err)
+	}
+	closeLogger := func() {
+		if appLogger != nil {
+			_ = appLogger.Close()
+		}
+	}
+	defer closeLogger()
+
+	uiBaseURL, err := frontendDevURL(*frontendURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	listenAddr := *httpAddr
+	if listenAddr == "" {
+		if *headless {
+			listenAddr = "127.0.0.1:18760"
+		} else {
+			listenAddr = "127.0.0.1:0"
+		}
+	}
+
+	host, _, err := net.SplitHostPort(listenAddr)
+	if err != nil || !isLoopbackHost(host) {
+		log.Fatalf("refusing to bind Desktop API to non-loopback address %q (must be 127.0.0.1, localhost, or ::1)", listenAddr)
+	}
+
+	var secStore secrets.Store
+	if *secretMode == "file" {
+		secStore, err = secrets.NewFileStore(filepath.Join(*workspaceDir, "keyring"))
+		if err != nil {
+			log.Fatalf("init file secret store: %v", err)
+		}
+	} else {
+		secStore = secrets.NewKeychainStore("io.noone.desktop.psk")
+	}
+
+	appSvc, err := app.Open(app.Options{
+		WorkspaceDir: *workspaceDir,
+		SecretStore:  secStore,
+	})
+	if err != nil {
+		log.Fatalf("open workspace: %v", err)
+	}
+	defer appSvc.Close()
+
+	mcpSrv := mcpserver.New(appSvc)
+	mcpSrv.SetConfiguredAddr(*mcpAddr)
+	if *mcpAutoStart {
+		if st, err := mcpSrv.Start(*mcpAddr); err != nil {
+			log.Printf("warning: auto-start mcp server on %s failed: %v", *mcpAddr, err)
+		} else {
+			log.Printf("MCP Streamable HTTP listening on %s", st.URL)
+		}
+	}
+
+	if desktopGUIAvailable && !*headless && *staticDir != "" {
+		log.Fatal("-static-dir requires -headless; the desktop frontend is embedded by mygo build")
+	}
+
+	sessionToken := generateSessionToken()
+	apiSrv := webapi.NewWithToken(appSvc, mcpSrv, embeddedUI, *staticDir, sessionToken)
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", listenAddr, err)
+	}
+	httpSrv := &http.Server{
+		Handler:           apiSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	apiURL := fmt.Sprintf("http://%s", ln.Addr().String())
+	apiSrv.SetAPIURL(apiURL)
+	if uiBaseURL != "" {
+		apiSrv.SetDevOrigin(uiBaseURL)
+	}
+	uiURL := apiURL + "/"
+	if desktopGUIAvailable && !*headless {
+		uiURL = "mygo://localhost/"
+	}
+	if uiBaseURL != "" {
+		uiURL = uiBaseURL + "/"
+	}
+	go func() {
+		fmt.Printf("NoOne Desktop API listening on %s\n", apiURL)
+		if debugURL := devBrowserDebugURL(uiBaseURL, sessionToken); debugURL != "" {
+			fmt.Printf("NoOne Dev Browser URL: %s\n", debugURL)
+			fmt.Printf("NoOne Dev Workspace: %s\n", *workspaceDir)
+		}
+		log.Printf("NoOne Desktop API listening on %s (headless=%v dev=%v)", apiURL, *headless, uiBaseURL != "")
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("http server error: %v", err)
+		}
+	}()
+
+	var shutdownOnce sync.Once
+	shutdownServers := func() {
+		shutdownOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = mcpSrv.Stop(ctx)
+			_ = httpSrv.Shutdown(ctx)
+			closeLogger()
+		})
+	}
+
+	if *headless {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		shutdownServers()
+		return
+	}
+
+	if err := runDesktopApp(desktopRunConfig{
+		uiBaseURL:    uiBaseURL,
+		uiURL:        uiURL,
+		apiURL:       apiURL,
+		sessionToken: sessionToken,
+		apiSrv:       apiSrv,
+		shutdown:     shutdownServers,
+	}); err != nil {
+		log.Fatal(err)
+	}
+}

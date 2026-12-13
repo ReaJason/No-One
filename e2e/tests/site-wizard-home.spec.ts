@@ -1,0 +1,347 @@
+import { expect, test } from '@playwright/test';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  ensureAdvancedOptionsExpanded,
+  switchEditSiteTab,
+  wizardNext,
+} from './helpers/siteWizard';
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+
+let serverProc: ChildProcess | null = null;
+let workspaceDir = '';
+let baseURL = '';
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close();
+        reject(new Error('failed to allocate free port'));
+        return;
+      }
+      const { port } = addr;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForServer(url: string, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${url}/api/workspace`);
+      if (r.ok) return;
+    } catch (err) {
+      lastError = err;
+    }
+    await new Promise((res) => setTimeout(res, 150));
+  }
+  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
+  throw new Error(`Timed out waiting for NoOne server at ${url}${suffix}`);
+}
+
+test.beforeAll(async () => {
+  const binPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
+  if (!fs.existsSync(binPath)) {
+    execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, CGO_ENABLED: '0' },
+      stdio: 'inherit',
+    });
+  }
+
+  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-wizard-home-e2e-'));
+  const port = await getFreePort();
+  const mcpPort = await getFreePort();
+  baseURL = `http://127.0.0.1:${port}`;
+
+  serverProc = spawn(
+    binPath,
+    [
+      '-headless',
+      '-secret-mode',
+      'file',
+      '-workspace',
+      workspaceDir,
+      '-http-addr',
+      `127.0.0.1:${port}`,
+      '-mcp-addr',
+      `127.0.0.1:${mcpPort}`,
+      '-static-dir',
+      path.join(REPO_ROOT, 'frontend', 'dist'),
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: { ...process.env, NOONE_LOG_STDERR: '0' },
+      stdio: 'pipe',
+    }
+  );
+
+  await waitForServer(baseURL);
+});
+
+test.afterAll(async () => {
+  if (serverProc) {
+    const proc = serverProc;
+    serverProc = null;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 2000);
+      proc.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      proc.kill('SIGTERM');
+    });
+  }
+  if (workspaceDir) {
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('Progressive 4-step site wizard, expandable script preview drawer, onboarding hub & site inspector', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (e) => consoleErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('502')) {
+      consoleErrors.push(m.text());
+    }
+  });
+
+  await page.goto(baseURL);
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+  await expect(page.getByTestId('hub-page-title')).toHaveText('Home');
+  await expect(page.getByTestId('nav-home')).toBeVisible();
+  await expect(page.getByTestId('nav-sites')).toHaveCount(0);
+
+  // Verify Default group page is distinct from Home page
+  await page.getByTestId('group-select-default').click();
+  await expect(page.getByTestId('sites-view')).toBeVisible();
+  await expect(page.getByTestId('empty-group-hint')).toBeVisible();
+  await expect(page.getByTestId('home-view')).toHaveCount(0);
+
+  // Switch back to Home page
+  await page.getByTestId('nav-home').click();
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+
+  // 1. Onboarding runtime quick-start card pre-selects Node.js in wizard Step 1 (no premature script generation)
+  await page.getByTestId('onboarding-runtime-nodejs').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await expect(page.getByTestId('wizard-runtime-card-nodejs')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+
+  // Step 1 validates site name on Continue (clicking runtime cards does not show premature errors)
+  await page.getByTestId('wizard-runtime-card-php').click();
+  await expect(page.getByTestId('create-site-name-error')).toHaveCount(0);
+  await page.getByTestId('wizard-runtime-card-nodejs').click();
+  await expect(page.getByTestId('create-site-name-error')).toHaveCount(0);
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-runtime')).toBeVisible();
+  await expect(page.getByTestId('create-site-name-error')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('Wizard Node Lab');
+  await expect(page.getByTestId('create-site-name-error')).toHaveCount(0);
+
+  // 2. Step 2: Script & Deploy — Builtin requires clicking Generate Artifact and passes selected profile
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  await expect(page.getByTestId('open-script-preview-drawer-btn')).toHaveCount(0);
+  await expect(page.getByTestId('script-preview-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+  await expect(page.getByTestId('wizard-inline-deploy-guide')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+
+  await page.getByTestId('script-profile-select').selectOption('esm');
+  const genPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('builtin-generate-btn').click();
+  const genResp = await genPromise;
+  expect(genResp.ok()).toBeTruthy();
+  const genBody = await genResp.json();
+  expect(genBody.script.profile).toBe('esm');
+  expect(genBody.script.filename).toBe('noone-middleware.mjs');
+  await expect(page.getByTestId('create-site-script-panel')).toContainText('noone-middleware.mjs');
+  await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
+  await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
+
+  // 3. Step 3: Connection & Test — Transport fields visible directly (no outer accordion header)
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  await expect(page.getByTestId('toggle-advanced-options-btn')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-proxy')).toBeVisible();
+  await expect(page.getByTestId('toggle-tls-options-btn')).toBeVisible();
+  await expect(page.getByTestId('toggle-custom-headers-btn')).toBeVisible();
+  await expect(page.getByTestId('toggle-custom-query-params-btn')).toBeVisible();
+  await page.getByTestId('create-site-proxy').fill('http://127.0.0.1:8888');
+
+  // 4. Step 4: Review & jump back to modify preserves state
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+  await expect(page.getByTestId('wizard-panel-review')).toContainText('Wizard Node Lab');
+  await expect(page.getByTestId('wizard-panel-review')).toContainText('Node.js');
+
+  await page.getByTestId('review-edit-step-1').click();
+  await expect(page.getByTestId('wizard-panel-runtime')).toBeVisible();
+  await expect(page.getByTestId('create-site-name')).toHaveValue('Wizard Node Lab');
+  await page.getByTestId('wizard-step-4').click();
+  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+
+  // Save site
+  const createRespPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const createResp = await createRespPromise;
+  expect(createResp.status()).toBe(201);
+  const createdSiteId = (await createResp.json()).site.id as string;
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  // 5. Home Dashboard (distinct from Default group page): KPI cards, embedded fleet table & inspector
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.getByTestId('home-kpi-grid')).toBeVisible();
+  await expect(page.getByTestId('home-fleet-section')).toBeVisible();
+  await expect(page.getByTestId('sites-summary-bar')).toBeVisible();
+  await expect(page.getByTestId('sites-filter-pending_deploy')).toContainText('1');
+
+  await page.getByTestId(`site-row-${createdSiteId}`).click();
+  await expect(page.getByTestId('site-inspector-sheet')).toBeVisible();
+  await expect(page.getByTestId('site-inspector-sheet')).toContainText('Wizard Node Lab');
+  await expect(page.getByTestId('site-inspector-sheet')).toContainText('http://127.0.0.1:8888');
+  await page.getByTestId('inspector-edit-site-btn').click();
+  await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+  await switchEditSiteTab(page, 'transport');
+  await expect(page.getByTestId('toggle-tls-options-btn')).toBeVisible();
+  await switchEditSiteTab(page, 'script');
+  await expect(page.getByTestId('create-site-script-panel')).toBeVisible();
+  await switchEditSiteTab(page, 'maintenance');
+  await expect(page.getByTestId('edit-site-modal')).toContainText(createdSiteId);
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Wizard UX guardrails: validation, draft protection, Enter-to-test, back-to-review & rich review summary', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (e) => consoleErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('502')) {
+      consoleErrors.push(m.text());
+    }
+  });
+
+  await page.goto(baseURL);
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+
+  // 1. Step 1 empty Enter triggers inline validation instead of silent no-op
+  await expect(page.getByTestId('create-site-test-btn')).toHaveCount(0);
+  await page.getByTestId('create-site-name').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('create-site-name-error')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('Guardrail Check Site');
+  await expect(page.getByTestId('create-site-name-error')).toHaveCount(0);
+  await wizardNext(page);
+
+  // 2. Step 2: Script & traffic options are visible directly (no nested outer dropdown); Manage Library triggers unsaved-changes confirmation
+  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  await expect(page.getByTestId('create-site-test-btn')).toHaveCount(0);
+  await expect(page.getByTestId('toggle-script-options-btn')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-regen-psk')).toHaveCount(0);
+  await expect(page.getByTestId('javagen-mode-builtin')).toBeVisible();
+  await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+  await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+  await page.getByTestId('toggle-traffic-profile-btn').click();
+  await expect(page.getByTestId('tp-toggle-customize-btn')).toBeVisible();
+  await expect(page.getByTestId('tp-delete-custom-btn')).toHaveCount(0);
+  await page.getByTestId('tp-open-library-btn').click();
+  await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
+  await page.getByTestId('site-config-keep-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+
+  await page.getByTestId('builtin-generate-btn').click();
+  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
+  await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
+  await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('create-site-download-script').click(),
+  ]);
+
+  // 3. Step 3: Endpoint protocol validation, footer-left test button, bottom feedback, Enter triggers test instead of skipping
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  const dialogFooter = page.locator('[data-slot="dialog-footer"]');
+  await expect(dialogFooter.getByTestId('create-site-test-btn')).toBeVisible();
+  const prevBox = await dialogFooter.getByTestId('wizard-prev-btn').boundingBox();
+  const testBox = await dialogFooter.getByTestId('create-site-test-btn').boundingBox();
+  const nextBox = await dialogFooter.getByTestId('wizard-next-btn').boundingBox();
+  expect(prevBox && testBox && nextBox).toBeTruthy();
+  expect(prevBox!.x).toBeLessThan(testBox!.x);
+  expect(testBox!.x + testBox!.width).toBeLessThan(nextBox!.x);
+
+  await page.getByTestId('create-site-endpoint').fill('127.0.0.1:8080/noone.jsp');
+  await expect(page.getByTestId('create-site-endpoint-error')).toBeVisible();
+  await expect(page.getByTestId('create-site-test-btn')).toBeDisabled();
+  await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+
+  await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/noone.jsp');
+  await expect(page.getByTestId('create-site-endpoint-error')).toHaveCount(0);
+  await page.getByTestId('create-site-endpoint').press('Enter');
+  await expect(page.getByTestId('create-site-test-error')).toBeVisible({ timeout: 15_000 });
+  const queryToggleBox = await page.getByTestId('toggle-custom-query-params-btn').boundingBox();
+  const errBox = await page.getByTestId('create-site-test-error').boundingBox();
+  expect(queryToggleBox && errBox).toBeTruthy();
+  expect(errBox!.y).toBeGreaterThan(queryToggleBox!.y);
+  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  await expect(page.getByTestId('wizard-next-btn')).toContainText(/Continue Anyway|忽略失败/);
+
+  await ensureAdvancedOptionsExpanded(page);
+  await page.getByTestId('toggle-custom-headers-btn').click();
+  await page.getByTestId('add-custom-header-btn').click();
+  await page.getByTestId('custom-header-value-0').fill('secret-only');
+  await expect(page.getByTestId('custom-headers-editor-empty-key-error')).toBeVisible();
+  await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+  await page.getByTestId('custom-header-name-0').fill('X-Trace');
+  await expect(page.getByTestId('custom-headers-editor-empty-key-error')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
+
+  // 4. Step 4: Rich review summary + Back to Review shortcut after Modify
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+  await expect(page.getByTestId('create-site-test-btn')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-panel-review')).toContainText('ContractHash');
+  await expect(page.getByTestId('wizard-panel-review')).toContainText('X-Trace');
+
+  await page.getByTestId('review-edit-step-1').click();
+  await expect(page.getByTestId('wizard-panel-runtime')).toBeVisible();
+  await expect(page.getByTestId('wizard-step-4')).toHaveAttribute('data-completed', 'true');
+  await expect(page.getByTestId('wizard-back-to-review-btn')).toBeVisible();
+  await page.getByTestId('wizard-back-to-review-btn').click();
+  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
+  await page.getByTestId('site-config-discard-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  expect(consoleErrors).toEqual([]);
+});

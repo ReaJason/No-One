@@ -1,0 +1,3796 @@
+package app
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"noone/internal/assets"
+	"noone/internal/cmdexec"
+	"noone/internal/fsmanager"
+	"noone/internal/javagen"
+	"noone/internal/nnep"
+	"noone/internal/scriptgen"
+	"noone/internal/secrets"
+	"noone/internal/store"
+)
+
+const (
+	PlatformMCPClientID = "platform"
+
+	ScopeFileRead  = "file:read"
+	ScopeFileWrite = "file:write"
+)
+
+var (
+	ErrSiteArchived        = errors.New("site is archived")
+	ErrCredentialMissing   = errors.New("site credential missing")
+	ErrCredentialUnbound   = errors.New("site credential must be reconfirmed after endpoint change")
+	ErrAccessDenied        = errors.New("site not found or access denied")
+	ErrPluginNotAuthorized = errors.New("plugin operation requires explicit site authorization")
+	ErrPluginAuthExpired   = errors.New("site plugin authorization has expired")
+	ErrMCPKeyNotConfigured = errors.New("platform mcp key is not configured")
+	ErrInvalidInput        = errors.New("invalid input")
+)
+
+type Actor struct {
+	Type      string // "admin" | "mcp"
+	ClientID  string
+	RequestID string
+}
+
+func AdminActor() Actor {
+	return Actor{Type: "admin", RequestID: newID("req")}
+}
+
+type Options struct {
+	WorkspaceDir   string
+	SecretStore    secrets.Store
+	PingTimeout    time.Duration
+	CollectTimeout time.Duration
+	FileTimeout    time.Duration
+	SkipLock       bool
+}
+
+const secretCacheTTL = 60 * time.Second
+
+type cachedSiteSecrets struct {
+	credRef            string
+	keys               nnep.DerivedKeys
+	proxyUser          string
+	proxyPass          string
+	hasProxyAuth       bool
+	headerNamesKey     string
+	queryNamesKey      string
+	trafficProfileHash string
+	customHeaders      map[string]string
+	customQueryParams  map[string]string
+	trafficProfile     *nnep.TrafficProfile
+	expiresAt          time.Time
+}
+
+type pooledSiteTransport struct {
+	cfgHash string
+	tr      *http.Transport
+}
+
+type proxyAuthPayload struct {
+	Username string `json:"u"`
+	Password string `json:"p"`
+}
+
+func proxyAuthRef(siteID string) string {
+	return "noone:site-proxy:" + siteID
+}
+
+func customHeadersRef(siteID string) string {
+	return "noone:site-headers:" + siteID
+}
+
+func customQueryParamsRef(siteID string) string {
+	return "noone:site-query:" + siteID
+}
+
+type Service struct {
+	workspaceDir   string
+	downloadsDir   string
+	store          *store.Store
+	secrets        secrets.Store
+	lockFile       *os.File
+	pingTimeout    time.Duration
+	collectTimeout time.Duration
+	fileTimeout    time.Duration
+
+	mu             sync.Mutex
+	rotateMu       sync.Mutex
+	pluginClients  map[string]*cachedPluginClient
+	secretCache    map[string]cachedSiteSecrets
+	transportPools map[string]*pooledSiteTransport
+	draftPSKs      map[string]draftPSKEntry
+}
+
+const (
+	draftPSKTTL        = 2 * time.Hour
+	maxActiveDraftPSKs = 256
+)
+
+type draftPSKEntry struct {
+	psk       []byte
+	expiresAt time.Time
+}
+
+func (s *Service) pruneExpiredDraftPSKsLocked(now time.Time) {
+	for id, entry := range s.draftPSKs {
+		if now.After(entry.expiresAt) {
+			delete(s.draftPSKs, id)
+		}
+	}
+}
+
+func (s *Service) createDraftPSK() (string, []byte, error) {
+	psk, err := secrets.GeneratePSK()
+	if err != nil {
+		return "", nil, err
+	}
+	draftID := newID("draft")
+	now := time.Now()
+	stored := append([]byte(nil), psk...)
+
+	s.mu.Lock()
+	s.pruneExpiredDraftPSKsLocked(now)
+	if len(s.draftPSKs) >= maxActiveDraftPSKs {
+		var oldestID string
+		var oldestExp time.Time
+		for id, entry := range s.draftPSKs {
+			if oldestID == "" || entry.expiresAt.Before(oldestExp) {
+				oldestID = id
+				oldestExp = entry.expiresAt
+			}
+		}
+		if oldestID != "" {
+			delete(s.draftPSKs, oldestID)
+		}
+	}
+	s.draftPSKs[draftID] = draftPSKEntry{
+		psk:       stored,
+		expiresAt: now.Add(draftPSKTTL),
+	}
+	s.mu.Unlock()
+	return draftID, psk, nil
+}
+
+func (s *Service) resolveDraftPSK(draftID string) ([]byte, error) {
+	id := strings.TrimSpace(draftID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: draft_id is required", ErrInvalidInput)
+	}
+	now := time.Now()
+	s.mu.Lock()
+	s.pruneExpiredDraftPSKsLocked(now)
+	entry, ok := s.draftPSKs[id]
+	var out []byte
+	if ok {
+		entry.expiresAt = now.Add(draftPSKTTL)
+		s.draftPSKs[id] = entry
+		out = append([]byte(nil), entry.psk...)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid or expired draft_id", ErrInvalidInput)
+	}
+	return out, nil
+}
+
+func (s *Service) deleteDraftPSK(draftID string) {
+	id := strings.TrimSpace(draftID)
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.draftPSKs, id)
+	s.mu.Unlock()
+}
+
+type cachedPluginClient struct {
+	keyHash string
+	ep      string
+	mode    string
+	staged  map[string]string
+}
+
+func (s *Service) newPluginClient(site *store.Site, keys nnep.DerivedKeys, tr nnep.FrameTransport) (*nnep.PluginClient, func()) {
+	pc := nnep.NewPluginClient(keys, tr)
+	kh := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	st, ok := s.pluginClients[site.ID]
+	if ok && st.keyHash == kh && st.ep == site.Endpoint {
+		pc.RestoreState(st.mode, st.staged)
+	}
+	s.mu.Unlock()
+	save := func() {
+		delta := pc.ExportDelta()
+		if !delta.HasChanges() {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		cur := s.pluginClients[site.ID]
+		if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
+			cur = &cachedPluginClient{
+				keyHash: kh,
+				ep:      site.Endpoint,
+				staged:  make(map[string]string),
+			}
+			s.pluginClients[site.ID] = cur
+		}
+		if delta.ModeUpdated {
+			cur.mode = delta.CacheMode
+		}
+		if delta.ReplacedAll {
+			next := make(map[string]string, len(delta.StagedSet))
+			for k, v := range delta.StagedSet {
+				next[k] = v
+			}
+			cur.staged = next
+			return
+		}
+		if cur.staged == nil {
+			cur.staged = make(map[string]string)
+		}
+		for k := range delta.StagedDel {
+			delete(cur.staged, k)
+		}
+		for k, v := range delta.StagedSet {
+			cur.staged[k] = v
+		}
+	}
+	return pc, save
+}
+
+func Open(opts Options) (*Service, error) {
+	if opts.WorkspaceDir == "" {
+		return nil, errors.New("workspace dir is required")
+	}
+	if err := os.MkdirAll(opts.WorkspaceDir, 0o700); err != nil {
+		return nil, err
+	}
+	downloadsDir := filepath.Join(opts.WorkspaceDir, "downloads")
+	if err := os.MkdirAll(downloadsDir, 0o700); err != nil {
+		return nil, err
+	}
+
+	var lf *os.File
+	if !opts.SkipLock {
+		lockPath := filepath.Join(opts.WorkspaceDir, "noone.lock")
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open lock file: %w", err)
+		}
+		if err := acquireFileLock(f); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("workspace already locked by another instance: %w", err)
+		}
+		lf = f
+	}
+
+	dbPath := filepath.Join(opts.WorkspaceDir, "noone.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		if lf != nil {
+			releaseFileLock(lf)
+		}
+		return nil, err
+	}
+
+	if _, err := st.RecoverInterruptedRuns(context.Background()); err != nil {
+		_ = st.Close()
+		if lf != nil {
+			releaseFileLock(lf)
+		}
+		return nil, fmt.Errorf("recover interrupted runs: %w", err)
+	}
+
+	sec := opts.SecretStore
+	if sec == nil {
+		sec = secrets.NewKeychainStore("io.noone.desktop.psk")
+	}
+	pingT := opts.PingTimeout
+	if pingT <= 0 {
+		pingT = 10 * time.Second
+	}
+	collectT := opts.CollectTimeout
+	if collectT <= 0 {
+		collectT = 30 * time.Second
+	}
+	fileT := opts.FileTimeout
+	if fileT <= 0 {
+		fileT = 30 * time.Second
+	}
+
+	svc := &Service{
+		workspaceDir:   opts.WorkspaceDir,
+		downloadsDir:   downloadsDir,
+		store:          st,
+		secrets:        sec,
+		lockFile:       lf,
+		pingTimeout:    pingT,
+		collectTimeout: collectT,
+		fileTimeout:    fileT,
+		pluginClients:  make(map[string]*cachedPluginClient),
+		secretCache:    make(map[string]cachedSiteSecrets),
+		transportPools: make(map[string]*pooledSiteTransport),
+		draftPSKs:      make(map[string]draftPSKEntry),
+	}
+	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
+	}
+	if err := svc.recoverLegacyQueryParamNames(context.Background()); err != nil {
+		if markErr := svc.Store().MarkSchemaMigrationPending(); markErr != nil {
+			_ = svc.Close()
+			return nil, fmt.Errorf("recover legacy query parameter names: %w (mark migration pending: %v)", err, markErr)
+		}
+		_ = svc.Close()
+		return nil, fmt.Errorf("recover legacy query parameter names: %w", err)
+	}
+	if err := svc.Store().MarkSchemaMigrationComplete(); err != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("mark schema migration complete: %w", err)
+	}
+	svc.migrateLegacyPlaintextProxyAuth(context.Background())
+	return svc, nil
+}
+
+func (s *Service) syncBuiltinTrafficProfiles(ctx context.Context) error {
+	now := nowRFC3339()
+	for _, profile := range nnep.BuiltinTrafficProfiles() {
+		withHash, err := profile.WithHash()
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(withHash)
+		if err != nil {
+			return err
+		}
+		record := store.TrafficProfileRecord{ID: withHash.ID, Name: withHash.Name, Description: withHash.Description, Builtin: true, SpecJSON: string(raw), ContractHash: withHash.Hash, CreatedAt: now, UpdatedAt: now}
+		if err := s.store.UpsertBuiltinTrafficProfile(ctx, record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*nnep.TrafficProfile, error) {
+	record, err := s.store.GetTrafficProfile(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	var profile nnep.TrafficProfile
+	if err := json.Unmarshal([]byte(record.SpecJSON), &profile); err != nil {
+		return nil, fmt.Errorf("invalid traffic profile %q: %w", id, err)
+	}
+	profile.ID = record.ID
+	profile.Name = record.Name
+	profile.Description = record.Description
+	profile.Builtin = record.Builtin
+	profile.Hash = record.ContractHash
+	return &profile, nil
+}
+
+func (s *Service) Close() error {
+	s.mu.Lock()
+	for id, p := range s.transportPools {
+		if p != nil && p.tr != nil {
+			p.tr.CloseIdleConnections()
+		}
+		delete(s.transportPools, id)
+	}
+	clear(s.secretCache)
+	clear(s.pluginClients)
+	s.mu.Unlock()
+
+	var err error
+	if s.store != nil {
+		err = s.store.Close()
+	}
+	if s.lockFile != nil {
+		releaseFileLock(s.lockFile)
+		s.lockFile = nil
+	}
+	return err
+}
+
+func (s *Service) invalidateSiteCache(siteID string, closeTransport bool) {
+	s.mu.Lock()
+	delete(s.secretCache, siteID)
+	if closeTransport {
+		if p := s.transportPools[siteID]; p != nil && p.tr != nil {
+			p.tr.CloseIdleConnections()
+		}
+		delete(s.transportPools, siteID)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) putProxyAuth(siteID, username, password string) error {
+	ss, ok := s.secrets.(secrets.StringStore)
+	if !ok {
+		return fmt.Errorf("%w: configured secret store does not support proxy credentials", ErrInvalidInput)
+	}
+	raw, err := json.Marshal(proxyAuthPayload{Username: username, Password: password})
+	if err != nil {
+		return err
+	}
+	return ss.PutSecret(proxyAuthRef(siteID), string(raw))
+}
+
+func (s *Service) getProxyAuth(siteID string) (string, string, error) {
+	ss, ok := s.secrets.(secrets.StringStore)
+	if !ok {
+		return "", "", nil
+	}
+	raw, err := ss.GetSecret(proxyAuthRef(siteID))
+	if err != nil {
+		return "", "", err
+	}
+	var p proxyAuthPayload
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return "", "", err
+	}
+	return p.Username, p.Password, nil
+}
+
+func (s *Service) deleteProxyAuth(siteID string) {
+	if ss, ok := s.secrets.(secrets.StringStore); ok {
+		_ = ss.DeleteSecret(proxyAuthRef(siteID))
+	}
+}
+
+func (s *Service) putCustomHeaders(siteID string, headers map[string]string) error {
+	if len(headers) == 0 {
+		s.deleteCustomHeaders(siteID)
+		return nil
+	}
+	ss, ok := s.secrets.(secrets.StringStore)
+	if !ok {
+		return fmt.Errorf("%w: configured secret store does not support custom HTTP headers", ErrInvalidInput)
+	}
+	raw, err := json.Marshal(headers)
+	if err != nil {
+		return err
+	}
+	return ss.PutSecret(customHeadersRef(siteID), string(raw))
+}
+
+func (s *Service) getCustomHeaders(siteID string) (map[string]string, error) {
+	ss, ok := s.secrets.(secrets.StringStore)
+	if !ok {
+		return nil, nil
+	}
+	raw, err := ss.GetSecret(customHeadersRef(siteID))
+	if err != nil {
+		return nil, err
+	}
+	var h map[string]string
+	if err := json.Unmarshal([]byte(raw), &h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (s *Service) deleteCustomHeaders(siteID string) {
+	if ss, ok := s.secrets.(secrets.StringStore); ok {
+		_ = ss.DeleteSecret(customHeadersRef(siteID))
+	}
+}
+
+// GetSiteCustomHeaders loads a site's secret-stored custom HTTP headers (for Desktop Edit modal).
+func (s *Service) GetSiteCustomHeaders(ctx context.Context, siteID string) (map[string]string, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if len(site.CustomHeaderNames) == 0 {
+		return nil, nil
+	}
+	h, err := s.getCustomHeaders(site.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load site custom headers: %w", err)
+	}
+	return h, nil
+}
+
+func (s *Service) putCustomQueryParams(siteID string, params map[string]string) error {
+	if len(params) == 0 {
+		s.deleteCustomQueryParams(siteID)
+		return nil
+	}
+	ss, ok := s.secrets.(secrets.StringStore)
+	if !ok {
+		return fmt.Errorf("%w: configured secret store does not support custom query parameters", ErrInvalidInput)
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	return ss.PutSecret(customQueryParamsRef(siteID), string(raw))
+}
+
+func (s *Service) getCustomQueryParams(siteID string) (map[string]string, error) {
+	ss, ok := s.secrets.(secrets.StringStore)
+	if !ok {
+		return nil, nil
+	}
+	raw, err := ss.GetSecret(customQueryParamsRef(siteID))
+	if err != nil {
+		return nil, err
+	}
+	var q map[string]string
+	if err := json.Unmarshal([]byte(raw), &q); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+func (s *Service) deleteCustomQueryParams(siteID string) {
+	if ss, ok := s.secrets.(secrets.StringStore); ok {
+		_ = ss.DeleteSecret(customQueryParamsRef(siteID))
+	}
+}
+
+// GetSiteCustomQueryParams loads a site's secret-stored custom URL query parameters.
+func (s *Service) GetSiteCustomQueryParams(ctx context.Context, siteID string) (map[string]string, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if len(site.CustomQueryParamNames) == 0 {
+		return nil, nil
+	}
+	q, err := s.getCustomQueryParams(site.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load site custom query parameters: %w", err)
+	}
+	return q, nil
+}
+
+// GetSiteTrafficProfile loads the site's versioned HTTP traffic contract from SQLite.
+func (s *Service) GetSiteTrafficProfile(ctx context.Context, siteID string) (*nnep.TrafficProfile, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if site.TrafficProfile != nil {
+		profile := site.TrafficProfile.Normalized()
+		return &profile, nil
+	}
+	defaultProfile := nnep.DefaultTrafficProfile()
+	return &defaultProfile, nil
+}
+
+// JavaGenStatus returns whether the javagen CLI runtime is available.
+func (s *Service) JavaGenStatus(ctx context.Context) javagen.Status {
+	return javagen.DefaultRunner().StatusWithCatalogs(ctx)
+}
+
+func (s *Service) recoverLegacyQueryParamNames(ctx context.Context) error {
+	ids, err := s.store.SitesMissingQueryParamMetadata()
+	if err != nil {
+		return err
+	}
+	version, err := s.store.UserVersion()
+	if err != nil {
+		return err
+	}
+	if version >= store.SchemaVersion && len(ids) == 0 {
+		return nil
+	}
+	if _, ok := s.secrets.(secrets.StringStore); !ok {
+		if len(ids) > 0 {
+			return fmt.Errorf("configured secret store does not support legacy query parameter recovery")
+		}
+		return nil
+	}
+	for _, id := range ids {
+		raw, err := s.getCustomQueryParams(id)
+		if err != nil {
+			if errors.Is(err, secrets.ErrNotFound) {
+				raw = map[string]string{}
+			} else {
+				return fmt.Errorf("site %s: %w", id, err)
+			}
+		}
+		names := nnep.SortedQueryParamNames(raw)
+		if err := s.store.RecoverQueryParamMetadata(ctx, id, names); err != nil {
+			return err
+		}
+	}
+	return s.store.MarkQueryParamMetadataRecovered()
+}
+
+// migrateLegacyPlaintextProxyAuth moves any legacy user:pass embedded in sites.proxy_url into secrets.Store.
+func (s *Service) migrateLegacyPlaintextProxyAuth(ctx context.Context) {
+	sites, err := s.store.ListSites(ctx, true)
+	if err != nil {
+		return
+	}
+	for _, st := range sites {
+		if st.ProxyURL == "" {
+			continue
+		}
+		baseURL, user, pass, hasAuth, err := nnep.SplitProxyURL(st.ProxyURL)
+		if err != nil || !hasAuth {
+			continue
+		}
+		if perr := s.putProxyAuth(st.ID, user, pass); perr != nil {
+			continue
+		}
+		st.ProxyURL = baseURL
+		st.ProxyHasAuth = true
+		_ = s.store.UpdateSiteConfig(ctx, st)
+	}
+}
+
+func (s *Service) WorkspaceDir() string { return s.workspaceDir }
+func (s *Service) DownloadsDir() string { return s.downloadsDir }
+func (s *Service) DBPath() string       { return s.store.DBPath() }
+func (s *Service) Store() *store.Store  { return s.store }
+
+func (s *Service) UserVersion() (int, error) { return s.store.UserVersion() }
+
+// ==================== Sites ====================
+
+type CreateSiteInput struct {
+	GroupID           string               `json:"group_id,omitempty"`
+	Name              string               `json:"name"`
+	Runtime           string               `json:"runtime"`
+	Endpoint          string               `json:"endpoint"`
+	ProxyURL          string               `json:"proxy_url"`
+	TLSVerify         bool                 `json:"tls_verify"`
+	CACertPEM         string               `json:"ca_cert_pem"`
+	CustomHeaders     map[string]string    `json:"custom_headers,omitempty"`
+	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty"`
+	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID  string               `json:"traffic_profile_id,omitempty"`
+	DraftID           string               `json:"draft_id,omitempty"`
+	PSKHex            string               `json:"psk_hex,omitempty"`
+}
+
+func validateEndpointURL(raw string) (string, error) {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return "", nil
+	}
+	u, err := url.Parse(ep)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("%w: endpoint must be a valid http:// or https:// URL", ErrInvalidInput)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: endpoint URL must not embed credentials", ErrInvalidInput)
+	}
+	if u.RawQuery != "" {
+		return "", fmt.Errorf("%w: endpoint URL must not include query parameters", ErrInvalidInput)
+	}
+	return ep, nil
+}
+
+func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (*store.Site, error) {
+	return s.CreateSiteAs(ctx, AdminActor(), in)
+}
+
+func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteInput) (*store.Site, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, fmt.Errorf("%w: name is required", ErrInvalidInput)
+	}
+	switch in.Runtime {
+	case "java", "php", "dotnet", "nodejs", "asp":
+	default:
+		return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, in.Runtime)
+	}
+	ep, err := validateEndpointURL(in.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	groupID, err := s.resolveSiteGroupID(ctx, in.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	proxyBase, proxyUser, proxyPass, proxyHasAuth, err := nnep.SplitProxyURL(in.ProxyURL)
+	if err != nil {
+		return nil, err
+	}
+	validHeaders, err := nnep.ValidateCustomHeaders(in.CustomHeaders)
+	if err != nil {
+		return nil, err
+	}
+	validQueryParams, err := nnep.ValidateCustomQueryParams(in.CustomQueryParams)
+	if err != nil {
+		return nil, err
+	}
+	if in.TrafficProfile != nil {
+		if err := in.TrafficProfile.ValidateForStorage(); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
+			in.TrafficProfile.ID = newID("traffic")
+		}
+		profile, profileErr := in.TrafficProfile.WithHash()
+		if profileErr != nil {
+			return nil, fmt.Errorf("%w: invalid traffic profile: %v", ErrInvalidInput, profileErr)
+		}
+		in.TrafficProfile = &profile
+	}
+	if in.TrafficProfile == nil && strings.TrimSpace(in.TrafficProfileID) != "" {
+		profile, profileErr := s.resolveTrafficProfile(ctx, in.TrafficProfileID)
+		if profileErr != nil {
+			return nil, profileErr
+		}
+		in.TrafficProfile = profile
+	}
+	headerNames := nnep.SortedHeaderNames(validHeaders)
+	id := newID("site")
+	credRef := "noone:site:" + id
+	var psk []byte
+	draftID := strings.TrimSpace(in.DraftID)
+	if strings.TrimSpace(in.PSKHex) != "" {
+		decoded, decodeErr := hex.DecodeString(strings.TrimSpace(in.PSKHex))
+		if decodeErr != nil || len(decoded) != 32 {
+			return nil, fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
+		}
+		psk = decoded
+	} else if draftID != "" {
+		resolved, resErr := s.resolveDraftPSK(draftID)
+		if resErr != nil {
+			return nil, resErr
+		}
+		psk = resolved
+	} else {
+		var genErr error
+		psk, genErr = secrets.GeneratePSK()
+		if genErr != nil {
+			return nil, genErr
+		}
+	}
+	if err := s.secrets.Put(credRef, psk); err != nil {
+		return nil, fmt.Errorf("store site psk: %w", err)
+	}
+	if proxyHasAuth {
+		if err := s.putProxyAuth(id, proxyUser, proxyPass); err != nil {
+			_ = s.secrets.Delete(credRef)
+			return nil, fmt.Errorf("store site proxy credentials: %w", err)
+		}
+	}
+	if len(validHeaders) > 0 {
+		if err := s.putCustomHeaders(id, validHeaders); err != nil {
+			_ = s.secrets.Delete(credRef)
+			if proxyHasAuth {
+				s.deleteProxyAuth(id)
+			}
+			return nil, fmt.Errorf("store site custom headers: %w", err)
+		}
+	}
+	if len(validQueryParams) > 0 {
+		if err := s.putCustomQueryParams(id, validQueryParams); err != nil {
+			_ = s.secrets.Delete(credRef)
+			if proxyHasAuth {
+				s.deleteProxyAuth(id)
+			}
+			if len(validHeaders) > 0 {
+				s.deleteCustomHeaders(id)
+			}
+			return nil, fmt.Errorf("store site custom query params: %w", err)
+		}
+	}
+	site := store.Site{
+		ID:                    id,
+		GroupID:               groupID,
+		Name:                  name,
+		Runtime:               in.Runtime,
+		Endpoint:              ep,
+		ProxyURL:              proxyBase,
+		ProxyHasAuth:          proxyHasAuth,
+		TLSVerify:             in.TLSVerify,
+		CACertPEM:             strings.TrimSpace(in.CACertPEM),
+		CustomHeaderNames:     headerNames,
+		CustomQueryParamNames: nnep.SortedQueryParamNames(validQueryParams),
+		CredentialRef:         credRef,
+		CredentialBound:       true,
+		CreatedAt:             nowRFC3339(),
+		TrafficProfileID:      "nnep-http-raw-v1",
+	}
+	if in.TrafficProfile != nil {
+		site.TrafficProfile = in.TrafficProfile
+		site.TrafficProfileID = in.TrafficProfile.ID
+		site.TrafficProfileHash = in.TrafficProfile.Hash
+	}
+	if err := s.store.CreateSite(ctx, site); err != nil {
+		_ = s.secrets.Delete(credRef)
+		if proxyHasAuth {
+			s.deleteProxyAuth(id)
+		}
+		if len(validHeaders) > 0 {
+			s.deleteCustomHeaders(id)
+		}
+		if len(validQueryParams) > 0 {
+			s.deleteCustomQueryParams(id)
+		}
+		return nil, err
+	}
+	if draftID != "" {
+		s.deleteDraftPSK(draftID)
+	}
+	s.logActivity(ctx, actor, "site.create", site.ID, "", "allow", "ok")
+	return &site, nil
+}
+
+type UpdateSiteInput struct {
+	GroupID           *string              `json:"group_id,omitempty"`
+	Name              *string              `json:"name,omitempty"`
+	Runtime           *string              `json:"runtime,omitempty"`
+	Endpoint          *string              `json:"endpoint,omitempty"`
+	ProxyURL          *string              `json:"proxy_url,omitempty"`
+	TLSVerify         *bool                `json:"tls_verify,omitempty"`
+	CACertPEM         *string              `json:"ca_cert_pem,omitempty"`
+	CustomHeaders     *map[string]string   `json:"custom_headers,omitempty"`
+	CustomQueryParams *map[string]string   `json:"custom_query_params,omitempty"`
+	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID  *string              `json:"traffic_profile_id,omitempty"`
+}
+
+func (s *Service) UpdateSite(ctx context.Context, id string, in UpdateSiteInput) (*store.Site, error) {
+	return s.UpdateSiteAs(ctx, AdminActor(), id, in)
+}
+
+func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in UpdateSiteInput) (*store.Site, error) {
+	site, err := s.store.GetSite(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if actor.Type == "mcp" && site.ArchivedAt != nil {
+		s.logActivity(ctx, actor, "site.update", site.ID, "", "deny", "site_archived")
+		return nil, ErrSiteArchived
+	}
+	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+		site.Name = strings.TrimSpace(*in.Name)
+	}
+	if in.GroupID != nil {
+		gid, err := s.resolveSiteGroupID(ctx, *in.GroupID)
+		if err != nil {
+			return nil, err
+		}
+		site.GroupID = gid
+	}
+	if in.Runtime != nil {
+		rt := strings.TrimSpace(*in.Runtime)
+		switch rt {
+		case "java", "php", "dotnet", "nodejs", "asp":
+			site.Runtime = rt
+		default:
+			return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, rt)
+		}
+	}
+	if in.Endpoint != nil {
+		newEP, err := validateEndpointURL(*in.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if site.Endpoint != "" && newEP != site.Endpoint {
+			// Endpoint changed: require explicit credential rebinding before sending PSK to new address!
+			site.CredentialBound = false
+		}
+		site.Endpoint = newEP
+	}
+	if in.ProxyURL != nil {
+		newBase, newUser, newPass, newHasAuth, err := nnep.SplitProxyURL(*in.ProxyURL)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case newBase == "":
+			site.ProxyURL = ""
+			site.ProxyHasAuth = false
+			s.deleteProxyAuth(site.ID)
+		case newHasAuth:
+			if err := s.putProxyAuth(site.ID, newUser, newPass); err != nil {
+				return nil, fmt.Errorf("store site proxy credentials: %w", err)
+			}
+			site.ProxyURL = newBase
+			site.ProxyHasAuth = true
+		case site.ProxyHasAuth && newBase == site.ProxyURL:
+			// Preserves existing secret-stored proxy auth when host is unchanged and no new userinfo supplied.
+		default:
+			site.ProxyURL = newBase
+			site.ProxyHasAuth = false
+			s.deleteProxyAuth(site.ID)
+		}
+	}
+	if in.TLSVerify != nil {
+		site.TLSVerify = *in.TLSVerify
+	}
+	if in.CACertPEM != nil {
+		site.CACertPEM = strings.TrimSpace(*in.CACertPEM)
+	}
+	if in.CustomHeaders != nil {
+		validHeaders, err := nnep.ValidateCustomHeaders(*in.CustomHeaders)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.putCustomHeaders(site.ID, validHeaders); err != nil {
+			return nil, fmt.Errorf("store site custom headers: %w", err)
+		}
+		site.CustomHeaderNames = nnep.SortedHeaderNames(validHeaders)
+	}
+	if in.CustomQueryParams != nil {
+		validQueryParams, err := nnep.ValidateCustomQueryParams(*in.CustomQueryParams)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.putCustomQueryParams(site.ID, validQueryParams); err != nil {
+			return nil, fmt.Errorf("store site custom query params: %w", err)
+		}
+		site.CustomQueryParamNames = nnep.SortedQueryParamNames(validQueryParams)
+	}
+	if in.TrafficProfile != nil {
+		if err := in.TrafficProfile.ValidateForStorage(); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
+			in.TrafficProfile.ID = site.ID + "-traffic"
+		}
+		profile, profileErr := in.TrafficProfile.WithHash()
+		if profileErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, profileErr)
+		}
+		site.TrafficProfile = &profile
+		site.TrafficProfileID = profile.ID
+		site.TrafficProfileHash = profile.Hash
+	}
+	if in.TrafficProfile == nil && in.TrafficProfileID != nil {
+		profile, profileErr := s.resolveTrafficProfile(ctx, *in.TrafficProfileID)
+		if profileErr != nil {
+			return nil, profileErr
+		}
+		site.TrafficProfile = profile
+		site.TrafficProfileID = profile.ID
+		site.TrafficProfileHash = profile.Hash
+	}
+	if err := s.store.UpdateSiteConfig(ctx, *site); err != nil {
+		return nil, err
+	}
+	s.invalidateSiteCache(site.ID, true)
+	s.logActivity(ctx, actor, "site.update", site.ID, "", "allow", "ok")
+	return s.store.GetSite(ctx, site.ID)
+}
+
+func (s *Service) ConfirmCredentialBinding(ctx context.Context, siteID string) (*store.Site, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.secrets.Get(site.CredentialRef); err != nil {
+		return nil, ErrCredentialMissing
+	}
+	if err := s.store.SetSiteCredentialBound(ctx, site.ID, true); err != nil {
+		return nil, err
+	}
+	s.invalidateSiteCache(site.ID, false)
+	s.logActivity(ctx, AdminActor(), "site.bind_credential", site.ID, "", "allow", "ok")
+	return s.store.GetSite(ctx, site.ID)
+}
+
+func (s *Service) DeleteSiteCredential(ctx context.Context, siteID string) error {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return err
+	}
+	err = s.secrets.Delete(site.CredentialRef)
+	s.invalidateSiteCache(site.ID, false)
+	return err
+}
+
+func (s *Service) SetSitePSKHex(ctx context.Context, siteID, pskHex string) error {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return err
+	}
+	psk, err := hex.DecodeString(strings.TrimSpace(pskHex))
+	if err != nil || len(psk) != 32 {
+		return fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
+	}
+	if err := s.secrets.Put(site.CredentialRef, psk); err != nil {
+		return err
+	}
+	if err := s.store.SetSiteCredentialBound(ctx, siteID, true); err != nil {
+		return err
+	}
+	s.invalidateSiteCache(siteID, false)
+	return nil
+}
+
+func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	now := nowRFC3339()
+	if err := s.store.SetSiteArchivedAt(ctx, site.ID, &now); err != nil {
+		return nil, err
+	}
+	s.invalidateSiteCache(site.ID, true)
+	s.logActivity(ctx, AdminActor(), "site.archive", site.ID, "", "allow", "ok")
+	return s.store.GetSite(ctx, site.ID)
+}
+
+func (s *Service) UnarchiveSite(ctx context.Context, siteID string) (*store.Site, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.SetSiteArchivedAt(ctx, site.ID, nil); err != nil {
+		return nil, err
+	}
+	s.logActivity(ctx, AdminActor(), "site.unarchive", site.ID, "", "allow", "ok")
+	return s.store.GetSite(ctx, site.ID)
+}
+
+// DeleteSite permanently removes a site, its cascaded SQLite history/permissions,
+// its stored PSK & proxy credentials, cached plugin state/transports, and downloaded script staging files.
+func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteSite(ctx, site.ID); err != nil {
+		return err
+	}
+	_ = s.secrets.Delete(site.CredentialRef)
+	s.deleteProxyAuth(site.ID)
+	s.deleteCustomHeaders(site.ID)
+	s.deleteCustomQueryParams(site.ID)
+
+	s.mu.Lock()
+	delete(s.pluginClients, site.ID)
+	delete(s.secretCache, site.ID)
+	if p := s.transportPools[site.ID]; p != nil && p.tr != nil {
+		p.tr.CloseIdleConnections()
+	}
+	delete(s.transportPools, site.ID)
+	s.mu.Unlock()
+
+	if site.ID != "" {
+		_ = os.RemoveAll(filepath.Join(s.downloadsDir, "scripts", site.ID))
+	}
+
+	s.logActivityWithDetails(ctx, AdminActor(), "site.delete", site.ID, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Permanently deleted site and associated credentials",
+		Params: map[string]any{
+			"site_name": site.Name,
+			"runtime":   site.Runtime,
+		},
+		Result: map[string]any{
+			"deleted": true,
+		},
+		HighRisk: true,
+	})
+	return nil
+}
+
+func (s *Service) GetSite(ctx context.Context, siteID string) (*store.Site, error) {
+	return s.store.GetSite(ctx, siteID)
+}
+
+func (s *Service) ListSites(ctx context.Context, includeArchived bool) ([]store.Site, error) {
+	return s.store.ListSites(ctx, includeArchived)
+}
+
+type PreviewScriptResult struct {
+	DraftID string                     `json:"draft_id"`
+	Script  *scriptgen.GeneratedScript `json:"script"`
+	PSKHex  string                     `json:"-"`
+}
+
+func (s *Service) PreviewScriptWithProfile(runtime, profile, draftID string) (*PreviewScriptResult, error) {
+	return s.PreviewScriptWithOptions(context.Background(), runtime, profile, draftID, nil)
+}
+
+func (s *Service) PreviewScriptWithOptions(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions) (*PreviewScriptResult, error) {
+	var tp *nnep.TrafficProfile
+	if javaOpts != nil {
+		tp = javaOpts.TrafficProfile
+	}
+	return s.PreviewScriptWithTrafficProfile(ctx, runtime, profile, draftID, javaOpts, tp)
+}
+
+func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, trafficProfile *nnep.TrafficProfile) (*PreviewScriptResult, error) {
+	rt := strings.TrimSpace(runtime)
+	switch rt {
+	case "java", "php", "dotnet", "nodejs", "asp":
+	default:
+		return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, rt)
+	}
+	resolvedDraftID := strings.TrimSpace(draftID)
+	var (
+		psk []byte
+		err error
+	)
+	if resolvedDraftID == "" {
+		resolvedDraftID, psk, err = s.createDraftPSK()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		psk, err = s.resolveDraftPSK(resolvedDraftID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	hexStr := hex.EncodeToString(psk)
+	var gen *scriptgen.GeneratedScript
+	if rt == "java" && javaOpts != nil {
+		options := *javaOpts
+		if trafficProfile != nil {
+			options.TrafficProfile = trafficProfile
+		}
+		gen, err = scriptgen.GenerateWithOptions(ctx, rt, profile, hexStr, &options)
+	} else if trafficProfile == nil || isDefaultTrafficProfile(trafficProfile) {
+		gen, err = scriptgen.GenerateWithProfile(rt, profile, hexStr)
+	} else {
+		gen, err = scriptgen.GenerateWithTrafficProfile(rt, profile, hexStr, trafficProfile)
+	}
+	if err != nil {
+		return nil, wrapScriptGenError(err)
+	}
+	return &PreviewScriptResult{
+		DraftID: resolvedDraftID,
+		Script:  gen,
+		PSKHex:  hexStr,
+	}, nil
+}
+
+func isDefaultTrafficProfile(tp *nnep.TrafficProfile) bool {
+	if tp == nil {
+		return true
+	}
+	withHash, err := tp.WithHash()
+	if err != nil {
+		return false
+	}
+	def := nnep.DefaultTrafficProfile()
+	if withHash.Hash != def.Hash {
+		return false
+	}
+	if id := strings.TrimSpace(tp.ID); id != "" && id != def.ID {
+		return false
+	}
+	if name := strings.TrimSpace(tp.Name); name != "" && name != def.Name {
+		return false
+	}
+	return true
+}
+
+func wrapScriptGenError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, scriptgen.ErrInvalidInput) || errors.Is(err, javagen.ErrInvalidInput) {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	return err
+}
+
+type DraftConnectionInput struct {
+	Runtime           string               `json:"runtime"`
+	Endpoint          string               `json:"endpoint"`
+	ProxyURL          string               `json:"proxy_url"`
+	TLSVerify         bool                 `json:"tls_verify"`
+	CACertPEM         string               `json:"ca_cert_pem"`
+	CustomHeaders     map[string]string    `json:"custom_headers,omitempty"`
+	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty"`
+	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID  string               `json:"traffic_profile_id,omitempty"`
+	DraftID           string               `json:"draft_id"`
+	PSKHex            string               `json:"psk_hex,omitempty"`
+}
+
+type DraftConnectionResult struct {
+	OK              bool   `json:"ok"`
+	RuntimeReported string `json:"runtime_reported"`
+	RTTMS           int64  `json:"rtt_ms"`
+	RuntimeMatch    bool   `json:"runtime_match"`
+}
+
+func isBareVersionString(s string) bool {
+	if s == "" || s[0] < '0' || s[0] > '9' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-' || c == '+' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func runtimesMatch(expected, reported string) bool {
+	norm := func(v string) string {
+		s := strings.ToLower(strings.TrimSpace(v))
+		switch {
+		case strings.HasPrefix(s, "node"):
+			return "nodejs"
+		case strings.HasPrefix(s, "dotnet") || strings.HasPrefix(s, ".net") || strings.HasPrefix(s, "csharp"):
+			return "dotnet"
+		case strings.HasPrefix(s, "php"):
+			return "php"
+		case strings.HasPrefix(s, "java") || strings.HasPrefix(s, "jsp"):
+			return "java"
+		case strings.HasPrefix(s, "asp") || strings.Contains(s, "jscript"):
+			return "asp"
+		default:
+			return s
+		}
+	}
+	e := norm(expected)
+	r := norm(reported)
+	if e == "" || r == "" || e == r {
+		return true
+	}
+	// Legacy Java and PHP connectors reported bare version strings without a runtime prefix.
+	return (e == "java" || e == "php") && isBareVersionString(r)
+}
+
+// TestDraftConnection probes a not-yet-saved site configuration using an ephemeral transport and PSK.
+func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInput) (*DraftConnectionResult, error) {
+	if in.TrafficProfile == nil && strings.TrimSpace(in.TrafficProfileID) != "" {
+		profile, err := s.resolveTrafficProfile(ctx, in.TrafficProfileID)
+		if err != nil {
+			return nil, err
+		}
+		in.TrafficProfile = profile
+	}
+	ep, err := validateEndpointURL(in.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if ep == "" {
+		return nil, &nnep.TransportError{Code: nnep.TransportErrInvalidEndpoint, Message: "endpoint URL is required"}
+	}
+	var pskRaw []byte
+	if strings.TrimSpace(in.PSKHex) != "" {
+		pskRaw, err = hex.DecodeString(strings.TrimSpace(in.PSKHex))
+		if err != nil || len(pskRaw) != 32 {
+			return nil, fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
+		}
+	} else {
+		pskRaw, err = s.resolveDraftPSK(in.DraftID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	keys, err := nnep.DeriveKeys(pskRaw)
+	if err != nil {
+		return nil, err
+	}
+	proxyBase, proxyUser, proxyPass, proxyHasAuth, err := nnep.SplitProxyURL(in.ProxyURL)
+	if err != nil {
+		return nil, err
+	}
+	fullProxy := proxyBase
+	if proxyHasAuth && fullProxy != "" {
+		fullProxy = nnep.ComposeProxyURL(fullProxy, proxyUser, proxyPass)
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, s.pingTimeout)
+	defer cancel()
+
+	pool, err := nnep.NewHTTPTransportPool(nnep.HTTPTransportOptions{
+		Endpoint:       ep,
+		ProxyURL:       fullProxy,
+		TLSVerify:      in.TLSVerify,
+		CACertPEM:      strings.TrimSpace(in.CACertPEM),
+		Timeout:        s.pingTimeout,
+		TrafficProfile: in.TrafficProfile,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer pool.CloseIdleConnections()
+
+	var tr *nnep.HTTPTransport
+	if in.TrafficProfile != nil {
+		tr, err = nnep.BindHTTPTransportWithProfile(pctx, ep, pool, s.pingTimeout, in.CustomHeaders, in.CustomQueryParams, *in.TrafficProfile)
+	} else {
+		tr, err = nnep.BindHTTPTransportWithOptions(pctx, ep, pool, s.pingTimeout, in.CustomHeaders, in.CustomQueryParams)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	start := time.Now()
+	rt, err := nnep.PingWithTransport(pctx, keys, tr)
+	if err != nil {
+		return nil, err
+	}
+	rtt := time.Since(start).Milliseconds()
+	return &DraftConnectionResult{
+		OK:              true,
+		RuntimeReported: rt,
+		RTTMS:           rtt,
+		RuntimeMatch:    runtimesMatch(in.Runtime, rt),
+	}, nil
+}
+
+// GenerateScript generates the inline-PSK management script for a site, reusing its current PSK by default.
+func (s *Service) GenerateScript(ctx context.Context, siteID string) (*scriptgen.GeneratedScript, error) {
+	return s.GenerateScriptWithProfile(ctx, AdminActor(), siteID, "")
+}
+
+func (s *Service) GenerateScriptAs(ctx context.Context, actor Actor, siteID string) (*scriptgen.GeneratedScript, error) {
+	return s.GenerateScriptWithProfile(ctx, actor, siteID, "")
+}
+
+func (s *Service) GenerateScriptWithProfile(ctx context.Context, actor Actor, siteID, profile string) (*scriptgen.GeneratedScript, error) {
+	return s.GenerateScriptWithOptions(ctx, actor, siteID, profile, nil)
+}
+
+func (s *Service) GenerateScriptWithOptions(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions) (*scriptgen.GeneratedScript, error) {
+	return s.GenerateScriptWithTrafficProfile(ctx, actor, siteID, profile, javaOpts, nil)
+}
+
+func (s *Service) GenerateScriptWithTrafficProfile(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile, "")
+}
+
+// GenerateScriptWithRuntime compiles with a requested runtime and persists that
+// runtime only after generation has completed successfully.
+func (s *Service) GenerateScriptWithRuntime(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile, runtime)
+}
+
+func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile, runtimeOverride string) (*scriptgen.GeneratedScript, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if actor.Type == "mcp" && site.ArchivedAt != nil {
+		s.logActivity(ctx, actor, "site.generate_script", site.ID, "", "deny", "site_archived")
+		return nil, ErrSiteArchived
+	}
+	psk, err := s.secrets.Get(site.CredentialRef)
+	if err != nil {
+		return nil, ErrCredentialMissing
+	}
+	trafficProfile, profileErr := s.resolveSiteScriptTrafficProfile(ctx, site.ID, targetTrafficProfile)
+	if profileErr != nil {
+		return nil, profileErr
+	}
+	runtime := site.Runtime
+	if strings.TrimSpace(runtimeOverride) != "" {
+		runtime = strings.ToLower(strings.TrimSpace(runtimeOverride))
+		switch runtime {
+		case "java", "php", "dotnet", "nodejs", "asp":
+		default:
+			return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, runtimeOverride)
+		}
+	}
+	var gen *scriptgen.GeneratedScript
+	if runtime == "java" && javaOpts != nil {
+		options := *javaOpts
+		options.TrafficProfile = trafficProfile
+		gen, err = scriptgen.GenerateWithOptions(ctx, runtime, profile, hex.EncodeToString(psk), &options)
+	} else {
+		gen, err = scriptgen.GenerateWithTrafficProfile(runtime, profile, hex.EncodeToString(psk), trafficProfile)
+	}
+	if err != nil {
+		return nil, wrapScriptGenError(err)
+	}
+	if runtimeOverride != "" && runtime != site.Runtime {
+		if _, err := s.UpdateSiteAs(ctx, actor, site.ID, UpdateSiteInput{Runtime: &runtime}); err != nil {
+			return nil, err
+		}
+	}
+	gen.TrafficProfile = trafficProfile
+	gen.TrafficProfileID = trafficProfile.ID
+	gen.TrafficProfileHash = trafficProfile.Hash
+	if trafficProfile.Hash != "" {
+		if err := s.store.UpdateSitePendingTrafficHash(ctx, site.ID, trafficProfile.Hash); err != nil {
+			return nil, err
+		}
+	}
+	s.logActivity(ctx, actor, "site.generate_script", site.ID, "", "allow", "ok")
+	return gen, nil
+}
+
+func (s *Service) ConfirmDeployment(ctx context.Context, actor Actor, siteID, hash string) (*store.Site, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if actor.Type == "mcp" && site.ArchivedAt != nil {
+		s.logActivity(ctx, actor, "site.deployment.confirm", siteID, "", "deny", "site_archived")
+		return nil, ErrSiteArchived
+	}
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		s.logActivity(ctx, actor, "site.deployment.confirm", siteID, "", "deny", "traffic_profile_hash_required")
+		return nil, fmt.Errorf("%w: traffic profile hash is required", ErrInvalidInput)
+	}
+	if err := s.store.ConfirmSiteDeployment(ctx, siteID, hash); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			s.logActivity(ctx, actor, "site.deployment.confirm", siteID, "", "deny", "deployment_hash_mismatch")
+			return nil, fmt.Errorf("%w: deployment hash does not match pending or active profile", ErrInvalidInput)
+		}
+		return nil, err
+	}
+	s.invalidateSiteCache(siteID, false)
+	s.logActivityWithDetails(ctx, actor, "site.deployment.confirm", siteID, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Confirmed deployment of traffic profile",
+		Params:  map[string]any{"traffic_profile_hash": hash},
+		Result:  map[string]any{"deployed_traffic_hash": hash},
+	})
+	return s.store.GetSite(ctx, site.ID)
+}
+
+func (s *Service) resolveSiteScriptTrafficProfile(ctx context.Context, siteID string, override *nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
+	if override != nil {
+		withHash, err := override.WithHash()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		return &withHash, nil
+	}
+	return s.GetSiteTrafficProfile(ctx, siteID)
+}
+
+type DownloadedArtifact struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Encoding    string `json:"encoding"`
+	LocalPath   string `json:"local_path"`
+	SizeBytes   int    `json:"size_bytes"`
+	SHA256      string `json:"sha256"`
+}
+
+type DownloadedScript struct {
+	SiteID    string                     `json:"site_id"`
+	LocalPath string                     `json:"local_path"`
+	SizeBytes int                        `json:"size_bytes"`
+	Artifacts []DownloadedArtifact       `json:"artifacts,omitempty"`
+	Script    *scriptgen.GeneratedScript `json:"script"`
+}
+
+// DownloadScriptToWorkspaceWithOptions generates the site's script or Java CLI artifact(s) and writes them atomically (0600).
+func (s *Service) DownloadScriptToWorkspaceWithOptions(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions) (*DownloadedScript, error) {
+	return s.DownloadScriptToWorkspaceWithTrafficProfile(ctx, actor, siteID, saveAs, profile, javaOpts, nil)
+}
+
+// DownloadScriptToWorkspaceWithTrafficProfile generates the site's script for an optional target traffic profile without mutating the site's active traffic profile.
+func (s *Service) DownloadScriptToWorkspaceWithTrafficProfile(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*DownloadedScript, error) {
+	gen, err := s.GenerateScriptWithTrafficProfile(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile)
+	if err != nil {
+		return nil, err
+	}
+	scriptsDir := filepath.Join(s.downloadsDir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o700); err != nil {
+		return nil, err
+	}
+	dl, auditPath, err := writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs, gen)
+	if err != nil {
+		if auditPath != "" {
+			s.logActivity(ctx, actor, "site.download_script", siteID, sanitizePath(auditPath), "deny", errorCodeOf(err))
+		}
+		return nil, err
+	}
+	s.logActivity(ctx, actor, "site.download_script", siteID, sanitizePath(auditPath), "allow", "ok")
+	return dl, nil
+}
+
+type decodedArtifact struct {
+	meta     scriptgen.ScriptArtifact
+	filename string
+	data     []byte
+}
+
+func decodeArtifactBytes(art scriptgen.ScriptArtifact) ([]byte, error) {
+	enc := strings.ToLower(strings.TrimSpace(art.Encoding))
+	switch enc {
+	case "", "utf8":
+		return []byte(art.Content), nil
+	case "base64":
+		decoded, err := base64.StdEncoding.DecodeString(art.Content)
+		if err != nil {
+			return nil, fmt.Errorf("%w: decode base64 artifact %q: %v", javagen.ErrIntegrity, art.Filename, err)
+		}
+		return decoded, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported artifact encoding %q for %q", javagen.ErrIntegrity, art.Encoding, art.Filename)
+	}
+}
+
+func sanitizeArtifactFilename(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." || trimmed == ".." || filepath.Base(trimmed) != trimmed || strings.ContainsAny(trimmed, `/\`) {
+		return "", fmt.Errorf("%w: invalid artifact filename %q", javagen.ErrIntegrity, name)
+	}
+	return trimmed, nil
+}
+
+func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, perm); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func bundleArtifactsZip(items []decodedArtifact) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, item := range items {
+		w, err := zw.Create(item.filename)
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if _, err := w.Write(item.data); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *scriptgen.GeneratedScript) (*DownloadedScript, string, error) {
+	relPath := strings.TrimSpace(saveAs)
+	if relPath == "" {
+		relPath = filepath.Join(siteID, gen.Filename)
+	}
+	if filepath.IsAbs(relPath) {
+		return nil, relPath, &fsmanager.Error{Code: "permission_denied", Message: "save_as must be a relative path inside workspace downloads/scripts directory"}
+	}
+	safeDest, err := fsmanager.EnsureWithinLocalDir(scriptsDir, relPath)
+	if err != nil {
+		return nil, relPath, err
+	}
+
+	if len(gen.Artifacts) == 0 {
+		contentBytes := []byte(gen.Content)
+		if err := writeFileAtomic(safeDest, contentBytes, 0o600); err != nil {
+			return nil, "", err
+		}
+		return &DownloadedScript{
+			SiteID:    siteID,
+			LocalPath: safeDest,
+			SizeBytes: len(contentBytes),
+			Script:    gen,
+		}, relPath, nil
+	}
+
+	decoded := make([]decodedArtifact, 0, len(gen.Artifacts))
+	seenNames := make(map[string]struct{}, len(gen.Artifacts))
+	for _, art := range gen.Artifacts {
+		cleanName, err := sanitizeArtifactFilename(art.Filename)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, dup := seenNames[cleanName]; dup {
+			return nil, "", fmt.Errorf("%w: duplicate artifact filename %q", javagen.ErrIntegrity, cleanName)
+		}
+		seenNames[cleanName] = struct{}{}
+		raw, err := decodeArtifactBytes(art)
+		if err != nil {
+			return nil, "", err
+		}
+		decoded = append(decoded, decodedArtifact{
+			meta:     art,
+			filename: cleanName,
+			data:     raw,
+		})
+	}
+
+	if len(decoded) == 1 {
+		item := decoded[0]
+		if err := writeFileAtomic(safeDest, item.data, 0o600); err != nil {
+			return nil, "", err
+		}
+		return &DownloadedScript{
+			SiteID:    siteID,
+			LocalPath: safeDest,
+			SizeBytes: len(item.data),
+			Artifacts: []DownloadedArtifact{{
+				Filename:    item.filename,
+				ContentType: item.meta.ContentType,
+				Encoding:    item.meta.Encoding,
+				LocalPath:   safeDest,
+				SizeBytes:   len(item.data),
+				SHA256:      item.meta.SHA256,
+			}},
+			Script: gen,
+		}, relPath, nil
+	}
+
+	if strings.HasSuffix(strings.ToLower(relPath), ".zip") {
+		zipBytes, err := bundleArtifactsZip(decoded)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := writeFileAtomic(safeDest, zipBytes, 0o600); err != nil {
+			return nil, "", err
+		}
+		entries := make([]DownloadedArtifact, len(decoded))
+		for i, item := range decoded {
+			entries[i] = DownloadedArtifact{
+				Filename:    item.filename,
+				ContentType: item.meta.ContentType,
+				Encoding:    item.meta.Encoding,
+				LocalPath:   safeDest,
+				SizeBytes:   len(item.data),
+				SHA256:      item.meta.SHA256,
+			}
+		}
+		return &DownloadedScript{
+			SiteID:    siteID,
+			LocalPath: safeDest,
+			SizeBytes: len(zipBytes),
+			Artifacts: entries,
+			Script:    gen,
+		}, relPath, nil
+	}
+
+	baseRelDir := siteID
+	if strings.TrimSpace(saveAs) != "" {
+		baseRelDir = filepath.Dir(relPath)
+	}
+	destPaths := make([]string, len(decoded))
+	usedPaths := make(map[string]struct{}, len(decoded))
+	for i, item := range decoded {
+		var dest string
+		if i == 0 && strings.TrimSpace(saveAs) != "" {
+			dest = safeDest
+		} else {
+			itemRel := filepath.Join(baseRelDir, item.filename)
+			resolved, err := fsmanager.EnsureWithinLocalDir(scriptsDir, itemRel)
+			if err != nil {
+				return nil, itemRel, err
+			}
+			dest = resolved
+		}
+		if _, dup := usedPaths[dest]; dup {
+			return nil, "", fmt.Errorf("%w: artifact destination collision for %q", ErrInvalidInput, item.filename)
+		}
+		usedPaths[dest] = struct{}{}
+		destPaths[i] = dest
+	}
+
+	written := make([]DownloadedArtifact, len(decoded))
+	for i, item := range decoded {
+		if err := writeFileAtomic(destPaths[i], item.data, 0o600); err != nil {
+			return nil, "", err
+		}
+		written[i] = DownloadedArtifact{
+			Filename:    item.filename,
+			ContentType: item.meta.ContentType,
+			Encoding:    item.meta.Encoding,
+			LocalPath:   destPaths[i],
+			SizeBytes:   len(item.data),
+			SHA256:      item.meta.SHA256,
+		}
+	}
+	return &DownloadedScript{
+		SiteID:    siteID,
+		LocalPath: written[0].LocalPath,
+		SizeBytes: written[0].SizeBytes,
+		Artifacts: written,
+		Script:    gen,
+	}, relPath, nil
+}
+
+// RotateSiteKey generates a new 32-byte PSK, persists it in the secret store, and returns the updated script.
+func (s *Service) RotateSiteKey(ctx context.Context, siteID string) (*scriptgen.GeneratedScript, error) {
+	return s.RotateSiteKeyWithProfile(ctx, siteID, "")
+}
+
+func (s *Service) RotateSiteKeyWithProfile(ctx context.Context, siteID, profile string) (*scriptgen.GeneratedScript, error) {
+	return s.RotateSiteKeyWithOptions(ctx, siteID, profile, nil)
+}
+
+func (s *Service) RotateSiteKeyWithOptions(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions) (*scriptgen.GeneratedScript, error) {
+	return s.RotateSiteKeyWithTrafficProfile(ctx, siteID, profile, javaOpts, nil)
+}
+
+func (s *Service) RotateSiteKeyWithTrafficProfile(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	return s.rotateSiteKeyWithRuntime(ctx, siteID, "", profile, javaOpts, targetTrafficProfile)
+}
+
+func (s *Service) RotateSiteKeyWithRuntime(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, targetTrafficProfile)
+}
+
+func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeOverride, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	s.rotateMu.Lock()
+	defer s.rotateMu.Unlock()
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	oldPSK, err := s.secrets.Get(site.CredentialRef)
+	if err != nil {
+		return nil, ErrCredentialMissing
+	}
+	psk, err := secrets.GeneratePSK()
+	if err != nil {
+		return nil, err
+	}
+	trafficProfile, profileErr := s.resolveSiteScriptTrafficProfile(ctx, site.ID, targetTrafficProfile)
+	if profileErr != nil {
+		return nil, profileErr
+	}
+	runtime := site.Runtime
+	if strings.TrimSpace(runtimeOverride) != "" {
+		runtime = strings.ToLower(strings.TrimSpace(runtimeOverride))
+		switch runtime {
+		case "java", "php", "dotnet", "nodejs", "asp":
+		default:
+			return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, runtimeOverride)
+		}
+	}
+	var gen *scriptgen.GeneratedScript
+	if runtime == "java" && javaOpts != nil {
+		options := *javaOpts
+		options.TrafficProfile = trafficProfile
+		gen, err = scriptgen.GenerateWithOptions(ctx, runtime, profile, hex.EncodeToString(psk), &options)
+	} else {
+		gen, err = scriptgen.GenerateWithTrafficProfile(runtime, profile, hex.EncodeToString(psk), trafficProfile)
+	}
+	if err != nil {
+		return nil, wrapScriptGenError(err)
+	}
+	if err := s.secrets.Put(site.CredentialRef, psk); err != nil {
+		if restoreErr := s.secrets.Put(site.CredentialRef, oldPSK); restoreErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("restore site credential: %w", restoreErr))
+		}
+		return nil, err
+	}
+	rollback := func(cause error, boundChanged, runtimeChanged, pendingChanged bool) error {
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var rollbackErrs []error
+		if err := s.secrets.Put(site.CredentialRef, oldPSK); err != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("restore site credential: %w", err))
+		}
+		if pendingChanged {
+			if err := s.store.UpdateSitePendingTrafficHash(rollbackCtx, site.ID, site.PendingTrafficHash); err != nil {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("restore pending traffic hash: %w", err))
+			}
+		}
+		if runtimeChanged {
+			if err := s.store.UpdateSiteRuntime(rollbackCtx, site.ID, site.Runtime); err != nil {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("restore site runtime: %w", err))
+			}
+		}
+		if boundChanged {
+			if err := s.store.SetSiteCredentialBound(rollbackCtx, site.ID, site.CredentialBound); err != nil {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("restore credential binding: %w", err))
+			}
+		}
+		s.invalidateSiteCache(site.ID, false)
+		if len(rollbackErrs) == 0 {
+			return cause
+		}
+		return errors.Join(append([]error{cause}, rollbackErrs...)...)
+	}
+	if err := s.store.SetSiteCredentialBound(ctx, site.ID, true); err != nil {
+		return nil, rollback(err, true, false, false)
+	}
+	if runtimeOverride != "" && runtime != site.Runtime {
+		if err := s.store.UpdateSiteRuntime(ctx, site.ID, runtime); err != nil {
+			return nil, rollback(err, true, true, false)
+		}
+	}
+	gen.TrafficProfile = trafficProfile
+	gen.TrafficProfileID = trafficProfile.ID
+	gen.TrafficProfileHash = trafficProfile.Hash
+	if err := s.store.UpdateSitePendingTrafficHash(ctx, site.ID, trafficProfile.Hash); err != nil {
+		return nil, rollback(err, true, runtimeOverride != "" && runtime != site.Runtime, true)
+	}
+	s.invalidateSiteCache(site.ID, false)
+	s.logActivityWithDetails(ctx, AdminActor(), "site.rotate_key", site.ID, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Rotated site PSK and regenerated connector script",
+		Params: map[string]any{
+			"runtime":            runtime,
+			"profile":            profile,
+			"traffic_profile_id": trafficProfile.ID,
+			"credential_ref":     site.CredentialRef,
+		},
+		AuthScope: &store.ActivityAuthScope{
+			RequiredScope: "admin:key_rotate",
+		},
+		Result: map[string]any{
+			"script_filename":      gen.Filename,
+			"traffic_profile_id":   gen.TrafficProfileID,
+			"traffic_profile_hash": gen.TrafficProfileHash,
+			"credential_bound":     true,
+		},
+		HighRisk: true,
+	})
+	return gen, nil
+}
+
+// ==================== Connection & Diagnostics ====================
+
+type ConnectResult struct {
+	Site            *store.Site     `json:"site"`
+	RuntimeReported string          `json:"runtime_reported"`
+	RTTMS           int64           `json:"rtt_ms"`
+	AutoCollected   bool            `json:"auto_collected"`
+	InitialSnapshot *store.Snapshot `json:"initial_snapshot,omitempty"`
+	AutoCollectErr  string          `json:"auto_collect_error,omitempty"`
+}
+
+type resolvedSiteContext struct {
+	Site              *store.Site
+	Keys              nnep.DerivedKeys
+	FullProxy         string
+	CustomHeaders     map[string]string
+	CustomQueryParams map[string]string
+	TrafficProfile    *nnep.TrafficProfile
+}
+
+func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (*resolvedSiteContext, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if site.ArchivedAt != nil {
+		return nil, ErrSiteArchived
+	}
+	if !site.CredentialBound {
+		return nil, ErrCredentialUnbound
+	}
+	if strings.TrimSpace(site.Endpoint) == "" {
+		return nil, &nnep.TransportError{Code: nnep.TransportErrInvalidEndpoint, Message: "site endpoint not configured"}
+	}
+
+	headerNamesKey := strings.Join(site.CustomHeaderNames, "\x00")
+	queryNamesKey := strings.Join(site.CustomQueryParamNames, "\x00")
+	now := time.Now()
+	s.mu.Lock()
+	cached, ok := s.secretCache[site.ID]
+	s.mu.Unlock()
+	if ok && now.Before(cached.expiresAt) && cached.credRef == site.CredentialRef && cached.hasProxyAuth == site.ProxyHasAuth && cached.headerNamesKey == headerNamesKey && cached.queryNamesKey == queryNamesKey && cached.trafficProfileHash == site.TrafficProfileHash {
+		fullProxy := site.ProxyURL
+		if site.ProxyHasAuth && fullProxy != "" {
+			fullProxy = nnep.ComposeProxyURL(fullProxy, cached.proxyUser, cached.proxyPass)
+		}
+		return &resolvedSiteContext{Site: site, Keys: cached.keys, FullProxy: fullProxy, CustomHeaders: cached.customHeaders, CustomQueryParams: cached.customQueryParams, TrafficProfile: cached.trafficProfile}, nil
+	}
+
+	psk, err := s.secrets.Get(site.CredentialRef)
+	if err != nil {
+		return nil, ErrCredentialMissing
+	}
+	keys, err := nnep.DeriveKeys(psk)
+	if err != nil {
+		return nil, err
+	}
+
+	var pUser, pPass string
+	fullProxy := site.ProxyURL
+	if site.ProxyHasAuth && fullProxy != "" {
+		u, p, gerr := s.getProxyAuth(site.ID)
+		if gerr != nil {
+			return nil, fmt.Errorf("load site proxy credentials: %w", gerr)
+		}
+		pUser, pPass = u, p
+		fullProxy = nnep.ComposeProxyURL(fullProxy, pUser, pPass)
+	}
+
+	var customHeaders map[string]string
+	if len(site.CustomHeaderNames) > 0 {
+		h, err := s.getCustomHeaders(site.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load site custom headers: %w", err)
+		}
+		customHeaders = h
+	}
+
+	customQueryParams := make(map[string]string)
+	if len(site.CustomQueryParamNames) > 0 {
+		q, err := s.getCustomQueryParams(site.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load site custom query parameters: %w", err)
+		}
+		customQueryParams = q
+	}
+
+	trafficProfile := site.TrafficProfile
+
+	s.mu.Lock()
+	s.secretCache[site.ID] = cachedSiteSecrets{
+		credRef:            site.CredentialRef,
+		keys:               keys,
+		proxyUser:          pUser,
+		proxyPass:          pPass,
+		hasProxyAuth:       site.ProxyHasAuth,
+		headerNamesKey:     headerNamesKey,
+		queryNamesKey:      queryNamesKey,
+		trafficProfileHash: site.TrafficProfileHash,
+		customHeaders:      customHeaders,
+		customQueryParams:  customQueryParams,
+		trafficProfile:     trafficProfile,
+		expiresAt:          now.Add(secretCacheTTL),
+	}
+	s.mu.Unlock()
+
+	return &resolvedSiteContext{Site: site, Keys: keys, FullProxy: fullProxy, CustomHeaders: customHeaders, CustomQueryParams: customQueryParams, TrafficProfile: trafficProfile}, nil
+}
+
+func (s *Service) acquireSiteTransport(ctx context.Context, resolved *resolvedSiteContext, timeout time.Duration) (*nnep.HTTPTransport, error) {
+	site := resolved.Site
+	fullProxy := resolved.FullProxy
+	customHeaders := resolved.CustomHeaders
+	cfgHash := sha256Hex(fullProxy + "|" + strconv.FormatBool(site.TLSVerify) + "|" + strings.TrimSpace(site.CACertPEM))
+
+	s.mu.Lock()
+	pooled := s.transportPools[site.ID]
+	var tr *http.Transport
+	if pooled != nil && pooled.cfgHash == cfgHash {
+		tr = pooled.tr
+	}
+	s.mu.Unlock()
+
+	if tr == nil {
+		newTr, err := nnep.NewHTTPTransportPool(nnep.HTTPTransportOptions{
+			Endpoint:  site.Endpoint,
+			ProxyURL:  fullProxy,
+			TLSVerify: site.TLSVerify,
+			CACertPEM: site.CACertPEM,
+			Timeout:   timeout,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		if prev := s.transportPools[site.ID]; prev != nil && prev.cfgHash == cfgHash {
+			newTr.CloseIdleConnections()
+			tr = prev.tr
+		} else {
+			if prev != nil && prev.tr != nil {
+				prev.tr.CloseIdleConnections()
+			}
+			s.transportPools[site.ID] = &pooledSiteTransport{cfgHash: cfgHash, tr: newTr}
+			tr = newTr
+		}
+		s.mu.Unlock()
+	}
+
+	if resolved.TrafficProfile != nil {
+		return nnep.BindHTTPTransportWithProfile(ctx, site.Endpoint, tr, timeout, customHeaders, resolved.CustomQueryParams, *resolved.TrafficProfile)
+	}
+	return nnep.BindHTTPTransportWithOptions(ctx, site.Endpoint, tr, timeout, customHeaders, resolved.CustomQueryParams)
+}
+
+// CheckConnection performs an authenticated ping with 10s hard timeout without triggering auto-collect.
+func (s *Service) CheckConnection(ctx context.Context, actor Actor, siteID string) (string, error) {
+	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
+	if err != nil {
+		s.logActivity(ctx, actor, "site.check_connection", siteID, "", "deny", errorCodeOf(err))
+		return "", err
+	}
+	pctx, cancel := context.WithTimeout(ctx, s.pingTimeout)
+	defer cancel()
+	tr, err := s.acquireSiteTransport(pctx, resolved, s.pingTimeout)
+	if err != nil {
+		code := errorCodeOf(err)
+		_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, nil, code)
+		s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
+		return "", err
+	}
+	rt, err := nnep.PingWithTransport(pctx, resolved.Keys, tr)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", ctx.Err()
+		}
+		code := errorCodeOf(err)
+		_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, nil, code)
+		s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
+		return "", err
+	}
+	now := nowRFC3339()
+	_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, &now, "")
+	s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", "ok")
+	return rt, nil
+}
+
+// ConnectSite performs ping and, on first successful connection (no prior snapshot), automatically runs diag.sys_info.
+func (s *Service) ConnectSite(ctx context.Context, actor Actor, siteID string) (*ConnectResult, error) {
+	ReportProgress(ctx, 0, 2, "checking site connectivity")
+	start := time.Now()
+	rt, err := s.CheckConnection(ctx, actor, siteID)
+	if err != nil {
+		return nil, err
+	}
+	rtt := time.Since(start).Milliseconds()
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	res := &ConnectResult{
+		Site:            site,
+		RuntimeReported: rt,
+		RTTMS:           rtt,
+	}
+	// Check if site already has a snapshot; if not, auto-collect initial diagnostic snapshot!
+	if _, err := s.store.GetLatestSnapshot(ctx, siteID); errors.Is(err, store.ErrNotFound) {
+		ReportProgress(ctx, 1, 2, "connected; collecting initial diagnostic snapshot")
+		collectCtx := WithProgress(ctx, func(p, total float64, msg string) {
+			if total > 0 {
+				ReportProgress(ctx, 1+(p/total), 2, msg)
+			}
+		})
+		snap, _, cerr := s.CollectSnapshot(collectCtx, actor, siteID, "")
+		if cerr != nil {
+			res.AutoCollectErr = errorCodeOf(cerr)
+		} else {
+			res.AutoCollected = true
+			res.InitialSnapshot = snap
+		}
+	} else {
+		ReportProgress(ctx, 2, 2, "connected")
+	}
+	return res, nil
+}
+
+// CollectSnapshot runs diag.sys_info v1.0.0 with per-site single concurrency, idempotency, and hard 30s timeout.
+func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idempotencyKey string) (*store.Snapshot, *store.CollectionRun, error) {
+	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
+	if err != nil {
+		s.logActivity(ctx, actor, "diag.collect", siteID, "", "deny", errorCodeOf(err))
+		return nil, nil, err
+	}
+
+	site := resolved.Site
+	paramsHash := sha256Hex(site.ID + "|" + site.Endpoint + "|full")
+	run := store.CollectionRun{
+		ID:             newID("run"),
+		SiteID:         site.ID,
+		ClientID:       actor.ClientID,
+		IdempotencyKey: strings.TrimSpace(idempotencyKey),
+		ParamsHash:     paramsHash,
+		StartedAt:      nowRFC3339(),
+	}
+	startedRun, reused, err := s.store.StartCollectionRun(ctx, run)
+	if err != nil {
+		if errors.Is(err, store.ErrAlreadyRunning) {
+			if running, gerr := s.store.GetRunningRunForSite(ctx, site.ID); gerr == nil {
+				s.logActivity(ctx, actor, "diag.collect", site.ID, "", "deny", "already_running")
+				return nil, running, store.ErrAlreadyRunning
+			}
+		}
+		s.logActivity(ctx, actor, "diag.collect", site.ID, "", "deny", errorCodeOf(err))
+		return nil, nil, err
+	}
+	if reused {
+		if startedRun.Status == "succeeded" {
+			snap, gerr := s.store.GetSnapshot(ctx, startedRun.ID)
+			if gerr == nil {
+				return snap, startedRun, nil
+			}
+		}
+		return nil, startedRun, nil
+	}
+
+	ReportProgress(ctx, 0, 3, "starting diagnostic snapshot collection")
+
+	cctx, cancel := context.WithTimeout(ctx, s.collectTimeout)
+	defer cancel()
+
+	if err := cctx.Err(); err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+
+	tr, err := s.acquireSiteTransport(cctx, resolved, s.collectTimeout)
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+
+	payload, entry, err := assets.DiagPluginArtifact(site.Runtime)
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+
+	ReportProgress(ctx, 1, 3, "invoking diag.sys_info plugin on target")
+
+	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
+	defer savePC()
+	execResp, err := pc.InvokePluginContext(cctx, nnep.PluginExecRequest{
+		PluginID:  "diag.sys_info",
+		PluginVer: "1.0.0",
+		Payload:   payload,
+		Entry:     entry,
+		Args: map[string][]byte{
+			"scope": []byte("full"),
+		},
+		TimeoutMS: uint32(minInt64(s.collectTimeout.Milliseconds(), 30000)),
+	}, uint32(time.Now().Unix()))
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+
+	ReportProgress(ctx, 2, 3, "normalizing and persisting snapshot")
+
+	diagRes, err := nnep.ParseAndValidateSysInfo(execResp.Result, nnep.ParseDiagOptions{
+		Now:        time.Now().UTC(),
+		Scope:      nnep.ProbeScopeFull,
+		DurationMS: execResp.DurationMS,
+	})
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+	norm := diagRes.Snapshot
+
+	receivedAt := nowRFC3339()
+	summary := buildCompactSummary(startedRun.ID, receivedAt, norm)
+	bodyBytes, err := json.Marshal(norm)
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+
+	observedAt := receivedAt
+	if norm.Meta.ObservedAt != nil {
+		observedAt = norm.Meta.ObservedAt.UTC().Format(time.RFC3339Nano)
+	}
+	snap := store.Snapshot{
+		RunID:            startedRun.ID,
+		SiteID:           site.ID,
+		ObservedAt:       observedAt,
+		ReceivedAt:       receivedAt,
+		SchemaVersion:    norm.SchemaVersion,
+		CollectorVersion: "1.0.0",
+		Runtime:          norm.Runtime.Language,
+		SummaryText:      summary,
+		BodyJSON:         string(bodyBytes),
+	}
+	act := store.ActivityEntry{
+		ID:           newID("act"),
+		CreatedAt:    receivedAt,
+		ActorType:    actor.Type,
+		ClientID:     actor.ClientID,
+		RequestID:    ensureReqID(actor.RequestID),
+		Action:       "diag.collect",
+		TargetSiteID: site.ID,
+		Decision:     "allow",
+		ResultCode:   "ok",
+	}
+	commitCtx, commitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer commitCancel()
+	if err := s.store.CompleteCollectionRun(commitCtx, snap, act); err != nil {
+		s.failRun(context.Background(), actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+	startedRun.Status = "succeeded"
+	startedRun.FinishedAt = &receivedAt
+	ReportProgress(ctx, 3, 3, "diagnostic snapshot completed")
+	return &snap, startedRun, nil
+}
+
+func (s *Service) failRun(ctx context.Context, actor Actor, runID, siteID string, cause error) {
+	code := errorCodeOf(cause)
+	detail := cause.Error()
+	if len(detail) > 400 {
+		detail = detail[:400]
+	}
+	act := store.ActivityEntry{
+		ID:           newID("act"),
+		CreatedAt:    nowRFC3339(),
+		ActorType:    actor.Type,
+		ClientID:     actor.ClientID,
+		RequestID:    ensureReqID(actor.RequestID),
+		Action:       "diag.collect",
+		TargetSiteID: siteID,
+		Decision:     "allow",
+		ResultCode:   code,
+	}
+	// Use background context so DB update succeeds even when caller ctx timed out
+	_ = s.store.FailCollectionRun(context.Background(), runID, siteID, code, detail, act)
+}
+
+func buildCompactSummary(runID, collectedAt string, snap *nnep.SysInfoSnapshot) string {
+	header := fmt.Sprintf("run_id=%s collected_at=%s\n", runID, collectedAt)
+	if snap == nil {
+		return header
+	}
+	budget := 2048 - len(header)
+	if budget < 256 {
+		budget = 256
+	}
+	compact, err := nnep.BuildLLMCompactView(snap, budget)
+	if err != nil {
+		return header
+	}
+	out := header + string(compact)
+	if len(out) > 2048 {
+		out = out[:2045] + "..."
+	}
+	return out
+}
+
+func (s *Service) ListSnapshots(ctx context.Context, siteID string, limit int) ([]store.Snapshot, error) {
+	return s.store.ListSnapshots(ctx, siteID, limit)
+}
+
+func (s *Service) ListSnapshotMetas(ctx context.Context, siteID string, limit int) ([]store.Snapshot, error) {
+	return s.store.ListSnapshotMetas(ctx, siteID, limit)
+}
+
+func (s *Service) GetAllSiteSnapshotStats(ctx context.Context) (map[string]store.SiteSnapshotStat, error) {
+	return s.store.GetAllSiteSnapshotStats(ctx)
+}
+
+func (s *Service) GetAllSiteLatestRuns(ctx context.Context) (map[string]store.CollectionRun, error) {
+	return s.store.GetAllSiteLatestRuns(ctx)
+}
+
+func (s *Service) GetSnapshot(ctx context.Context, siteID, runID string) (*store.Snapshot, error) {
+	if strings.TrimSpace(runID) == "" {
+		return s.store.GetLatestSnapshot(ctx, siteID)
+	}
+	snap, err := s.store.GetSnapshot(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if siteID != "" && snap.SiteID != siteID {
+		return nil, store.ErrNotFound
+	}
+	return snap, nil
+}
+
+func (s *Service) ListRuns(ctx context.Context, siteID string, limit int) ([]store.CollectionRun, error) {
+	return s.store.ListRuns(ctx, siteID, limit)
+}
+
+// ==================== File Manager ====================
+
+func (s *Service) newFSClient(ctx context.Context, siteID string) (*store.Site, *fsmanager.Client, context.CancelFunc, error) {
+	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// Bind per-request timeout on transport/chunk rather than clamping an entire multi-chunk transfer to one timeout.
+	tr, err := s.acquireSiteTransport(ctx, resolved, s.fileTimeout)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	site := resolved.Site
+	payload, entry, err := assets.FsManagerPluginArtifact(site.Runtime)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
+	cleanup := func() {
+		savePC()
+	}
+	return site, fsmanager.NewClientWithTimeout(pc, payload, entry, s.fileTimeout), cleanup, nil
+}
+
+func decisionForFileErr(err error) string {
+	var fe *fsmanager.Error
+	if errors.As(err, &fe) && fe.Code == "permission_denied" {
+		return "deny"
+	}
+	return "allow"
+}
+
+func (s *Service) FileList(ctx context.Context, actor Actor, siteID string, req fsmanager.ListRequest) (*fsmanager.ListResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"page":           req.Page,
+		"page_size":      req.PageSize,
+	}
+	if req.Sort != "" {
+		params["sort"] = req.Sort
+	}
+	if req.Order != "" {
+		params["order"] = req.Order
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.list", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Failed to list directory",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.ListContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.list", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Failed to list directory",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.list", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Listed directory entries",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"entry_count":   len(resp.Entries),
+			"total":         resp.Total,
+			"has_more":      resp.HasMore,
+		},
+	})
+	return resp, nil
+}
+
+func (s *Service) FileRead(ctx context.Context, actor Actor, siteID string, req fsmanager.ReadRequest) (*fsmanager.ReadResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"mode":           req.Mode,
+		"offset":         req.Offset,
+		"start_line":     req.StartLine,
+		"limit":          req.Limit,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.read", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Failed to read file",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.ReadContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.read", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Failed to read file",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.read", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Read remote file",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"file_size":     resp.FileSize,
+			"bytes_read":    resp.BytesRead,
+			"is_binary":     resp.IsBinary,
+			"eof":           resp.EOF,
+		},
+	})
+	return resp, nil
+}
+
+func (s *Service) FileWrite(ctx context.Context, actor Actor, siteID string, req fsmanager.WriteRequest) (*fsmanager.WriteResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"content_bytes":  len(req.Content),
+		"content_sha256": sha256Prefix(req.Content, 16),
+		"create_parents": req.CreateParents,
+		"overwrite":      req.Overwrite,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.write", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Denied or failed file write",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.WriteContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.write", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File write failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.write", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Wrote remote file",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"bytes_written": resp.BytesWritten,
+			"mtime":         resp.Mtime,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) FilePathExists(ctx context.Context, siteID, remotePath string) (bool, error) {
+	_, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		return false, err
+	}
+	defer cancel()
+	_, err = cli.ReadContext(ctx, fsmanager.ReadRequest{
+		Path:   remotePath,
+		Mode:   "bytes",
+		Offset: 0,
+		Limit:  1,
+	})
+	if err == nil {
+		return true, nil
+	}
+	var fsErr *fsmanager.Error
+	if errors.As(err, &fsErr) {
+		switch fsErr.Code {
+		case "path_not_found":
+			return false, nil
+		case "not_a_file":
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, remotePath string, r io.Reader, totalSize int64, createParents bool, chunkSize int, allowedRoots []string) (*fsmanager.UploadResponse, error) {
+	reqPath := sanitizePath(remotePath)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"source":         "stream",
+		"size_bytes":     totalSize,
+		"create_parents": createParents,
+		"chunk_size":     chunkSize,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.upload", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File upload denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.UploadReaderContext(ctx, remotePath, r, totalSize, createParents, chunkSize, allowedRoots, func(sent, total int64) {
+		ReportProgress(ctx, float64(sent), float64(total), fmt.Sprintf("uploaded %d/%d bytes", sent, total))
+	})
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File upload failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Uploaded file to remote site",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path":  resolved,
+			"received_bytes": resp.ReceivedBytes,
+			"sha256":         resp.SHA256,
+			"chunks":         resp.Chunks,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) FileUploadLocal(ctx context.Context, actor Actor, siteID, remotePath, localPath string, createParents bool, chunkSize int, allowedRoots []string) (*fsmanager.UploadResponse, error) {
+	reqPath := sanitizePath(remotePath)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
+	params := map[string]any{
+		"requested_path":  reqPath,
+		"source":          "local_file",
+		"local_file_name": filepath.Base(localPath),
+		"create_parents":  createParents,
+		"chunk_size":      chunkSize,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.upload", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Local file upload denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.UploadFileContext(ctx, remotePath, localPath, createParents, chunkSize, allowedRoots, func(sent, total int64) {
+		ReportProgress(ctx, float64(sent), float64(total), fmt.Sprintf("uploaded %d/%d bytes", sent, total))
+	})
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Local file upload failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Uploaded local file to remote site",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path":  resolved,
+			"received_bytes": resp.ReceivedBytes,
+			"sha256":         resp.SHA256,
+			"chunks":         resp.Chunks,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) FileDownloadToDir(ctx context.Context, actor Actor, siteID, remotePath, baseDir, localDest string, chunkSize int, allowedRoots []string) (*fsmanager.DownloadResponse, error) {
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return nil, err
+	}
+	safeDest, err := fsmanager.EnsureWithinLocalDir(baseDir, localDest)
+	if err != nil {
+		reqPath := sanitizePath(remotePath)
+		s.logActivityWithDetails(ctx, actor, "file.download", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Download destination rejected",
+			Params:     map[string]any{"requested_path": reqPath, "local_dest": filepath.Base(localDest)},
+			TargetPath: reqPath,
+			AuthScope:  s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, allowedRoots),
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	return s.FileDownloadToFile(ctx, actor, siteID, remotePath, safeDest, chunkSize, allowedRoots, false)
+}
+
+func (s *Service) FileDownloadToFile(ctx context.Context, actor Actor, siteID, remotePath, localDest string, chunkSize int, allowedRoots []string, enforceWorkspaceDownloads bool) (*fsmanager.DownloadResponse, error) {
+	reqPath := sanitizePath(remotePath)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, allowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"chunk_size":     chunkSize,
+	}
+	dest := localDest
+	if enforceWorkspaceDownloads {
+		safeDest, err := fsmanager.EnsureWithinLocalDir(s.downloadsDir, localDest)
+		if err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.download", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Download destination rejected",
+				Params:     params,
+				TargetPath: reqPath,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+			})
+			return nil, err
+		}
+		dest = safeDest
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.download", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File download denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.DownloadToFileContext(ctx, remotePath, dest, chunkSize, allowedRoots, func(got, total int64) {
+		ReportProgress(ctx, float64(got), float64(total), fmt.Sprintf("downloaded %d/%d bytes", got, total))
+	})
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.download", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File download failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.download", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Downloaded remote file",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"file_size":     resp.FileSize,
+			"sha256":        resp.SHA256,
+			"chunks":        resp.Chunks,
+		},
+	})
+	return resp, nil
+}
+
+func (s *Service) FileDelete(ctx context.Context, actor Actor, siteID string, req fsmanager.DeleteRequest) (*fsmanager.DeleteResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"recursive":      req.Recursive,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.delete", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File delete denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.DeleteContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.delete", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File delete failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.delete", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Deleted remote path",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"deleted_count": resp.DeletedCount,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) FileMkdir(ctx context.Context, actor Actor, siteID string, req fsmanager.MkdirRequest) (*fsmanager.MkdirResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"create_parents": req.CreateParents,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.mkdir", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Directory creation denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.MkdirContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.mkdir", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Directory creation failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.mkdir", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Created remote directory",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) FileRename(ctx context.Context, actor Actor, siteID string, req fsmanager.RenameRequest) (*fsmanager.RenameResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	newPath := sanitizePath(req.NewPath)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"new_path":       newPath,
+		"overwrite":      req.Overwrite,
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.rename", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File rename denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.RenameContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.rename", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File rename failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.rename", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Renamed remote path",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"new_path":      newPath,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+// ==================== Command Execution & Remote Plugin Manager ====================
+
+func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, timeout time.Duration) (*store.Site, *nnep.PluginClient, func(), error) {
+	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if timeout <= 0 {
+		timeout = s.fileTimeout
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	tr, err := s.acquireSiteTransport(pctx, resolved, timeout)
+	if err != nil {
+		cancel()
+		return nil, nil, nil, err
+	}
+	site := resolved.Site
+	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
+	cleanup := func() {
+		savePC()
+		cancel()
+	}
+	return site, pc, cleanup, nil
+}
+
+func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, req cmdexec.ExecRequest) (*cmdexec.ExecResponse, error) {
+	reqCwd := sanitizePath(req.Cwd)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, "admin:cmd_exec", nil)
+	params := map[string]any{
+		"cmd_summary": summarizeText(req.Cmd, 200),
+		"shell":       strings.TrimSpace(req.Shell),
+		"timeout_ms":  req.TimeoutMS,
+	}
+	if reqCwd != "" {
+		params["cwd"] = reqCwd
+	}
+
+	timeout := s.fileTimeout
+	if req.TimeoutMS > 0 {
+		reqDur := time.Duration(req.TimeoutMS)*time.Millisecond + 6*time.Second
+		if reqDur > timeout {
+			timeout = reqDur
+		}
+	}
+	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", siteID, reqCwd, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Command execution denied or failed",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cleanup()
+
+	payload, entry, err := assets.CmdExecPluginArtifact(site.Runtime)
+	if err != nil {
+		cErr := &cmdexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("cmd.exec plugin is not available for runtime %q", site.Runtime)}
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "deny", cErr.Code, &store.ActivityDetails{
+			Summary:    "Command execution unsupported on site runtime",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(cErr),
+			HighRisk:   true,
+		})
+		return nil, cErr
+	}
+	cli := cmdexec.NewClient(pc, payload, entry)
+	resp, err := cli.ExecContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Command execution failed",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resCode := "ok"
+	if resp.TimedOut {
+		resCode = "exec_timeout"
+	} else if resp.ExitCode != 0 {
+		resCode = fmt.Sprintf("exit_%d", resp.ExitCode)
+	}
+	resolvedCwd := sanitizePath(resp.Cwd)
+	s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, resolvedCwd, "allow", resCode, &store.ActivityDetails{
+		Summary:    "Executed remote command",
+		Params:     params,
+		TargetPath: resolvedCwd,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"exit_code":    resp.ExitCode,
+			"duration_ms":  resp.DurationMS,
+			"backend":      resp.Backend,
+			"cwd":          resolvedCwd,
+			"timed_out":    resp.TimedOut,
+			"truncated":    resp.Truncated,
+			"stdout_bytes": len(resp.Stdout),
+			"stderr_bytes": len(resp.Stderr),
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+type BuiltinPluginDescriptor struct {
+	PluginID    string `json:"plugin_id"`
+	PluginVer   string `json:"plugin_ver"`
+	Description string `json:"description"`
+	Supported   bool   `json:"supported"`
+	SizeBytes   int    `json:"size_bytes"`
+	Loaded      bool   `json:"loaded"`
+}
+
+type SitePluginsResponse struct {
+	Runtime         string                    `json:"runtime"`
+	CacheMode       string                    `json:"cache_mode"`
+	CacheCount      int                       `json:"cache_count"`
+	CacheCap        int                       `json:"cache_cap"`
+	CacheBytes      int64                     `json:"cache_bytes"`
+	CacheMaxBytes   int64                     `json:"cache_max_bytes"`
+	MaxPayloadBytes int64                     `json:"max_payload_bytes"`
+	Plugins         []nnep.CachedPluginInfo   `json:"plugins"`
+	Builtins        []BuiltinPluginDescriptor `json:"builtins"`
+}
+
+type LoadSitePluginInput struct {
+	BuiltinID     string `json:"builtin_id,omitempty"`
+	PluginID      string `json:"plugin_id,omitempty"`
+	PluginVer     string `json:"plugin_ver,omitempty"`
+	Entry         string `json:"entry,omitempty"`
+	PayloadBase64 string `json:"payload_base64,omitempty"`
+}
+
+type ExecSitePluginInput struct {
+	PluginID      string            `json:"plugin_id"`
+	PluginVer     string            `json:"plugin_ver,omitempty"`
+	Entry         string            `json:"entry,omitempty"`
+	PayloadBase64 string            `json:"payload_base64,omitempty"`
+	Cache         bool              `json:"cache,omitempty"`
+	Args          map[string]string `json:"args,omitempty"`
+	TimeoutMS     uint32            `json:"timeout_ms,omitempty"`
+}
+
+type ExecSitePluginResponse struct {
+	Runtime    string            `json:"runtime"`
+	PluginID   string            `json:"plugin_id"`
+	PluginVer  string            `json:"plugin_ver"`
+	CacheHit   bool              `json:"cache_hit"`
+	DurationMS int64             `json:"duration_ms"`
+	Result     map[string]string `json:"result"`
+}
+
+func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID string) (*SitePluginsResponse, error) {
+	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
+	if err != nil {
+		s.logActivity(ctx, actor, "plugin.list", siteID, "", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	defer cleanup()
+
+	resp, err := pc.ListPluginsContext(ctx, uint32(time.Now().Unix()))
+	if err != nil {
+		s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(err))
+		return nil, err
+	}
+	loadedSet := make(map[string]bool, len(resp.Plugins))
+	for _, p := range resp.Plugins {
+		loadedSet[p.PluginID] = true
+	}
+
+	builtins := []BuiltinPluginDescriptor{}
+	type bSpec struct {
+		id   string
+		ver  string
+		desc string
+		load func(string) ([]byte, string, error)
+	}
+	specs := []bSpec{
+		{nnep.DiagPluginID, nnep.DiagPluginVersion, "Cross-language host, runtime, memory, network, and environment telemetry", assets.DiagPluginArtifact},
+		{fsmanager.PluginID, fsmanager.PluginVer, "Remote directory listing, chunked upload/download, text/binary read & write", assets.FsManagerPluginArtifact},
+		{cmdexec.PluginID, cmdexec.PluginVer, "Remote command execution with working directory tracking and timeout enforcement", assets.CmdExecPluginArtifact},
+	}
+	for _, sp := range specs {
+		payload, _, aerr := sp.load(site.Runtime)
+		builtins = append(builtins, BuiltinPluginDescriptor{
+			PluginID:    sp.id,
+			PluginVer:   sp.ver,
+			Description: sp.desc,
+			Supported:   aerr == nil,
+			SizeBytes:   len(payload),
+			Loaded:      loadedSet[sp.id],
+		})
+	}
+
+	plugins := resp.Plugins
+	if plugins == nil {
+		plugins = []nnep.CachedPluginInfo{}
+	}
+	s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", "ok")
+	return &SitePluginsResponse{
+		Runtime:         resp.Runtime,
+		CacheMode:       resp.CacheMode,
+		CacheCount:      resp.CacheCount,
+		CacheCap:        resp.CacheCap,
+		CacheBytes:      resp.CacheBytes,
+		CacheMaxBytes:   resp.CacheMaxBytes,
+		MaxPayloadBytes: resp.MaxPayloadBytes,
+		Plugins:         plugins,
+		Builtins:        builtins,
+	}, nil
+}
+
+func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string, in LoadSitePluginInput) (*nnep.PluginLoadResponse, error) {
+	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
+	if err != nil {
+		s.logActivity(ctx, actor, "plugin.load", siteID, "", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	defer cleanup()
+
+	var pluginID, pluginVer, entry string
+	var payload []byte
+
+	if bid := strings.TrimSpace(in.BuiltinID); bid != "" {
+		switch bid {
+		case nnep.DiagPluginID:
+			payload, entry, err = assets.DiagPluginArtifact(site.Runtime)
+			pluginID, pluginVer = nnep.DiagPluginID, nnep.DiagPluginVersion
+		case fsmanager.PluginID:
+			payload, entry, err = assets.FsManagerPluginArtifact(site.Runtime)
+			pluginID, pluginVer = fsmanager.PluginID, fsmanager.PluginVer
+		case cmdexec.PluginID:
+			payload, entry, err = assets.CmdExecPluginArtifact(site.Runtime)
+			pluginID, pluginVer = cmdexec.PluginID, cmdexec.PluginVer
+		default:
+			return nil, fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, bid)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
+		}
+	} else {
+		pluginID = strings.TrimSpace(in.PluginID)
+		pluginVer = strings.TrimSpace(in.PluginVer)
+		entry = strings.TrimSpace(in.Entry)
+		if pluginID == "" || pluginVer == "" {
+			return nil, fmt.Errorf("%w: plugin_id and plugin_ver are required", ErrInvalidInput)
+		}
+		rawB64 := strings.TrimSpace(in.PayloadBase64)
+		if rawB64 == "" {
+			return nil, fmt.Errorf("%w: payload_base64 is required", ErrInvalidInput)
+		}
+		payload, err = base64.StdEncoding.DecodeString(rawB64)
+		if err != nil || len(payload) == 0 {
+			return nil, fmt.Errorf("%w: invalid payload_base64", ErrInvalidInput)
+		}
+	}
+
+	resp, err := pc.LoadPluginContext(ctx, nnep.PluginLoadRequest{
+		PluginID:  pluginID,
+		PluginVer: pluginVer,
+		Payload:   payload,
+		Entry:     entry,
+	}, uint32(time.Now().Unix()))
+	loadParams := map[string]any{
+		"plugin_id":     pluginID,
+		"plugin_ver":    pluginVer,
+		"builtin_id":    strings.TrimSpace(in.BuiltinID),
+		"payload_bytes": len(payload),
+	}
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "plugin.load", site.ID, pluginID, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Failed to load remote plugin",
+			Params:     loadParams,
+			TargetPath: pluginID,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	s.logActivityWithDetails(ctx, actor, "plugin.load", site.ID, pluginID, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Loaded remote plugin",
+		Params:     loadParams,
+		TargetPath: pluginID,
+		Result: map[string]any{
+			"plugin_id":      resp.PluginID,
+			"plugin_ver":     resp.PluginVer,
+			"already_loaded": resp.AlreadyLoaded,
+			"evicted_count":  len(resp.Evicted),
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, pluginID string) (*nnep.PluginUnloadResponse, error) {
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: plugin_id is required (or '*' to unload all)", ErrInvalidInput)
+	}
+	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Plugin unload denied or failed",
+			Params:     map[string]any{"plugin_id": pid},
+			TargetPath: pid,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cleanup()
+
+	resp, err := pc.UnloadPluginContext(ctx, pid, uint32(time.Now().Unix()))
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "plugin.unload", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Plugin unload failed",
+			Params:     map[string]any{"plugin_id": pid},
+			TargetPath: pid,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	s.logActivityWithDetails(ctx, actor, "plugin.unload", site.ID, pid, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Unloaded remote plugin",
+		Params:     map[string]any{"plugin_id": pid},
+		TargetPath: pid,
+		Result: map[string]any{
+			"unloaded_count": resp.Unloaded,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
+func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string, in ExecSitePluginInput) (*ExecSitePluginResponse, error) {
+	pid := strings.TrimSpace(in.PluginID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: plugin_id is required", ErrInvalidInput)
+	}
+	var payload []byte
+	if rawB64 := strings.TrimSpace(in.PayloadBase64); rawB64 != "" {
+		var err error
+		payload, err = base64.StdEncoding.DecodeString(rawB64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid payload_base64", ErrInvalidInput)
+		}
+	}
+	execParams := map[string]any{
+		"plugin_id":     pid,
+		"plugin_ver":    strings.TrimSpace(in.PluginVer),
+		"arg_keys":      sortedMapKeys(in.Args),
+		"payload_bytes": len(payload),
+		"cache":         in.Cache,
+		"timeout_ms":    in.TimeoutMS,
+	}
+	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Plugin execution denied or failed",
+			Params:     execParams,
+			TargetPath: pid,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cleanup()
+
+	args := make(map[string][]byte, len(in.Args))
+	for k, v := range in.Args {
+		if strings.TrimSpace(k) != "" {
+			args[k] = []byte(v)
+		}
+	}
+	timeoutMS := in.TimeoutMS
+	if timeoutMS == 0 {
+		timeoutMS = 10000
+	}
+	if timeoutMS > nnep.MaxTimeoutMS {
+		timeoutMS = nnep.MaxTimeoutMS
+	}
+
+	resp, err := pc.InvokePluginContext(ctx, nnep.PluginExecRequest{
+		PluginID:  pid,
+		PluginVer: strings.TrimSpace(in.PluginVer),
+		Payload:   payload,
+		Cache:     in.Cache,
+		Entry:     strings.TrimSpace(in.Entry),
+		Args:      args,
+		TimeoutMS: timeoutMS,
+	}, uint32(time.Now().Unix()))
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Plugin execution failed",
+			Params:     execParams,
+			TargetPath: pid,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+
+	outMap := make(map[string]string, len(resp.Result))
+	for k, v := range resp.Result {
+		outMap[k] = string(v)
+	}
+	s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Executed remote plugin",
+		Params:     execParams,
+		TargetPath: pid,
+		Result: map[string]any{
+			"plugin_id":   resp.PluginID,
+			"plugin_ver":  resp.PluginVer,
+			"cache_hit":   resp.CacheHit,
+			"duration_ms": resp.DurationMS,
+			"result_keys": sortedMapKeys(outMap),
+		},
+		HighRisk: true,
+	})
+	return &ExecSitePluginResponse{
+		Runtime:    resp.Runtime,
+		PluginID:   resp.PluginID,
+		PluginVer:  resp.PluginVer,
+		CacheHit:   resp.CacheHit,
+		DurationMS: resp.DurationMS,
+		Result:     outMap,
+	}, nil
+}
+
+// ==================== Platform MCP Key & Site Plugin Authorization ====================
+
+type IssuedMCPKey struct {
+	Key   store.MCPConfig `json:"key"`
+	Token string          `json:"token"`
+}
+
+type MCPSitePermissionInput struct {
+	Scopes         []string `json:"scopes"`
+	AllowedRoots   []string `json:"allowed_roots"`
+	ExpiresAt      *string  `json:"expires_at,omitempty"`
+	ClearExpiresAt bool     `json:"clear_expires_at,omitempty"`
+}
+
+func normalizeExpiresAt(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	s := strings.TrimSpace(*raw)
+	if s == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil, fmt.Errorf("%w: expires_at must be valid RFC3339 timestamp", ErrInvalidInput)
+	}
+	norm := t.UTC().Format(time.RFC3339)
+	return &norm, nil
+}
+
+func (s *Service) GetMCPConfig(ctx context.Context) (*store.MCPConfig, error) {
+	return s.store.GetMCPConfig(ctx)
+}
+
+// RotateMCPKey generates the single platform MCP Bearer token (or rotates it if already configured).
+// The plaintext token is returned once and only its SHA-256 hash is persisted in SQLite.
+func (s *Service) RotateMCPKey(ctx context.Context) (*IssuedMCPKey, error) {
+	cur, err := s.store.GetMCPConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	token := "noone_" + randomHex(32)
+	now := nowRFC3339()
+	action := "mcp_key.generate"
+	cfg := store.MCPConfig{
+		Configured: true,
+		TokenHash:  sha256Hex(token),
+		Status:     "active",
+		CreatedAt:  now,
+	}
+	if cur.Configured {
+		action = "mcp_key.rotate"
+		cfg.CreatedAt = cur.CreatedAt
+		cfg.RotatedAt = &now
+		cfg.LastUsedAt = cur.LastUsedAt
+	}
+	if err := s.store.UpsertMCPConfig(ctx, cfg); err != nil {
+		return nil, err
+	}
+	updated, err := s.store.GetMCPConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hashPrefix := cfg.TokenHash
+	if len(hashPrefix) > 12 {
+		hashPrefix = hashPrefix[:12]
+	}
+	s.logActivityWithDetails(ctx, AdminActor(), action, "", "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Issued platform MCP Bearer token",
+		Params: map[string]any{
+			"previous_configured": cur.Configured,
+			"status":              cfg.Status,
+		},
+		AuthScope: &store.ActivityAuthScope{
+			RequiredScope: "admin:mcp_key",
+		},
+		Result: map[string]any{
+			"token_hash_prefix": hashPrefix,
+			"status":            updated.Status,
+		},
+		HighRisk: true,
+	})
+	return &IssuedMCPKey{Key: *updated, Token: token}, nil
+}
+
+func (s *Service) SetMCPKeyStatus(ctx context.Context, status string) (*store.MCPConfig, error) {
+	if status != "active" && status != "disabled" {
+		return nil, fmt.Errorf("%w: invalid mcp key status %q", ErrInvalidInput, status)
+	}
+	if err := s.store.SetMCPConfigStatus(ctx, status); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrMCPKeyNotConfigured
+		}
+		return nil, err
+	}
+	cfg, err := s.store.GetMCPConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	action := "mcp_key.enable"
+	if status == "disabled" {
+		action = "mcp_key.disable"
+	}
+	s.logActivityWithDetails(ctx, AdminActor(), action, "", "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Updated platform MCP key status",
+		Params: map[string]any{
+			"target_status": status,
+		},
+		AuthScope: &store.ActivityAuthScope{
+			RequiredScope: "admin:mcp_key",
+		},
+		Result: map[string]any{
+			"status": cfg.Status,
+		},
+		HighRisk: true,
+	})
+	return cfg, nil
+}
+
+func (s *Service) AuthenticateMCPToken(ctx context.Context, token string) (*store.MCPConfig, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errors.New("missing bearer token")
+	}
+	cfg, err := s.store.GetMCPConfig(ctx)
+	if err != nil {
+		return nil, errors.New("failed to verify bearer token")
+	}
+	if !cfg.Configured || cfg.TokenHash == "" {
+		return nil, errors.New("platform mcp key not configured")
+	}
+	if cfg.Status != "active" {
+		return nil, errors.New("platform mcp key is disabled")
+	}
+	gotHash := sha256Hex(token)
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(cfg.TokenHash)) != 1 {
+		return nil, errors.New("invalid bearer token")
+	}
+	_ = s.store.TouchMCPConfigLastUsed(ctx)
+	return cfg, nil
+}
+
+func (s *Service) ListMCPSitePermissions(ctx context.Context) ([]store.MCPSitePermission, error) {
+	return s.store.ListMCPSitePermissions(ctx)
+}
+
+func (s *Service) SetMCPSitePermission(ctx context.Context, siteID string, in MCPSitePermissionInput) (*store.MCPSitePermission, error) {
+	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+		return nil, err
+	}
+	scopes := validatePluginScopes(in.Scopes)
+	roots := normalizeAllowedRoots(in.AllowedRoots)
+
+	var exp *string
+	if !in.ClearExpiresAt {
+		if in.ExpiresAt != nil {
+			var err error
+			exp, err = normalizeExpiresAt(in.ExpiresAt)
+			if err != nil {
+				return nil, err
+			}
+		} else if existing, err := s.store.GetMCPSitePermission(ctx, siteID); err == nil {
+			exp = existing.ExpiresAt
+		}
+	}
+
+	if len(scopes) == 0 && len(roots) == 0 && exp == nil {
+		if err := s.store.DeleteMCPSitePermission(ctx, siteID); err != nil {
+			return nil, err
+		}
+		s.logActivityWithDetails(ctx, AdminActor(), "mcp_site_perm.revoke", siteID, "", "allow", "ok", &store.ActivityDetails{
+			Summary: "Cleared MCP plugin permissions for site",
+			Params: map[string]any{
+				"clear_expires_at": in.ClearExpiresAt,
+			},
+			AuthScope: &store.ActivityAuthScope{
+				RequiredScope: "admin:mcp_perm",
+				Scopes:        []string{},
+				AllowedRoots:  []string{},
+			},
+			Result: map[string]any{
+				"revoked": true,
+			},
+			HighRisk: true,
+		})
+		return &store.MCPSitePermission{
+			SiteID:       siteID,
+			Scopes:       []string{},
+			AllowedRoots: []string{},
+		}, nil
+	}
+
+	perm := store.MCPSitePermission{
+		SiteID:       siteID,
+		Scopes:       scopes,
+		AllowedRoots: roots,
+		ExpiresAt:    exp,
+		UpdatedAt:    nowRFC3339(),
+	}
+	if err := s.store.UpsertMCPSitePermission(ctx, perm); err != nil {
+		return nil, err
+	}
+	permScope := &store.ActivityAuthScope{
+		RequiredScope: "admin:mcp_perm",
+		Scopes:        scopes,
+		AllowedRoots:  roots,
+	}
+	if exp != nil {
+		permScope.ExpiresAt = *exp
+	}
+	s.logActivityWithDetails(ctx, AdminActor(), "mcp_site_perm.update", siteID, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Updated MCP site plugin authorization",
+		Params: map[string]any{
+			"scopes":           scopes,
+			"allowed_roots":    roots,
+			"clear_expires_at": in.ClearExpiresAt,
+		},
+		AuthScope: permScope,
+		Result: map[string]any{
+			"updated": true,
+		},
+		HighRisk: true,
+	})
+	return &perm, nil
+}
+
+func (s *Service) RevokeMCPSitePermission(ctx context.Context, siteID string) error {
+	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+		return err
+	}
+	if err := s.store.DeleteMCPSitePermission(ctx, siteID); err != nil {
+		return err
+	}
+	s.logActivityWithDetails(ctx, AdminActor(), "mcp_site_perm.revoke", siteID, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Revoked MCP site plugin authorization",
+		AuthScope: &store.ActivityAuthScope{
+			RequiredScope: "admin:mcp_perm",
+			Scopes:        []string{},
+			AllowedRoots:  []string{},
+		},
+		Result: map[string]any{
+			"revoked": true,
+		},
+		HighRisk: true,
+	})
+	return nil
+}
+
+// IsMCPSitePermissionExpired reports whether a site's plugin permission has expired (or has a malformed expiry).
+func IsMCPSitePermissionExpired(perm *store.MCPSitePermission, now time.Time) bool {
+	if perm == nil || perm.ExpiresAt == nil || strings.TrimSpace(*perm.ExpiresAt) == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, strings.TrimSpace(*perm.ExpiresAt))
+	if err != nil {
+		// Fail closed on malformed expiry timestamp
+		return true
+	}
+	return now.UTC().After(exp)
+}
+
+// AuthorizeMCPPlugin checks whether the target site has an active, non-expired grant for requiredScope
+// and returns the site's configured allowed_roots.
+func (s *Service) AuthorizeMCPPlugin(ctx context.Context, siteID, requiredScope string) ([]string, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, ErrAccessDenied
+	}
+	if site.ArchivedAt != nil {
+		return nil, ErrSiteArchived
+	}
+	perm, err := s.store.GetMCPSitePermission(ctx, siteID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrPluginNotAuthorized
+		}
+		return nil, err
+	}
+	if IsMCPSitePermissionExpired(perm, time.Now().UTC()) {
+		return nil, ErrPluginAuthExpired
+	}
+	for _, sc := range perm.Scopes {
+		if sc == requiredScope {
+			return perm.AllowedRoots, nil
+		}
+	}
+	return nil, ErrPluginNotAuthorized
+}
+
+// EffectiveSitePluginPermission returns active scopes & roots for a site (empty if ungranted or expired).
+func (s *Service) EffectiveSitePluginPermission(ctx context.Context, siteID string) (scopes []string, roots []string, expiresAt *string, expired bool) {
+	perm, err := s.store.GetMCPSitePermission(ctx, siteID)
+	if err != nil || perm == nil {
+		return []string{}, []string{}, nil, false
+	}
+	if IsMCPSitePermissionExpired(perm, time.Now().UTC()) {
+		return []string{}, []string{}, perm.ExpiresAt, true
+	}
+	return perm.Scopes, perm.AllowedRoots, perm.ExpiresAt, false
+}
+
+// ==================== Local Data & Activity ====================
+
+func (s *Service) ExportDatabase(ctx context.Context, destPath string) (string, error) {
+	if strings.TrimSpace(destPath) == "" {
+		destPath = filepath.Join(s.workspaceDir, "exports", fmt.Sprintf("noone-export-%s.db", time.Now().UTC().Format("20060102-150405")))
+	}
+	cleanDest := sanitizePath(destPath)
+	if err := s.store.VacuumInto(ctx, destPath); err != nil {
+		s.logActivityWithDetails(ctx, AdminActor(), "workspace.export_db", "", cleanDest, "allow", "error", &store.ActivityDetails{
+			Summary:    "Failed to export SQLite workspace snapshot",
+			Params:     map[string]any{"dest_path": cleanDest},
+			TargetPath: cleanDest,
+			Result:     errorResultDetails(err),
+		})
+		return "", err
+	}
+	res := map[string]any{"path": cleanDest}
+	if st, err := os.Stat(destPath); err == nil {
+		res["size_bytes"] = st.Size()
+	}
+	s.logActivityWithDetails(ctx, AdminActor(), "workspace.export_db", "", cleanDest, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Exported SQLite workspace snapshot via VACUUM INTO",
+		Params:     map[string]any{"dest_path": cleanDest},
+		TargetPath: cleanDest,
+		Result:     res,
+	})
+	return destPath, nil
+}
+
+func (s *Service) ListActivity(ctx context.Context, limit int) ([]store.ActivityEntry, error) {
+	return s.store.ListActivity(ctx, limit)
+}
+
+func (s *Service) ListActivityFiltered(ctx context.Context, f store.ActivityFilter) ([]store.ActivityEntry, error) {
+	return s.store.ListActivityFiltered(ctx, f)
+}
+
+func (s *Service) CountActivityFiltered(ctx context.Context, f store.ActivityFilter) (int, error) {
+	return s.store.CountActivityFiltered(ctx, f)
+}
+
+func (s *Service) GetSiteSnapshotStats(ctx context.Context, siteID string) (int, string, error) {
+	return s.store.GetSiteSnapshotStats(ctx, siteID)
+}
+
+func (s *Service) LogMCPDenied(ctx context.Context, clientID, reqID, action, siteID, path, code string) {
+	s.logActivity(ctx, Actor{Type: "mcp", ClientID: clientID, RequestID: ensureReqID(reqID)}, action, siteID, sanitizePath(path), "deny", code)
+}
+
+func (s *Service) LogActivity(ctx context.Context, actor Actor, action, siteID, resultCode string) {
+	s.logActivity(ctx, actor, action, siteID, "", "allow", resultCode)
+}
+
+func (s *Service) logActivity(ctx context.Context, actor Actor, action, siteID, targetPath, decision, resultCode string) {
+	actType := actor.Type
+	if actType != "mcp" {
+		actType = "admin"
+	}
+	_ = s.store.AppendActivity(context.Background(), store.ActivityEntry{
+		ID:           newID("act"),
+		CreatedAt:    nowRFC3339(),
+		ActorType:    actType,
+		ClientID:     actor.ClientID,
+		RequestID:    ensureReqID(actor.RequestID),
+		Action:       action,
+		TargetSiteID: siteID,
+		TargetPath:   targetPath,
+		Decision:     decision,
+		ResultCode:   resultCode,
+	})
+}
+
+// ==================== Helpers ====================
+
+func validatePluginScopes(in []string) []string {
+	valid := map[string]bool{
+		ScopeFileRead:  true,
+		ScopeFileWrite: true,
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, s := range in {
+		if valid[s] && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func normalizeAllowedRoots(in []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, r := range in {
+		r = strings.TrimSpace(r)
+		if r != "" && !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func errorCodeOf(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var te *nnep.TransportError
+	if errors.As(err, &te) {
+		return string(te.Code)
+	}
+	var fe *fsmanager.Error
+	if errors.As(err, &fe) {
+		return fe.Code
+	}
+	var ce *cmdexec.Error
+	if errors.As(err, &ce) {
+		return ce.Code
+	}
+	var pe *nnep.PluginError
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	switch {
+	case errors.Is(err, ErrSiteArchived):
+		return "site_archived"
+	case errors.Is(err, ErrCredentialMissing):
+		return "credential_missing"
+	case errors.Is(err, ErrCredentialUnbound):
+		return "credential_unbound"
+	case errors.Is(err, ErrAccessDenied):
+		return "access_denied"
+	case errors.Is(err, ErrPluginNotAuthorized):
+		return "authorization_required"
+	case errors.Is(err, ErrPluginAuthExpired):
+		return "authorization_expired"
+	case errors.Is(err, ErrMCPKeyNotConfigured):
+		return "mcp_key_not_configured"
+	case errors.Is(err, ErrInvalidInput):
+		return "invalid_input"
+	case errors.Is(err, javagen.ErrUnavailable):
+		return "javagen_unavailable"
+	case errors.Is(err, javagen.ErrTimeout):
+		return "javagen_timeout"
+	case errors.Is(err, javagen.ErrIntegrity):
+		return "javagen_integrity"
+	case errors.Is(err, store.ErrAlreadyRunning):
+		return "already_running"
+	case errors.Is(err, store.ErrIdempotencyClash):
+		return "idempotency_conflict"
+	case errors.Is(err, store.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, store.ErrConflict):
+		return "conflict"
+	default:
+		return "error"
+	}
+}
+
+func sanitizePath(p string) string {
+	p = strings.TrimSpace(p)
+	if len(p) > 256 {
+		return p[:256]
+	}
+	return p
+}
+
+func newID(prefix string) string {
+	return prefix + "_" + randomHex(8)
+}
+
+func ensureReqID(id string) string {
+	if strings.TrimSpace(id) != "" {
+		return id
+	}
+	return newID("req")
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func nowRFC3339() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}

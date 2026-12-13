@@ -1,0 +1,792 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Add01Icon,
+  Alert02Icon,
+  AlertCircleIcon,
+  Delete02Icon,
+  PlayIcon,
+  PuzzleIcon,
+  RefreshIcon,
+  Upload01Icon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { formatBytes } from '@/components/diagnostics/formatters';
+import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import { TooltipLabel } from '@/components/ui/tooltip';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Progress } from '@/components/ui/progress';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { pushToast } from '@/components/ui/toast';
+import { useI18n } from '@/lib/i18n';
+import { isSiteNonBodyCarrier } from '@/lib/trafficProfile';
+import type { PluginExecResponse, Site, SitePluginsResponse } from '@/types';
+
+interface Props {
+  site: Site;
+  offlineCachedMode?: boolean;
+}
+
+interface ArgRow {
+  id: number;
+  key: string;
+  value: string;
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }) => {
+  const { t, locale } = useI18n();
+  const [data, setData] = useState<SitePluginsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState('');
+  const showRefreshSpin = useDelayedLoading(loading);
+  const spinnerBusyKey = useDelayedAction(busyKey, '');
+  const [errorRaw, setErrorRaw] = useState<unknown>(null);
+  const error: AppError | null = useMemo(
+    () => (errorRaw ? classifyError(errorRaw, locale) : null),
+    [errorRaw, locale]
+  );
+  const [unloadAllConfirm, setUnloadAllConfirm] = useState(false);
+
+  // Load Custom Plugin dialog
+  const [loadOpen, setLoadOpen] = useState(false);
+  const [customPluginId, setCustomPluginId] = useState('');
+  const [customPluginVer, setCustomPluginVer] = useState('1.0.0');
+  const [customEntry, setCustomEntry] = useState(site.runtime === 'dotnet' ? 'NoOnePlugin' : '');
+  const [customFileName, setCustomFileName] = useState('');
+  const [customPayloadB64, setCustomPayloadB64] = useState('');
+  const [customPayloadBytes, setCustomPayloadBytes] = useState(0);
+
+  // Test Invoke dialog
+  const [invokeTarget, setInvokeTarget] = useState<{ id: string; ver: string } | null>(null);
+  const [invokeArgs, setInvokeArgs] = useState<ArgRow[]>([{ id: 1, key: '', value: '' }]);
+  const [invokeResult, setInvokeResult] = useState<PluginExecResponse | null>(null);
+  const [invokeError, setInvokeError] = useState('');
+  const [invoking, setInvoking] = useState(false);
+  const showInvokeSpinner = useDelayedLoading(invoking);
+
+  const loadPlugins = useCallback(
+    async (showSpinner = false) => {
+      if (site.archived_at || offlineCachedMode) {
+        setLoading(false);
+        return;
+      }
+      if (showSpinner) setLoading(true);
+      setErrorRaw(null);
+      try {
+        const res = await api.listSitePlugins(site.id);
+        setData(res);
+      } catch (err) {
+        setErrorRaw(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [offlineCachedMode, site.archived_at, site.id]
+  );
+
+  useEffect(() => {
+    setData(null);
+    loadPlugins(true);
+  }, [loadPlugins]);
+
+  if (site.archived_at) {
+    return (
+      <Alert className="border-status-warn/40">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+        <AlertDescription>{t('plugins.archived_notice')}</AlertDescription>
+      </Alert>
+    );
+  }
+
+  if (offlineCachedMode) {
+    return (
+      <Alert className="border-status-warn/40">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+        <AlertDescription>{t('plugins.offline_notice')}</AlertDescription>
+      </Alert>
+    );
+  }
+
+  const isEphemeral = data?.cache_mode === 'ephemeral';
+  const nonBodyCarrier = isSiteNonBodyCarrier(site);
+  const requestCarrierType = site.traffic_profile?.request.carrier.type || '';
+  const memPct =
+    data && data.cache_max_bytes > 0
+      ? Math.min(100, Math.round((data.cache_bytes / data.cache_max_bytes) * 100))
+      : 0;
+
+  async function handleStageBuiltin(builtinId: string) {
+    setBusyKey(`stage:${builtinId}`);
+    try {
+      const res = await api.loadSitePlugin(site.id, { builtin_id: builtinId });
+      pushToast(
+        res.AlreadyLoaded
+          ? t('plugins.toast_already_staged', { id: builtinId })
+          : t('plugins.toast_staged', {
+              id: res.PluginID,
+              ver: res.PluginVer,
+              name: site.name,
+            }),
+        'success'
+      );
+      await loadPlugins(false);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 4500);
+    } finally {
+      setBusyKey('');
+    }
+  }
+
+  async function handleUnload(pluginId: string) {
+    setBusyKey(`unload:${pluginId}`);
+    try {
+      const res = await api.unloadSitePlugin(site.id, pluginId);
+      pushToast(
+        pluginId === '*'
+          ? t('plugins.toast_unloaded_all', { count: res.Unloaded })
+          : t('plugins.toast_unloaded_one', { id: pluginId, count: res.Unloaded }),
+        'info'
+      );
+      setUnloadAllConfirm(false);
+      await loadPlugins(false);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 4500);
+    } finally {
+      setBusyKey('');
+    }
+  }
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const buf = await file.arrayBuffer();
+    setCustomFileName(file.name);
+    setCustomPayloadBytes(buf.byteLength);
+    setCustomPayloadB64(arrayBufferToBase64(buf));
+    if (!customPluginId.trim()) {
+      const stem = file.name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._-]/g, '_');
+      setCustomPluginId(`custom.${stem.toLowerCase()}`);
+    }
+  }
+
+  async function handleLoadCustomSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!customPluginId.trim() || !customPluginVer.trim() || !customPayloadB64) return;
+    setBusyKey('load:custom');
+    try {
+      const res = await api.loadSitePlugin(site.id, {
+        plugin_id: customPluginId.trim(),
+        plugin_ver: customPluginVer.trim(),
+        entry: customEntry.trim() || undefined,
+        payload_base64: customPayloadB64,
+      });
+      pushToast(
+        t('plugins.toast_loaded_custom', { id: res.PluginID, ver: res.PluginVer }),
+        'success'
+      );
+      setLoadOpen(false);
+      setCustomFileName('');
+      setCustomPayloadB64('');
+      setCustomPayloadBytes(0);
+      await loadPlugins(false);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 5000);
+    } finally {
+      setBusyKey('');
+    }
+  }
+
+  function openInvokeModal(id: string, ver: string) {
+    setInvokeTarget({ id, ver });
+    setInvokeResult(null);
+    setInvokeError('');
+    if (id === 'diag.sys_info') {
+      setInvokeArgs([{ id: 1, key: 'scope', value: 'handshake' }]);
+    } else if (id === 'cmd.exec') {
+      setInvokeArgs([{ id: 1, key: 'cmd', value: 'id' }]);
+    } else if (id === 'fs.manager') {
+      setInvokeArgs([{ id: 1, key: 'action', value: 'list' }]);
+    } else {
+      setInvokeArgs([{ id: 1, key: '', value: '' }]);
+    }
+  }
+
+  async function handleInvokeSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!invokeTarget) return;
+    setInvoking(true);
+    setInvokeError('');
+    setInvokeResult(null);
+    const argsMap: Record<string, string> = {};
+    for (const r of invokeArgs) {
+      if (r.key.trim()) argsMap[r.key.trim()] = r.value;
+    }
+    try {
+      const res = await api.execSitePlugin(site.id, {
+        plugin_id: invokeTarget.id,
+        plugin_ver: invokeTarget.ver,
+        args: argsMap,
+      });
+      setInvokeResult(res);
+      await loadPlugins(false);
+    } catch (err) {
+      setInvokeError(formatErrorHint(err));
+    } finally {
+      setInvoking(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6" data-testid="plugins-view">
+      {nonBodyCarrier && (
+        <Alert
+          className="border-status-warn/40 bg-status-warn/10"
+          data-testid="plugins-non-body-carrier-warning"
+        >
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+          <AlertDescription className="text-xs text-status-warn">
+            {t('plugins.non_body_carrier_warning', { carrier: requestCarrierType })}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {error && data && (
+        <ErrorFeedbackPanel error={error} compact />
+      )}
+
+      {/* Top Capacity Strip & Actions */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="grid grid-cols-2 gap-x-8 gap-y-2 sm:grid-cols-4">
+          <div>
+            <div className="text-[11px] text-muted-foreground">{t('plugins.cache_mode')}</div>
+            <div className="font-mono text-sm font-semibold text-foreground" data-testid="plugins-cache-mode">
+              {data?.cache_mode || (loading ? '...' : '-')}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-muted-foreground">{t('plugins.slots')}</div>
+            <div className="font-mono text-sm font-semibold tabular-nums text-foreground" data-testid="plugins-slot-usage">
+              {data ? `${data.cache_count} / ${data.cache_cap}` : '-'}
+            </div>
+          </div>
+          <div className="min-w-36">
+            <div className="flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>{t('plugins.memory')}</span>
+              {data && data.cache_max_bytes > 0 && (
+                <span className="font-mono tabular-nums">{memPct}%</span>
+              )}
+            </div>
+            <div className="font-mono text-xs font-medium tabular-nums text-foreground">
+              {data ? `${formatBytes(data.cache_bytes)} / ${formatBytes(data.cache_max_bytes)}` : '-'}
+            </div>
+            {data && data.cache_max_bytes > 0 && (
+              <Progress value={memPct} aria-label={t('plugins.memory')} className="mt-1 h-1" />
+            )}
+          </div>
+          <div>
+            <div className="text-[11px] text-muted-foreground">{t('plugins.max_payload')}</div>
+            <div className="font-mono text-sm font-medium tabular-nums text-foreground">
+              {data ? formatBytes(data.max_payload_bytes) : '-'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="plugins-refresh-btn"
+            disabled={loading || Boolean(busyKey)}
+            onClick={() => loadPlugins(true)}
+          >
+            <HugeiconsIcon
+              icon={RefreshIcon}
+              strokeWidth={2}
+              data-icon="inline-start"
+              className={cn(showRefreshSpin && 'animate-spin')}
+            />
+            {t('plugins.refresh')}
+          </Button>
+          {!isEphemeral && (
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="plugins-load-custom-btn"
+              disabled={loading || Boolean(busyKey)}
+              onClick={() => setLoadOpen(true)}
+            >
+              <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('plugins.load_custom')}
+            </Button>
+          )}
+          {!isEphemeral && (data?.cache_count ?? 0) > 0 && (
+            <Button
+              size="sm"
+              variant="destructive"
+              data-testid="plugins-unload-all-btn"
+              disabled={Boolean(busyKey)}
+              onClick={() => setUnloadAllConfirm(true)}
+            >
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('plugins.unload_all')}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {isEphemeral && (
+        <Alert className="border-primary/30">
+          <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-primary" />
+          <AlertDescription>{t('plugins.ephemeral_note')}</AlertDescription>
+        </Alert>
+      )}
+
+      {/* Built-in Official Plugins */}
+      {data && data.builtins.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <h2 className="font-heading text-sm font-semibold text-foreground">
+            {t('plugins.builtins')}
+          </h2>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {data.builtins.map((b) => {
+              const showStageSpinner = spinnerBusyKey === `stage:${b.plugin_id}`;
+              const showUnloadSpinner = spinnerBusyKey === `unload:${b.plugin_id}`;
+              return (
+                <div
+                  key={b.plugin_id}
+                  data-testid={`builtin-plugin-${b.plugin_id}`}
+                  className="flex flex-col justify-between gap-3 rounded-md border border-border/70 bg-muted/20 p-3.5"
+                >
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <code className="font-mono text-xs font-semibold text-foreground">
+                        {b.plugin_id}
+                      </code>
+                      <span
+                        className={cn(
+                          'rounded-sm px-1.5 py-0.5 font-mono text-[10px]',
+                          !b.supported
+                            ? 'bg-muted text-muted-foreground'
+                            : b.loaded
+                            ? 'bg-status-ok/15 text-status-ok'
+                            : 'bg-muted text-muted-foreground'
+                        )}
+                      >
+                        {!b.supported
+                          ? 'N/A'
+                          : b.loaded
+                          ? t('plugins.staged')
+                          : t('plugins.not_loaded')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {b.description}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      v{b.plugin_ver}
+                      {b.supported && b.size_bytes > 0 ? ` · ${formatBytes(b.size_bytes)}` : ''}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {b.supported && !isEphemeral && !b.loaded && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-testid={`stage-builtin-${b.plugin_id}`}
+                          disabled={Boolean(busyKey)}
+                          onClick={() => handleStageBuiltin(b.plugin_id)}
+                        >
+                          {showStageSpinner && <Spinner data-icon="inline-start" />}
+                          {t('plugins.stage')}
+                        </Button>
+                      )}
+                      {b.supported && !isEphemeral && b.loaded && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => handleUnload(b.plugin_id)}
+                        >
+                          {showUnloadSpinner && <Spinner data-icon="inline-start" />}
+                          {t('plugins.unload')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Remote Cached Plugins Table */}
+      <section className="flex flex-col gap-3">
+        <h2 className="font-heading text-sm font-semibold text-foreground">
+          {t('plugins.cached')}
+        </h2>
+        {loading && !data ? (
+          <div className="flex flex-col gap-2 py-4" data-testid="plugins-loading">
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
+          </div>
+        ) : error && !data ? (
+          <div className="flex flex-col gap-3 py-4" data-testid="plugins-error">
+            <ErrorFeedbackPanel error={error} />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loading}
+                onClick={() => void loadPlugins(true)}
+              >
+                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('common.retry')}
+              </Button>
+            </div>
+          </div>
+        ) : !data || data.plugins.length === 0 ? (
+          <Empty className="py-10" data-testid="plugins-empty-cached">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
+              </EmptyMedia>
+              <EmptyTitle>{t('plugins.empty_cached')}</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <Table data-testid="plugins-cached-table">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="pl-2">{t('plugins.col_id')}</TableHead>
+                <TableHead>{t('plugins.col_version')}</TableHead>
+                <TableHead className="text-right">{t('plugins.col_size')}</TableHead>
+                <TableHead className="text-right">{t('plugins.col_hits')}</TableHead>
+                <TableHead>SHA-256</TableHead>
+                <TableHead className="pr-2 text-right">{t('plugins.col_actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.plugins.map((p) => (
+                <TableRow key={p.PluginID} data-testid={`cached-plugin-row-${p.PluginID}`}>
+                  <TableCell className="pl-2 font-mono text-xs font-medium text-foreground">
+                    {p.PluginID}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">
+                    {p.PluginVer}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                    {formatBytes(p.SizeBytes)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular-nums text-foreground">
+                    {p.Hits}
+                  </TableCell>
+                  <TableCell className="font-mono text-[11px] text-muted-foreground">
+                    <TooltipLabel content={p.SHA256Hex} touchBehavior="tap">
+                      <span
+                        tabIndex={0}
+                        className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      >
+                        {p.SHA256Hex.slice(0, 16)}
+                      </span>
+                    </TooltipLabel>
+                  </TableCell>
+                  <TableCell className="pr-2 text-right">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        data-testid={`invoke-plugin-${p.PluginID}`}
+                        disabled={Boolean(busyKey)}
+                        onClick={() => openInvokeModal(p.PluginID, p.PluginVer)}
+                      >
+                        <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+                        {t('plugins.invoke')}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="destructive-ghost"
+                        data-testid={`unload-plugin-${p.PluginID}`}
+                        disabled={Boolean(busyKey)}
+                        onClick={() => handleUnload(p.PluginID)}
+                      >
+                        {t('plugins.unload')}
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </section>
+
+      {/* Load Custom Plugin Modal */}
+      <Dialog
+        open={loadOpen}
+        onOpenChange={(nextOpen) => {
+          setLoadOpen(nextOpen);
+          if (!nextOpen) {
+            setCustomPluginId('');
+            setCustomPluginVer('1.0.0');
+            setCustomEntry(site.runtime === 'dotnet' ? 'NoOnePlugin' : '');
+            setCustomFileName('');
+            setCustomPayloadB64('');
+            setCustomPayloadBytes(0);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md" data-testid="load-custom-plugin-modal">
+          <DialogHeader>
+            <DialogTitle>{t('plugins.load_modal_title')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleLoadCustomSubmit} className="flex flex-col gap-4">
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="custom-plugin-file">
+                  {t('plugins.artifact_file')}
+                </FieldLabel>
+                <Input
+                  id="custom-plugin-file"
+                  type="file"
+                  accept={
+                    site.runtime === 'java'
+                      ? '.class,.jar'
+                      : site.runtime === 'dotnet'
+                      ? '.dll'
+                      : site.runtime === 'php'
+                      ? '.php'
+                      : '.js,.cjs,.mjs'
+                  }
+                  onChange={handleFileSelect}
+                />
+                {customFileName && (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {customFileName} · {formatBytes(customPayloadBytes)}
+                  </span>
+                )}
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field>
+                  <FieldLabel htmlFor="custom-plugin-id">{t('plugins.col_id')}</FieldLabel>
+                  <Input
+                    id="custom-plugin-id"
+                    className="font-mono"
+                    value={customPluginId}
+                    onChange={(e) => setCustomPluginId(e.target.value)}
+                    placeholder={t('plugins.id_placeholder')}
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="custom-plugin-ver">{t('plugins.col_version')}</FieldLabel>
+                  <Input
+                    id="custom-plugin-ver"
+                    className="font-mono"
+                    value={customPluginVer}
+                    onChange={(e) => setCustomPluginVer(e.target.value)}
+                    placeholder={t('plugins.ver_placeholder')}
+                    required
+                  />
+                </Field>
+              </div>
+              {(site.runtime === 'java' || site.runtime === 'dotnet') && (
+                <Field>
+                  <FieldLabel htmlFor="custom-plugin-entry">{t('plugins.entry_class')}</FieldLabel>
+                  <Input
+                    id="custom-plugin-entry"
+                    className="font-mono"
+                    value={customEntry}
+                    onChange={(e) => setCustomEntry(e.target.value)}
+                    placeholder={
+                      site.runtime === 'dotnet'
+                        ? t('plugins.entry_dotnet_placeholder')
+                        : t('plugins.entry_auto_placeholder')
+                    }
+                  />
+                </Field>
+              )}
+            </FieldGroup>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setLoadOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                disabled={busyKey === 'load:custom' || !customPayloadB64 || !customPluginId.trim()}
+              >
+                {spinnerBusyKey === 'load:custom' && <Spinner data-icon="inline-start" />}
+                {t('plugins.load_to_target')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Invoke Plugin Modal */}
+      <Dialog
+        open={Boolean(invokeTarget)}
+        onOpenChange={(open) => {
+          if (!open) setInvokeTarget(null);
+        }}
+      >
+        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-lg" data-testid="invoke-plugin-modal">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              {t('plugins.invoke_modal_title')} · {invokeTarget?.id}@{invokeTarget?.ver}
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleInvokeSubmit} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('plugins.kv_args')}</span>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  onClick={() =>
+                    setInvokeArgs((prev) => [...prev, { id: Date.now(), key: '', value: '' }])
+                  }
+                >
+                  <HugeiconsIcon icon={Add01Icon} strokeWidth={2} className="size-3" />
+                  {t('plugins.add_arg')}
+                </button>
+              </div>
+              {invokeArgs.map((row) => (
+                <div key={row.id} className="flex items-center gap-1.5">
+                  <Input
+                    className="h-7 w-36 font-mono text-xs"
+                    placeholder={t('plugins.arg_key_placeholder')}
+                    value={row.key}
+                    onChange={(e) =>
+                      setInvokeArgs((prev) =>
+                        prev.map((x) => (x.id === row.id ? { ...x, key: e.target.value } : x))
+                      )
+                    }
+                  />
+                  <Input
+                    className="h-7 min-w-0 flex-1 font-mono text-xs"
+                    placeholder={t('plugins.arg_value_placeholder')}
+                    value={row.value}
+                    onChange={(e) =>
+                      setInvokeArgs((prev) =>
+                        prev.map((x) => (x.id === row.id ? { ...x, value: e.target.value } : x))
+                      )
+                    }
+                  />
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => setInvokeArgs((prev) => prev.filter((x) => x.id !== row.id))}
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            {invokeError && (
+              <Alert variant="destructive">
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                <AlertDescription>{invokeError}</AlertDescription>
+              </Alert>
+            )}
+
+            {invokeResult && (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+                  <span>
+                    cache_hit={invokeResult.cache_hit ? '1' : '0'} · {invokeResult.duration_ms} ms
+                  </span>
+                  <span>{t('plugins.result_keys', { count: Object.keys(invokeResult.result).length })}</span>
+                </div>
+                <pre className="max-h-60 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                  {JSON.stringify(invokeResult.result, null, 2)}
+                </pre>
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setInvokeTarget(null)}>
+                {t('common.close')}
+              </Button>
+              <Button type="submit" disabled={invoking} data-testid="invoke-plugin-submit">
+                {showInvokeSpinner && <Spinner data-icon="inline-start" />}
+                {t('plugins.execute')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Unload All Confirmation */}
+      <AlertDialog open={unloadAllConfirm} onOpenChange={setUnloadAllConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('plugins.unload_all_title')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('plugins.unload_all_desc', {
+                count: data?.cache_count ?? 0,
+                name: site.name,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => handleUnload('*')}>
+              {t('plugins.unload_all')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};

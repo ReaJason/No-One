@@ -1,0 +1,813 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"noone/internal/app"
+	"noone/internal/fsmanager"
+	"noone/internal/javagen"
+	"noone/internal/nnep"
+	"noone/internal/store"
+)
+
+type ToolMetadata struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+type ToolSpec struct {
+	Name          string
+	Description   string
+	Category      string
+	RequiredScope string
+	AuditActions  []string
+	InputType     reflect.Type
+	Register      func(srv *mcp.Server)
+}
+
+func newToolSpec[In any](
+	name, description, category, requiredScope string,
+	auditActions []string,
+	handler mcp.ToolHandlerFor[In, map[string]any],
+) ToolSpec {
+	var zero In
+	return ToolSpec{
+		Name:          name,
+		Description:   description,
+		Category:      category,
+		RequiredScope: requiredScope,
+		AuditActions:  auditActions,
+		InputType:     reflect.TypeOf(zero),
+		Register: func(srv *mcp.Server) {
+			mcp.AddTool(srv, &mcp.Tool{
+				Name:        name,
+				Description: description,
+			}, handler)
+		},
+	}
+}
+
+func (s *Server) Tools() []ToolSpec {
+	var specs []ToolSpec
+	specs = append(specs, s.siteOnboardingTools()...)
+	specs = append(specs, s.trafficProfileTools()...)
+	specs = append(specs, s.diagTools()...)
+	specs = append(specs, s.fileReadTools()...)
+	specs = append(specs, s.fileWriteTools()...)
+	return specs
+}
+
+func (s *Server) ToolMetadata() []ToolMetadata {
+	specs := s.Tools()
+	out := make([]ToolMetadata, 0, len(specs))
+	for _, spec := range specs {
+		out = append(out, ToolMetadata{
+			Name:        spec.Name,
+			Description: spec.Description,
+		})
+	}
+	return out
+}
+
+type emptyArgs struct{}
+
+type siteIDArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target site ID"`
+}
+
+type createSiteArgs struct {
+	Name              string               `json:"name" jsonschema:"Human-readable site name"`
+	Runtime           string               `json:"runtime" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
+	GroupID           string               `json:"group_id,omitempty" jsonschema:"Optional site group ID (defaults to 'default')"`
+	Endpoint          string               `json:"endpoint,omitempty" jsonschema:"Optional deployed HTTP/HTTPS endpoint URL (can also be set later with update_site)"`
+	ProxyURL          string               `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080)"`
+	TLSVerify         bool                 `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS certificate verification (default false)"`
+	CACertPEM         string               `json:"ca_cert_pem,omitempty" jsonschema:"Optional custom CA certificate PEM for HTTPS verification"`
+	CustomHeaders     map[string]string    `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (e.g. traffic gate headers from download_script connection_patch.suggested_headers)"`
+	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (e.g. traffic gate params from download_script connection_patch.suggested_query_params)"`
+	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional versioned HTTP traffic profile controlling method, carrier, encoding, and response wrapper"`
+	TrafficProfileID  string               `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a traffic profile from the template library"`
+}
+
+type updateSiteArgs struct {
+	SiteID            string               `json:"site_id" jsonschema:"Target site ID"`
+	GroupID           *string              `json:"group_id,omitempty" jsonschema:"Optional site group ID (empty string moves site to 'default')"`
+	Name              *string              `json:"name,omitempty" jsonschema:"Updated site name"`
+	Runtime           *string              `json:"runtime,omitempty" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
+	Endpoint          *string              `json:"endpoint,omitempty" jsonschema:"Deployed HTTP/HTTPS endpoint URL"`
+	ProxyURL          *string              `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (empty string clears proxy)"`
+	TLSVerify         *bool                `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS certificate verification"`
+	CACertPEM         *string              `json:"ca_cert_pem,omitempty" jsonschema:"Custom CA certificate PEM"`
+	CustomHeaders     map[string]string    `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (pass {} to clear; omit to preserve existing)"`
+	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (pass {} to clear; omit to preserve existing)"`
+	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Updated versioned HTTP traffic profile"`
+	TrafficProfileID  *string              `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
+}
+
+type downloadScriptArgs struct {
+	SiteID           string               `json:"site_id" jsonschema:"Target site ID"`
+	SaveAs           string               `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
+	Profile          string               `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
+	JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), Tomcat UpgradeProtocol, agent injectors, Jetty Customizer, Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction, and Struts2 Action"`
+	TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
+	TrafficProfileID string               `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
+	IncludeContent   bool                 `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
+}
+
+type confirmDeploymentArgs struct {
+	SiteID             string `json:"site_id" jsonschema:"Target site ID"`
+	TrafficProfileHash string `json:"traffic_profile_hash" jsonschema:"Pending or active traffic profile contract hash"`
+}
+
+type previewTrafficProfileArgs struct {
+	TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Inline versioned HTTP traffic profile to validate and preview"`
+	TrafficProfileID string               `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a stored traffic profile to load and preview"`
+	Sample           string               `json:"sample,omitempty" jsonschema:"Optional sample payload bytes used to render the wire preview"`
+}
+
+type listSnapshotsArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target site ID"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Maximum snapshots to return (default 20)"`
+}
+
+type getSnapshotArgs struct {
+	SiteID     string `json:"site_id" jsonschema:"Target site ID"`
+	SnapshotID string `json:"snapshot_id,omitempty" jsonschema:"Optional snapshot run_id; defaults to latest succeeded snapshot"`
+	Format     string `json:"format,omitempty" jsonschema:"summary (<=2048B default) or full"`
+}
+
+type collectSnapshotArgs struct {
+	SiteID         string `json:"site_id" jsonschema:"Target site ID"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key for deduplication"`
+}
+
+type fileListArgs struct {
+	SiteID   string `json:"site_id" jsonschema:"Target site ID (requires per-site file:read authorization)"`
+	Path     string `json:"path,omitempty" jsonschema:"Remote directory path"`
+	Page     int    `json:"page,omitempty" jsonschema:"Page number (default 1)"`
+	PageSize int    `json:"page_size,omitempty" jsonschema:"Entries per page (default 100, max 500)"`
+	Sort     string `json:"sort,omitempty" jsonschema:"Sort field: name, mtime, or size"`
+	Order    string `json:"order,omitempty" jsonschema:"Sort order: asc or desc"`
+}
+
+type fileReadArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site file:read authorization)"`
+	Path      string `json:"path" jsonschema:"Remote file path"`
+	Mode      string `json:"mode,omitempty" jsonschema:"bytes (default) or lines"`
+	Offset    int64  `json:"offset,omitempty" jsonschema:"Byte offset (for bytes mode)"`
+	StartLine int    `json:"start_line,omitempty" jsonschema:"1-indexed start line (for lines mode)"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Max bytes (<=524288) or max lines (<=1000)"`
+}
+
+type fileDownloadArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target site ID (requires per-site file:read authorization)"`
+	Path   string `json:"path" jsonschema:"Remote file path to download"`
+	SaveAs string `json:"save_as,omitempty" jsonschema:"Relative filename inside this site's workspace downloads directory"`
+}
+
+type fileWriteArgs struct {
+	SiteID        string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
+	Path          string `json:"path" jsonschema:"Remote file path"`
+	Content       string `json:"content" jsonschema:"UTF-8 text content (max 512 KiB)"`
+	CreateParents bool   `json:"create_parents,omitempty" jsonschema:"Create missing parent directories"`
+	Overwrite     *bool  `json:"overwrite,omitempty" jsonschema:"Overwrite existing file (default true)"`
+}
+
+type fileUploadArgs struct {
+	SiteID        string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
+	Path          string `json:"path" jsonschema:"Remote destination file path"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes"`
+	LocalPath     string `json:"local_path,omitempty" jsonschema:"Local file path inside this site's workspace downloads directory"`
+	CreateParents bool   `json:"create_parents,omitempty" jsonschema:"Create missing parent directories"`
+}
+
+type fileDeleteArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
+	Path      string `json:"path" jsonschema:"Remote file or directory path"`
+	Recursive bool   `json:"recursive,omitempty" jsonschema:"Recursively delete directory (default false)"`
+}
+
+func (s *Server) siteOnboardingTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"list_sites",
+			"List active websites managed by NoOne along with each site's current per-site plugin authorizations.",
+			"site_onboarding",
+			"",
+			nil,
+			func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, map[string]any, error) {
+				sites, err := s.app.ListSites(ctx, false)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				perms, _ := s.app.ListMCPSitePermissions(ctx)
+				permBySite := make(map[string]store.MCPSitePermission, len(perms))
+				for _, p := range perms {
+					permBySite[p.SiteID] = p
+				}
+				out := make([]map[string]any, 0, len(sites))
+				for _, st := range sites {
+					p, ok := permBySite[st.ID]
+					out = append(out, s.enrichMCPSiteWithPerm(st, p, ok))
+				}
+				return nil, map[string]any{"sites": out}, nil
+			},
+		),
+		newToolSpec(
+			"get_site",
+			"Get metadata and current plugin authorizations for a single website.",
+			"site_onboarding",
+			"",
+			nil,
+			func(ctx context.Context, _ *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
+				site, err := s.app.GetSite(ctx, args.SiteID)
+				if err != nil {
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
+				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
+			},
+		),
+		newToolSpec(
+			"create_site",
+			"Create a new managed website (java, php, dotnet, nodejs, or asp) with an isolated PSK in the local secret store. Supports optional custom_headers and custom_query_params for traffic gates. Next step: call download_script, deploy via another deployment MCP, apply connection_patch / endpoint via update_site if needed, then call connect_site.",
+			"site_onboarding",
+			"",
+			[]string{"site.create"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, args createSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				site, err := s.app.CreateSiteAs(ctx, actor, app.CreateSiteInput{
+					GroupID:           args.GroupID,
+					Name:              args.Name,
+					Runtime:           args.Runtime,
+					Endpoint:          args.Endpoint,
+					ProxyURL:          args.ProxyURL,
+					TLSVerify:         args.TLSVerify,
+					CACertPEM:         args.CACertPEM,
+					CustomHeaders:     args.CustomHeaders,
+					CustomQueryParams: args.CustomQueryParams,
+					TrafficProfile:    args.TrafficProfile,
+					TrafficProfileID:  args.TrafficProfileID,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{
+					"site":      s.enrichMCPSite(ctx, *site),
+					"next_step": "Call download_script with site_id to generate and save the inline-PSK script for deployment.",
+				}, nil
+			},
+		),
+		newToolSpec(
+			"update_site",
+			"Update site configuration, runtime, and the active traffic profile. Traffic profile changes update the online connection contract.",
+			"site_onboarding",
+			"",
+			[]string{"site.update"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, args updateSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				in := app.UpdateSiteInput{
+					GroupID:   args.GroupID,
+					Name:      args.Name,
+					Runtime:   args.Runtime,
+					Endpoint:  args.Endpoint,
+					ProxyURL:  args.ProxyURL,
+					TLSVerify: args.TLSVerify,
+					CACertPEM: args.CACertPEM,
+				}
+				if args.CustomHeaders != nil {
+					h := args.CustomHeaders
+					in.CustomHeaders = &h
+				}
+				if args.CustomQueryParams != nil {
+					q := args.CustomQueryParams
+					in.CustomQueryParams = &q
+				}
+				in.TrafficProfile = args.TrafficProfile
+				in.TrafficProfileID = args.TrafficProfileID
+				site, err := s.app.UpdateSiteAs(ctx, actor, args.SiteID, in)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
+			},
+		),
+		newToolSpec(
+			"download_script",
+			"Compile only the requested deployment script with an optional traffic profile and save it in the workspace. The operation updates pending_hash and does not change the site's online connection profile or deployed hash.",
+			"site_onboarding",
+			"",
+			[]string{"site.download_script"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, args downloadScriptArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				targetProfile := args.TrafficProfile
+				if targetProfile == nil && strings.TrimSpace(args.TrafficProfileID) != "" {
+					profile, profileErr := s.app.GetTrafficProfile(ctx, args.TrafficProfileID)
+					if profileErr != nil {
+						return errToolResult(profileErr), nil, nil
+					}
+					targetProfile = profile
+				}
+				dl, err := s.app.DownloadScriptToWorkspaceWithTrafficProfile(ctx, actor, args.SiteID, args.SaveAs, args.Profile, args.JavaOptions, targetProfile)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				out := map[string]any{
+					"site_id":        dl.SiteID,
+					"runtime":        dl.Script.Runtime,
+					"profile":        dl.Script.Profile,
+					"filename":       dl.Script.Filename,
+					"content_type":   dl.Script.ContentType,
+					"local_path":     dl.LocalPath,
+					"size_bytes":     dl.SizeBytes,
+					"sha256":         dl.Script.SHA256,
+					"deploy_guide":   dl.Script.DeployGuide,
+					"rollback_guide": dl.Script.RollbackGuide,
+					"traffic_profile_id": func() string {
+						if dl.Script.TrafficProfile != nil {
+							return dl.Script.TrafficProfile.ID
+						}
+						return ""
+					}(),
+					"traffic_profile_hash": func() string {
+						if dl.Script.TrafficProfile != nil {
+							return dl.Script.TrafficProfile.Hash
+						}
+						return ""
+					}(),
+				}
+				if len(dl.Artifacts) > 0 {
+					out["artifacts"] = dl.Artifacts
+				}
+				if dl.Script.ConnectorSHA256 != "" {
+					out["connector_sha256"] = dl.Script.ConnectorSHA256
+				}
+				if dl.Script.ConnectionPatch != nil {
+					out["connection_patch"] = dl.Script.ConnectionPatch
+				}
+				if args.IncludeContent {
+					out["content"] = dl.Script.Content
+				}
+				return nil, out, nil
+			},
+		),
+		newToolSpec(
+			"confirm_deployment",
+			"Confirm that a generated connector script was deployed to the target site and move its pending traffic contract to deployed state.",
+			"site_onboarding",
+			"",
+			[]string{"site.deployment.confirm"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, args confirmDeploymentArgs) (*mcp.CallToolResult, map[string]any, error) {
+				site, err := s.app.ConfirmDeployment(ctx, actorFromCtx(ctx), args.SiteID, args.TrafficProfileHash)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
+			},
+		),
+	}
+}
+
+func (s *Server) trafficProfileTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"list_traffic_profiles",
+			"List built-in and custom HTTP traffic profiles.",
+			"traffic_profile",
+			"",
+			nil,
+			func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, map[string]any, error) {
+				profiles, err := s.app.ListTrafficProfiles(ctx)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{"traffic_profiles": profiles}, nil
+			},
+		),
+		newToolSpec(
+			"preview_traffic_profile",
+			"Validate a traffic profile and preview its encoded request and response.",
+			"traffic_profile",
+			"",
+			nil,
+			func(ctx context.Context, _ *mcp.CallToolRequest, args previewTrafficProfileArgs) (*mcp.CallToolResult, map[string]any, error) {
+				profile := args.TrafficProfile
+				if profile == nil && strings.TrimSpace(args.TrafficProfileID) != "" {
+					loaded, err := s.app.GetTrafficProfile(ctx, args.TrafficProfileID)
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					profile = loaded
+				}
+				if profile == nil {
+					return errToolResult(fmt.Errorf("traffic_profile or traffic_profile_id is required")), nil, nil
+				}
+				preview, err := s.app.PreviewTrafficProfile(*profile, []byte(args.Sample), time.Unix(1700000000, 0))
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				hash, err := profile.ContractHash()
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{
+					"preview":                    preview,
+					"contract_hash":              hash,
+					"max_non_body_carrier_bytes": nnep.MaxNonBodyCarrierBytes,
+					"max_encoded_request_bytes":  preview.MaxEncodedRequestBytes,
+					"max_encoded_response_bytes": preview.MaxEncodedResponseBytes,
+				}, nil
+			},
+		),
+	}
+}
+
+func (s *Server) diagTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"connect_site",
+			"Verify connectivity via authenticated NNEP handshake and, on first successful connection (when no snapshot exists yet), automatically collect and save the initial diag.sys_info diagnostic snapshot.",
+			"diagnostics",
+			"",
+			[]string{"site.check_connection", "diag.collect"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				res, err := s.app.ConnectSite(ctx, actor, args.SiteID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				out := map[string]any{
+					"ok":               true,
+					"site_id":          args.SiteID,
+					"runtime_reported": res.RuntimeReported,
+					"auto_collected":   res.AutoCollected,
+				}
+				if res.AutoCollectErr != "" {
+					out["auto_collect_error"] = res.AutoCollectErr
+				}
+				if res.InitialSnapshot != nil {
+					out["initial_snapshot"] = map[string]any{
+						"snapshot_id": res.InitialSnapshot.RunID,
+						"observed_at": res.InitialSnapshot.ObservedAt,
+						"received_at": res.InitialSnapshot.ReceivedAt,
+						"runtime":     res.InitialSnapshot.Runtime,
+						"summary":     res.InitialSnapshot.SummaryText,
+					}
+				}
+				return nil, out, nil
+			},
+		),
+		newToolSpec(
+			"check_connection",
+			"Check connectivity to a website via authenticated NNEP ping without triggering snapshot collection.",
+			"diagnostics",
+			"",
+			[]string{"site.check_connection"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				rt, err := s.app.CheckConnection(ctx, actor, args.SiteID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{"ok": true, "site_id": args.SiteID, "runtime": rt, "runtime_reported": rt}, nil
+			},
+		),
+		newToolSpec(
+			"collect_snapshot",
+			"Trigger live diagnostic snapshot collection (diag.sys_info) with optional idempotency_key.",
+			"diagnostics",
+			"",
+			[]string{"diag.collect"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args collectSnapshotArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				snap, run, err := s.app.CollectSnapshot(ctx, actor, args.SiteID, args.IdempotencyKey)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				out := map[string]any{
+					"run_id":  run.ID,
+					"site_id": args.SiteID,
+					"status":  run.Status,
+				}
+				if snap != nil {
+					out["snapshot_id"] = snap.RunID
+					out["observed_at"] = snap.ObservedAt
+					out["received_at"] = snap.ReceivedAt
+					out["summary"] = snap.SummaryText
+				}
+				return nil, out, nil
+			},
+		),
+		newToolSpec(
+			"list_snapshots",
+			"List historical diagnostic snapshots for a website.",
+			"diagnostics",
+			"",
+			nil,
+			func(ctx context.Context, _ *mcp.CallToolRequest, args listSnapshotsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				if _, err := s.app.GetSite(ctx, args.SiteID); err != nil {
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
+				limit := args.Limit
+				if limit <= 0 {
+					limit = 20
+				}
+				snaps, err := s.app.ListSnapshotMetas(ctx, args.SiteID, limit)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				items := make([]map[string]any, 0, len(snaps))
+				for _, sn := range snaps {
+					items = append(items, map[string]any{
+						"snapshot_id":       sn.RunID,
+						"site_id":           sn.SiteID,
+						"observed_at":       sn.ObservedAt,
+						"received_at":       sn.ReceivedAt,
+						"schema_version":    sn.SchemaVersion,
+						"collector_version": sn.CollectorVersion,
+						"runtime":           sn.Runtime,
+					})
+				}
+				return nil, map[string]any{"snapshots": items}, nil
+			},
+		),
+		newToolSpec(
+			"get_snapshot",
+			"Get a diagnostic snapshot (defaults to latest succeeded snapshot in compact summary format <= 2048B).",
+			"diagnostics",
+			"",
+			nil,
+			func(ctx context.Context, _ *mcp.CallToolRequest, args getSnapshotArgs) (*mcp.CallToolResult, map[string]any, error) {
+				if _, err := s.app.GetSite(ctx, args.SiteID); err != nil {
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
+				sn, err := s.app.GetSnapshot(ctx, args.SiteID, args.SnapshotID)
+				if err != nil {
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
+				format := strings.ToLower(strings.TrimSpace(args.Format))
+				if format == "" {
+					format = "summary"
+				}
+				out := map[string]any{
+					"snapshot_id":       sn.RunID,
+					"site_id":           sn.SiteID,
+					"observed_at":       sn.ObservedAt,
+					"received_at":       sn.ReceivedAt,
+					"schema_version":    sn.SchemaVersion,
+					"collector_version": sn.CollectorVersion,
+					"runtime":           sn.Runtime,
+					"summary":           sn.SummaryText,
+				}
+				if format == "full" {
+					var body any
+					_ = json.Unmarshal([]byte(sn.BodyJSON), &body)
+					out["body"] = body
+				}
+				return nil, out, nil
+			},
+		),
+	}
+}
+
+func (s *Server) fileReadTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"file_list",
+			"List directory entries on a website (fs.manager plugin; denied by default unless file:read is authorized for this site in NoOne Desktop).",
+			"file_read",
+			app.ScopeFileRead,
+			[]string{"file.list", "mcp.file_list"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileListArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_list", args.SiteID, args.Path, app.ScopeFileRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FileList(ctx, actor, args.SiteID, fsmanager.ListRequest{
+					Path:         args.Path,
+					Page:         args.Page,
+					PageSize:     args.PageSize,
+					Sort:         args.Sort,
+					Order:        args.Order,
+					AllowedRoots: roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_read",
+			"Read a remote file with byte or line pagination (fs.manager plugin; denied by default unless file:read is authorized for this site in NoOne Desktop).",
+			"file_read",
+			app.ScopeFileRead,
+			[]string{"file.read", "mcp.file_read"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileReadArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_read", args.SiteID, args.Path, app.ScopeFileRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FileRead(ctx, actor, args.SiteID, fsmanager.ReadRequest{
+					Path:         args.Path,
+					Mode:         args.Mode,
+					Offset:       args.Offset,
+					StartLine:    args.StartLine,
+					Limit:        args.Limit,
+					AllowedRoots: roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_download",
+			"Download a remote file via chunked transfer into this site's workspace downloads directory (fs.manager plugin; denied by default unless file:read is authorized for this site in NoOne Desktop).",
+			"file_read",
+			app.ScopeFileRead,
+			[]string{"file.download", "mcp.file_download"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_download", args.SiteID, args.Path, app.ScopeFileRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				saveAs := strings.TrimSpace(args.SaveAs)
+				if saveAs == "" {
+					saveAs = filepath.Base(args.Path)
+				}
+				siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
+				resp, err := s.app.FileDownloadToDir(ctx, actor, args.SiteID, args.Path, siteDownloadsDir, saveAs, fsmanager.DefaultChunkSize, roots)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+func (s *Server) fileWriteTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"file_write",
+			"Write UTF-8 text content (<= 512 KiB) to a remote file within authorized roots (fs.manager plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"file_write",
+			app.ScopeFileWrite,
+			[]string{"file.write", "mcp.file_write"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileWriteArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_write", args.SiteID, args.Path, app.ScopeFileWrite)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				overwrite := true
+				if args.Overwrite != nil {
+					overwrite = *args.Overwrite
+				}
+				resp, err := s.app.FileWrite(ctx, actor, args.SiteID, fsmanager.WriteRequest{
+					Path:          args.Path,
+					Content:       []byte(args.Content),
+					CreateParents: args.CreateParents,
+					Overwrite:     overwrite,
+					AllowedRoots:  roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_upload",
+			"Upload file bytes (base64 or site-scoped workspace local file) via chunked transfer with SHA-256 verification (fs.manager plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"file_write",
+			app.ScopeFileWrite,
+			[]string{"file.upload", "mcp.file_upload"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileUploadArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_upload", args.SiteID, args.Path, app.ScopeFileWrite)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if args.LocalPath != "" {
+					siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
+					safeLocal, err := fsmanager.EnsureWithinLocalDir(siteDownloadsDir, args.LocalPath)
+					if err != nil {
+						scopes, effectiveRoots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, args.SiteID)
+						authScope := &store.ActivityAuthScope{
+							RequiredScope: app.ScopeFileWrite,
+							Scopes:        scopes,
+							AllowedRoots:  effectiveRoots,
+							Expired:       expired,
+						}
+						if expiresAt != nil {
+							authScope.ExpiresAt = *expiresAt
+						}
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.file_upload", args.SiteID, args.Path, "permission_denied", &store.ActivityDetails{
+							Summary: "Local upload source outside site downloads directory",
+							Params: map[string]any{
+								"tool":           "file_upload",
+								"requested_path": args.Path,
+								"local_path":     filepath.Base(args.LocalPath),
+								"create_parents": args.CreateParents,
+							},
+							TargetPath: args.Path,
+							AuthScope:  authScope,
+							Result: map[string]any{
+								"error_code":    "permission_denied",
+								"error_message": err.Error(),
+							},
+							HighRisk: true,
+						})
+						return errToolResult(err), nil, nil
+					}
+					resp, err := s.app.FileUploadLocal(ctx, actor, args.SiteID, args.Path, safeLocal, args.CreateParents, fsmanager.DefaultChunkSize, roots)
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					return nil, toMap(resp), nil
+				}
+				raw, err := base64.StdEncoding.DecodeString(args.ContentBase64)
+				if err != nil {
+					return errToolResult(fmt.Errorf("invalid content_base64: %w", err)), nil, nil
+				}
+				resp, err := s.app.FileUploadReader(ctx, actor, args.SiteID, args.Path, bytes.NewReader(raw), int64(len(raw)), args.CreateParents, fsmanager.DefaultChunkSize, roots)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_delete",
+			"Delete a remote file or directory (default recursive=false) within authorized roots (fs.manager plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"file_write",
+			app.ScopeFileWrite,
+			[]string{"file.delete", "mcp.file_delete"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileDeleteArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_delete", args.SiteID, args.Path, app.ScopeFileWrite)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FileDelete(ctx, actor, args.SiteID, fsmanager.DeleteRequest{
+					Path:         args.Path,
+					Recursive:    args.Recursive,
+					AllowedRoots: roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}

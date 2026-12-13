@@ -1,0 +1,120 @@
+services:
+  php-fpm:
+    image: php:8.4-fpm-alpine
+    hostname: lab-php-fpm
+    environment:
+      SERVICE_NAME: lab-php-fpm
+      APP_ENV: lab-php-fpm
+      TEST_SECRET_CANARY: lab-secret-must-not-leak-php
+    volumes:
+      - ./runtime/php/web:/var/www/html
+      - ./runtime/php/sandbox:/sandbox
+      - ./runtime/php/readonly:/sandbox/readonly_dir:ro
+      - ./runtime/outside/secret.txt:/sandbox_outside_secret.txt:ro
+      - ./hosts/php/zz-env.conf:/usr/local/etc/php-fpm.d/zz-env.conf:ro
+      - ./hosts/php/zz-opcache.ini:/usr/local/etc/php/conf.d/zz-opcache.ini:ro
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 1s
+
+  tomcat10:
+    image: tomcat:10.1-jdk17-temurin
+    hostname: lab-tomcat10
+    environment:
+      SERVICE_NAME: lab-tomcat10
+      APP_ENV: lab-tomcat10
+      SPRING_PROFILES_ACTIVE: lab-blue-team
+      TEST_SECRET_CANARY: lab-secret-must-not-leak-java
+    ports:
+      - "${LAB_TOMCAT_HOST_ADDR:-127.0.0.1}:${LAB_TOMCAT_HOST_PORT:-38082}:8080"
+    volumes:
+      - ./runtime/java/web:/usr/local/tomcat/webapps/ROOT
+      - ./runtime/java/sandbox:/sandbox
+      - ./runtime/java/readonly:/sandbox/readonly_dir:ro
+      - ./runtime/outside/secret.txt:/sandbox_outside_secret.txt:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/index.jsp"]
+      interval: 2s
+      timeout: 2s
+      retries: 25
+      start_period: 3s
+
+  node22:
+    image: node:22-alpine
+    hostname: lab-node22
+    ports:
+      - "127.0.0.1:28084:3000"
+    environment:
+      SERVICE_NAME: lab-node22
+      APP_ENV: lab-node22
+      NODE_ENV: lab-node22
+      TEST_SECRET_CANARY: lab-secret-must-not-leak-node
+      NOONE_DEPLOY_FILE: /deploy/noone-middleware.js
+    volumes:
+      - ./hosts/node/server.js:/app/server.js:ro
+      - ./runtime/node/deploy:/deploy
+      - ./runtime/node/sandbox:/sandbox
+      - ./runtime/node/readonly:/sandbox/readonly_dir:ro
+      - ./runtime/outside/secret.txt:/sandbox_outside_secret.txt:ro
+    command: ["node", "/app/server.js"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+      start_period: 1s
+
+  aspnet8:
+    image: mcr.microsoft.com/dotnet/aspnet:8.0-alpine
+    hostname: lab-aspnet8
+    environment:
+      SERVICE_NAME: lab-aspnet8
+      APP_ENV: lab-aspnet8
+      ASPNETCORE_ENVIRONMENT: lab-aspnet8
+      TEST_SECRET_CANARY: lab-secret-must-not-leak-dotnet
+      NOONE_DEPLOY_DLL: /deploy/NoOneMiddleware.dll
+    volumes:
+      - ./hosts/dotnet/publish:/app:ro
+      - ./runtime/dotnet/deploy:/deploy
+      - ./runtime/dotnet/sandbox:/sandbox
+      - ./runtime/dotnet/readonly:/sandbox/readonly_dir:ro
+      - ./runtime/outside/secret.txt:/sandbox_outside_secret.txt:ro
+    command: ["dotnet", "/app/NoOneLabHost.dll"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 2s
+
+  lab-nginx:
+    image: nginx:stable-alpine
+    hostname: lab-nginx
+    depends_on:
+      php-fpm:
+        condition: service_healthy
+      tomcat10:
+        condition: service_healthy
+      aspnet8:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:28081:8081"
+      - "127.0.0.1:28082:8082"
+      - "127.0.0.1:28442:8442"
+      - "127.0.0.1:28443:8443"
+      - "127.0.0.1:28085:8085"
+      - "127.0.0.1:28445:8445"
+      - "127.0.0.1:28089:8089"
+    volumes:
+      - ./hosts/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs/generated/serving:/etc/nginx/certs:ro
+      - ./runtime/php/web:/var/www/html:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8089/business-only"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+      start_period: 1s

@@ -1,0 +1,118 @@
+package javagen
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+const (
+	maxServerCatalogBytes = 1024 * 1024
+	serverCatalogFlag     = "--list-servers"
+)
+
+type serverCatalogResponse struct {
+	SchemaVersion string               `json:"schema_version"`
+	Servers       []ServerCatalogEntry `json:"servers"`
+}
+
+func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dir, javaBin, jarPath, err := discoverRuntime()
+	if err != nil {
+		return nil, err
+	}
+	expectedConnSHA, err := expectedConnectorSHA256()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.verifyIntegrityCached(dir, expectedConnSHA); err != nil {
+		return nil, err
+	}
+
+	r.serverMu.Lock()
+	defer r.serverMu.Unlock()
+	if r.serverDir == dir && r.servers != nil {
+		return cloneServerCatalog(r.servers), nil
+	}
+
+	select {
+	case r.sem <- struct{}{}:
+		defer func() { <-r.sem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	catalog, err := r.readServerCatalog(ctx, javaBin, jarPath)
+	if err != nil {
+		return nil, err
+	}
+	r.serverDir = dir
+	r.servers = catalog
+	return cloneServerCatalog(catalog), nil
+}
+
+func (r *Runner) readServerCatalog(ctx context.Context, javaBin, jarPath string) ([]ServerCatalogEntry, error) {
+	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli server catalog", maxServerCatalogBytes, nil, "", serverCatalogFlag)
+	if err != nil {
+		return nil, err
+	}
+
+	var response serverCatalogResponse
+	if err := json.Unmarshal(outBytes, &response); err != nil {
+		return nil, fmt.Errorf("decode javagen-cli server catalog: %w", err)
+	}
+	if err := validateServerCatalog(response); err != nil {
+		return nil, err
+	}
+	return response.Servers, nil
+}
+
+func validateServerCatalog(response serverCatalogResponse) error {
+	if response.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("%w: unexpected server catalog schema_version: %q", ErrIntegrity, response.SchemaVersion)
+	}
+	if len(response.Servers) == 0 {
+		return fmt.Errorf("%w: server catalog is empty", ErrIntegrity)
+	}
+	seen := make(map[string]struct{}, len(response.Servers))
+	for index, server := range response.Servers {
+		name := strings.TrimSpace(server.Name)
+		if name == "" {
+			return fmt.Errorf("%w: server[%d] has no name", ErrIntegrity, index)
+		}
+		if _, duplicate := seen[name]; duplicate {
+			return fmt.Errorf("%w: duplicate server %q", ErrIntegrity, name)
+		}
+		seen[name] = struct{}{}
+		if server.MinimumTargetJREVersion <= 0 {
+			return fmt.Errorf("%w: server %q has invalid minimum_target_jre_version", ErrIntegrity, name)
+		}
+		if len(server.ShellTypes) == 0 {
+			return fmt.Errorf("%w: server %q has no shell types", ErrIntegrity, name)
+		}
+		for typeIndex, shellType := range server.ShellTypes {
+			if strings.TrimSpace(shellType) == "" {
+				return fmt.Errorf("%w: server %q shell_types[%d] is empty", ErrIntegrity, name, typeIndex)
+			}
+		}
+	}
+	return nil
+}
+
+func cloneServerCatalog(servers []ServerCatalogEntry) []ServerCatalogEntry {
+	cloned := make([]ServerCatalogEntry, len(servers))
+	for index, server := range servers {
+		types := make([]string, len(server.ShellTypes))
+		copy(types, server.ShellTypes)
+		cloned[index] = ServerCatalogEntry{
+			Name:                    server.Name,
+			MinimumTargetJREVersion: server.MinimumTargetJREVersion,
+			ShellTypes:              types,
+		}
+	}
+	return cloned
+}

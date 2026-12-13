@@ -1,0 +1,24 @@
+{
+  "name": "NoOne",
+  "identifier": "io.noone.desktop",
+  "version": "0.1.0",
+  "main": "./cmd/noone-desktop",
+  "icon": "app_icon.png",
+  "devUrl": "http://127.0.0.1:5173",
+  "devCommand": "pnpm --dir frontend dev",
+  "buildCommand": "pnpm --dir frontend build",
+  "frontendDist": "frontend/dist",
+  "out": "build",
+  "resourcesExclude": [
+    "**/.DS_Store",
+    "**/*.cache-key"
+  ],
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "infoPlist": {
+      "NSAppTransportSecurity": {
+        "NSAllowsLocalNetworking": true
+      }
+    }
+  }
+}

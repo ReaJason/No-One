@@ -1,0 +1,149 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
+	"strings"
+
+	"noone/internal/store"
+)
+
+var highRiskActions = map[string]bool{
+	"file.write":           true,
+	"file.upload":          true,
+	"file.delete":          true,
+	"file.rename":          true,
+	"file.mkdir":           true,
+	"mcp.file_write":       true,
+	"mcp.file_upload":      true,
+	"mcp.file_delete":      true,
+	"cmd.exec":             true,
+	"site.rotate_key":      true,
+	"site.delete":          true,
+	"mcp_key.generate":     true,
+	"mcp_key.rotate":       true,
+	"mcp_key.enable":       true,
+	"mcp_key.disable":      true,
+	"mcp_site_perm.update": true,
+	"mcp_site_perm.revoke": true,
+	"plugin.load":          true,
+	"plugin.unload":        true,
+	"plugin.exec":          true,
+}
+
+func IsHighRiskAction(action string) bool {
+	return highRiskActions[action]
+}
+
+func summarizeText(raw string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if maxRunes <= 0 || len([]rune(cleaned)) <= maxRunes {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	return string(runes[:maxRunes]) + "..."
+}
+
+func sha256Prefix(data []byte, hexLen int) string {
+	sum := sha256.Sum256(data)
+	encoded := hex.EncodeToString(sum[:])
+	if hexLen > 0 && hexLen < len(encoded) {
+		return encoded[:hexLen]
+	}
+	return encoded
+}
+
+func sortedMapKeys(m map[string]string) []string {
+	if len(m) == 0 {
+		return []string{}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			keys = append(keys, trimmed)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func errorResultDetails(err error) map[string]any {
+	if err == nil {
+		return nil
+	}
+	return map[string]any{
+		"error_code":    errorCodeOf(err),
+		"error_message": summarizeText(err.Error(), 240),
+	}
+}
+
+func (s *Service) buildActivityAuthScope(ctx context.Context, actor Actor, siteID, requiredScope string, effectiveRoots []string) *store.ActivityAuthScope {
+	if actor.Type == "mcp" {
+		scopes, roots, expiresAt, expired := s.EffectiveSitePluginPermission(ctx, siteID)
+		scopeInfo := &store.ActivityAuthScope{
+			RequiredScope: requiredScope,
+			Scopes:        scopes,
+			AllowedRoots:  roots,
+			Expired:       expired,
+		}
+		if len(effectiveRoots) > 0 {
+			scopeInfo.AllowedRoots = effectiveRoots
+		}
+		if expiresAt != nil {
+			scopeInfo.ExpiresAt = *expiresAt
+		}
+		return scopeInfo
+	}
+	if requiredScope != "" {
+		return &store.ActivityAuthScope{
+			RequiredScope: requiredScope,
+		}
+	}
+	return nil
+}
+
+func (s *Service) logActivityWithDetails(ctx context.Context, actor Actor, action, siteID, targetPath, decision, resultCode string, details *store.ActivityDetails) {
+	actType := actor.Type
+	if actType != "mcp" {
+		actType = "admin"
+	}
+	if details != nil {
+		if targetPath != "" && details.TargetPath == "" {
+			details.TargetPath = targetPath
+		}
+		if IsHighRiskAction(action) {
+			details.HighRisk = true
+		}
+	}
+	_ = s.store.AppendActivity(context.Background(), store.ActivityEntry{
+		ID:           newID("act"),
+		CreatedAt:    nowRFC3339(),
+		ActorType:    actType,
+		ClientID:     actor.ClientID,
+		RequestID:    ensureReqID(actor.RequestID),
+		Action:       action,
+		TargetSiteID: siteID,
+		TargetPath:   targetPath,
+		Decision:     decision,
+		ResultCode:   resultCode,
+		Details:      details,
+	})
+}
+
+func (s *Service) LogMCPDeniedWithDetails(ctx context.Context, clientID, reqID, action, siteID, path, code string, details *store.ActivityDetails) {
+	s.logActivityWithDetails(ctx, Actor{Type: "mcp", ClientID: clientID, RequestID: ensureReqID(reqID)}, action, siteID, sanitizePath(path), "deny", code, details)
+}
+
+func (s *Service) LogActivityWithDetails(ctx context.Context, actor Actor, action, siteID, targetPath, decision, resultCode string, details *store.ActivityDetails) {
+	s.logActivityWithDetails(ctx, actor, action, siteID, sanitizePath(targetPath), decision, resultCode, details)
+}
+
+func (s *Service) ListActivityActions(ctx context.Context) ([]string, error) {
+	return s.store.ListActivityActions(ctx)
+}
+
+func (s *Service) ListActivityExport(ctx context.Context, f store.ActivityFilter, maxRows int) ([]store.ActivityEntry, bool, error) {
+	return s.store.ListActivityExport(ctx, f, maxRows)
+}

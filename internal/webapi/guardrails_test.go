@@ -1,0 +1,772 @@
+package webapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"noone/internal/app"
+	"noone/internal/cmdexec"
+	"noone/internal/fsmanager"
+	"noone/internal/javagen"
+	"noone/internal/nnep"
+	"noone/internal/store"
+	"noone/internal/webapi"
+)
+
+type apiErrorBody struct {
+	ErrorCode    string `json:"error_code"`
+	ErrorMessage string `json:"error_message"`
+}
+
+func decodeAPIError(t *testing.T, rec *httptest.ResponseRecorder) apiErrorBody {
+	t.Helper()
+	var body apiErrorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("expected structured JSON error body, got %q (err=%v)", rec.Body.String(), err)
+	}
+	if strings.TrimSpace(body.ErrorCode) == "" || strings.TrimSpace(body.ErrorMessage) == "" {
+		t.Fatalf("expected non-empty error_code and error_message, got %+v", body)
+	}
+	return body
+}
+
+func validateRouteSpec(t *testing.T, rt webapi.RouteSpec, seen map[string]bool) {
+	t.Helper()
+	validMethods := map[string]bool{
+		http.MethodGet:    true,
+		http.MethodPost:   true,
+		http.MethodPatch:  true,
+		http.MethodPut:    true,
+		http.MethodDelete: true,
+	}
+	if !validMethods[rt.Method] {
+		t.Errorf("route %q has unsupported method %q", rt.Pattern(), rt.Method)
+	}
+	if !strings.HasPrefix(rt.Path, "/api/") {
+		t.Errorf("route %q path must start with /api/", rt.Pattern())
+	}
+	if strings.TrimSpace(rt.Category) == "" {
+		t.Errorf("route %q missing category", rt.Pattern())
+	}
+	if rt.Handler == nil {
+		t.Errorf("route %q missing handler", rt.Pattern())
+	}
+	if seen[rt.Pattern()] {
+		t.Errorf("duplicate route registration %q", rt.Pattern())
+	}
+	seen[rt.Pattern()] = true
+
+	switch rt.Auth {
+	case webapi.RouteAuthSession, webapi.RouteAuthPublic, webapi.RouteAuthDevOrigin:
+	default:
+		t.Errorf("route %q has invalid auth mode %q", rt.Pattern(), rt.Auth)
+	}
+
+	switch rt.Audit {
+	case webapi.RouteAuditNone:
+		if len(rt.AuditActions) > 0 {
+			t.Errorf("route %q has Audit=none but declares AuditActions=%v", rt.Pattern(), rt.AuditActions)
+		}
+	case webapi.RouteAuditRecorded:
+		if len(rt.AuditActions) == 0 {
+			t.Errorf("route %q has Audit=recorded but declares no AuditActions", rt.Pattern())
+		}
+		for _, act := range rt.AuditActions {
+			if strings.TrimSpace(act) == "" {
+				t.Errorf("route %q contains empty AuditAction", rt.Pattern())
+			}
+		}
+	default:
+		t.Errorf("route %q has invalid audit mode %q", rt.Pattern(), rt.Audit)
+	}
+}
+
+func assertNoBypassRouteRegistration(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir internal/webapi: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "HandleFunc" && sel.Sel.Name != "Handle") {
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			if strings.Contains(lit.Value, "/api/") {
+				pos := fset.Position(call.Pos())
+				t.Errorf("%s:%d registers literal /api/ route %s outside RouteSpec registry", name, pos.Line, lit.Value)
+			}
+			return true
+		})
+	}
+}
+
+func TestRouteRegistryIntegrity(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	routes := srv.Routes()
+	if len(routes) < 50 {
+		t.Fatalf("expected >= 50 registered routes, got %d", len(routes))
+	}
+
+	seen := make(map[string]bool, len(routes))
+	for _, rt := range routes {
+		validateRouteSpec(t, rt, seen)
+	}
+	assertNoBypassRouteRegistration(t)
+}
+
+func TestAllAPIRoutesRequireSessionTokenExceptWorkspace(t *testing.T) {
+	reParam := regexp.MustCompile(`\{[^}]+\}`)
+
+	t.Run("default_mode", func(t *testing.T) {
+		srv, _, _ := newTestServer(t)
+		h := srv.Handler()
+
+		for _, rt := range srv.Routes() {
+			path := reParam.ReplaceAllString(rt.Path, "test-id")
+			req := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rt.Auth == webapi.RouteAuthPublic {
+				if rec.Code != http.StatusOK {
+					t.Errorf("public route %s without token: status = %d, want 200", rt.Pattern(), rec.Code)
+				}
+				continue
+			}
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s without X-NoOne-Token: status = %d, want 401 (body=%s)", rt.Pattern(), rec.Code, rec.Body.String())
+				continue
+			}
+			errBody := decodeAPIError(t, rec)
+			if errBody.ErrorCode != "unauthorized" {
+				t.Errorf("%s without token: error_code = %q, want unauthorized", rt.Pattern(), errBody.ErrorCode)
+			}
+
+			badReq := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, nil)
+			badReq.Header.Set("X-NoOne-Token", "invalid-session-token")
+			badRec := httptest.NewRecorder()
+			h.ServeHTTP(badRec, badReq)
+			if badRec.Code != http.StatusUnauthorized {
+				t.Errorf("%s with invalid token: status = %d, want 401", rt.Pattern(), badRec.Code)
+			}
+		}
+	})
+
+	t.Run("dev_origin_mode", func(t *testing.T) {
+		srv, _, _ := newTestServer(t)
+		srv.SetDevOrigin("http://127.0.0.1:5173")
+		h := srv.Handler()
+
+		for _, rt := range srv.Routes() {
+			path := reParam.ReplaceAllString(rt.Path, "test-id")
+			req := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			switch rt.Auth {
+			case webapi.RouteAuthPublic:
+				if rec.Code != http.StatusOK {
+					t.Errorf("public route %s in dev mode: status = %d, want 200", rt.Pattern(), rec.Code)
+				}
+			case webapi.RouteAuthDevOrigin:
+				if rec.Code == http.StatusUnauthorized {
+					t.Errorf("dev_origin route %s should bypass session token when dev origin is enabled, got 401", rt.Pattern())
+				}
+			default:
+				if rec.Code != http.StatusUnauthorized {
+					t.Errorf("%s in dev mode without token: status = %d, want 401", rt.Pattern(), rec.Code)
+				}
+			}
+		}
+	})
+}
+
+func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
+	srv, _, token := newTestServer(t)
+	h := srv.Handler()
+
+	send := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(body))
+		req.Header.Set("X-NoOne-Token", token)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	type errProbe struct {
+		method      string
+		path        string
+		body        string
+		contentType string
+		wantStatus  int
+		wantCode    string
+	}
+
+	probes := map[string]errProbe{
+		"POST /api/dev/session":                            {http.MethodPost, "/api/dev/session", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/workspace/export":                       {http.MethodPost, "/api/workspace/export", `{"dest_path":"/tmp/escape.db"}`, "application/json", http.StatusForbidden, "permission_denied"},
+		"GET /api/activity":                                {http.MethodGet, "/api/activity?from=invalid-ts", "", "", http.StatusBadRequest, "invalid_input"},
+		"GET /api/activity/export":                         {http.MethodGet, "/api/activity/export?format=xml", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/windows/site/{id}":                      {http.MethodPost, "/api/windows/site/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/theme":                                  {http.MethodPost, "/api/theme", `{"mode":"neon"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/desktop/save-file":                      {http.MethodPost, "/api/desktop/save-file", `{"filename":"../escape.jsp","content":"x"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/groups":                                 {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/groups/{id}":                           {http.MethodPatch, "/api/groups/missing-group", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/groups/{id}":                          {http.MethodDelete, "/api/groups/missing-group", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/traffic-profiles":                       {http.MethodPost, "/api/traffic-profiles", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/traffic-profiles/{id}":                 {http.MethodPatch, "/api/traffic-profiles/missing-tp", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/traffic-profiles/{id}":                {http.MethodDelete, "/api/traffic-profiles/missing-tp", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/traffic-profiles/preview":               {http.MethodPost, "/api/traffic-profiles/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/scripts/preview":                        {http.MethodPost, "/api/scripts/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/test-draft":                       {http.MethodPost, "/api/sites/test-draft", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites":                                  {http.MethodPost, "/api/sites", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}":                              {http.MethodGet, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"PATCH /api/sites/{id}":                            {http.MethodPatch, "/api/sites/missing-site", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}":                           {http.MethodDelete, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/archive":                     {http.MethodPost, "/api/sites/missing-site/archive", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/unarchive":                   {http.MethodPost, "/api/sites/missing-site/unarchive", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/confirm-credential":          {http.MethodPost, "/api/sites/missing-site/confirm-credential", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/script":                      {http.MethodPost, "/api/sites/missing-site/script", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/deployment/confirm":          {http.MethodPost, "/api/sites/missing-site/deployment/confirm", `{"traffic_profile_hash":"x"}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/rotate-key":                  {http.MethodPost, "/api/sites/missing-site/rotate-key", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/connect":                     {http.MethodPost, "/api/sites/missing-site/connect", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/check":                       {http.MethodPost, "/api/sites/missing-site/check", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/collect":                     {http.MethodPost, "/api/sites/missing-site/collect", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/snapshots/{runId}":            {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/list":                   {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/read":                   {http.MethodGet, "/api/sites/missing-site/files/read?path=/etc/hosts", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/write":                 {http.MethodPost, "/api/sites/missing-site/files/write", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/upload":                {http.MethodPost, "/api/sites/missing-site/files/upload", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/download":               {http.MethodGet, "/api/sites/missing-site/files/download", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/download-to-workspace": {http.MethodPost, "/api/sites/missing-site/files/download-to-workspace", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/delete":                {http.MethodPost, "/api/sites/missing-site/files/delete", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/mkdir":                 {http.MethodPost, "/api/sites/missing-site/files/mkdir", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/rename":                {http.MethodPost, "/api/sites/missing-site/files/rename", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/cmd/exec":                    {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/plugins":                      {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/plugins/load":                {http.MethodPost, "/api/sites/missing-site/plugins/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/plugins/unload":              {http.MethodPost, "/api/sites/missing-site/plugins/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/plugins/exec":                {http.MethodPost, "/api/sites/missing-site/plugins/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/mcp/start":                              {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
+		"PATCH /api/mcp/key":                               {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
+		"PUT /api/mcp/permissions/{siteId}":                {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/mcp/permissions/{siteId}":             {http.MethodDelete, "/api/mcp/permissions/missing-site", "", "", http.StatusNotFound, "not_found"},
+	}
+
+	// Parameterless read-only/idempotent endpoints without error-triggering input parameters.
+	exemptFromErrorProbe := map[string]bool{
+		"GET /api/workspace":            true,
+		"GET /api/windows":              true,
+		"POST /api/windows/main":        true,
+		"GET /api/groups":               true,
+		"GET /api/traffic-profiles":     true,
+		"GET /api/javagen/status":       true,
+		"GET /api/sites":                true,
+		"GET /api/sites/{id}/snapshots": true,
+		"GET /api/sites/{id}/runs":      true,
+		"GET /api/mcp/status":           true,
+		"POST /api/mcp/stop":            true,
+		"GET /api/mcp/key":              true,
+		"POST /api/mcp/key/rotate":      true,
+		"GET /api/mcp/permissions":      true,
+	}
+
+	for _, rt := range srv.Routes() {
+		pat := rt.Pattern()
+		probe, ok := probes[pat]
+		if !ok {
+			if !exemptFromErrorProbe[pat] {
+				t.Errorf("route %s has neither an error-code probe nor an explicit exemption", pat)
+			}
+			continue
+		}
+		rec := send(probe.method, probe.path, []byte(probe.body), probe.contentType)
+		if rec.Code != probe.wantStatus {
+			t.Errorf("%s error probe: status = %d, want %d (body=%s)", pat, rec.Code, probe.wantStatus, rec.Body.String())
+			continue
+		}
+		errBody := decodeAPIError(t, rec)
+		if errBody.ErrorCode != probe.wantCode {
+			t.Errorf("%s error probe: error_code = %q, want %q", pat, errBody.ErrorCode, probe.wantCode)
+		}
+	}
+
+	// Unknown /api/* routes must also return structured JSON 404 not_found.
+	rec := send(http.MethodGet, "/api/unknown-contract-route", nil, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown api route status = %d, want 404", rec.Code)
+	}
+	if errBody := decodeAPIError(t, rec); errBody.ErrorCode != "not_found" {
+		t.Fatalf("unknown api route error_code = %q, want not_found", errBody.ErrorCode)
+	}
+}
+
+func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
+	ctx := context.Background()
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	send := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(body))
+		req.Header.Set("X-NoOne-Token", token)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	countActivity := func() int {
+		n, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{})
+		if err != nil {
+			t.Fatalf("CountActivityFiltered: %v", err)
+		}
+		return n
+	}
+
+	latestActivityActions := func(limit int) []string {
+		items, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{Limit: limit})
+		if err != nil {
+			t.Fatalf("ListActivityFiltered: %v", err)
+		}
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			out = append(out, item.Action)
+		}
+		return out
+	}
+
+	var (
+		groupID   string
+		profileID string
+		siteID    string
+	)
+
+	makeUploadBody := func() ([]byte, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("path", "/tmp/audit.txt")
+		fw, err := mw.CreateFormFile("file", "audit.txt")
+		if err != nil {
+			t.Fatalf("create form file: %v", err)
+		}
+		_, _ = fw.Write([]byte("audit-payload"))
+		_ = mw.Close()
+		return buf.Bytes(), mw.FormDataContentType()
+	}
+
+	validProfileJSON := func(name string) []byte {
+		p := nnep.TrafficProfile{
+			Name:        name,
+			Description: "Audit contract profile",
+			Request: nnep.RequestSpec{
+				Method:      http.MethodPost,
+				ContentType: "application/json",
+				Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
+				Encoding:    nnep.EncodingBase64URL,
+			},
+			Response: nnep.ResponseSpec{
+				StatusCode:  http.StatusOK,
+				ContentType: "application/json",
+				Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"ok":true,"payload":"{{payload}}"}`},
+				Encoding:    nnep.EncodingBase64URL,
+			},
+		}
+		b, _ := json.Marshal(p)
+		return b
+	}
+
+	probes := map[string]func(){
+		"POST /api/workspace/export": func() {
+			rec := send(http.MethodPost, "/api/workspace/export", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/workspace/export status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"GET /api/activity/export": func() {
+			rec := send(http.MethodGet, "/api/activity/export?format=json", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/activity/export status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/groups": func() {
+			rec := send(http.MethodPost, "/api/groups", []byte(`{"name":"AuditGroup"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/groups status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Group struct {
+					ID string `json:"id"`
+				} `json:"group"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			groupID = resp.Group.ID
+		},
+		"PATCH /api/groups/{id}": func() {
+			rec := send(http.MethodPatch, "/api/groups/"+groupID, []byte(`{"name":"AuditGroupRenamed"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH /api/groups/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/groups/{id}": func() {
+			rec := send(http.MethodDelete, "/api/groups/"+groupID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/groups/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/traffic-profiles": func() {
+			rec := send(http.MethodPost, "/api/traffic-profiles", validProfileJSON("Audit Profile"), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/traffic-profiles status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				TrafficProfile struct {
+					ID string `json:"id"`
+				} `json:"traffic_profile"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			profileID = resp.TrafficProfile.ID
+		},
+		"PATCH /api/traffic-profiles/{id}": func() {
+			rec := send(http.MethodPatch, "/api/traffic-profiles/"+profileID, validProfileJSON("Audit Profile Updated"), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH /api/traffic-profiles/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/traffic-profiles/{id}": func() {
+			rec := send(http.MethodDelete, "/api/traffic-profiles/"+profileID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/traffic-profiles/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites": func() {
+			rec := send(http.MethodPost, "/api/sites", []byte(`{"name":"AuditSite","runtime":"php"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/sites status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Site struct {
+					ID string `json:"id"`
+				} `json:"site"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			siteID = resp.Site.ID
+		},
+		"PATCH /api/sites/{id}": func() {
+			rec := send(http.MethodPatch, "/api/sites/"+siteID, []byte(`{"name":"AuditSiteUpdated"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH /api/sites/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/archive": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/archive", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/{id}/archive status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/unarchive": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/unarchive", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/{id}/unarchive status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/confirm-credential": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/confirm-credential", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/{id}/confirm-credential status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/script": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/script", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/{id}/script status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/deployment/confirm": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/deployment/confirm", []byte(`{"traffic_profile_hash":""}`), "application/json")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("POST /api/sites/{id}/deployment/confirm status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/rotate-key": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/rotate-key", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/{id}/rotate-key status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/connect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/connect", nil, "")
+		},
+		"POST /api/sites/{id}/check": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/check", nil, "")
+		},
+		"POST /api/sites/{id}/collect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/collect", []byte(`{}`), "application/json")
+		},
+		"GET /api/sites/{id}/files/list": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/files/list?path=/tmp", nil, "")
+		},
+		"GET /api/sites/{id}/files/read": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/files/read?path=/tmp/a.txt", nil, "")
+		},
+		"POST /api/sites/{id}/files/write": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/write", []byte(`{"path":"/tmp/a.txt","content":"hi"}`), "application/json")
+		},
+		"POST /api/sites/{id}/files/upload": func() {
+			body, ct := makeUploadBody()
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/upload", body, ct)
+		},
+		"GET /api/sites/{id}/files/download": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/files/download?path=/tmp/a.txt", nil, "")
+		},
+		"POST /api/sites/{id}/files/download-to-workspace": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/download-to-workspace", []byte(`{"path":"/tmp/a.txt"}`), "application/json")
+		},
+		"POST /api/sites/{id}/files/delete": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/delete", []byte(`{"path":"/tmp/a.txt"}`), "application/json")
+		},
+		"POST /api/sites/{id}/files/mkdir": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/mkdir", []byte(`{"path":"/tmp/dir"}`), "application/json")
+		},
+		"POST /api/sites/{id}/files/rename": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/rename", []byte(`{"path":"/tmp/a.txt","new_path":"/tmp/b.txt"}`), "application/json")
+		},
+		"POST /api/sites/{id}/cmd/exec": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/cmd/exec", []byte(`{"command":"id"}`), "application/json")
+		},
+		"GET /api/sites/{id}/plugins": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/plugins", nil, "")
+		},
+		"POST /api/sites/{id}/plugins/load": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/plugins/load", []byte(`{"plugin_id":"fs.manager"}`), "application/json")
+		},
+		"POST /api/sites/{id}/plugins/unload": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/plugins/unload", []byte(`{"plugin_id":"fs.manager"}`), "application/json")
+		},
+		"POST /api/sites/{id}/plugins/exec": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/plugins/exec", []byte(`{"plugin_id":"fs.manager","payload":{}}`), "application/json")
+		},
+		"POST /api/mcp/start": func() {
+			rec := send(http.MethodPost, "/api/mcp/start", []byte(`{"address":"127.0.0.1:0"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/mcp/start status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/mcp/stop": func() {
+			rec := send(http.MethodPost, "/api/mcp/stop", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/mcp/stop status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/mcp/key/rotate": func() {
+			rec := send(http.MethodPost, "/api/mcp/key/rotate", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/mcp/key/rotate status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"PATCH /api/mcp/key": func() {
+			rec := send(http.MethodPatch, "/api/mcp/key", []byte(`{"status":"disabled"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH /api/mcp/key status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"PUT /api/mcp/permissions/{siteId}": func() {
+			rec := send(http.MethodPut, "/api/mcp/permissions/"+siteID, []byte(`{"scopes":["file:read"]}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/mcp/permissions/{siteId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/mcp/permissions/{siteId}": func() {
+			rec := send(http.MethodDelete, "/api/mcp/permissions/"+siteID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/mcp/permissions/{siteId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/sites/{id}": func() {
+			rec := send(http.MethodDelete, "/api/sites/"+siteID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/sites/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+	}
+
+	routeByPattern := make(map[string]webapi.RouteSpec)
+	for _, rt := range srv.Routes() {
+		if rt.Audit != webapi.RouteAuditRecorded {
+			continue
+		}
+		routeByPattern[rt.Pattern()] = rt
+		if _, ok := probes[rt.Pattern()]; !ok {
+			t.Fatalf("audited route %s is missing an audit contract probe", rt.Pattern())
+		}
+	}
+
+	// Execute in dependency order so created fixtures (group, traffic profile, site, mcp key) are available and deleted last.
+	executionOrder := []string{
+		"POST /api/workspace/export",
+		"GET /api/activity/export",
+		"POST /api/groups",
+		"PATCH /api/groups/{id}",
+		"DELETE /api/groups/{id}",
+		"POST /api/traffic-profiles",
+		"PATCH /api/traffic-profiles/{id}",
+		"DELETE /api/traffic-profiles/{id}",
+		"POST /api/sites",
+		"PATCH /api/sites/{id}",
+		"POST /api/sites/{id}/archive",
+		"POST /api/sites/{id}/unarchive",
+		"POST /api/sites/{id}/confirm-credential",
+		"POST /api/sites/{id}/script",
+		"POST /api/sites/{id}/deployment/confirm",
+		"POST /api/sites/{id}/rotate-key",
+		"POST /api/sites/{id}/connect",
+		"POST /api/sites/{id}/check",
+		"POST /api/sites/{id}/collect",
+		"GET /api/sites/{id}/files/list",
+		"GET /api/sites/{id}/files/read",
+		"POST /api/sites/{id}/files/write",
+		"POST /api/sites/{id}/files/upload",
+		"GET /api/sites/{id}/files/download",
+		"POST /api/sites/{id}/files/download-to-workspace",
+		"POST /api/sites/{id}/files/delete",
+		"POST /api/sites/{id}/files/mkdir",
+		"POST /api/sites/{id}/files/rename",
+		"POST /api/sites/{id}/cmd/exec",
+		"GET /api/sites/{id}/plugins",
+		"POST /api/sites/{id}/plugins/load",
+		"POST /api/sites/{id}/plugins/unload",
+		"POST /api/sites/{id}/plugins/exec",
+		"POST /api/mcp/start",
+		"POST /api/mcp/stop",
+		"POST /api/mcp/key/rotate",
+		"PATCH /api/mcp/key",
+		"PUT /api/mcp/permissions/{siteId}",
+		"DELETE /api/mcp/permissions/{siteId}",
+		"DELETE /api/sites/{id}",
+	}
+
+	for _, pat := range executionOrder {
+		rt, ok := routeByPattern[pat]
+		if !ok {
+			t.Fatalf("executionOrder references unknown or unaudited route %s", pat)
+		}
+		before := countActivity()
+		probes[pat]()
+		after := countActivity()
+		delta := after - before
+		if delta <= 0 {
+			t.Errorf("audited route %s recorded no activity log entry (expected one of %v)", pat, rt.AuditActions)
+			continue
+		}
+		recent := latestActivityActions(delta)
+		matched := false
+		for _, act := range recent {
+			if slices.Contains(rt.AuditActions, act) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("audited route %s logged actions %v, want at least one of %v", pat, recent, rt.AuditActions)
+		}
+	}
+}
+
+func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{"transport timeout", &nnep.TransportError{Code: nnep.TransportErrTimeout, Message: "timed out"}, http.StatusGatewayTimeout, string(nnep.TransportErrTimeout)},
+		{"transport invalid endpoint", &nnep.TransportError{Code: nnep.TransportErrInvalidEndpoint, Message: "bad url"}, http.StatusBadRequest, string(nnep.TransportErrInvalidEndpoint)},
+		{"transport invalid ca cert", &nnep.TransportError{Code: nnep.TransportErrInvalidCACert, Message: "bad ca"}, http.StatusBadRequest, string(nnep.TransportErrInvalidCACert)},
+		{"transport invalid proxy", &nnep.TransportError{Code: nnep.TransportErrInvalidProxy, Message: "bad proxy"}, http.StatusBadRequest, string(nnep.TransportErrInvalidProxy)},
+		{"transport invalid headers", &nnep.TransportError{Code: nnep.TransportErrInvalidHeaders, Message: "bad headers"}, http.StatusBadRequest, string(nnep.TransportErrInvalidHeaders)},
+		{"transport connection refused", &nnep.TransportError{Code: nnep.TransportErrConnectionRefused, Message: "connection refused"}, http.StatusBadGateway, string(nnep.TransportErrConnectionRefused)},
+		{"transport dns failed", &nnep.TransportError{Code: nnep.TransportErrDNSFailed, Message: "no such host"}, http.StatusBadGateway, string(nnep.TransportErrDNSFailed)},
+		{"transport proxy failed", &nnep.TransportError{Code: nnep.TransportErrProxyFailed, Message: "proxy failed"}, http.StatusBadGateway, string(nnep.TransportErrProxyFailed)},
+		{"transport script not deployed", &nnep.TransportError{Code: nnep.TransportErrScriptNotDeployed, Message: "HTTP 404"}, http.StatusBadGateway, string(nnep.TransportErrScriptNotDeployed)},
+		{"transport generic", &nnep.TransportError{Code: nnep.TransportErrNetwork, Message: "dial failed"}, http.StatusBadGateway, string(nnep.TransportErrNetwork)},
+		{"transport payload too large", &nnep.TransportError{Code: nnep.TransportErrPayloadExceedsCarrierLimit, Message: "too large"}, http.StatusRequestEntityTooLarge, "payload_exceeds_carrier_limit"},
+		{"fs not found", &fsmanager.Error{Code: "path_not_found", Message: "missing"}, http.StatusNotFound, "path_not_found"},
+		{"fs permission denied", &fsmanager.Error{Code: "permission_denied", Message: "denied"}, http.StatusForbidden, "permission_denied"},
+		{"fs already exists", &fsmanager.Error{Code: "already_exists", Message: "exists"}, http.StatusConflict, "already_exists"},
+		{"fs conflict", &fsmanager.Error{Code: "dir_not_empty", Message: "not empty"}, http.StatusConflict, "dir_not_empty"},
+		{"fs too large", &fsmanager.Error{Code: "payload_too_large", Message: "big"}, http.StatusRequestEntityTooLarge, "payload_too_large"},
+		{"fs io error", &fsmanager.Error{Code: "io_error", Message: "disk failed"}, http.StatusInternalServerError, "io_error"},
+		{"cmd disabled", &cmdexec.Error{Code: "exec_disabled", Message: "disabled"}, http.StatusForbidden, "exec_disabled"},
+		{"cmd unsupported runtime", &cmdexec.Error{Code: "unsupported_runtime", Message: "unsupported"}, http.StatusForbidden, "unsupported_runtime"},
+		{"cmd timeout", &cmdexec.Error{Code: "exec_timeout", Message: "timeout"}, http.StatusGatewayTimeout, "exec_timeout"},
+		{"cmd failed", &cmdexec.Error{Code: "exec_failed", Message: "failed"}, http.StatusBadGateway, "exec_failed"},
+		{"plugin error", &nnep.PluginError{Code: "exec_failed", Detail: "boom"}, http.StatusBadGateway, "exec_failed"},
+		{"invalid input", app.ErrInvalidInput, http.StatusBadRequest, "invalid_input"},
+		{"javagen unavailable", javagen.ErrUnavailable, http.StatusServiceUnavailable, "javagen_unavailable"},
+		{"javagen timeout", javagen.ErrTimeout, http.StatusGatewayTimeout, "javagen_timeout"},
+		{"javagen integrity", javagen.ErrIntegrity, http.StatusInternalServerError, "javagen_integrity_error"},
+		{"context deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout, "timeout"},
+		{"store not found", store.ErrNotFound, http.StatusNotFound, "not_found"},
+		{"store conflict", store.ErrConflict, http.StatusConflict, "conflict"},
+		{"store already running", store.ErrAlreadyRunning, http.StatusConflict, "already_running"},
+		{"store idempotency clash", store.ErrIdempotencyClash, http.StatusConflict, "idempotency_conflict"},
+		{"site archived", app.ErrSiteArchived, http.StatusConflict, "site_archived"},
+		{"mcp key not configured", app.ErrMCPKeyNotConfigured, http.StatusPreconditionFailed, "mcp_key_not_configured"},
+		{"credential missing", app.ErrCredentialMissing, http.StatusPreconditionFailed, "credential_missing"},
+		{"credential unbound", app.ErrCredentialUnbound, http.StatusPreconditionFailed, "credential_unbound"},
+		{"plugin not authorized", app.ErrPluginNotAuthorized, http.StatusForbidden, "authorization_required"},
+		{"plugin auth expired", app.ErrPluginAuthExpired, http.StatusForbidden, "authorization_expired"},
+		{"access denied", app.ErrAccessDenied, http.StatusForbidden, "access_denied"},
+		{"unknown error", errors.New("unexpected"), http.StatusInternalServerError, "internal_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			webapi.WriteErrForTest(rec, tc.err)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			errBody := decodeAPIError(t, rec)
+			if errBody.ErrorCode != tc.wantCode {
+				t.Fatalf("error_code = %q, want %q (body=%s)", errBody.ErrorCode, tc.wantCode, rec.Body.String())
+			}
+		})
+	}
+}

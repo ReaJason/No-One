@@ -1,0 +1,854 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Folder01Icon,
+  Globe02Icon,
+  InboxIcon,
+  PlusSignIcon,
+  Search01Icon,
+} from '@hugeicons/core-free-icons';
+
+import { api, formatErrorHint } from '@/api';
+import { copyText } from '@/lib/clipboard';
+import { SiteConfigModal } from '@/components/SiteConfigModal';
+import { SiteInspectorSheet } from '@/components/sites/SiteInspectorSheet';
+import { SitesBulkActionBar } from '@/components/sites/SitesBulkActionBar';
+import {
+  SitesSummaryBar,
+  type SitesStatusCounts,
+  type SitesStatusFilter,
+} from '@/components/sites/SitesSummaryBar';
+import { SitesTable } from '@/components/sites/SitesTable';
+import { SitesToolbar, type ActivityFilter } from '@/components/sites/SitesToolbar';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import {
+  Empty,
+  EmptyContent,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import { Spinner } from '@/components/ui/spinner';
+import { pushToast } from '@/components/ui/toast';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { clearSiteDirCache } from '@/lib/fsCache';
+import { useI18n } from '@/lib/i18n';
+import {
+  flattenGroupOptions,
+  getDescendantGroupIds,
+  getGroupBreadcrumb,
+  getGroupDisplayName,
+  getGroupPathLabel,
+  MAX_GROUP_DEPTH,
+} from '@/lib/siteGroups';
+import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
+import { postSyncMessage } from '@/lib/windowSync';
+import {
+  DEFAULT_GROUP_ID,
+  type RuntimeType,
+  type Site,
+  type SiteGroup,
+  type SiteTab,
+} from '@/types';
+
+export { renderProxyBadge, renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
+
+interface Props {
+  sites: Site[];
+  groups: SiteGroup[];
+  selectedGroupId: string | null;
+  initialStatusFilter?: SitesStatusFilter;
+  filterSyncNonce?: number;
+  embeddedInHome?: boolean;
+  openSiteIds: Set<string>;
+  onSelectGroup: (groupId: string | null) => void;
+  onCreateGroup: (parentId?: string | null) => void;
+  onEnterSite: (site: Site, tab?: SiteTab) => Promise<void> | void;
+  onRefresh: (broadcastSiteId?: string) => Promise<void>;
+  onOpenTrafficProfilesLibrary?: () => void;
+}
+
+function siteActivityTimestamp(site: Site): string | undefined {
+  const timestamps = [site.last_connected_at, site.latest_snapshot_at].filter(
+    (value): value is string => Boolean(value)
+  );
+  return timestamps.sort().at(-1);
+}
+
+function siteNeedsAttention(site: Site): boolean {
+  if (site.archived_at) return false;
+  return (
+    site.status === 'credential_unbound' ||
+    site.status === 'offline' ||
+    hasTrafficProfileDrift(site)
+  );
+}
+
+export const SitesView: React.FC<Props> = ({
+  sites,
+  groups,
+  selectedGroupId,
+  initialStatusFilter,
+  filterSyncNonce = 0,
+  embeddedInHome = false,
+  openSiteIds,
+  onSelectGroup,
+  onCreateGroup,
+  onEnterSite,
+  onRefresh,
+  onOpenTrafficProfilesLibrary,
+}) => {
+  const { t } = useI18n();
+  const defaultGroupLabel = t('groups.default_name');
+
+  const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [editingSite, setEditingSite] = useState<Site | null>(null);
+  const [createDefaultRuntime, setCreateDefaultRuntime] = useState<RuntimeType | undefined>(
+    undefined
+  );
+  const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Site | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [runtimeFilter, setRuntimeFilter] = useState<'' | RuntimeType>('');
+  const [statusFilter, setStatusFilter] = useState<SitesStatusFilter>(initialStatusFilter ?? 'all');
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('');
+
+  useEffect(() => {
+    if (initialStatusFilter) {
+      setStatusFilter(initialStatusFilter);
+    }
+  }, [initialStatusFilter, filterSyncNonce]);
+
+  const [pingingIds, setPingingIds] = useState<Set<string>>(() => new Set());
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [siteRttMs, setSiteRttMs] = useState<Record<string, number>>({});
+  const [busySiteId, setBusySiteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [selectedSiteIds, setSelectedSiteIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkGroupId, setBulkGroupId] = useState('');
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+
+  const showPingingSpinner = useDelayedLoading(pingingIds.size > 0);
+  const showCheckingAllSpinner = useDelayedLoading(checkingAll);
+  const showDeletingSpinner = useDelayedLoading(deleting);
+
+  useEffect(() => {
+    const siteIds = new Set(sites.map((site) => site.id));
+    setSelectedSiteIds((prev) => {
+      const next = new Set([...prev].filter((id) => siteIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+    setInspectedSiteId((prev) => (prev && !siteIds.has(prev) ? null : prev));
+  }, [sites]);
+
+  const selectedGroup = useMemo(
+    () => (selectedGroupId ? groups.find((g) => g.id === selectedGroupId) || null : null),
+    [groups, selectedGroupId]
+  );
+
+  const breadcrumbGroups = useMemo(
+    () => (selectedGroupId ? getGroupBreadcrumb(groups, selectedGroupId) : []),
+    [groups, selectedGroupId]
+  );
+
+  const groupPathById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const g of groups) {
+      m.set(g.id, getGroupPathLabel(groups, g.id, defaultGroupLabel));
+    }
+    return m;
+  }, [groups, defaultGroupLabel]);
+
+  const scopedGroupIds = useMemo(
+    () => (selectedGroupId ? getDescendantGroupIds(groups, selectedGroupId) : null),
+    [groups, selectedGroupId]
+  );
+
+  const scopedSites = useMemo(() => {
+    if (!scopedGroupIds) return sites;
+    return sites.filter((s) => scopedGroupIds.has(s.group_id || DEFAULT_GROUP_ID));
+  }, [sites, scopedGroupIds]);
+
+  const statusCounts = useMemo<SitesStatusCounts>(() => {
+    const counts: SitesStatusCounts = {
+      all: scopedSites.length,
+      active: 0,
+      connected: 0,
+      offline: 0,
+      pending_deploy: 0,
+      archived: 0,
+      attention: 0,
+      drift: 0,
+      rebind: 0,
+    };
+    for (const s of scopedSites) {
+      if (s.status !== 'archived') counts.active++;
+      if (s.status === 'connected') counts.connected++;
+      else if (s.status === 'offline') counts.offline++;
+      else if (s.status === 'archived') counts.archived++;
+      else counts.pending_deploy++;
+
+      if (!s.archived_at) {
+        const drift = hasTrafficProfileDrift(s);
+        const rebind = s.status === 'credential_unbound';
+        if (drift) counts.drift++;
+        if (rebind) counts.rebind++;
+        if (siteNeedsAttention(s)) counts.attention++;
+      }
+    }
+    return counts;
+  }, [scopedSites]);
+
+  const openSitesInScope = useMemo(
+    () => scopedSites.filter((s) => openSiteIds.has(s.id)),
+    [scopedSites, openSiteIds]
+  );
+
+  const filteredSites = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const now = Date.now();
+    return scopedSites.filter((st) => {
+      if (runtimeFilter && st.runtime !== runtimeFilter) return false;
+      if (statusFilter === 'active' && st.status === 'archived') return false;
+      if (statusFilter === 'connected' && st.status !== 'connected') return false;
+      if (statusFilter === 'offline' && st.status !== 'offline') return false;
+      if (
+        statusFilter === 'pending_deploy' &&
+        st.status !== 'pending_deploy' &&
+        st.status !== 'credential_unbound'
+      ) {
+        return false;
+      }
+      if (statusFilter === 'archived' && st.status !== 'archived') return false;
+      if (statusFilter === 'attention' && !siteNeedsAttention(st)) return false;
+
+      const activityTimestamp = siteActivityTimestamp(st);
+      if (activityFilter === 'none' && activityTimestamp) return false;
+      if (activityFilter && activityFilter !== 'none') {
+        if (!activityTimestamp) return false;
+        const age = now - new Date(activityTimestamp).getTime();
+        let maxAge = 30 * 24 * 60 * 60 * 1000;
+        if (activityFilter === '24h') maxAge = 24 * 60 * 60 * 1000;
+        else if (activityFilter === '7d') maxAge = 7 * 24 * 60 * 60 * 1000;
+        if (age < 0 || age > maxAge) return false;
+      }
+      if (q) {
+        const gPath = groupPathById.get(st.group_id) || st.group_name || '';
+        const hay = `${st.name} ${st.id} ${st.endpoint || ''} ${st.runtime} ${gPath}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [scopedSites, searchQuery, runtimeFilter, statusFilter, activityFilter, groupPathById]);
+
+  const inspectedSite = useMemo(
+    () => (inspectedSiteId ? sites.find((s) => s.id === inspectedSiteId) || null : null),
+    [sites, inspectedSiteId]
+  );
+
+  function openCreateModal(initialRuntime?: RuntimeType) {
+    setEditingSite(null);
+    setCreateDefaultRuntime(initialRuntime);
+    setConfigModalOpen(true);
+  }
+
+  function openEditModal(site: Site) {
+    setEditingSite(site);
+    setCreateDefaultRuntime(undefined);
+    setConfigModalOpen(true);
+  }
+
+  async function handlePingSite(site: Site) {
+    if (!site.endpoint || site.archived_at || !site.credential_bound) return;
+    setPingingIds((prev) => new Set(prev).add(site.id));
+    try {
+      const res = await api.checkConnection(site.id);
+      const rtt = res.rtt_ms ?? 0;
+      setSiteRttMs((prev) => ({ ...prev, [site.id]: rtt }));
+      pushToast(
+        t('sites.toast_reachable', {
+          name: site.name,
+          rtt,
+          runtime: res.runtime_reported,
+        }),
+        'success'
+      );
+      await onRefresh(site.id);
+    } catch (err) {
+      setSiteRttMs((prev) => {
+        const next = { ...prev };
+        delete next[site.id];
+        return next;
+      });
+      pushToast(`${site.name}: ${formatErrorHint(err)}`, 'error', 4200);
+      await onRefresh(site.id);
+    } finally {
+      setPingingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(site.id);
+        return next;
+      });
+    }
+  }
+
+  async function handleCheckAll() {
+    const targets = scopedSites.filter(
+      (s) => !s.archived_at && Boolean(s.endpoint) && s.credential_bound
+    );
+    if (targets.length === 0) {
+      pushToast(t('sites.toast_no_checkable'), 'info');
+      return;
+    }
+    setCheckingAll(true);
+    setPingingIds(new Set(targets.map((target) => target.id)));
+
+    let reachable = 0;
+    const rttUpdates: Record<string, number> = {};
+    const failedIds: string[] = [];
+
+    await Promise.allSettled(
+      targets.map(async (site) => {
+        try {
+          const res = await api.checkConnection(site.id);
+          reachable++;
+          rttUpdates[site.id] = res.rtt_ms ?? 0;
+        } catch {
+          failedIds.push(site.id);
+        } finally {
+          setPingingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(site.id);
+            return next;
+          });
+        }
+      })
+    );
+
+    setSiteRttMs((prev) => {
+      const next = { ...prev, ...rttUpdates };
+      for (const id of failedIds) delete next[id];
+      return next;
+    });
+    await onRefresh();
+    setCheckingAll(false);
+    pushToast(
+      t('sites.toast_check_complete', { ok: reachable, total: targets.length }),
+      reachable === targets.length ? 'success' : 'info'
+    );
+  }
+
+  async function handleBulkArchive() {
+    const targets = sites.filter((site) => selectedSiteIds.has(site.id) && !site.archived_at);
+    if (targets.length === 0) {
+      pushToast(t('sites.bulk_no_active'), 'info');
+      return;
+    }
+    setBulkBusy(true);
+    const results = await Promise.allSettled(targets.map((site) => api.archiveSite(site.id)));
+    const failed = results.filter((result) => result.status === 'rejected').length;
+    await onRefresh();
+    postSyncMessage({ type: 'sites-changed' });
+    setSelectedSiteIds(new Set());
+    setBulkBusy(false);
+    pushToast(
+      t('sites.bulk_archived', { count: targets.length - failed }),
+      failed ? 'info' : 'success'
+    );
+  }
+
+  async function handleBulkUnarchive() {
+    const targets = sites.filter((site) => selectedSiteIds.has(site.id) && Boolean(site.archived_at));
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    const results = await Promise.allSettled(targets.map((site) => api.unarchiveSite(site.id)));
+    const failed = results.filter((result) => result.status === 'rejected').length;
+    await onRefresh();
+    postSyncMessage({ type: 'sites-changed' });
+    setSelectedSiteIds(new Set());
+    setBulkBusy(false);
+    pushToast(
+      t('sites.bulk_unarchived', { count: targets.length - failed }),
+      failed ? 'info' : 'success'
+    );
+  }
+
+  async function handleBulkRetest() {
+    const targets = sites.filter(
+      (site) =>
+        selectedSiteIds.has(site.id) &&
+        !site.archived_at &&
+        Boolean(site.endpoint) &&
+        site.credential_bound
+    );
+    if (targets.length === 0) {
+      pushToast(t('sites.toast_no_checkable'), 'info');
+      return;
+    }
+    setBulkBusy(true);
+    setPingingIds(new Set(targets.map((site) => site.id)));
+    let reachable = 0;
+    await Promise.allSettled(
+      targets.map(async (site) => {
+        try {
+          const result = await api.checkConnection(site.id);
+          reachable++;
+          setSiteRttMs((prev) => ({ ...prev, [site.id]: result.rtt_ms ?? 0 }));
+        } catch {
+          setSiteRttMs((prev) => {
+            const next = { ...prev };
+            delete next[site.id];
+            return next;
+          });
+        } finally {
+          setPingingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(site.id);
+            return next;
+          });
+        }
+      })
+    );
+    await onRefresh();
+    postSyncMessage({ type: 'sites-changed' });
+    setBulkBusy(false);
+    pushToast(
+      t('sites.toast_check_complete', { ok: reachable, total: targets.length }),
+      reachable === targets.length ? 'success' : 'info'
+    );
+  }
+
+  async function handleBulkMoveGroup(groupId: string) {
+    if (!groupId) return;
+    const targets = sites.filter((site) => selectedSiteIds.has(site.id) && site.group_id !== groupId);
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    setBulkGroupId(groupId);
+    const results = await Promise.allSettled(
+      targets.map((site) => api.updateSite(site.id, { group_id: groupId }))
+    );
+    const failed = results.filter((result) => result.status === 'rejected').length;
+    await onRefresh();
+    postSyncMessage({ type: 'sites-changed' });
+    setSelectedSiteIds(new Set());
+    setBulkGroupId('');
+    setBulkBusy(false);
+    pushToast(
+      t('sites.bulk_group_updated', { count: targets.length - failed }),
+      failed ? 'info' : 'success'
+    );
+  }
+
+  function handleBulkExport() {
+    const targets = sites.filter((site) => selectedSiteIds.has(site.id));
+    const payload = {
+      exported_at: new Date().toISOString(),
+      sites: targets.map((site) => ({
+        id: site.id,
+        name: site.name,
+        group_id: site.group_id,
+        runtime: site.runtime,
+        endpoint: site.endpoint,
+        proxy_url: site.proxy_url,
+        tls_verify: site.tls_verify,
+        tls_mode: site.tls_mode,
+        custom_header_names: site.custom_header_names || [],
+        custom_query_param_names: site.custom_query_param_names || [],
+        traffic_profile_id: site.traffic_profile_id,
+        traffic_profile_hash: site.traffic_profile_hash,
+        deployed_traffic_hash: site.deployed_traffic_hash,
+        status: site.status,
+        created_at: site.created_at,
+        archived_at: site.archived_at,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = `noone-sites-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 0);
+    pushToast(t('sites.bulk_exported', { count: targets.length }), 'success');
+  }
+
+  async function handleBulkDelete() {
+    const targets = sites.filter((site) => selectedSiteIds.has(site.id));
+    setBulkBusy(true);
+    const results = await Promise.allSettled(
+      targets.map(async (site) => {
+        await api.deleteSite(site.id);
+        clearSiteDirCache(site.id);
+        postSyncMessage({ type: 'site-deleted', siteId: site.id });
+      })
+    );
+    const failed = results.filter((result) => result.status === 'rejected').length;
+    await onRefresh();
+    postSyncMessage({ type: 'sites-changed' });
+    setSelectedSiteIds(new Set());
+    setBulkDeleteOpen(false);
+    setBulkBusy(false);
+    pushToast(
+      t('sites.bulk_deleted', { count: targets.length - failed }),
+      failed ? 'info' : 'success'
+    );
+  }
+
+  async function handleArchiveToggle(site: Site) {
+    setBusySiteId(site.id);
+    try {
+      if (site.archived_at) {
+        await api.unarchiveSite(site.id);
+        pushToast(t('sites.toast_unarchived', { name: site.name }), 'success');
+      } else {
+        await api.archiveSite(site.id);
+        pushToast(t('sites.toast_archived', { name: site.name }), 'info');
+      }
+      await onRefresh(site.id);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setBusySiteId(null);
+    }
+  }
+
+  async function handleDeleteConfirm() {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeleting(true);
+    try {
+      await api.deleteSite(target.id);
+      clearSiteDirCache(target.id);
+      setDeleteTarget(null);
+      postSyncMessage({ type: 'site-deleted', siteId: target.id });
+      await onRefresh(target.id);
+      pushToast(t('sites.toast_deleted', { name: target.name }), 'info');
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function handleCopyEndpoint(endpoint: string) {
+    if (await copyText(endpoint)) {
+      pushToast(t('sites.copied_endpoint'), 'success');
+    }
+  }
+
+  const checkableCount = scopedSites.filter(
+    (s) => !s.archived_at && Boolean(s.endpoint) && s.credential_bound
+  ).length;
+  const filteredSiteIds = useMemo(() => filteredSites.map((site) => site.id), [filteredSites]);
+  const selectedVisibleCount = filteredSiteIds.filter((id) => selectedSiteIds.has(id)).length;
+  const allVisibleSelected =
+    filteredSites.length > 0 && selectedVisibleCount === filteredSites.length;
+  const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
+  const groupOptions = useMemo(
+    () => flattenGroupOptions(groups, { defaultLabel: defaultGroupLabel }),
+    [groups, defaultGroupLabel]
+  );
+
+  const canCreateSubgroupHere =
+    Boolean(selectedGroup) &&
+    !selectedGroup?.is_default &&
+    breadcrumbGroups.length < MAX_GROUP_DEPTH;
+  const showGroupBadgeInRows =
+    selectedGroupId === null || (scopedGroupIds !== null && scopedGroupIds.size > 1);
+
+  function toggleSiteSelection(siteId: string, checked: boolean) {
+    setSelectedSiteIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(siteId);
+      else next.delete(siteId);
+      return next;
+    });
+  }
+
+  function toggleVisibleSelection(checked: boolean) {
+    setSelectedSiteIds((prev) => {
+      const next = new Set(prev);
+      for (const site of filteredSites) {
+        if (checked) next.add(site.id);
+        else next.delete(site.id);
+      }
+      return next;
+    });
+  }
+
+  const inspectedGroupPath = inspectedSite
+    ? groupPathById.get(inspectedSite.group_id || DEFAULT_GROUP_ID) || defaultGroupLabel
+    : defaultGroupLabel;
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="sites-view">
+      <SitesToolbar
+        hasScopedSites={scopedSites.length > 0}
+        breadcrumbGroups={embeddedInHome ? [] : breadcrumbGroups}
+        selectedGroup={embeddedInHome ? null : selectedGroup}
+        canCreateSubgroupHere={!embeddedInHome && canCreateSubgroupHere}
+        checkableCount={embeddedInHome ? 0 : checkableCount}
+        checkingAll={checkingAll}
+        showCheckingAllSpinner={showCheckingAllSpinner}
+        hideCreateButton={embeddedInHome}
+        searchQuery={searchQuery}
+        runtimeFilter={runtimeFilter}
+        activityFilter={activityFilter}
+        onChangeSearchQuery={setSearchQuery}
+        onChangeRuntimeFilter={setRuntimeFilter}
+        onChangeActivityFilter={setActivityFilter}
+        onSelectGroup={onSelectGroup}
+        onCreateGroup={(parentId) => onCreateGroup(parentId)}
+        onCheckAll={handleCheckAll}
+        onRefresh={() => void onRefresh()}
+        onCreateSite={() => openCreateModal()}
+      />
+
+      {scopedSites.length > 0 && (
+        <SitesSummaryBar
+          counts={statusCounts}
+          statusFilter={statusFilter}
+          onChangeStatusFilter={setStatusFilter}
+          openSites={openSitesInScope}
+          onFocusSite={(site) => void onEnterSite(site)}
+        />
+      )}
+
+      <SitesBulkActionBar
+        selectedCount={selectedSiteIds.size}
+        hasArchivedSelected={sites.some(
+          (site) => selectedSiteIds.has(site.id) && Boolean(site.archived_at)
+        )}
+        bulkBusy={bulkBusy}
+        bulkGroupId={bulkGroupId}
+        groupOptions={groupOptions}
+        onArchive={() => void handleBulkArchive()}
+        onUnarchive={() => void handleBulkUnarchive()}
+        onRetest={() => void handleBulkRetest()}
+        onExport={handleBulkExport}
+        onMoveGroup={(groupId) => void handleBulkMoveGroup(groupId)}
+        onRequestDelete={() => setBulkDeleteOpen(true)}
+        onClearSelection={() => setSelectedSiteIds(new Set())}
+      />
+
+      {sites.length === 0 && !selectedGroup && (
+        <Empty className="py-16" data-testid="empty-sites-hint">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} />
+            </EmptyMedia>
+            <EmptyTitle>{t('sites.empty')}</EmptyTitle>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button size="sm" onClick={() => openCreateModal()}>
+              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('sites.new_site')}
+            </Button>
+          </EmptyContent>
+        </Empty>
+      )}
+
+      {scopedSites.length === 0 && selectedGroup && (
+        <Empty className="py-16" data-testid="empty-group-hint">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <HugeiconsIcon
+                icon={selectedGroup.is_default ? InboxIcon : Folder01Icon}
+                strokeWidth={2}
+              />
+            </EmptyMedia>
+            <EmptyTitle>
+              {t('sites.empty_in_group', {
+                name: getGroupDisplayName(selectedGroup, defaultGroupLabel),
+              })}
+            </EmptyTitle>
+          </EmptyHeader>
+          <EmptyContent>
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={() => openCreateModal()}>
+                <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('sites.new_site')}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => onSelectGroup(null)}>
+                {t('nav.home')}
+              </Button>
+            </div>
+          </EmptyContent>
+        </Empty>
+      )}
+
+      {scopedSites.length > 0 && filteredSites.length === 0 && (
+        <Empty className="py-12" data-testid="empty-filtered-sites-hint">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+            </EmptyMedia>
+            <EmptyTitle>{t('sites.empty_filtered')}</EmptyTitle>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setSearchQuery('');
+                setRuntimeFilter('');
+                setStatusFilter('all');
+                setActivityFilter('');
+              }}
+            >
+              {t('common.reset_filters')}
+            </Button>
+          </EmptyContent>
+        </Empty>
+      )}
+
+      {filteredSites.length > 0 && (
+        <SitesTable
+          sites={filteredSites}
+          openSiteIds={openSiteIds}
+          selectedSiteIds={selectedSiteIds}
+          inspectedSiteId={inspectedSiteId}
+          allVisibleSelected={allVisibleSelected}
+          someVisibleSelected={someVisibleSelected}
+          pingingIds={pingingIds}
+          showPingingSpinner={showPingingSpinner}
+          siteRttMs={siteRttMs}
+          busySiteId={busySiteId}
+          deleting={deleting}
+          showGroupBadgeInRows={showGroupBadgeInRows}
+          groupPathById={groupPathById}
+          onToggleVisibleSelection={toggleVisibleSelection}
+          onToggleSiteSelection={toggleSiteSelection}
+          onInspectSite={(site) => setInspectedSiteId(site.id)}
+          onEnterSite={(site) => void onEnterSite(site)}
+          onSelectGroup={(gid) => onSelectGroup(gid)}
+          onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
+          onPingSite={(site) => void handlePingSite(site)}
+          onEditSite={openEditModal}
+          onArchiveToggle={(site) => void handleArchiveToggle(site)}
+          onRequestDelete={setDeleteTarget}
+        />
+      )}
+
+      <SiteInspectorSheet
+        site={inspectedSite}
+        groupPath={inspectedGroupPath}
+        isOpenWindow={Boolean(inspectedSite && openSiteIds.has(inspectedSite.id))}
+        rttMs={inspectedSite ? siteRttMs[inspectedSite.id] : undefined}
+        isPinging={Boolean(inspectedSite && pingingIds.has(inspectedSite.id))}
+        isBusy={Boolean(inspectedSite && (busySiteId === inspectedSite.id || deleting))}
+        onClose={() => setInspectedSiteId(null)}
+        onEnterSite={(site, tab) => void onEnterSite(site, tab)}
+        onPingSite={(site) => void handlePingSite(site)}
+        onEditSite={openEditModal}
+        onArchiveToggle={(site) => void handleArchiveToggle(site)}
+        onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
+      />
+
+      <SiteConfigModal
+        open={configModalOpen}
+        onOpenChange={(nextOpen) => {
+          setConfigModalOpen(nextOpen);
+          if (!nextOpen) {
+            setCreateDefaultRuntime(undefined);
+          }
+        }}
+        site={editingSite}
+        groups={groups}
+        allSites={sites}
+        defaultGroupId={selectedGroupId || DEFAULT_GROUP_ID}
+        defaultRuntime={createDefaultRuntime}
+        onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+        onCreated={async (created, { enterAfter }) => {
+          await onRefresh(created.id);
+          if (enterAfter) {
+            await onEnterSite(created);
+          } else {
+            pushToast(t('sites.toast_added', { name: created.name }), 'success', 5500, {
+              label: t('sites.enter_site'),
+              testId: 'enter-created-site-btn',
+              onClick: () => void onEnterSite(created),
+            });
+          }
+        }}
+        onUpdated={async (updated) => {
+          await onRefresh(updated.id);
+        }}
+      />
+
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="delete-site-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('sites.delete_modal_title', { name: deleteTarget?.name || '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('sites.delete_modal_desc', {
+                name: deleteTarget?.name || '',
+                id: deleteTarget?.id || '',
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="delete-site-cancel-btn" disabled={deleting}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="delete-site-confirm-btn"
+              disabled={deleting}
+              onClick={handleDeleteConfirm}
+            >
+              {showDeletingSpinner && <Spinner data-icon="inline-start" />}
+              {showDeletingSpinner ? t('common.deleting') : t('sites.delete_confirm_btn')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={bulkDeleteOpen}
+        onOpenChange={(open) => !bulkBusy && setBulkDeleteOpen(open)}
+      >
+        <AlertDialogContent data-testid="bulk-delete-sites-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('sites.bulk_delete_title', { count: selectedSiteIds.size })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t('sites.bulk_delete_desc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkBusy}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={bulkBusy}
+              data-testid="bulk-delete-confirm-btn"
+              onClick={() => void handleBulkDelete()}
+            >
+              {bulkBusy && <Spinner data-icon="inline-start" />}
+              {t('sites.bulk_delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};

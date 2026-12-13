@@ -1,0 +1,666 @@
+import {
+  ApiError,
+  classifyError,
+  formatErrorInline,
+  formatErrorMessage,
+  runtimesMatch,
+  type AppError,
+  type ErrorActionKind,
+  type ErrorCategory,
+  type ErrorInput,
+  type ErrorLike,
+} from '@/lib/errors';
+import { getCurrentLocale, type LocaleMode } from '@/lib/i18n';
+import { saveBlobWithPicker } from '@/lib/saveFile';
+import type {
+  ActivityExportFormat,
+  ActivityExportResult,
+  ActivityListParams,
+  ActivityListResponse,
+  CheckConnectionResult,
+  CmdExecRequest,
+  CmdExecResponse,
+  CollectionRun,
+  ConnectResult,
+  DevBrowserSessionResult,
+  DraftConnectionResult,
+  DraftScriptPreview,
+  ExportResult,
+  FsDeleteResponse,
+  FsDownloadResponse,
+  FsListResponse,
+  FsMkdirResponse,
+  FsReadResponse,
+  FsRenameResponse,
+  FsUploadResponse,
+  FsWriteResponse,
+  GeneratedScript,
+  IssuedMCPKey,
+  JavaGenOptions,
+  JavaGenStatus,
+  MCPKeyConfig,
+  MCPSitePermission,
+  MCPStatus,
+  OpenWindowResult,
+  PluginExecResponse,
+  PluginLoadResponse,
+  PluginUnloadResponse,
+  RuntimeType,
+  Site,
+  SiteGroup,
+  SitePluginsResponse,
+  SiteTab,
+  Snapshot,
+  TrafficProfile,
+  TrafficProfilePreview,
+  WindowsStatus,
+  WorkspaceInfo,
+} from './types';
+
+declare global {
+  interface Window {
+    __NOONE__?: { apiBaseURL: string; token: string };
+  }
+}
+
+export {
+  ApiError,
+  classifyError,
+  formatErrorInline,
+  formatErrorMessage,
+  runtimesMatch,
+  type AppError,
+  type ErrorActionKind,
+  type ErrorCategory,
+  type ErrorInput,
+  type ErrorLike,
+};
+
+export type SessionSource = 'desktop' | 'meta' | 'dev_browser' | 'none';
+
+export function isDesktopRuntime(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__NOONE__);
+}
+
+const DEV_BROWSER_TOKEN_KEY = 'noone-dev-session-token';
+const DEV_HASH_TOKEN_PARAM = 'noone-dev-token';
+
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+function readDevBrowserSessionToken(): string {
+  if (typeof window === 'undefined' || !isLoopbackHostname(window.location.hostname)) {
+    return '';
+  }
+  try {
+    return sessionStorage.getItem(DEV_BROWSER_TOKEN_KEY)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setDevBrowserSessionToken(token: string): void {
+  if (typeof window === 'undefined' || !isLoopbackHostname(window.location.hostname)) {
+    return;
+  }
+  const clean = token.trim();
+  if (!clean) return;
+  try {
+    sessionStorage.setItem(DEV_BROWSER_TOKEN_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearDevBrowserSessionToken(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(DEV_BROWSER_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function bootstrapDevBrowserSessionFromHash(): boolean {
+  if (typeof window === 'undefined' || !isLoopbackHostname(window.location.hostname)) {
+    return false;
+  }
+  const rawHash = window.location.hash.replace(/^#/, '');
+  if (!rawHash) return false;
+  const params = new URLSearchParams(rawHash);
+  const token = params.get(DEV_HASH_TOKEN_PARAM)?.trim() || '';
+  if (!token) return false;
+
+  setDevBrowserSessionToken(token);
+  params.delete(DEV_HASH_TOKEN_PARAM);
+  const remainingHash = params.toString();
+  const nextURL = `${window.location.pathname}${window.location.search}${remainingHash ? `#${remainingHash}` : ''}`;
+  try {
+    window.history.replaceState(null, '', nextURL);
+  } catch {
+    // ignore history errors
+  }
+  return true;
+}
+
+bootstrapDevBrowserSessionFromHash();
+
+export function getSessionSource(): SessionSource {
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="noone-token"]');
+    if (meta?.getAttribute('content')?.trim()) return 'meta';
+  }
+  if (typeof window !== 'undefined' && window.__NOONE__?.token?.trim()) {
+    return 'desktop';
+  }
+  if (readDevBrowserSessionToken()) {
+    return 'dev_browser';
+  }
+  return 'none';
+}
+
+export function isDesktopSession(): boolean {
+  return getSessionSource() === 'desktop';
+}
+
+function getSessionToken(): string {
+  const meta = document.querySelector('meta[name="noone-token"]');
+  return meta?.getAttribute('content')?.trim() || window.__NOONE__?.token?.trim() || readDevBrowserSessionToken();
+}
+
+export function hasSessionToken(): boolean {
+  return getSessionToken().length > 0;
+}
+
+export function apiURL(path: string): string {
+  if (!path.startsWith('/api/')) {
+    throw new Error(`Invalid API path: ${path}`);
+  }
+  const base = window.__NOONE__?.apiBaseURL || '';
+  return `${base}${path}`;
+}
+
+function sitePath(id: string, suffix = ''): string {
+  return `/api/sites/${encodeURIComponent(id)}${suffix}`;
+}
+
+async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Headers }> {
+  const token = getSessionToken();
+  const url = apiURL(path);
+  const res = await fetch(url, {
+    headers: token ? { 'X-NoOne-Token': token } : undefined,
+  });
+  if (!res.ok) {
+    let data: any = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    throw new ApiError(
+      data.error_code || 'http_error',
+      data.error_message || `HTTP ${res.status}`,
+      res.status
+    );
+  }
+  return { blob: await res.blob(), headers: res.headers };
+}
+
+async function reqBlob(path: string): Promise<Blob> {
+  const { blob } = await reqBlobResponse(path);
+  return blob;
+}
+
+function buildActivityQuery(params?: ActivityListParams): URLSearchParams {
+  const q = new URLSearchParams();
+  if (params?.limit !== undefined) q.set('limit', String(params.limit));
+  if (params?.page !== undefined) q.set('page', String(params.page));
+  if (params?.page_size !== undefined) q.set('page_size', String(params.page_size));
+  if (params?.offset !== undefined) q.set('offset', String(params.offset));
+  if (params?.actor) q.set('actor', params.actor);
+  if (params?.site_id) q.set('site_id', params.site_id);
+  if (params?.decision) q.set('decision', params.decision);
+  if (params?.action) q.set('action', params.action);
+  if (params?.request_id) q.set('request_id', params.request_id);
+  if (params?.q) q.set('q', params.q);
+  if (params?.high_risk) q.set('high_risk', '1');
+  if (params?.from) q.set('from', params.from);
+  if (params?.to) q.set('to', params.to);
+  return q;
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getSessionToken();
+  const res = await fetch(apiURL(path), {
+    ...init,
+    headers: {
+      ...(token ? { 'X-NoOne-Token': token } : {}),
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let data: any = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error_message: text };
+    }
+  }
+  if (!res.ok) {
+    throw new ApiError(
+      data.error_code || 'http_error',
+      data.error_message || `HTTP ${res.status}`,
+      res.status
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+	listTrafficProfiles: () => req<{ traffic_profiles: TrafficProfile[] }>('/api/traffic-profiles'),
+	createTrafficProfile: (trafficProfile: TrafficProfile) => req<{ traffic_profile: TrafficProfile }>('/api/traffic-profiles', { method: 'POST', body: JSON.stringify(trafficProfile) }),
+	updateTrafficProfile: (id: string, trafficProfile: TrafficProfile) => req<{ traffic_profile: TrafficProfile }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(trafficProfile) }),
+	deleteTrafficProfile: (id: string) => req<{ ok: boolean }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+	previewTrafficProfile: (body: { traffic_profile?: TrafficProfile; traffic_profile_id?: string; sample?: string }) => req<TrafficProfilePreview>('/api/traffic-profiles/preview', { method: 'POST', body: JSON.stringify(body) }),
+  getWorkspace: () => req<WorkspaceInfo>('/api/workspace'),
+  createDevBrowserSession: () =>
+    req<DevBrowserSessionResult>('/api/dev/session', {
+      method: 'POST',
+      headers: { 'X-NoOne-Dev-Entry': '1' },
+    }),
+  listWindows: () => req<WindowsStatus>('/api/windows'),
+  openSiteWindow: (siteId: string, tab?: SiteTab) =>
+    req<OpenWindowResult>(`/api/windows/site/${encodeURIComponent(siteId)}`, {
+      method: 'POST',
+      body: JSON.stringify(tab ? { tab } : {}),
+    }),
+  focusMainWindow: () => req<{ ok: boolean; mode: 'desktop' | 'browser' }>('/api/windows/main', { method: 'POST' }),
+  setTheme: (mode: 'system' | 'light' | 'dark') =>
+    req<{ ok: boolean; mode: string }>('/api/theme', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+  exportDatabase: (destPath?: string) =>
+    req<ExportResult>('/api/workspace/export', {
+      method: 'POST',
+      body: JSON.stringify(destPath ? { dest_path: destPath } : {}),
+    }),
+  listActivity: (params?: ActivityListParams) => {
+    const q = buildActivityQuery(params);
+    return req<ActivityListResponse>(`/api/activity?${q.toString()}`);
+  },
+  exportActivity: async (
+    format: ActivityExportFormat,
+    params?: Omit<ActivityListParams, 'limit' | 'page' | 'page_size' | 'offset'>
+  ): Promise<ActivityExportResult> => {
+    const q = buildActivityQuery(params);
+    q.set('format', format);
+    const { blob, headers } = await reqBlobResponse(`/api/activity/export?${q.toString()}`);
+    const disposition = headers.get('content-disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || `noone-audit.${format}`;
+    const count = Number(headers.get('x-export-count') || '0');
+    const truncated = headers.get('x-export-truncated') === 'true';
+
+    await saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+
+    return { filename, count, truncated };
+  },
+
+  javagenStatus: () => req<JavaGenStatus>('/api/javagen/status'),
+
+  saveDesktopFile: (body: { filename: string; content: string; encoding: 'utf8' | 'base64' }) =>
+    req<{ saved: boolean; canceled: boolean; path?: string }>('/api/desktop/save-file', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  previewScript: (
+    runtime: RuntimeType,
+    draftId?: string,
+    signal?: AbortSignal,
+    profile?: string,
+    javaOptions?: JavaGenOptions,
+    trafficProfile?: TrafficProfile,
+    trafficProfileId?: string
+  ) =>
+    req<DraftScriptPreview>('/api/scripts/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        runtime,
+        ...(profile ? { profile } : {}),
+        ...(draftId ? { draft_id: draftId } : {}),
+        ...(javaOptions ? { java_options: javaOptions } : {}),
+        ...(trafficProfile ? { traffic_profile: trafficProfile } : {}),
+        ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
+      }),
+      signal,
+    }),
+  testDraftConnection: (
+    body: {
+      runtime: RuntimeType;
+      endpoint: string;
+      proxy_url?: string;
+      tls_verify?: boolean;
+      ca_cert_pem?: string;
+      custom_headers?: Record<string, string>;
+      custom_query_params?: Record<string, string>;
+      traffic_profile?: TrafficProfile;
+      traffic_profile_id?: string;
+      draft_id: string;
+    },
+    signal?: AbortSignal
+  ) =>
+    req<DraftConnectionResult>('/api/sites/test-draft', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+
+  listGroups: () => req<{ groups: SiteGroup[] }>('/api/groups'),
+  createGroup: (body: { name: string; parent_id?: string | null }) =>
+    req<{ group: SiteGroup }>('/api/groups', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateGroup: (
+    id: string,
+    body: { name?: string; parent_id?: string | null; sort_order?: number }
+  ) =>
+    req<{ group: SiteGroup }>(`/api/groups/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteGroup: (id: string) =>
+    req<{
+      ok: boolean;
+      deleted_group_id: string;
+      deleted_group_ids: string[];
+      moved_sites_count: number;
+    }>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listSites: (includeArchived = true) =>
+    req<{ sites: Site[] }>(`/api/sites?include_archived=${includeArchived ? '1' : '0'}`),
+  createSite: (body: {
+    group_id?: string;
+    name: string;
+    runtime: RuntimeType;
+    endpoint?: string;
+    proxy_url?: string;
+    tls_verify?: boolean;
+    ca_cert_pem?: string;
+    custom_headers?: Record<string, string>;
+    custom_query_params?: Record<string, string>;
+    traffic_profile?: TrafficProfile;
+    traffic_profile_id?: string;
+    draft_id?: string;
+  }) => req<{ site: Site }>('/api/sites', { method: 'POST', body: JSON.stringify(body) }),
+  getSite: (id: string) => req<{ site: Site }>(sitePath(id)),
+  updateSite: (
+    id: string,
+    body: {
+      group_id?: string;
+      name?: string;
+      runtime?: RuntimeType;
+      endpoint?: string;
+      proxy_url?: string;
+      tls_verify?: boolean;
+      ca_cert_pem?: string;
+      custom_headers?: Record<string, string>;
+      custom_query_params?: Record<string, string>;
+      traffic_profile?: TrafficProfile;
+      traffic_profile_id?: string;
+    }
+  ) => req<{ site: Site }>(sitePath(id), { method: 'PATCH', body: JSON.stringify(body) }),
+  archiveSite: (id: string) => req<{ site: Site }>(sitePath(id, '/archive'), { method: 'POST' }),
+  unarchiveSite: (id: string) => req<{ site: Site }>(sitePath(id, '/unarchive'), { method: 'POST' }),
+  deleteSite: (id: string) =>
+    req<{ ok: boolean; deleted_site_id: string }>(sitePath(id), { method: 'DELETE' }),
+  confirmCredential: (id: string) =>
+    req<{ site: Site }>(sitePath(id, '/confirm-credential'), { method: 'POST' }),
+  generateScript: (id: string, runtime?: RuntimeType, profile?: string, javaOptions?: JavaGenOptions, trafficProfile?: TrafficProfile, trafficProfileId?: string) =>
+    req<GeneratedScript>(sitePath(id, '/script'), {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(runtime ? { runtime } : {}),
+        ...(profile ? { profile } : {}),
+        ...(javaOptions ? { java_options: javaOptions } : {}),
+        ...(trafficProfile ? { traffic_profile: trafficProfile } : {}),
+        ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
+      }),
+    }),
+  rotateKey: (id: string, runtime?: RuntimeType, profile?: string, javaOptions?: JavaGenOptions, trafficProfile?: TrafficProfile, trafficProfileId?: string) =>
+    req<GeneratedScript>(sitePath(id, '/rotate-key'), {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(runtime ? { runtime } : {}),
+        ...(profile ? { profile } : {}),
+        ...(javaOptions ? { java_options: javaOptions } : {}),
+        ...(trafficProfile ? { traffic_profile: trafficProfile } : {}),
+        ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
+      }),
+    }),
+
+  connectSite: (id: string, signal?: AbortSignal) =>
+    req<ConnectResult>(sitePath(id, '/connect'), { method: 'POST', signal }),
+  checkConnection: (id: string, signal?: AbortSignal) =>
+    req<CheckConnectionResult>(sitePath(id, '/check'), {
+      method: 'POST',
+      signal,
+    }),
+  collectSnapshot: (id: string) =>
+    req<{ snapshot: Snapshot; run: CollectionRun }>(sitePath(id, '/collect'), {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  listSnapshots: (id: string) => req<{ snapshots: Snapshot[] }>(sitePath(id, '/snapshots')),
+  getSnapshot: (id: string, runId: string) =>
+    req<{ snapshot: Snapshot }>(sitePath(id, `/snapshots/${encodeURIComponent(runId)}`)),
+  listRuns: (id: string) => req<{ runs: CollectionRun[] }>(sitePath(id, '/runs')),
+
+  fileList: (
+    siteId: string,
+    params: { path?: string; page?: number; page_size?: number; sort?: string; order?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params.path) q.set('path', params.path);
+    if (params.page) q.set('page', String(params.page));
+    if (params.page_size) q.set('page_size', String(params.page_size));
+    if (params.sort) q.set('sort', params.sort);
+    if (params.order) q.set('order', params.order);
+    return req<FsListResponse>(sitePath(siteId, `/files/list?${q.toString()}`));
+  },
+  fileRead: (
+    siteId: string,
+    params: { path: string; mode?: 'bytes' | 'lines'; offset?: number; start_line?: number; limit?: number }
+  ) => {
+    const q = new URLSearchParams();
+    q.set('path', params.path);
+    if (params.mode) q.set('mode', params.mode);
+    if (params.offset !== undefined) q.set('offset', String(params.offset));
+    if (params.start_line !== undefined) q.set('start_line', String(params.start_line));
+    if (params.limit !== undefined) q.set('limit', String(params.limit));
+    return req<FsReadResponse>(sitePath(siteId, `/files/read?${q.toString()}`));
+  },
+  fileWrite: (
+    siteId: string,
+    body: { path: string; content: string; create_parents?: boolean; overwrite?: boolean }
+  ) =>
+    req<FsWriteResponse>(sitePath(siteId, '/files/write'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fileUpload: (
+    siteId: string,
+    remotePath: string,
+    file: File,
+    createParents = true,
+    onProgress?: (loaded: number, total: number) => void,
+    options?: { overwrite?: boolean; signal?: AbortSignal }
+  ): Promise<FsUploadResponse> => {
+    return new Promise((resolve, reject) => {
+      if (options?.signal?.aborted) {
+        reject(new ApiError('aborted', 'Upload cancelled', 0));
+        return;
+      }
+      const fd = new FormData();
+      fd.append('path', remotePath);
+      fd.append('create_parents', createParents ? '1' : '0');
+      fd.append('overwrite', options?.overwrite === false ? '0' : '1');
+      fd.append('file', file);
+      const xhr = new XMLHttpRequest();
+      const onAbortSignal = () => {
+        xhr.abort();
+      };
+      const cleanup = () => {
+        options?.signal?.removeEventListener('abort', onAbortSignal);
+      };
+      options?.signal?.addEventListener('abort', onAbortSignal, { once: true });
+      xhr.open('POST', apiURL(sitePath(siteId, '/files/upload')));
+      const token = getSessionToken();
+      if (token) xhr.setRequestHeader('X-NoOne-Token', token);
+      xhr.upload.onprogress = (ev) => {
+        if (onProgress && ev.lengthComputable) onProgress(ev.loaded, ev.total);
+      };
+      xhr.onload = () => {
+        cleanup();
+        let data: any = {};
+        try {
+          data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+        } catch {
+          data = { error_message: xhr.responseText };
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data as FsUploadResponse);
+        } else {
+          reject(new ApiError(data.error_code || 'http_error', data.error_message || `HTTP ${xhr.status}`, xhr.status));
+        }
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(new ApiError('network_error', 'Upload connection interrupted', 0));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new ApiError('aborted', 'Upload cancelled', 0));
+      };
+      xhr.send(fd);
+    });
+  },
+  confirmDeployment: (siteId: string, trafficProfileHash: string) =>
+    req<{ site: Site }>(sitePath(siteId, '/deployment/confirm'), {
+      method: 'POST',
+      body: JSON.stringify({ traffic_profile_hash: trafficProfileHash }),
+    }),
+  fileDownloadSave: (siteId: string, remotePath: string, saveAs?: string) =>
+    req<FsDownloadResponse>(sitePath(siteId, '/files/download-to-workspace'), {
+      method: 'POST',
+      body: JSON.stringify({ path: remotePath, save_as: saveAs }),
+    }),
+  fileDownloadBrowser: async (siteId: string, remotePath: string): Promise<void> => {
+    const q = new URLSearchParams({ path: remotePath });
+    const { blob, headers } = await reqBlobResponse(sitePath(siteId, `/files/download?${q.toString()}`));
+    const filename = remotePath.split('/').filter(Boolean).pop() || 'download.bin';
+    await saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+  },
+  fileDelete: (siteId: string, path: string, recursive: boolean) =>
+    req<FsDeleteResponse>(sitePath(siteId, '/files/delete'), {
+      method: 'POST',
+      body: JSON.stringify({ path, recursive }),
+    }),
+  fileMkdir: (siteId: string, path: string, createParents = true) =>
+    req<FsMkdirResponse>(sitePath(siteId, '/files/mkdir'), {
+      method: 'POST',
+      body: JSON.stringify({ path, create_parents: createParents }),
+    }),
+  fileRename: (siteId: string, path: string, newPath: string, overwrite = false) =>
+    req<FsRenameResponse>(sitePath(siteId, '/files/rename'), {
+      method: 'POST',
+      body: JSON.stringify({ path, new_path: newPath, overwrite }),
+    }),
+
+  cmdExec: (siteId: string, body: CmdExecRequest, signal?: AbortSignal) =>
+    req<CmdExecResponse>(sitePath(siteId, '/cmd/exec'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+
+  listSitePlugins: (siteId: string) =>
+    req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
+  loadSitePlugin: (
+    siteId: string,
+    body: {
+      builtin_id?: string;
+      plugin_id?: string;
+      plugin_ver?: string;
+      entry?: string;
+      payload_base64?: string;
+    }
+  ) =>
+    req<PluginLoadResponse>(sitePath(siteId, '/plugins/load'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  unloadSitePlugin: (siteId: string, pluginId: string) =>
+    req<PluginUnloadResponse>(sitePath(siteId, '/plugins/unload'), {
+      method: 'POST',
+      body: JSON.stringify({ plugin_id: pluginId }),
+    }),
+  execSitePlugin: (
+    siteId: string,
+    body: {
+      plugin_id: string;
+      plugin_ver?: string;
+      entry?: string;
+      payload_base64?: string;
+      cache?: boolean;
+      args?: Record<string, string>;
+      timeout_ms?: number;
+    }
+  ) =>
+    req<PluginExecResponse>(sitePath(siteId, '/plugins/exec'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  mcpStatus: () => req<MCPStatus>('/api/mcp/status'),
+  mcpStart: (address?: string) =>
+    req<MCPStatus>('/api/mcp/start', {
+      method: 'POST',
+      body: JSON.stringify(address ? { address } : {}),
+    }),
+  mcpStop: () => req<MCPStatus>('/api/mcp/stop', { method: 'POST' }),
+  getMCPKey: () => req<{ key: MCPKeyConfig }>('/api/mcp/key'),
+  rotateMCPKey: () => req<IssuedMCPKey>('/api/mcp/key/rotate', { method: 'POST' }),
+  setMCPKeyStatus: (status: 'active' | 'disabled') =>
+    req<{ key: MCPKeyConfig }>('/api/mcp/key', {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  listMCPPermissions: () => req<{ permissions: MCPSitePermission[] }>('/api/mcp/permissions'),
+  setMCPSitePermission: (
+    siteId: string,
+    body: {
+      scopes: string[];
+      allowed_roots: string[];
+      expires_at?: string | null;
+      clear_expires_at?: boolean;
+    }
+  ) =>
+    req<{ permission: MCPSitePermission }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  revokeMCPSitePermission: (siteId: string) =>
+    req<{ ok: boolean }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, { method: 'DELETE' }),
+};
+
+export function formatErrorHint(err: unknown, locale?: LocaleMode): string {
+  const activeLocale = locale ?? getCurrentLocale();
+  return formatErrorMessage(classifyError(err, activeLocale), activeLocale);
+}

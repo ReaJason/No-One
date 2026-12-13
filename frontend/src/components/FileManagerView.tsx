@@ -1,0 +1,324 @@
+import React from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { Alert02Icon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import type { QuickPathBookmark } from '@/components/SiteWorkspaceWindow';
+import { FileEntriesTable } from '@/components/file-manager/FileEntriesTable';
+import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs';
+import { FileManagerToolbar } from '@/components/file-manager/FileManagerToolbar';
+import { FileViewerPanel } from '@/components/file-manager/FileViewerPanel';
+import { TransferStatusBanner } from '@/components/file-manager/TransferStatusBanner';
+import { useFileManagerController } from '@/components/file-manager/useFileManagerController';
+import { RemoteFileTree } from '@/components/file-manager/RemoteFileTree';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { TooltipLabel } from '@/components/ui/tooltip';
+import { useI18n } from '@/lib/i18n';
+import type { Site } from '@/types';
+
+interface Props {
+  site: Site;
+  offlineCachedMode?: boolean;
+  initialPathTarget?: { path: string; nonce: number } | null;
+  lastPath?: string;
+  onPathChange?: (resolvedPath: string) => void;
+  onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
+  quickPaths?: QuickPathBookmark[];
+  onReconnect?: () => void;
+}
+
+export const FileManagerView: React.FC<Props> = ({
+  site,
+  offlineCachedMode = false,
+  initialPathTarget = null,
+  lastPath,
+  onPathChange,
+  onEditorDirtyChange,
+  quickPaths = [],
+  onReconnect,
+}) => {
+  const { t } = useI18n();
+  const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
+    initialPath: lastPath,
+    onPathChange,
+    onEditorDirtyChange,
+  });
+
+  if (c.archived) {
+    return (
+      <Alert className="border-status-warn/40" data-testid="files-archived-notice">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+        <AlertDescription>{t('sites.status_archived')}</AlertDescription>
+      </Alert>
+    );
+  }
+
+  if (!c.readyForFiles) {
+    return (
+      <Alert className="border-status-warn/40" data-testid="files-unconnected-notice">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+        <AlertDescription>
+          {!site.credential_bound
+            ? t('modal.credential_binding_required')
+            : t('sites.status_pending')}
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
+  return (
+    <div
+      className={cn('relative flex min-h-0 flex-1 flex-col gap-2.5', c.resizingTree && 'select-none')}
+      data-testid="file-manager-view"
+      onDragOver={(e) => {
+        if (offlineCachedMode || !c.listing) return;
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        c.setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+        c.setDragOver(false);
+      }}
+      onDrop={c.handleDrop}
+    >
+      {c.dragOver && !offlineCachedMode && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-md border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
+          <div className="rounded-md border bg-background px-4 py-3 text-xs font-medium text-foreground shadow-sm">
+            {t('fm.drop_hint')}{' '}
+            <span className="font-mono text-primary">{c.listing?.resolved_path}</span>
+          </div>
+        </div>
+      )}
+
+      <TransferStatusBanner
+        offlineCachedMode={offlineCachedMode}
+        cachedAt={c.cachedAt}
+        onReconnect={onReconnect}
+        uploadProgress={c.uploadProgress}
+        onCancelUpload={c.cancelUpload}
+      />
+
+      {/* Workbench: Resizable Directory Tree + Main File & Preview Pane */}
+      <div
+        className="grid min-h-[320px] w-full flex-1 overflow-hidden bg-background"
+        style={{
+          gridTemplateColumns: c.treeOpen
+            ? `${c.treeWidth}px 1px minmax(0, 1fr)`
+            : 'minmax(0, 1fr)',
+        }}
+        data-testid="fs-workbench"
+      >
+        {c.treeOpen && (
+          <>
+            <RemoteFileTree
+              siteId={site.id}
+              currentPath={c.listing?.resolved_path || c.pathInput}
+              listing={c.listing}
+              busy={c.busy}
+              offlineCachedMode={offlineCachedMode}
+              quickPaths={quickPaths}
+              cachedDirs={c.cachedDirs}
+              onNavigate={(target) => c.navigateDirGuarded(target, 1)}
+              onReload={() => c.loadDir(c.listing?.resolved_path || c.pathInput, 1)}
+            />
+            <TooltipLabel content={t('fm.resize_tree_title')} side="right" touchBehavior="none">
+              <div
+                role="separator"
+                aria-label={t('fm.resize_tree_aria')}
+                aria-orientation="vertical"
+                tabIndex={0}
+                data-testid="fs-tree-resize-handle"
+                onPointerDown={c.handleTreeResizePointerDown}
+                onDoubleClick={c.resetTreeWidth}
+                className={cn(
+                  'cursor-col-resize bg-border transition-colors hover:bg-primary/50',
+                  c.resizingTree && 'bg-primary'
+                )}
+              />
+            </TooltipLabel>
+          </>
+        )}
+
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden pl-3">
+          <FileManagerToolbar
+            runtime={site.runtime}
+            treeOpen={c.treeOpen}
+            onToggleTree={() => c.setTreeOpen((v) => !v)}
+            listing={c.listing}
+            pathInput={c.pathInput}
+            onPathInputChange={c.setPathInput}
+            onNavigate={(p) => c.navigateDirGuarded(p, 1)}
+            onRefresh={() => c.loadDir(c.listing?.resolved_path || c.pathInput, c.page)}
+            busy={c.busy}
+            refreshing={c.refreshingDir}
+            offlineCachedMode={offlineCachedMode}
+            onOpenMkdir={() => c.setMkdirModal(true)}
+            onOpenNewFile={() => c.setNewFileModal(true)}
+            uploadInputRef={c.uploadInputRef}
+            onUploadChange={c.handleUploadChange}
+            compactBreadcrumbs={c.compactBreadcrumbs}
+            entryFilter={c.entryFilter}
+            onEntryFilterChange={c.setEntryFilter}
+            sortBy={c.sortBy}
+            onChangeSortBy={(v) => {
+              c.setSortBy(v);
+              void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, c.pageSize, v, c.order);
+            }}
+            order={c.order}
+            onChangeOrder={(v) => {
+              c.setOrder(v);
+              void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, c.pageSize, c.sortBy, v);
+            }}
+            pageSize={c.pageSize}
+            onChangePageSize={(v) => {
+              c.setPageSize(v);
+              void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, v, c.sortBy, c.order);
+            }}
+            selectedCount={c.selectedEntries.length}
+            onOpenBatchDelete={() => {
+              c.setBatchDeleteRecursive(true);
+              c.setBatchDeleteModal(true);
+            }}
+            onClearSelection={() => c.setSelectedPaths(new Set())}
+          />
+
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {(!c.activeFile || !c.viewerMaximized) && (
+              <FileEntriesTable
+                listing={c.listing}
+                entries={c.displayedEntries}
+                entryFilter={c.entryFilter}
+                activeFilePath={c.activeFile?.resolved_path || null}
+                hasActiveFile={Boolean(c.activeFile)}
+                selectedPaths={c.selectedPaths}
+                allVisibleSelected={c.allVisibleSelected}
+                someVisibleSelected={c.someVisibleSelected}
+                sortBy={c.sortBy}
+                order={c.order}
+                busy={c.busy}
+                offlineCachedMode={offlineCachedMode}
+                onToggleSelectAll={c.toggleSelectAllVisible}
+                onToggleSelectEntry={c.toggleSelectEntry}
+                onToggleHeaderSort={c.toggleHeaderSort}
+                onOpenDir={(path) => c.navigateDirGuarded(path, 1)}
+                onOpenFile={(path) => c.openFileGuarded(path, 'bytes', 0, 1)}
+                onSaveToWorkspace={c.handleSaveDownloadToWorkspace}
+                onBrowserDownload={c.handleBrowserDownload}
+                onRename={c.openRenameDialog}
+                onDelete={(entry) => {
+                  c.setDeleteTarget(entry);
+                  c.setDeleteRecursive(false);
+                }}
+                onPageChange={(nextPage) =>
+                  c.listing && c.navigateDirGuarded(c.listing.resolved_path, nextPage)
+                }
+              />
+            )}
+
+            {c.activeFile && (
+              <FileViewerPanel
+                activeFile={c.activeFile}
+                readMode={c.readMode}
+                editing={c.editing}
+                editorText={c.editorText}
+                isEditorDirty={c.isEditorDirty}
+                viewerMaximized={c.viewerMaximized}
+                busy={c.busy}
+                onToggleMaximize={() => c.setViewerMaximized((v) => !v)}
+                onClose={() =>
+                  c.guardUnsavedChanges(() => {
+                    c.setActiveFile(null);
+                    c.setEditing(false);
+                    c.setViewerMaximized(false);
+                  })
+                }
+                onSwitchReadMode={(mode) =>
+                  c.activeFile && c.openFileGuarded(c.activeFile.resolved_path, mode, 0, 1)
+                }
+                onTailFile={c.handleTailFile}
+                onStartEdit={c.handleStartEdit}
+                onEditorTextChange={c.setEditorText}
+                onSaveEdit={c.handleSaveEdit}
+                onCancelEdit={() =>
+                  c.guardUnsavedChanges(() => {
+                    c.setEditing(false);
+                    c.setEditorText(c.activeFile?.content_text || '');
+                  })
+                }
+                onLoadNext={() => {
+                  if (!c.activeFile) return;
+                  if (c.readMode === 'lines') {
+                    c.openFileGuarded(
+                      c.activeFile.resolved_path,
+                      'lines',
+                      0,
+                      c.activeFile.next_offset
+                    );
+                  } else {
+                    c.openFileGuarded(
+                      c.activeFile.resolved_path,
+                      'bytes',
+                      c.activeFile.next_offset,
+                      1
+                    );
+                  }
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+
+      <FileManagerDialogs
+        busy={c.busy}
+        resolvedPath={c.listing?.resolved_path || ''}
+        activeFilePath={c.activeFile?.resolved_path}
+        mkdirModal={c.mkdirModal}
+        onMkdirModalChange={c.setMkdirModal}
+        mkdirPath={c.mkdirPath}
+        onMkdirPathChange={c.setMkdirPath}
+        mkdirCreateParents={c.mkdirCreateParents}
+        onMkdirCreateParentsChange={c.setMkdirCreateParents}
+        onMkdirSubmit={c.handleMkdirSubmit}
+        renameTarget={c.renameTarget}
+        onCloseRename={() => c.setRenameTarget(null)}
+        renameNewPath={c.renameNewPath}
+        onRenameNewPathChange={c.setRenameNewPath}
+        renameOverwrite={c.renameOverwrite}
+        onRenameOverwriteChange={c.setRenameOverwrite}
+        onRenameSubmit={c.handleRenameSubmit}
+        newFileModal={c.newFileModal}
+        onNewFileModalChange={c.setNewFileModal}
+        newFilePath={c.newFilePath}
+        onNewFilePathChange={c.setNewFilePath}
+        newFileContent={c.newFileContent}
+        onNewFileContentChange={c.setNewFileContent}
+        createParents={c.createParents}
+        onCreateParentsChange={c.setCreateParents}
+        onCreateFileSubmit={c.handleCreateFile}
+        pendingDiscardOpen={Boolean(c.pendingDiscardAction)}
+        onKeepEditing={() => c.setPendingDiscardAction(null)}
+        onDiscardChanges={() => {
+          const fn = c.pendingDiscardAction;
+          c.setPendingDiscardAction(null);
+          c.setEditing(false);
+          fn?.();
+        }}
+        overwriteConfirm={c.overwriteConfirm}
+        onCloseOverwriteConfirm={() => c.setOverwriteConfirm(null)}
+        deleteTarget={c.deleteTarget}
+        onCloseDeleteTarget={() => c.setDeleteTarget(null)}
+        deleteRecursive={c.deleteRecursive}
+        onDeleteRecursiveChange={c.setDeleteRecursive}
+        onConfirmDelete={c.handleConfirmDelete}
+        batchDeleteModal={c.batchDeleteModal}
+        onBatchDeleteModalChange={c.setBatchDeleteModal}
+        selectedEntries={c.selectedEntries}
+        batchDeleteRecursive={c.batchDeleteRecursive}
+        onBatchDeleteRecursiveChange={c.setBatchDeleteRecursive}
+        onConfirmBatchDelete={c.handleConfirmBatchDelete}
+      />
+    </div>
+  );
+};

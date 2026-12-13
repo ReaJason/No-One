@@ -1,0 +1,140 @@
+import type { I18nKey } from '@/lib/i18n';
+import type { ActivityEntry } from '@/types';
+
+export type TimeRangePreset = 'all' | '15m' | '1h' | '24h' | '7d' | 'custom';
+
+export const HIGH_RISK_ACTIONS = new Set([
+  'file.write',
+  'file.upload',
+  'file.delete',
+  'file.rename',
+  'file.mkdir',
+  'mcp.file_write',
+  'mcp.file_upload',
+  'mcp.file_delete',
+  'cmd.exec',
+  'site.rotate_key',
+  'site.delete',
+  'mcp_key.generate',
+  'mcp_key.rotate',
+  'mcp_key.enable',
+  'mcp_key.disable',
+  'mcp_site_perm.update',
+  'mcp_site_perm.revoke',
+  'plugin.load',
+  'plugin.unload',
+  'plugin.exec',
+]);
+
+export const ACTION_CATEGORY_OPTIONS: Array<{ value: string; labelKey: I18nKey }> = [
+  { value: 'file.*', labelKey: 'local.action_cat_file' },
+  { value: 'cmd.*', labelKey: 'local.action_cat_cmd' },
+  { value: 'site.*', labelKey: 'local.action_cat_site' },
+  { value: 'mcp.*', labelKey: 'local.action_cat_mcp' },
+  { value: 'mcp_key.*', labelKey: 'local.action_cat_mcp_key' },
+  { value: 'mcp_site_perm.*', labelKey: 'local.action_cat_mcp_perm' },
+  { value: 'plugin.*', labelKey: 'local.action_cat_plugin' },
+  { value: 'traffic_profile.*', labelKey: 'local.action_cat_traffic' },
+  { value: 'workspace.*', labelKey: 'local.action_cat_workspace' },
+];
+
+const KNOWN_SPECIFIC_ACTIONS = [
+  'file.write',
+  'file.upload',
+  'file.delete',
+  'file.rename',
+  'file.mkdir',
+  'file.read',
+  'file.download',
+  'file.list',
+  'cmd.exec',
+  'site.rotate_key',
+  'site.delete',
+  'site.create',
+  'site.update',
+  'mcp_key.generate',
+  'mcp_key.rotate',
+  'mcp_key.enable',
+  'mcp_key.disable',
+  'mcp_site_perm.update',
+  'mcp_site_perm.revoke',
+  'plugin.load',
+  'plugin.unload',
+  'plugin.exec',
+  'workspace.export_db',
+  'activity.export',
+];
+
+export function isHighRiskActivity(entry: ActivityEntry): boolean {
+  return Boolean(entry.details?.high_risk || HIGH_RISK_ACTIONS.has(entry.action));
+}
+
+export function mergeAuditActions(observed: string[]): string[] {
+  const merged = new Set<string>(KNOWN_SPECIFIC_ACTIONS);
+  for (const action of observed) {
+    const trimmed = action.trim();
+    if (trimmed) merged.add(trimmed);
+  }
+  return Array.from(merged).sort((a, b) => a.localeCompare(b));
+}
+
+function localDatetimeInputToIso(raw: string, endOfMinute: boolean): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return undefined;
+  if (endOfMinute && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    d.setSeconds(59, 999);
+  }
+  return d.toISOString();
+}
+
+export function resolveTimeRangeBounds(
+  preset: TimeRangePreset,
+  customFrom: string,
+  customTo: string
+): { from?: string; to?: string; invalid?: boolean } {
+  if (preset === 'all') {
+    return {};
+  }
+  if (preset === 'custom') {
+    const from = localDatetimeInputToIso(customFrom, false);
+    const to = localDatetimeInputToIso(customTo, true);
+    if (from && to && Date.parse(from) > Date.parse(to)) {
+      return { from, to, invalid: true };
+    }
+    return { from, to };
+  }
+  const now = Date.now();
+  const durationsMs: Record<Exclude<TimeRangePreset, 'all' | 'custom'>, number> = {
+    '15m': 15 * 60 * 1000,
+    '1h': 60 * 60 * 1000,
+    '24h': 24 * 60 * 60 * 1000,
+    '7d': 7 * 24 * 60 * 60 * 1000,
+  };
+  return {
+    from: new Date(now - durationsMs[preset]).toISOString(),
+  };
+}
+
+export function formatDetailValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '-';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return String(value);
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    if (value.every((item) => typeof item === 'string' || typeof item === 'number')) {
+      return value.join(', ');
+    }
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+export function hasNonEmptyRecord(record?: Record<string, unknown>): boolean {
+  return Boolean(record && Object.keys(record).length > 0);
+}

@@ -1,0 +1,729 @@
+package mcpserver_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"noone/internal/app"
+	"noone/internal/mcpserver"
+	"noone/internal/nnep"
+	"noone/internal/secrets"
+)
+
+type bearerRoundTripper struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (b bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Authorization", "Bearer "+b.token)
+	return b.base.RoundTrip(clone)
+}
+
+func openTestApp(t *testing.T) *app.Service {
+	t.Helper()
+	wsDir := t.TempDir()
+	sec, err := secrets.NewFileStore(filepath.Join(wsDir, "keyring"))
+	if err != nil {
+		t.Fatalf("new file secret store: %v", err)
+	}
+	svc, err := app.Open(app.Options{
+		WorkspaceDir:   wsDir,
+		SecretStore:    sec,
+		PingTimeout:    2 * time.Second,
+		CollectTimeout: 5 * time.Second,
+		FileTimeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("open app service: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc
+}
+
+func extractText(res *mcp.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			sb.WriteString(tc.Text)
+		}
+	}
+	return sb.String()
+}
+
+func connectMCP(t *testing.T, url, token string) *mcp.ClientSession {
+	t.Helper()
+	c := mcp.NewClient(&mcp.Implementation{Name: "unit-test-client", Version: "1.0.0"}, nil)
+	tr := &mcp.StreamableClientTransport{
+		Endpoint: url,
+		HTTPClient: &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: bearerRoundTripper{
+				token: token,
+				base:  http.DefaultTransport,
+			},
+		},
+	}
+	sess, err := c.Connect(context.Background(), tr, nil)
+	if err != nil {
+		t.Fatalf("mcp connect: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
+}
+
+func TestSinglePlatformKeyAndSitePluginAuthorization(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	httpCli := &http.Client{Timeout: 5 * time.Second}
+	postRaw := func(token, origin, mcpMethod, mcpName, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, st.URL, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if mcpMethod != "" {
+			req.Header.Set("Mcp-Method", mcpMethod)
+		}
+		if mcpName != "" {
+			req.Header.Set("Mcp-Name", mcpName)
+		}
+		resp, err := httpCli.Do(req)
+		if err != nil {
+			t.Fatalf("postRaw: %v", err)
+		}
+		return resp
+	}
+
+	listReq := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+
+	// 1. Before key is generated, any token is rejected with 401
+	resp := postRaw("noone_unconfigured", "", "", "", listReq)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 before key generated, got %d", resp.StatusCode)
+	}
+
+	// 2. Generate single Platform MCP Key
+	issued1, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey(initial): %v", err)
+	}
+	if !strings.HasPrefix(issued1.Token, "noone_") || !issued1.Key.Configured || issued1.Key.Status != "active" {
+		t.Fatalf("unexpected issued key: %+v", issued1)
+	}
+
+	// Origin & header consistency checks
+	resp = postRaw(issued1.Token, "https://evil.example.com", "", "", listReq)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin, got %d", resp.StatusCode)
+	}
+	resp = postRaw(issued1.Token, "http://127.0.0.1:18760", "tools/call", "", listReq)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for Mcp-Method mismatch, got %d", resp.StatusCode)
+	}
+
+	// 3. Connect with Platform Key and inspect the required tools
+	sess := connectMCP(t, st.URL, issued1.Token)
+	toolsRes, err := sess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	toolNames := make(map[string]bool, len(toolsRes.Tools))
+	for _, tool := range toolsRes.Tools {
+		toolNames[tool.Name] = true
+	}
+	for _, name := range []string{"list_sites", "list_traffic_profiles", "preview_traffic_profile", "check_connection", "download_script"} {
+		if !toolNames[name] {
+			t.Fatalf("missing required MCP tool %q", name)
+		}
+	}
+
+	// Verify list_traffic_profiles returns built-in presets
+	tpListRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_traffic_profiles",
+		Arguments: map[string]any{},
+	})
+	if err != nil || tpListRes.IsError {
+		t.Fatalf("list_traffic_profiles failed: err=%v text=%s", err, extractText(tpListRes))
+	}
+	var tpListPayload struct {
+		TrafficProfiles []struct {
+			ID string `json:"id"`
+		} `json:"traffic_profiles"`
+	}
+	if err := json.Unmarshal([]byte(extractText(tpListRes)), &tpListPayload); err != nil {
+		t.Fatalf("decode list_traffic_profiles: %v", err)
+	}
+	if len(tpListPayload.TrafficProfiles) < 5 {
+		t.Fatalf("expected at least 5 builtin traffic profiles, got %d", len(tpListPayload.TrafficProfiles))
+	}
+
+	// 4. Onboarding workflow via MCP: create_site -> download_script -> update_site
+	createRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":    "MCP-PHP-Site",
+			"runtime": "php",
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_site failed: err=%v text=%s", err, extractText(createRes))
+	}
+	var createPayload struct {
+		Site struct {
+			ID                string `json:"id"`
+			Runtime           string `json:"runtime"`
+			PluginPermissions struct {
+				Scopes []string `json:"scopes"`
+			} `json:"plugin_permissions"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal([]byte(extractText(createRes)), &createPayload); err != nil {
+		t.Fatalf("decode create_site response: %v", err)
+	}
+	siteID := createPayload.Site.ID
+	if siteID == "" || len(createPayload.Site.PluginPermissions.Scopes) != 0 {
+		t.Fatalf("unexpected create_site payload: %+v", createPayload)
+	}
+
+	// download_script default (writes to disk, omits content)
+	dlRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "download_script",
+		Arguments: map[string]any{"site_id": siteID},
+	})
+	if err != nil || dlRes.IsError {
+		t.Fatalf("download_script failed: err=%v text=%s", err, extractText(dlRes))
+	}
+	var dlPayload map[string]any
+	if err := json.Unmarshal([]byte(extractText(dlRes)), &dlPayload); err != nil {
+		t.Fatalf("decode download_script response: %v", err)
+	}
+	if _, hasContent := dlPayload["content"]; hasContent {
+		t.Fatalf("expected download_script to omit content by default")
+	}
+	localPath, _ := dlPayload["local_path"].(string)
+	info, err := os.Stat(localPath)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("downloaded script missing at %q: %v", localPath, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("downloaded script expected mode 0600, got %o", info.Mode().Perm())
+	}
+
+	// download_script with include_content=true returns script content matching file on disk
+	dlWithContent, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "download_script",
+		Arguments: map[string]any{"site_id": siteID, "include_content": true},
+	})
+	if err != nil || dlWithContent.IsError {
+		t.Fatalf("download_script(include_content=true) failed: %v %s", err, extractText(dlWithContent))
+	}
+	var dlContentPayload struct {
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal([]byte(extractText(dlWithContent)), &dlContentPayload)
+	diskBytes, _ := os.ReadFile(localPath)
+	if dlContentPayload.Content == "" || dlContentPayload.Content != string(diskBytes) {
+		t.Fatalf("include_content mismatch with disk file")
+	}
+
+	// download_script path traversal must be blocked
+	for _, badSaveAs := range []string{"../../escaped.php", "/tmp/noone-bad.php"} {
+		badRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "download_script",
+			Arguments: map[string]any{"site_id": siteID, "save_as": badSaveAs},
+		})
+		if err != nil || !badRes.IsError {
+			t.Fatalf("expected save_as=%q to be rejected, got err=%v text=%s", badSaveAs, err, extractText(badRes))
+		}
+	}
+
+	// Target dummy server to verify zero outbound traffic on unauthorized plugin calls
+	var hits atomic.Int32
+	dummySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("plain"))
+	}))
+	defer dummySrv.Close()
+
+	// update_site sets initial endpoint -> CredentialBound remains true
+	updRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_site",
+		Arguments: map[string]any{"site_id": siteID, "endpoint": dummySrv.URL},
+	})
+	if err != nil || updRes.IsError {
+		t.Fatalf("update_site failed: %v %s", err, extractText(updRes))
+	}
+
+	// 5. Plugin tools are DENIED by default on every site with zero outbound requests
+	for _, tool := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"file_list", map[string]any{"site_id": siteID, "path": "/sandbox"}},
+		{"file_read", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt"}},
+		{"file_write", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt", "content": "hi"}},
+		{"file_delete", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt"}},
+	} {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: tool.name, Arguments: tool.args})
+		if err != nil || !res.IsError {
+			t.Fatalf("expected %s to be denied by default", tool.name)
+		}
+		if !strings.Contains(extractText(res), "authorization_required") {
+			t.Fatalf("expected authorization_required for %s, got: %s", tool.name, extractText(res))
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("unauthorized plugin calls must send 0 requests to target, got %d", hits.Load())
+	}
+
+	// 6. Authorize ONLY file:read on siteID -> file_list passes auth gate (hits dummySrv), file_write stays denied!
+	if _, err := svc.SetMCPSitePermission(ctx, siteID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeFileRead},
+		AllowedRoots: []string{"/sandbox"},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+	listDeniedWrite, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "file_write",
+		Arguments: map[string]any{"site_id": siteID, "path": "/sandbox/x.txt", "content": "x"},
+	})
+	if err != nil || !listDeniedWrite.IsError || !strings.Contains(extractText(listDeniedWrite), "authorization_required") {
+		t.Fatalf("file_write must still be denied when only file:read is granted: %s", extractText(listDeniedWrite))
+	}
+	// file_list should now pass authorization and reach dummySrv (which returns non-NNEP -> unauthenticated_response, NOT authorization_required)
+	listAllowed, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "file_list",
+		Arguments: map[string]any{"site_id": siteID, "path": "/sandbox"},
+	})
+	if err != nil || !listAllowed.IsError || strings.Contains(extractText(listAllowed), "authorization_required") {
+		t.Fatalf("file_list should have passed authorization gate, got: %s", extractText(listAllowed))
+	}
+	if hits.Load() == 0 {
+		t.Fatalf("expected authorized file_list to reach upstream transport")
+	}
+
+	// 7. Expired site authorization fails closed with authorization_expired
+	hits.Store(0)
+	past := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	if _, err := svc.SetMCPSitePermission(ctx, siteID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeFileRead, app.ScopeFileWrite},
+		AllowedRoots: []string{"/sandbox"},
+		ExpiresAt:    &past,
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission expired: %v", err)
+	}
+	expRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "file_list",
+		Arguments: map[string]any{"site_id": siteID, "path": "/sandbox"},
+	})
+	if err != nil || !expRes.IsError || !strings.Contains(extractText(expRes), "authorization_expired") {
+		t.Fatalf("expected authorization_expired, got: %s", extractText(expRes))
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expired authorization must send 0 requests, got %d", hits.Load())
+	}
+
+	// 8. Disable Platform Key -> 401; Re-enable -> works; Rotate -> old key 401, new key works
+	if _, err := svc.SetMCPKeyStatus(ctx, "disabled"); err != nil {
+		t.Fatalf("disable key: %v", err)
+	}
+	resp = postRaw(issued1.Token, "", "", "", listReq)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("disabled key expected 401, got %d", resp.StatusCode)
+	}
+	if _, err := svc.SetMCPKeyStatus(ctx, "active"); err != nil {
+		t.Fatalf("enable key: %v", err)
+	}
+	issued2, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("rotate key: %v", err)
+	}
+	resp = postRaw(issued1.Token, "", "", "", listReq)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old rotated key expected 401, got %d", resp.StatusCode)
+	}
+	sess2 := connectMCP(t, st.URL, issued2.Token)
+	if _, err := sess2.ListTools(ctx, &mcp.ListToolsParams{}); err != nil {
+		t.Fatalf("new rotated key should work: %v", err)
+	}
+
+	// 9. Export DB via VACUUM INTO must NOT contain plaintext Platform MCP Keys!
+	exportPath := filepath.Join(t.TempDir(), "export.db")
+	outPath, err := svc.ExportDatabase(ctx, exportPath)
+	if err != nil {
+		t.Fatalf("ExportDatabase: %v", err)
+	}
+	rawDB, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read exported db: %v", err)
+	}
+	for _, tok := range []string{issued1.Token, issued2.Token} {
+		if bytes.Contains(rawDB, []byte(tok)) {
+			t.Fatalf("SECURITY VIOLATION: raw Platform MCP key leaked in exported SQLite DB")
+		}
+	}
+}
+
+func TestMCPTrafficGateClosedLoop(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// Capture inbound traffic gate header & query param on probe requests
+	var gotHeader string
+	var gotQuery string
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-NoOne-Gate")
+		gotQuery = r.URL.Query().Get("nn_gate")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not-nnep"))
+	}))
+	defer probeSrv.Close()
+
+	// 1. create_site with custom_headers and custom_query_params
+	createRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":                "Gate-MCP-Site",
+			"runtime":             "java",
+			"endpoint":            probeSrv.URL,
+			"custom_headers":      map[string]string{"X-NoOne-Gate": "initial-hdr"},
+			"custom_query_params": map[string]string{"nn_gate": "initial-qry"},
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_site failed: err=%v text=%s", err, extractText(createRes))
+	}
+	createText := extractText(createRes)
+	if strings.Contains(createText, "initial-hdr") || strings.Contains(createText, "initial-qry") {
+		t.Fatalf("create_site response must not leak secret header/query values: %s", createText)
+	}
+	var createPayload struct {
+		Site struct {
+			ID                    string   `json:"id"`
+			CustomHeaderNames     []string `json:"custom_header_names"`
+			CustomQueryParamNames []string `json:"custom_query_param_names"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal([]byte(createText), &createPayload); err != nil {
+		t.Fatalf("decode create_site: %v", err)
+	}
+	siteID := createPayload.Site.ID
+	if len(createPayload.Site.CustomHeaderNames) != 1 || createPayload.Site.CustomHeaderNames[0] != "X-NoOne-Gate" {
+		t.Fatalf("expected custom_header_names=[X-NoOne-Gate], got %+v", createPayload.Site.CustomHeaderNames)
+	}
+	if len(createPayload.Site.CustomQueryParamNames) != 1 || createPayload.Site.CustomQueryParamNames[0] != "nn_gate" {
+		t.Fatalf("expected custom_query_param_names=[nn_gate], got %+v", createPayload.Site.CustomQueryParamNames)
+	}
+
+	// 2. update_site omitting custom_headers/custom_query_params preserves existing values
+	updKeep, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id": siteID,
+			"name":    "Gate-MCP-Site-Renamed",
+		},
+	})
+	if err != nil || updKeep.IsError {
+		t.Fatalf("update_site(preserve) failed: err=%v text=%s", err, extractText(updKeep))
+	}
+	hdrs, _ := svc.GetSiteCustomHeaders(ctx, siteID)
+	qparams, _ := svc.GetSiteCustomQueryParams(ctx, siteID)
+	if hdrs["X-NoOne-Gate"] != "initial-hdr" || qparams["nn_gate"] != "initial-qry" {
+		t.Fatalf("expected omitted fields to preserve existing headers/query params, got hdrs=%v qparams=%v", hdrs, qparams)
+	}
+
+	// 3. update_site applies new connection_patch values and check_connection sends them to the target
+	updPatch, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id":             siteID,
+			"custom_headers":      map[string]string{"X-NoOne-Gate": "patched-hdr"},
+			"custom_query_params": map[string]string{"nn_gate": "patched-qry"},
+		},
+	})
+	if err != nil || updPatch.IsError {
+		t.Fatalf("update_site(patch) failed: err=%v text=%s", err, extractText(updPatch))
+	}
+
+	// Trigger probe (expected to fail NNEP decode against dummy server, while delivering gate header & query)
+	_, _ = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "check_connection",
+		Arguments: map[string]any{"site_id": siteID},
+	})
+	if gotHeader != "patched-hdr" {
+		t.Fatalf("expected probe to send X-NoOne-Gate=patched-hdr, got %q", gotHeader)
+	}
+	if gotQuery != "patched-qry" {
+		t.Fatalf("expected probe to send nn_gate=patched-qry, got %q", gotQuery)
+	}
+
+	// 4. update_site with empty {} clears custom_headers and custom_query_params
+	updClear, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id":             siteID,
+			"custom_headers":      map[string]string{},
+			"custom_query_params": map[string]string{},
+		},
+	})
+	if err != nil || updClear.IsError {
+		t.Fatalf("update_site(clear) failed: err=%v text=%s", err, extractText(updClear))
+	}
+	hdrs, _ = svc.GetSiteCustomHeaders(ctx, siteID)
+	qparams, _ = svc.GetSiteCustomQueryParams(ctx, siteID)
+	if len(hdrs) != 0 || len(qparams) != 0 {
+		t.Fatalf("expected empty {} to clear headers/query params, got hdrs=%v qparams=%v", hdrs, qparams)
+	}
+}
+
+func TestMCPTrafficProfileLifecycleAndDownloadScript(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// 1. Custom profile created in control plane is visible via list_traffic_profiles
+	customProfile, err := svc.CreateTrafficProfile(ctx, nnep.TrafficProfile{
+		Name: "MCP Custom Hex",
+		Request: nnep.RequestSpec{
+			Method:      http.MethodPost,
+			ContentType: "text/plain",
+			Headers:     map[string]string{"X-MCP-Gate": "hex"},
+			Match:       []nnep.MatchRule{{Location: "header", Name: "X-MCP-Gate", Op: "exact", Value: "hex"}},
+			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "p={{payload}}"},
+			Encoding:    nnep.EncodingHex,
+		},
+		Response: nnep.ResponseSpec{
+			StatusCode:  http.StatusOK,
+			ContentType: "text/plain",
+			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "r={{payload}}"},
+			Encoding:    nnep.EncodingHex,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateTrafficProfile: %v", err)
+	}
+
+	tpRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "list_traffic_profiles", Arguments: map[string]any{}})
+	if err != nil || tpRes.IsError {
+		t.Fatalf("list_traffic_profiles: err=%v text=%s", err, extractText(tpRes))
+	}
+	if !strings.Contains(extractText(tpRes), customProfile.ID) || !strings.Contains(extractText(tpRes), "nnep-json-api-v1") {
+		t.Fatalf("list_traffic_profiles missing expected entries: %s", extractText(tpRes))
+	}
+
+	// 2. create_site with traffic_profile_id reports traffic_profile_* metadata in get_site/list_sites
+	createRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":               "MCP-Traffic-Node",
+			"runtime":            "nodejs",
+			"traffic_profile_id": "nnep-json-api-v1",
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_site: err=%v text=%s", err, extractText(createRes))
+	}
+	var siteWrap struct {
+		Site struct {
+			ID                  string `json:"id"`
+			TrafficProfileID    string `json:"traffic_profile_id"`
+			TrafficProfileHash  string `json:"traffic_profile_hash"`
+			PendingHash         string `json:"pending_hash"`
+			DeployedTrafficHash string `json:"deployed_traffic_hash"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal([]byte(extractText(createRes)), &siteWrap); err != nil {
+		t.Fatalf("decode create_site: %v", err)
+	}
+	siteID := siteWrap.Site.ID
+	origHash := siteWrap.Site.TrafficProfileHash
+	if siteWrap.Site.TrafficProfileID != "nnep-json-api-v1" || origHash == "" {
+		t.Fatalf("unexpected site traffic metadata: %+v", siteWrap.Site)
+	}
+
+	// 3. download_script with another traffic_profile_id updates deployed_traffic_hash without mutating active site profile
+	dlFormRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "download_script",
+		Arguments: map[string]any{
+			"site_id":            siteID,
+			"profile":            "cjs",
+			"traffic_profile_id": "nnep-form-submit-v1",
+		},
+	})
+	if err != nil || dlFormRes.IsError {
+		t.Fatalf("download_script(form): err=%v text=%s", err, extractText(dlFormRes))
+	}
+	var dlForm struct {
+		LocalPath          string `json:"local_path"`
+		TrafficProfileID   string `json:"traffic_profile_id"`
+		TrafficProfileHash string `json:"traffic_profile_hash"`
+	}
+	if err := json.Unmarshal([]byte(extractText(dlFormRes)), &dlForm); err != nil {
+		t.Fatalf("decode download_script: %v", err)
+	}
+	if dlForm.TrafficProfileID != "nnep-form-submit-v1" || dlForm.TrafficProfileHash == "" || dlForm.TrafficProfileHash == origHash {
+		t.Fatalf("unexpected download_script metadata: %+v", dlForm)
+	}
+
+	getRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "get_site", Arguments: map[string]any{"site_id": siteID}})
+	if err != nil || getRes.IsError {
+		t.Fatalf("get_site: err=%v text=%s", err, extractText(getRes))
+	}
+	if err := json.Unmarshal([]byte(extractText(getRes)), &siteWrap); err != nil {
+		t.Fatalf("decode get_site: %v", err)
+	}
+	if siteWrap.Site.TrafficProfileID != "nnep-json-api-v1" || siteWrap.Site.TrafficProfileHash != origHash {
+		t.Fatalf("download_script mutated active site traffic profile: %+v", siteWrap.Site)
+	}
+	if siteWrap.Site.PendingHash != dlForm.TrafficProfileHash || siteWrap.Site.DeployedTrafficHash != "" {
+		t.Fatalf("pending/deployed hashes = %q/%q, want %q/empty", siteWrap.Site.PendingHash, siteWrap.Site.DeployedTrafficHash, dlForm.TrafficProfileHash)
+	}
+
+	// 4. download_script with inline traffic_profile compiles custom profile without mutating active site profile
+	dlInlineRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "download_script",
+		Arguments: map[string]any{
+			"site_id":         siteID,
+			"profile":         "cjs",
+			"traffic_profile": customProfile,
+		},
+	})
+	if err != nil || dlInlineRes.IsError {
+		t.Fatalf("download_script(inline): err=%v text=%s", err, extractText(dlInlineRes))
+	}
+	var dlInline struct {
+		TrafficProfileHash string `json:"traffic_profile_hash"`
+	}
+	_ = json.Unmarshal([]byte(extractText(dlInlineRes)), &dlInline)
+	if dlInline.TrafficProfileHash != customProfile.Hash {
+		t.Fatalf("inline download_script hash = %q, want %q", dlInline.TrafficProfileHash, customProfile.Hash)
+	}
+
+	// 5. Real end-to-end closed loop via MCP: download_script(site active nnep-json-api-v1) -> run Node.js -> update_site(endpoint) -> connect_site
+	nodeBin, lookErr := exec.LookPath("node")
+	if lookErr != nil {
+		t.Skip("node not installed in PATH")
+	}
+	dlActiveRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "download_script",
+		Arguments: map[string]any{
+			"site_id": siteID,
+			"profile": "cjs",
+			"save_as": "mcp-active/noone-middleware.js",
+		},
+	})
+	if err != nil || dlActiveRes.IsError {
+		t.Fatalf("download_script(active): err=%v text=%s", err, extractText(dlActiveRes))
+	}
+	var dlActive struct {
+		LocalPath string `json:"local_path"`
+	}
+	_ = json.Unmarshal([]byte(extractText(dlActiveRes)), &dlActive)
+
+	serverPath := filepath.Join(t.TempDir(), "server.js")
+	serverCode := fmt.Sprintf(`const http = require('node:http');
+const mw = require(%q);
+const s = http.createServer((req, res) => mw(req, res, () => { res.writeHead(404); res.end('miss'); }));
+s.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + s.address().port + '\n'));
+`, dlActive.LocalPath)
+	if err := os.WriteFile(serverPath, []byte(serverCode), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, nodeBin, serverPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start node server: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "READY:") {
+		t.Fatalf("node server start failed: %q err=%v", line, err)
+	}
+	ep := "http://127.0.0.1:" + strings.TrimSpace(strings.TrimPrefix(line, "READY:")) + "/api/sync"
+
+	updRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_site",
+		Arguments: map[string]any{"site_id": siteID, "endpoint": ep},
+	})
+	if err != nil || updRes.IsError {
+		t.Fatalf("update_site(endpoint): err=%v text=%s", err, extractText(updRes))
+	}
+	connRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "connect_site",
+		Arguments: map[string]any{"site_id": siteID},
+	})
+	if err != nil || connRes.IsError {
+		t.Fatalf("connect_site over nnep-json-api-v1 failed: err=%v text=%s", err, extractText(connRes))
+	}
+	if !strings.Contains(strings.ToLower(extractText(connRes)), "node") {
+		t.Fatalf("connect_site response missing node runtime: %s", extractText(connRes))
+	}
+}

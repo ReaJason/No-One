@@ -1,0 +1,525 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Alert02Icon,
+  AppWindowIcon,
+  ArrowRight01Icon,
+  Globe02Icon,
+  McpServerIcon,
+  PencilEdit01Icon,
+  PlusSignIcon,
+  Search01Icon,
+  Wifi01Icon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { api, formatErrorHint } from '@/api';
+import { SiteConfigModal } from '@/components/SiteConfigModal';
+import { SitesView } from '@/components/SitesView';
+import { SitesOnboardingView } from '@/components/sites/SitesOnboardingView';
+import type { SitesStatusFilter } from '@/components/sites/SitesSummaryBar';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { pushToast } from '@/components/ui/toast';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useI18n } from '@/lib/i18n';
+import { computeHomeSiteMetrics, getHomeAttentionReasons } from '@/lib/homeMetrics';
+import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import {
+  DEFAULT_GROUP_ID,
+  type MCPStatus,
+  type RuntimeType,
+  type Site,
+  type SiteGroup,
+  type SiteTab,
+} from '@/types';
+
+interface Props {
+  sites: Site[];
+  groups: SiteGroup[];
+  openSiteIds: Set<string>;
+  mcpStatus?: MCPStatus;
+  mcpHost: string;
+  autoOpenCreateSite?: boolean;
+  onConsumeAutoOpenCreateSite?: () => void;
+  onEnterSite: (site: Site, tab?: SiteTab) => Promise<void> | void;
+  onRefresh: (broadcastSiteId?: string) => Promise<void>;
+  onSelectGroup: (groupId: string | null) => void;
+  onCreateGroup: (parentId?: string | null) => void;
+  onOpenTrafficProfilesLibrary: () => void;
+  onOpenMcpAccess: () => void;
+  onOpenLocalData: () => void;
+  onOpenQuickSwitcher: () => void;
+}
+
+const ATTENTION_REASON_LABEL_KEYS = {
+  offline: 'home.reason_offline',
+  drift: 'home.reason_drift',
+  rebind: 'home.reason_rebind',
+} as const;
+
+export const HomeView: React.FC<Props> = ({
+  sites,
+  groups,
+  openSiteIds,
+  mcpStatus,
+  mcpHost,
+  autoOpenCreateSite = false,
+  onConsumeAutoOpenCreateSite,
+  onEnterSite,
+  onRefresh,
+  onSelectGroup,
+  onCreateGroup,
+  onOpenTrafficProfilesLibrary,
+  onOpenMcpAccess,
+  onOpenQuickSwitcher,
+}) => {
+  const { t } = useI18n();
+  const fleetSectionRef = useRef<HTMLElement | null>(null);
+
+  const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [editingSite, setEditingSite] = useState<Site | null>(null);
+  const [createDefaultRuntime, setCreateDefaultRuntime] = useState<RuntimeType | undefined>(
+    undefined
+  );
+  const [fleetFilter, setFleetFilter] = useState<SitesStatusFilter>('all');
+  const [filterSyncNonce, setFilterSyncNonce] = useState(0);
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [pingingIds, setPingingIds] = useState<Set<string>>(() => new Set());
+
+  const showCheckingAllSpinner = useDelayedLoading(checkingAll);
+
+  useEffect(() => {
+    if (!autoOpenCreateSite) return;
+    setEditingSite(null);
+    setCreateDefaultRuntime(undefined);
+    setConfigModalOpen(true);
+    onConsumeAutoOpenCreateSite?.();
+  }, [autoOpenCreateSite, onConsumeAutoOpenCreateSite]);
+
+  const metrics = useMemo(() => computeHomeSiteMetrics(sites), [sites]);
+
+  const openSitesList = useMemo(
+    () => sites.filter((s) => openSiteIds.has(s.id)),
+    [sites, openSiteIds]
+  );
+
+  const checkableCount = useMemo(
+    () => sites.filter((s) => !s.archived_at && Boolean(s.endpoint) && s.credential_bound).length,
+    [sites]
+  );
+
+  function openCreateModal(initialRuntime?: RuntimeType) {
+    setEditingSite(null);
+    setCreateDefaultRuntime(initialRuntime);
+    setConfigModalOpen(true);
+  }
+
+  function openEditModal(site: Site) {
+    setEditingSite(site);
+    setCreateDefaultRuntime(undefined);
+    setConfigModalOpen(true);
+  }
+
+  function jumpToFleet(filter: SitesStatusFilter) {
+    setFleetFilter(filter);
+    setFilterSyncNonce((n) => n + 1);
+    fleetSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function handlePingSite(site: Site) {
+    if (!site.endpoint || site.archived_at || !site.credential_bound) return;
+    setPingingIds((prev) => new Set(prev).add(site.id));
+    try {
+      const res = await api.checkConnection(site.id);
+      pushToast(
+        t('sites.toast_reachable', {
+          name: site.name,
+          rtt: res.rtt_ms ?? 0,
+          runtime: res.runtime_reported,
+        }),
+        'success'
+      );
+      await onRefresh(site.id);
+    } catch (err) {
+      pushToast(`${site.name}: ${formatErrorHint(err)}`, 'error', 4200);
+      await onRefresh(site.id);
+    } finally {
+      setPingingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(site.id);
+        return next;
+      });
+    }
+  }
+
+  async function handleCheckAll() {
+    const targets = sites.filter(
+      (s) => !s.archived_at && Boolean(s.endpoint) && s.credential_bound
+    );
+    if (targets.length === 0) {
+      pushToast(t('sites.toast_no_checkable'), 'info');
+      return;
+    }
+    setCheckingAll(true);
+    setPingingIds(new Set(targets.map((target) => target.id)));
+
+    let reachable = 0;
+    await Promise.allSettled(
+      targets.map(async (site) => {
+        try {
+          await api.checkConnection(site.id);
+          reachable++;
+        } finally {
+          setPingingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(site.id);
+            return next;
+          });
+        }
+      })
+    );
+
+    await onRefresh();
+    setCheckingAll(false);
+    pushToast(
+      t('sites.toast_check_complete', { ok: reachable, total: targets.length }),
+      reachable === targets.length ? 'success' : 'info'
+    );
+  }
+
+  const { connectedPct, offlinePct } = metrics;
+
+  return (
+    <div className="flex flex-col gap-6" data-testid="home-view">
+      {sites.length === 0 ? (
+        <SitesOnboardingView
+          onStartWizard={openCreateModal}
+          onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+          onOpenMcpAccess={onOpenMcpAccess}
+        />
+      ) : (
+        <>
+          {/* Primary Actions Bar */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={onOpenQuickSwitcher}>
+                <HugeiconsIcon icon={Search01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('home.quick_search')}
+              </Button>
+              {checkableCount > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="check-all-sites-btn"
+                  disabled={checkingAll}
+                  onClick={() => void handleCheckAll()}
+                >
+                  {showCheckingAllSpinner ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} data-icon="inline-start" />
+                  )}
+                  {showCheckingAllSpinner ? t('sites.checking') : t('sites.check_all')}
+                </Button>
+              )}
+              <Button size="sm" data-testid="open-create-site-btn" onClick={() => openCreateModal()}>
+                <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('sites.new_site')}
+              </Button>
+          </div>
+
+          {/* KPI Overview Cards */}
+          <div
+            className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
+            data-testid="home-kpi-grid"
+          >
+            <button
+              type="button"
+              data-testid="home-kpi-sites"
+              onClick={() => jumpToFleet('all')}
+              className="flex cursor-pointer flex-col gap-2 rounded-md border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('home.kpi_sites_label')}</span>
+                <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} className="size-4" />
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+                  {metrics.activeTotal}
+                </span>
+                <span className="font-mono text-xs tabular-nums text-status-ok">
+                  {connectedPct}%
+                </span>
+              </div>
+              <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                {connectedPct > 0 && (
+                  <span className="bg-status-ok" style={{ width: `${connectedPct}%` }} />
+                )}
+                {offlinePct > 0 && (
+                  <span className="bg-destructive" style={{ width: `${offlinePct}%` }} />
+                )}
+              </div>
+              <span className="text-[11px] text-muted-foreground">
+                {metrics.archived > 0
+                  ? t('home.kpi_sites_sub_archived', {
+                      connected: metrics.connected,
+                      offline: metrics.offline,
+                      pending: metrics.pending,
+                      archived: metrics.archived,
+                    })
+                  : t('home.kpi_sites_sub', {
+                      connected: metrics.connected,
+                      offline: metrics.offline,
+                      pending: metrics.pending,
+                    })}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="home-kpi-attention"
+              onClick={() => jumpToFleet(metrics.attentionSites.length > 0 ? 'attention' : 'all')}
+              className={cn(
+                'flex cursor-pointer flex-col gap-2 rounded-md border p-4 text-left transition-colors',
+                metrics.attentionSites.length > 0
+                  ? 'border-status-warn/40 bg-status-warn/5 hover:bg-status-warn/10'
+                  : 'border-border bg-card hover:border-foreground/25 hover:bg-muted/25'
+              )}
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('home.kpi_attention_label')}</span>
+                <HugeiconsIcon
+                  icon={Alert02Icon}
+                  strokeWidth={2}
+                  className={cn(
+                    'size-4',
+                    metrics.attentionSites.length > 0 ? 'text-status-warn' : 'text-muted-foreground'
+                  )}
+                />
+              </div>
+              <span
+                className={cn(
+                  'font-mono text-2xl font-semibold tabular-nums',
+                  metrics.attentionSites.length > 0 ? 'text-status-warn' : 'text-foreground'
+                )}
+              >
+                {metrics.attentionSites.length}
+              </span>
+              <span className="mt-auto text-[11px] text-muted-foreground">
+                {metrics.attentionSites.length > 0
+                  ? t('home.kpi_attention_detail', {
+                      offline: metrics.offline,
+                      drift: metrics.drift,
+                      rebind: metrics.rebind,
+                    })
+                  : t('home.kpi_attention_ok')}
+              </span>
+            </button>
+
+            <div
+              className="flex flex-col gap-2 rounded-md border border-border bg-card p-4"
+              data-testid="home-kpi-windows"
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('home.kpi_windows_label')}</span>
+                <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-4" />
+              </div>
+              <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+                {openSitesList.length}
+              </span>
+              {openSitesList.length > 0 ? (
+                <div className="mt-auto flex flex-wrap gap-1">
+                  {openSitesList.slice(0, 3).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => void onEnterSite(st)}
+                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 hover:text-primary"
+                    >
+                      <span className="size-1.5 shrink-0 rounded-full bg-primary" />
+                      <span className="truncate">{st.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="mt-auto text-[11px] text-muted-foreground">
+                  {t('home.kpi_windows_none')}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="home-kpi-mcp"
+              onClick={onOpenMcpAccess}
+              className="flex cursor-pointer flex-col gap-2 rounded-md border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('home.kpi_mcp_label')}</span>
+                <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} className="size-4" />
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-2 shrink-0 rounded-full',
+                    mcpStatus?.running ? 'bg-status-ok' : 'bg-muted-foreground/40'
+                  )}
+                />
+                <span className="font-heading text-sm font-semibold text-foreground">
+                  {mcpStatus?.running ? t('nav.mcp_running') : t('nav.mcp_stopped')}
+                </span>
+              </div>
+              <span className="mt-auto truncate font-mono text-[11px] text-muted-foreground">
+                {mcpStatus?.running && mcpHost
+                  ? t('home.kpi_mcp_running', { host: mcpHost })
+                  : t('home.kpi_mcp_stopped')}
+              </span>
+            </button>
+          </div>
+
+          {/* Attention Section (shown only when sites need action) */}
+          {metrics.attentionSites.length > 0 && (
+            <section
+              className="flex flex-col gap-2 rounded-md border border-status-warn/35 bg-card p-4"
+              data-testid="home-attention-section"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground">
+                  <HugeiconsIcon
+                    icon={Alert02Icon}
+                    strokeWidth={2}
+                    className="size-3.5 text-status-warn"
+                  />
+                  {t('home.section_attention')}
+                </h2>
+                <Button size="xs" variant="ghost" onClick={() => jumpToFleet('attention')}>
+                  {t('home.view_all_sites', { count: metrics.attentionSites.length })}
+                  <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
+                </Button>
+              </div>
+
+              <div className="flex flex-col divide-y divide-border/70">
+                {metrics.attentionSites.slice(0, 4).map((st) => {
+                  const reasons = getHomeAttentionReasons(st);
+                  const canPing = !st.archived_at && Boolean(st.endpoint) && st.credential_bound;
+                  const isPinging = pingingIds.has(st.id);
+                  return (
+                    <div
+                      key={st.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-1 last:pb-0"
+                    >
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {st.name}
+                          </span>
+                          {reasons.map((r) => (
+                            <span
+                              key={r}
+                              className="rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
+                            >
+                              {t(ATTENTION_REASON_LABEL_KEYS[r])}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="truncate font-mono text-[11px] text-muted-foreground">
+                          {st.endpoint || getRuntimeMeta(st.runtime, t).fullLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {canPing && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isPinging}
+                            onClick={() => void handlePingSite(st)}
+                          >
+                            {isPinging ? (
+                              <Spinner data-icon="inline-start" />
+                            ) : (
+                              <HugeiconsIcon
+                                icon={Wifi01Icon}
+                                strokeWidth={2}
+                                data-icon="inline-start"
+                              />
+                            )}
+                            {t('sites.ping')}
+                          </Button>
+                        )}
+                        <Button size="xs" variant="ghost" onClick={() => openEditModal(st)}>
+                          <HugeiconsIcon
+                            icon={PencilEdit01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('sites.settings')}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Global Fleet Directory */}
+          <section
+            ref={fleetSectionRef}
+            className="flex flex-col gap-3 border-t border-border/70 pt-4"
+            data-testid="home-fleet-section"
+          >
+            <h2 className="font-heading text-sm font-semibold text-foreground">
+              {t('nav.sites')}
+            </h2>
+            <SitesView
+              sites={sites}
+              groups={groups}
+              selectedGroupId={null}
+              initialStatusFilter={fleetFilter}
+              filterSyncNonce={filterSyncNonce}
+              embeddedInHome
+              openSiteIds={openSiteIds}
+              onSelectGroup={onSelectGroup}
+              onCreateGroup={onCreateGroup}
+              onEnterSite={onEnterSite}
+              onRefresh={onRefresh}
+              onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+            />
+          </section>
+        </>
+      )}
+
+      <SiteConfigModal
+        open={configModalOpen}
+        onOpenChange={(nextOpen) => {
+          setConfigModalOpen(nextOpen);
+          if (!nextOpen) {
+            setCreateDefaultRuntime(undefined);
+          }
+        }}
+        site={editingSite}
+        groups={groups}
+        allSites={sites}
+        defaultGroupId={DEFAULT_GROUP_ID}
+        defaultRuntime={createDefaultRuntime}
+        onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+        onCreated={async (created, { enterAfter }) => {
+          await onRefresh(created.id);
+          if (enterAfter) {
+            await onEnterSite(created);
+          } else {
+            pushToast(t('sites.toast_added', { name: created.name }), 'success', 5500, {
+              label: t('sites.enter_site'),
+              testId: 'enter-created-site-btn',
+              onClick: () => void onEnterSite(created),
+            });
+          }
+        }}
+        onUpdated={async (updated) => {
+          await onRefresh(updated.id);
+        }}
+      />
+    </div>
+  );
+};

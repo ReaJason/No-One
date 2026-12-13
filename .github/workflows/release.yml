@@ -1,0 +1,614 @@
+name: Release
+
+# 推送 v* 标签或手动 workflow_dispatch 触发跨平台打包与 GitHub Release 发布：
+# - macOS: 通过 scripts/build-macos.sh 生成 darwin/arm64 与 darwin/amd64 的 NoOne.app 与 DMG；
+#   未配置 MAC_CERTIFICATE_P12 时回退 ad-hoc 签名并输出警告；配置证书与 Apple 公证凭据后自动签名、公证并装订票据。
+# - 5 平台离线压缩包: 通过 scripts/build-cross-platform.sh 生成 windows/amd64 (.zip) 与
+#   linux/amd64、linux/arm64、darwin/arm64、darwin/amd64 (.tar.gz) 零 CGO 嵌入式单包。
+# - JavaGen 许可门禁: auto 模式下仅当 javagen-cli/legal/review.json 存在且仓库变量
+#   NOONE_JAVAGEN_LICENSE_APPROVED=1 时才随包注入 javagen/ 与 5 平台 jlink JRE，否则显式以 --without-javagen 构建。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 0.1.0, without leading v; v<version> tag must exist when publish=true)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish GitHub Release (off: dry-run build and smoke verification only)'
+        required: false
+        type: boolean
+        default: false
+      include_javagen:
+        description: 'Bundle javagen + platform JREs (auto requires committed legal/review.json and repo var NOONE_JAVAGEN_LICENSE_APPROVED=1)'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: prepare release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      ref: ${{ steps.meta.outputs.ref }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      include_javagen: ${{ steps.meta.outputs.include_javagen }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and javagen mode
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_JAVAGEN: ${{ inputs.include_javagen }}
+          VAR_JAVAGEN_APPROVED: ${{ vars.NOONE_JAVAGEN_LICENSE_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            REF="$GITHUB_REF_NAME"
+            VERSION="${REF#v}"
+          else
+            VERSION="$INPUT_VERSION"
+            REF="v$INPUT_VERSION"
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::Invalid release version: $VERSION"
+            exit 1
+          fi
+
+          PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE=true
+          fi
+
+          MODE="${INPUT_JAVAGEN:-auto}"
+          INCLUDE_JAVAGEN=false
+          case "$MODE" in
+            true)
+              INCLUDE_JAVAGEN=true
+              ;;
+            false)
+              INCLUDE_JAVAGEN=false
+              ;;
+            auto)
+              if [[ -f javagen-cli/legal/review.json && "$VAR_JAVAGEN_APPROVED" == "1" ]]; then
+                INCLUDE_JAVAGEN=true
+              else
+                INCLUDE_JAVAGEN=false
+                echo "::warning::javagen combined-distribution license review is not approved (missing javagen-cli/legal/review.json or vars.NOONE_JAVAGEN_LICENSE_APPROVED=1); building BuiltinProvider-only release packages (--without-javagen)."
+              fi
+              ;;
+            *)
+              echo "::error::Unsupported include_javagen value: $MODE"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "version=$VERSION"
+            echo "ref=$REF"
+            echo "prerelease=$PRERELEASE"
+            echo "include_javagen=$INCLUDE_JAVAGEN"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release metadata: version=$VERSION ref=$REF prerelease=$PRERELEASE include_javagen=$INCLUDE_JAVAGEN"
+
+  javagen:
+    name: javagen payload & 5-platform JREs
+    needs: prepare
+    if: needs.prepare.outputs.include_javagen == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Temurin cross-platform jmods
+        uses: actions/cache@v4
+        with:
+          path: build/cache/jmods
+          key: jmods-jdk17-${{ hashFiles('scripts/build-jre.sh') }}
+          restore-keys: |
+            jmods-jdk17-
+
+      - name: Build and verify approved javagen payload
+        env:
+          NOONE_JAVAGEN_LICENSE_APPROVED: '1'
+        run: ./scripts/build-javagen.sh build/javagen approved
+
+      - name: Build 5-platform minimal jlink JREs
+        timeout-minutes: 25
+        run: ./scripts/build-jre.sh --all --fetch-jmods --javagen-dir build/javagen --out-root build/jre
+
+      - name: Upload javagen payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload 5-platform JREs
+        uses: actions/upload-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    name: macos (${{ matrix.arch }})
+    needs: [prepare, javagen]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Download approved javagen payload
+        if: needs.prepare.outputs.include_javagen == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+
+      - name: Download platform JREs
+        if: needs.prepare.outputs.include_javagen == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+
+      - name: Restore Unix executable permissions on downloaded JRE
+        if: needs.prepare.outputs.include_javagen == 'true'
+        run: |
+          chmod +x "build/jre/darwin-${{ matrix.arch }}/jre/bin/java"
+          if [ -f "build/jre/darwin-${{ matrix.arch }}/jre/lib/jspawnhelper" ]; then
+            chmod +x "build/jre/darwin-${{ matrix.arch }}/jre/lib/jspawnhelper"
+          fi
+
+      - name: Probe macOS signing secrets
+        id: signing
+        env:
+          P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+        run: |
+          if [ -n "$P12" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "::warning::MAC_CERTIFICATE_P12 is not configured; building ad-hoc signed macOS bundle without notarization."
+          fi
+
+      - name: Import macOS signing certificate
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/noone-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No 'Developer ID Application' identity found in MAC_CERTIFICATE_P12"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+            exit 1
+          fi
+          echo "Signing as: $IDENTITY"
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build and verify macOS .app and DMG
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          INCLUDE_JAVAGEN: ${{ needs.prepare.outputs.include_javagen }}
+        run: |
+          set -euo pipefail
+          args=(
+            --arch "${{ matrix.arch }}"
+            --version "$VERSION"
+            --sign "$SIGN_IDENTITY"
+            --skip-notarize
+          )
+          if [ "$INCLUDE_JAVAGEN" != "true" ]; then
+            args+=(--without-javagen)
+          fi
+          ./scripts/build-macos.sh "${args[@]}"
+
+      - name: Notarize and staple macOS DMG
+        if: steps.signing.outputs.enabled == 'true'
+        timeout-minutes: 40
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          DMG="build/darwin-${{ matrix.arch }}/noone-${VERSION}-${{ matrix.arch }}.dmg"
+          APP="build/darwin-${{ matrix.arch }}/NoOne.app"
+
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+            trap 'rm -f "$RUNNER_TEMP/AuthKey.p8"' EXIT
+            AUTH=(--key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          elif [ -n "$APPLE_ID" ]; then
+            AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          else
+            echo "::warning::Apple notarization credentials are not configured; shipping signed but unnotarized DMG."
+            exit 0
+          fi
+
+          OUT="$(xcrun notarytool submit "$DMG" "${AUTH[@]}" --wait --timeout 30m --output-format json)"
+          echo "$OUT"
+          ID="$(printf '%s' "$OUT" | jq -r .id)"
+          STATUS="$(printf '%s' "$OUT" | jq -r .status)"
+          if [ "$STATUS" != "Accepted" ]; then
+            xcrun notarytool log "$ID" "${AUTH[@]}" || true
+            echo "::error::Apple notarization finished with status: $STATUS"
+            exit 1
+          fi
+
+          stapled=1
+          staple_with_retry() {
+            local target="$1"
+            for i in 1 2 3 4 5; do
+              if xcrun stapler staple "$target"; then
+                return 0
+              fi
+              echo "staple $target failed (try $i), retrying in $((i * 20))s"
+              sleep $((i * 20))
+            done
+            echo "::warning::$target is notarized but unstapled (Apple ticket service stayed unreachable)"
+            stapled=0
+          }
+          staple_with_retry "$DMG"
+          staple_with_retry "$APP"
+
+          if [ "$stapled" = "1" ]; then
+            spctl --assess --type execute --verbose=2 "$APP"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+          else
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            codesign --verify --strict --verbose=2 "$DMG"
+          fi
+
+      - name: Smoke-test host macOS bundle binary
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          BIN="build/darwin-arm64/NoOne.app/Contents/MacOS/NoOne"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-macos-smoke.log"
+          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18792 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18792/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::NoOne.app headless smoke check failed"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18792/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Remove temporary signing keychain
+        if: always() && steps.signing.outputs.enabled == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/noone-signing.keychain-db" || true
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-darwin-${{ matrix.arch }}
+          path: build/darwin-${{ matrix.arch }}/noone-${{ needs.prepare.outputs.version }}-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  cross-platform:
+    name: 5-platform offline archives
+    needs: [prepare, javagen]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Download approved javagen payload
+        if: needs.prepare.outputs.include_javagen == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+
+      - name: Download 5-platform JREs
+        if: needs.prepare.outputs.include_javagen == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+
+      - name: Restore Unix executable permissions on downloaded JREs
+        if: needs.prepare.outputs.include_javagen == 'true'
+        run: |
+          for p in linux-amd64 linux-arm64 darwin-arm64 darwin-amd64; do
+            chmod +x "build/jre/$p/jre/bin/java"
+            if [ -f "build/jre/$p/jre/lib/jspawnhelper" ]; then
+              chmod +x "build/jre/$p/jre/lib/jspawnhelper"
+            fi
+          done
+
+      - name: Build 5-platform release archives
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          INCLUDE_JAVAGEN: ${{ needs.prepare.outputs.include_javagen }}
+        run: |
+          set -euo pipefail
+          args=(--version "$VERSION")
+          if [ "$INCLUDE_JAVAGEN" != "true" ]; then
+            args+=(--without-javagen)
+          fi
+          ./scripts/build-cross-platform.sh "${args[@]}"
+
+      - name: Smoke-test Linux amd64 archive
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-linux-smoke.log"
+          tar -xzf "build/releases/noone-${VERSION}-linux-amd64.tar.gz" -C "$STAGE"
+          BIN="$STAGE/noone-${VERSION}-linux-amd64/noone"
+          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18793 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$STAGE" "$WS"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18793/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::Linux release archive failed smoke check"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18793/ | grep -qi '<!doctype html>'
+          curl -fsS http://127.0.0.1:18793/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Upload 5-platform archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-cross-platform
+          path: |
+            build/releases/noone-*.tar.gz
+            build/releases/noone-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-smoke:
+    name: windows archive smoke test
+    needs: [prepare, cross-platform]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 5-platform archives
+        uses: actions/download-artifact@v4
+        with:
+          name: release-cross-platform
+          path: dist
+
+      - name: Launch Windows archive binary and check HTTP API
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'noone-win-stage'
+          $ws = Join-Path $env:RUNNER_TEMP 'noone-win-ws'
+          $logOut = Join-Path $env:RUNNER_TEMP 'noone-win.out.log'
+          $logErr = Join-Path $env:RUNNER_TEMP 'noone-win.err.log'
+          New-Item -ItemType Directory -Force -Path $stage, $ws | Out-Null
+
+          Expand-Archive -Path "dist\noone-$env:VERSION-windows-amd64.zip" -DestinationPath $stage -Force
+          $exe = Join-Path $stage "noone-$env:VERSION-windows-amd64\noone.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+
+          $proc = Start-Process -FilePath $exe `
+            -ArgumentList @('-headless', '-secret-mode', 'file', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
+            -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+
+          try {
+            $ready = $false
+            foreach ($i in 1..30) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                throw "noone.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18794/api/workspace' -TimeoutSec 2
+                if ($resp.workspace_dir) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) {
+              Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+              throw 'noone.exe never answered /api/workspace'
+            }
+            $html = (Invoke-WebRequest -Uri 'http://127.0.0.1:18794/' -UseBasicParsing -TimeoutSec 5).Content
+            if ($html -notmatch '<!doctype html>') {
+              throw 'Embedded UI did not return expected HTML document'
+            }
+            Write-Output 'Windows archive smoke check passed'
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+  publish:
+    name: publish GitHub Release
+    needs: [prepare, macos, cross-platform, windows-smoke]
+    if: >-
+      ${{ !cancelled()
+      && needs.macos.result == 'success'
+      && needs.cross-platform.result == 'success'
+      && needs.windows-smoke.result == 'success'
+      && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: 'release-*'
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          rm -f SHA256SUMS.txt
+          LC_ALL=C ls -1 noone-*.dmg noone-*.tar.gz noone-*.zip | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*'
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.prepare.outputs.ref }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          INCLUDE_JAVAGEN: ${{ needs.prepare.outputs.include_javagen }}
+        run: |
+          set -euo pipefail
+          # 仅当不是预发布版本且当前仓库不存在更高正式版本号时标记为 Latest，避免补发旧版覆盖 Latest。
+          latest=false
+          if [ "$PRERELEASE" != "true" ]; then
+            top="$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' |
+              { grep -E '^v[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -1)"
+            if [ -z "$top" ] || [ "$(printf '%s\n%s\n' "$top" "$REF" | sort -V | tail -1)" = "$REF" ]; then
+              latest=true
+            fi
+          fi
+
+          {
+            echo "## NoOne $REF"
+            echo ""
+            if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+              echo "- Bundled runtime: includes platform-matching \`javagen/\` + minimal \`jlink\` JRE."
+            else
+              echo "- Bundled runtime: BuiltinProvider-only (\`--without-javagen\`)."
+            fi
+            echo "- Integrity checksums: see \`SHA256SUMS.txt\`."
+          } > release-header.md
+
+          prerelease_args=()
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_args+=(--prerelease)
+          fi
+
+          if gh release view "$REF" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$REF" dist/* -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$REF" -R "$GITHUB_REPOSITORY" --draft=false --latest="$latest" "${prerelease_args[@]}"
+          else
+            gh release create "$REF" dist/* -R "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "NoOne $REF" \
+              --notes-file release-header.md \
+              --generate-notes \
+              --latest="$latest" \
+              "${prerelease_args[@]}"
+          fi

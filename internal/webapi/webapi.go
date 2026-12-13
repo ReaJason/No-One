@@ -1,0 +1,1733 @@
+package webapi
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"noone/internal/app"
+	"noone/internal/cmdexec"
+	"noone/internal/fsmanager"
+	"noone/internal/javagen"
+	"noone/internal/mcpserver"
+	"noone/internal/nnep"
+	"noone/internal/store"
+)
+
+const (
+	sessionCookieName  = "noone_session"
+	sessionHeaderName  = "X-NoOne-Token"
+	devEntryHeaderName = "X-NoOne-Dev-Entry"
+	desktopOrigin      = "mygo://localhost"
+)
+
+type WindowManager interface {
+	OpenSiteWindow(siteID, title, tab string) (focusedExisting bool, err error)
+	CloseSiteWindow(siteID string)
+	FocusMainWindow() error
+	OpenSiteIDs() []string
+}
+
+type ThemeController interface {
+	SetThemeSource(mode string)
+}
+
+type FileSaver interface {
+	SaveFile(filename string, data []byte) (savedPath string, canceled bool, err error)
+}
+
+type Server struct {
+	app          *app.Service
+	mcp          *mcpserver.Server
+	staticFS     fs.FS
+	staticDir    string
+	sessionToken string
+	apiURL       string
+	devOrigin    string
+	windowMgr    WindowManager
+	themeCtrl    ThemeController
+	fileSaver    FileSaver
+}
+
+func New(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS, staticDir string) *Server {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return NewWithToken(appSvc, mcpSrv, staticFS, staticDir, hex.EncodeToString(b))
+}
+
+func NewWithToken(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS, staticDir, sessionToken string) *Server {
+	return &Server{
+		app:          appSvc,
+		mcp:          mcpSrv,
+		staticFS:     staticFS,
+		staticDir:    staticDir,
+		sessionToken: sessionToken,
+	}
+}
+
+func (s *Server) SessionToken() string { return s.sessionToken }
+
+func (s *Server) SetWindowManager(wm WindowManager) { s.windowMgr = wm }
+
+func (s *Server) SetThemeController(tc ThemeController) { s.themeCtrl = tc }
+
+func (s *Server) SetFileSaver(fs FileSaver) { s.fileSaver = fs }
+
+func (s *Server) SetAPIURL(raw string) { s.apiURL = strings.TrimRight(strings.TrimSpace(raw), "/") }
+
+func (s *Server) SetDevOrigin(origin string) {
+	s.devOrigin = strings.TrimRight(strings.TrimSpace(origin), "/")
+}
+
+func (s *Server) effectiveAPIURL(r *http.Request) string {
+	if s.apiURL != "" {
+		return s.apiURL
+	}
+	if r != nil && strings.TrimSpace(r.Host) != "" {
+		return "http://" + strings.TrimSpace(r.Host)
+	}
+	return ""
+}
+
+func devOriginMatches(origin, devOrigin string) bool {
+	if strings.TrimSpace(devOrigin) == "" {
+		return false
+	}
+	if strings.TrimSpace(origin) == "" {
+		return true
+	}
+	ou, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || ou.Scheme != "http" || !isLoopbackOrigin(origin) {
+		return false
+	}
+	du, err := url.Parse(strings.TrimSpace(devOrigin))
+	if err != nil || du.Scheme != "http" {
+		return false
+	}
+	return ou.Port() == du.Port()
+}
+
+func isLoopbackHostHeader(hostHdr string) bool {
+	h := strings.TrimSpace(hostHdr)
+	if h == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(h)
+	if err != nil {
+		host = strings.Trim(h, "[]")
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) validSession(r *http.Request) bool {
+	if s.sessionToken == "" {
+		return true
+	}
+	hdr := strings.TrimSpace(r.Header.Get(sessionHeaderName))
+	if hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(s.sessionToken)) == 1 {
+		return true
+	}
+	if r.Method == http.MethodGet {
+		if ck, err := r.Cookie(sessionCookieName); err == nil {
+			if subtle.ConstantTimeCompare([]byte(ck.Value), []byte(s.sessionToken)) == 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	routeAuth := s.registerRoutes(mux)
+	mux.Handle("/", s.staticHandler())
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHostHeader(r.Host) {
+			writeErrCode(w, http.StatusForbidden, "forbidden_host", "non-loopback Host header rejected")
+			return
+		}
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" && origin != desktopOrigin && !isLoopbackOrigin(origin) {
+			writeErrCode(w, http.StatusForbidden, "forbidden_origin", "cross-origin request rejected")
+			return
+		}
+		if origin == desktopOrigin {
+			w.Header().Set("Access-Control-Allow-Origin", desktopOrigin)
+			w.Header().Add("Vary", "Origin")
+		} else if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+			writeErrCode(w, http.StatusForbidden, "forbidden_origin", "cross-site request rejected")
+			return
+		}
+
+		if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") && origin == desktopOrigin {
+			if r.Header.Get("Access-Control-Request-Method") == "" {
+				writeErrCode(w, http.StatusBadRequest, "invalid_input", "missing Access-Control-Request-Method")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+sessionHeaderName)
+			w.Header().Set("Access-Control-Max-Age", "300")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			_, pattern := mux.Handler(r)
+			if !s.allowsUnauthenticated(routeAuth[pattern]) && !s.validSession(r) {
+				writeErrCode(w, http.StatusUnauthorized, "unauthorized", "missing or invalid desktop session token")
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// ==================== Workspace & Activity ====================
+
+func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
+	uv, _ := s.app.UserVersion()
+	openSiteIDs := []string{}
+	if s.windowMgr != nil {
+		openSiteIDs = s.windowMgr.OpenSiteIDs()
+	}
+	devMode := s.devOrigin != ""
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspace_dir":      s.app.WorkspaceDir(),
+		"db_path":            s.app.DBPath(),
+		"downloads_dir":      s.app.DownloadsDir(),
+		"user_version":       uv,
+		"mcp_status":         s.mcp.Status(),
+		"desktop_mode":       s.windowMgr != nil,
+		"native_save_dialog": s.fileSaver != nil,
+		"open_site_windows":  openSiteIDs,
+		"api_url":            s.effectiveAPIURL(r),
+		"dev_mode":           devMode,
+		"dev_browser_entry":  devMode,
+		"authenticated":      s.validSession(r),
+	})
+}
+
+func (s *Server) handleDevBrowserSession(w http.ResponseWriter, r *http.Request) {
+	if s.devOrigin == "" {
+		writeErrCode(w, http.StatusNotFound, "not_found", "development browser session is only available when -dev-url is enabled")
+		return
+	}
+	if !devOriginMatches(r.Header.Get("Origin"), s.devOrigin) {
+		writeErrCode(w, http.StatusForbidden, "forbidden_origin", "development browser session requires the configured loopback dev origin")
+		return
+	}
+	if strings.TrimSpace(r.Header.Get(devEntryHeaderName)) != "1" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "missing X-NoOne-Dev-Entry header")
+		return
+	}
+	if s.sessionToken != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     sessionCookieName,
+			Value:    s.sessionToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":         s.sessionToken,
+		"api_url":       s.effectiveAPIURL(r),
+		"dev_url":       s.devOrigin,
+		"workspace_dir": s.app.WorkspaceDir(),
+		"session_mode":  "dev_browser",
+	})
+}
+
+func (s *Server) handleListWindows(w http.ResponseWriter, r *http.Request) {
+	openSiteIDs := []string{}
+	if s.windowMgr != nil {
+		openSiteIDs = s.windowMgr.OpenSiteIDs()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"desktop_mode":  s.windowMgr != nil,
+		"open_site_ids": openSiteIDs,
+	})
+}
+
+func (s *Server) handleSetTheme(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	mode := strings.TrimSpace(strings.ToLower(body.Mode))
+	switch mode {
+	case "system", "light", "dark":
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "mode must be system, light, or dark")
+		return
+	}
+	if s.themeCtrl != nil {
+		s.themeCtrl.SetThemeSource(mode)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode})
+}
+
+const maxDesktopSavePayloadBytes = 32 << 20
+
+func validateSaveFilename(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" || name == "." || name == ".." {
+		return "", errors.New("filename is required")
+	}
+	if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		return "", errors.New("filename must not contain path separators")
+	}
+	return name, nil
+}
+
+func (s *Server) handleSaveDesktopFile(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	var body struct {
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxDesktopSavePayloadBytes)).Decode(&body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	filename, err := validateSaveFilename(body.Filename)
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+
+	var data []byte
+	switch strings.ToLower(strings.TrimSpace(body.Encoding)) {
+	case "", "utf8", "utf-8":
+		data = []byte(body.Content)
+	case "base64":
+		decoded, err := base64.StdEncoding.DecodeString(body.Content)
+		if err != nil {
+			writeErrCode(w, http.StatusBadRequest, "invalid_input", "invalid base64 content")
+			return
+		}
+		data = decoded
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "encoding must be utf8 or base64")
+		return
+	}
+
+	if s.fileSaver == nil {
+		writeErrCode(w, http.StatusNotImplemented, "desktop_unavailable", "native save dialog is only available in desktop mode")
+		return
+	}
+	savedPath, canceled, err := s.fileSaver.SaveFile(filename, data)
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "io_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"saved":    !canceled,
+		"canceled": canceled,
+		"path":     savedPath,
+	})
+}
+
+func (s *Server) handleFocusMainWindow(w http.ResponseWriter, r *http.Request) {
+	if s.windowMgr == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "browser"})
+		return
+	}
+	if err := s.windowMgr.FocusMainWindow(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "desktop"})
+}
+
+func runtimeDisplayLabel(rt string) string {
+	switch rt {
+	case "php":
+		return "PHP"
+	case "java":
+		return "Java"
+	case "dotnet":
+		return ".NET"
+	case "nodejs":
+		return "Node.js"
+	case "asp":
+		return "Classic ASP"
+	default:
+		return strings.ToUpper(rt)
+	}
+}
+
+func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
+	siteID := r.PathValue("id")
+	site, err := s.app.GetSite(r.Context(), siteID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var body struct {
+		Tab string `json:"tab"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	tab := strings.TrimSpace(body.Tab)
+	switch tab {
+	case "", "diagnostics", "files", "terminal", "plugins":
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, terminal, or plugins")
+		return
+	}
+	relURL := "/sites/" + url.PathEscape(site.ID)
+	if tab != "" {
+		relURL += "?tab=" + url.QueryEscape(tab)
+	}
+	if s.windowMgr == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mode":             "browser",
+			"site_id":          site.ID,
+			"url":              relURL,
+			"focused_existing": false,
+		})
+		return
+	}
+	title := fmt.Sprintf("%s [%s] — NoOne", site.Name, runtimeDisplayLabel(site.Runtime))
+	focusedExisting, err := s.windowMgr.OpenSiteWindow(site.ID, title, tab)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode":             "desktop",
+		"site_id":          site.ID,
+		"url":              relURL,
+		"focused_existing": focusedExisting,
+	})
+}
+
+func (s *Server) handleExportDatabase(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DestPath string `json:"dest_path"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	destPath := strings.TrimSpace(body.DestPath)
+	exportsDir := filepath.Join(s.app.WorkspaceDir(), "exports")
+	if destPath != "" {
+		if filepath.IsAbs(destPath) {
+			writeErrCode(w, http.StatusForbidden, "permission_denied", "export destination must be a relative filename inside workspace exports directory")
+			return
+		}
+		safe, err := fsmanager.EnsureWithinLocalDir(exportsDir, destPath)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		destPath = safe
+	}
+	outPath, err := s.app.ExportDatabase(r.Context(), destPath)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var sz int64
+	if st, serr := os.Stat(outPath); serr == nil {
+		sz = st.Size()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":       outPath,
+		"size_bytes": sz,
+		"notice":     "Exported via SQLite VACUUM INTO consistent snapshot. Excludes site PSKs and raw Platform MCP key.",
+	})
+}
+
+// ==================== Site Groups ====================
+
+type siteGroupView struct {
+	store.SiteGroup
+	SiteCount int `json:"site_count"`
+}
+
+func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
+	groups, err := s.app.ListSiteGroups(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	counts, _ := s.app.GetAllGroupSiteCounts(r.Context())
+	out := make([]siteGroupView, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, siteGroupView{
+			SiteGroup: g,
+			SiteCount: counts[g.ID],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"groups": out})
+}
+
+func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
+	var in app.CreateSiteGroupInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	grp, err := s.app.CreateSiteGroup(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"group": siteGroupView{SiteGroup: *grp, SiteCount: 0},
+	})
+}
+
+func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var raw map[string]json.RawMessage
+	if err := decodeJSON(r, &raw); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	var in app.UpdateSiteGroupInput
+	if v, ok := raw["name"]; ok {
+		var name string
+		if err := json.Unmarshal(v, &name); err != nil {
+			writeErrCode(w, http.StatusBadRequest, "invalid_input", "invalid name")
+			return
+		}
+		in.Name = &name
+	}
+	if v, ok := raw["parent_id"]; ok {
+		in.HasParent = true
+		trimmed := strings.TrimSpace(string(v))
+		if trimmed != "null" {
+			var pid string
+			if err := json.Unmarshal(v, &pid); err != nil {
+				writeErrCode(w, http.StatusBadRequest, "invalid_input", "invalid parent_id")
+				return
+			}
+			in.ParentID = &pid
+		}
+	}
+	if v, ok := raw["sort_order"]; ok {
+		var so int
+		if err := json.Unmarshal(v, &so); err != nil {
+			writeErrCode(w, http.StatusBadRequest, "invalid_input", "invalid sort_order")
+			return
+		}
+		in.SortOrder = &so
+	}
+	grp, err := s.app.UpdateSiteGroup(r.Context(), id, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	counts, _ := s.app.GetAllGroupSiteCounts(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"group": siteGroupView{SiteGroup: *grp, SiteCount: counts[grp.ID]},
+	})
+}
+
+func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	res, err := s.app.DeleteSiteGroup(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"deleted_group_id":  res.DeletedGroupID,
+		"deleted_group_ids": res.DeletedGroupIDs,
+		"moved_sites_count": res.MovedSitesCount,
+	})
+}
+
+// ==================== Sites ====================
+
+type siteView struct {
+	store.Site
+	GroupName         string            `json:"group_name"`
+	Protocol          string            `json:"protocol"` // none | http | https
+	TLSMode           string            `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict
+	ProxyDisplay      string            `json:"proxy_display,omitempty"`
+	CustomHeaders     map[string]string `json:"custom_headers,omitempty"`
+	CustomQueryParams map[string]string `json:"custom_query_params,omitempty"`
+	Status            string            `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
+	LatestSnapshotAt  string            `json:"latest_snapshot_at,omitempty"`
+	LatestRunStatus   string            `json:"latest_run_status,omitempty"`
+	LatestRunError    string            `json:"latest_run_error,omitempty"`
+	SnapshotCount     int               `json:"snapshot_count"`
+}
+
+func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteSnapshotStat, latestRun *store.CollectionRun) siteView {
+	if groupName == "" {
+		groupName = store.DefaultGroupName
+	}
+	if st.TrafficProfile == nil {
+		profile := nnep.DefaultTrafficProfile()
+		st.TrafficProfile = &profile
+	}
+	v := siteView{
+		Site:             st,
+		GroupName:        groupName,
+		ProxyDisplay:     nnep.RedactProxyURL(st.ProxyURL),
+		SnapshotCount:    stat.Count,
+		LatestSnapshotAt: stat.LatestAt,
+	}
+	ep := strings.ToLower(strings.TrimSpace(st.Endpoint))
+	switch {
+	case strings.HasPrefix(ep, "https://"):
+		v.Protocol = "https"
+		if strings.TrimSpace(st.CACertPEM) != "" {
+			v.TLSMode = "https_custom_ca"
+		} else if st.TLSVerify {
+			v.TLSMode = "https_strict"
+		} else {
+			v.TLSMode = "https_insecure"
+		}
+	case strings.HasPrefix(ep, "http://"):
+		v.Protocol = "http"
+		v.TLSMode = "http"
+	default:
+		v.Protocol = "none"
+		v.TLSMode = "none"
+	}
+
+	if latestRun != nil {
+		v.LatestRunStatus = latestRun.Status
+		v.LatestRunError = latestRun.ErrorCode
+	}
+
+	switch {
+	case st.ArchivedAt != nil:
+		v.Status = "archived"
+	case !st.CredentialBound:
+		v.Status = "credential_unbound"
+	case st.LastError != "":
+		v.Status = "offline"
+	case st.LastConnectedAt != nil:
+		v.Status = "connected"
+	default:
+		v.Status = "pending_deploy"
+	}
+	return v
+}
+
+func (s *Server) enrichSite(ctx context.Context, st store.Site) siteView {
+	groupName := store.DefaultGroupName
+	if g, err := s.app.GetSiteGroup(ctx, st.GroupID); err == nil && g != nil {
+		groupName = g.Name
+	}
+	var stat store.SiteSnapshotStat
+	if cnt, latest, err := s.app.GetSiteSnapshotStats(ctx, st.ID); err == nil {
+		stat = store.SiteSnapshotStat{Count: cnt, LatestAt: latest}
+	}
+	var latestRun *store.CollectionRun
+	if runs, err := s.app.ListRuns(ctx, st.ID, 1); err == nil && len(runs) > 0 {
+		r := runs[0]
+		latestRun = &r
+	}
+	return s.buildSiteView(st, groupName, stat, latestRun)
+}
+
+func (s *Server) handleListSites(w http.ResponseWriter, r *http.Request) {
+	includeArchived := r.URL.Query().Get("include_archived") != "0"
+	groupFilter := strings.TrimSpace(r.URL.Query().Get("group_id"))
+	sites, err := s.app.ListSites(r.Context(), includeArchived)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	groups, _ := s.app.ListSiteGroups(r.Context())
+	groupNameByID := make(map[string]string, len(groups))
+	for _, g := range groups {
+		groupNameByID[g.ID] = g.Name
+	}
+	statsBySite, _ := s.app.GetAllSiteSnapshotStats(r.Context())
+	runsBySite, _ := s.app.GetAllSiteLatestRuns(r.Context())
+	out := make([]siteView, 0, len(sites))
+	for _, st := range sites {
+		if groupFilter != "" && st.GroupID != groupFilter {
+			continue
+		}
+		var latestRun *store.CollectionRun
+		if lr, ok := runsBySite[st.ID]; ok {
+			rCopy := lr
+			latestRun = &rCopy
+		}
+		out = append(out, s.buildSiteView(st, groupNameByID[st.GroupID], statsBySite[st.ID], latestRun))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sites": out})
+}
+
+func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
+	var in app.CreateSiteInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	site, err := s.app.CreateSite(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
+func (s *Server) handleListTrafficProfiles(w http.ResponseWriter, r *http.Request) {
+	profiles, err := s.app.ListTrafficProfiles(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"traffic_profiles": profiles})
+}
+
+func (s *Server) handleCreateTrafficProfile(w http.ResponseWriter, r *http.Request) {
+	var profile nnep.TrafficProfile
+	if err := decodeJSON(r, &profile); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	created, err := s.app.CreateTrafficProfile(r.Context(), profile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"traffic_profile": created})
+}
+
+func (s *Server) handleUpdateTrafficProfile(w http.ResponseWriter, r *http.Request) {
+	var profile nnep.TrafficProfile
+	if err := decodeJSON(r, &profile); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	updated, err := s.app.UpdateTrafficProfile(r.Context(), r.PathValue("id"), profile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"traffic_profile": updated})
+}
+
+func (s *Server) handleDeleteTrafficProfile(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeleteTrafficProfile(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePreviewTrafficProfile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
+		Sample           string               `json:"sample,omitempty"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	profile := body.TrafficProfile
+	if profile == nil && body.TrafficProfileID != "" {
+		loaded, err := s.app.GetTrafficProfile(r.Context(), body.TrafficProfileID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		profile = loaded
+	}
+	if profile == nil {
+		defaultProfile := nnep.DefaultTrafficProfile()
+		profile = &defaultProfile
+	}
+	sample := []byte(body.Sample)
+	if len(sample) == 0 {
+		sample = []byte("NNEP-SAMPLE-FRAME-0000000000001")
+	}
+	preview, err := s.app.PreviewTrafficProfile(*profile, sample, time.Now())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleGetSite(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	site, err := s.app.GetSite(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	view := s.enrichSite(r.Context(), *site)
+	if headers, herr := s.app.GetSiteCustomHeaders(r.Context(), site.ID); herr == nil && len(headers) > 0 {
+		view.CustomHeaders = headers
+	}
+	if qparams, qerr := s.app.GetSiteCustomQueryParams(r.Context(), site.ID); qerr == nil && len(qparams) > 0 {
+		view.CustomQueryParams = qparams
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"site": view,
+	})
+}
+
+func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in app.UpdateSiteInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	site, err := s.app.UpdateSite(r.Context(), id, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
+func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.app.DeleteSite(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if s.windowMgr != nil {
+		s.windowMgr.CloseSiteWindow(id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"deleted_site_id": id,
+	})
+}
+
+func (s *Server) handleArchiveSite(w http.ResponseWriter, r *http.Request) {
+	site, err := s.app.ArchiveSite(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
+func (s *Server) handleUnarchiveSite(w http.ResponseWriter, r *http.Request) {
+	site, err := s.app.UnarchiveSite(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
+func (s *Server) handleConfirmCredential(w http.ResponseWriter, r *http.Request) {
+	site, err := s.app.ConfirmCredentialBinding(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
+func (s *Server) handleJavaGenStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.app.JavaGenStatus(r.Context()))
+}
+
+func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
+	siteID := r.PathValue("id")
+	var body struct {
+		Runtime          string               `json:"runtime"`
+		Profile          string               `json:"profile"`
+		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	targetProfile := body.TrafficProfile
+	if targetProfile == nil && strings.TrimSpace(body.TrafficProfileID) != "" {
+		loaded, loadErr := s.app.GetTrafficProfile(r.Context(), body.TrafficProfileID)
+		if loadErr != nil {
+			writeErr(w, loadErr)
+			return
+		}
+		targetProfile = loaded
+	}
+	gen, err := s.app.GenerateScriptWithRuntime(r.Context(), app.AdminActor(), siteID, body.Runtime, body.Profile, body.JavaOptions, targetProfile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gen)
+}
+
+func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TrafficProfileHash string `json:"traffic_profile_hash"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	site, err := s.app.ConfirmDeployment(r.Context(), app.AdminActor(), r.PathValue("id"), body.TrafficProfileHash)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
+func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
+	siteID := r.PathValue("id")
+	var body struct {
+		Runtime          string               `json:"runtime"`
+		Profile          string               `json:"profile"`
+		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	targetProfile := body.TrafficProfile
+	if targetProfile == nil && strings.TrimSpace(body.TrafficProfileID) != "" {
+		loaded, loadErr := s.app.GetTrafficProfile(r.Context(), body.TrafficProfileID)
+		if loadErr != nil {
+			writeErr(w, loadErr)
+			return
+		}
+		targetProfile = loaded
+	}
+	gen, err := s.app.RotateSiteKeyWithRuntime(r.Context(), siteID, body.Runtime, body.Profile, body.JavaOptions, targetProfile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gen)
+}
+
+// ==================== Connection & Diagnostics ====================
+
+func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Runtime          string               `json:"runtime"`
+		Profile          string               `json:"profile"`
+		DraftID          string               `json:"draft_id"`
+		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	targetProfile := body.TrafficProfile
+	if targetProfile == nil && strings.TrimSpace(body.TrafficProfileID) != "" {
+		loaded, loadErr := s.app.GetTrafficProfile(r.Context(), body.TrafficProfileID)
+		if loadErr != nil {
+			writeErr(w, loadErr)
+			return
+		}
+		targetProfile = loaded
+	}
+	res, err := s.app.PreviewScriptWithTrafficProfile(r.Context(), body.Runtime, body.Profile, body.DraftID, body.JavaOptions, targetProfile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTestDraftConnection(w http.ResponseWriter, r *http.Request) {
+	var in app.DraftConnectionInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	res, err := s.app.TestDraftConnection(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleConnectSite(w http.ResponseWriter, r *http.Request) {
+	res, err := s.app.ConnectSite(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	site, _ := s.app.GetSite(r.Context(), r.PathValue("id"))
+	out := map[string]any{
+		"runtime_reported":   res.RuntimeReported,
+		"rtt_ms":             res.RTTMS,
+		"auto_collected":     res.AutoCollected,
+		"initial_snapshot":   res.InitialSnapshot,
+		"auto_collect_error": res.AutoCollectErr,
+	}
+	if site != nil {
+		out["site"] = s.enrichSite(r.Context(), *site)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCheckConnection(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	rt, err := s.app.CheckConnection(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	rtt := time.Since(start).Milliseconds()
+	site, _ := s.app.GetSite(r.Context(), r.PathValue("id"))
+	out := map[string]any{"ok": true, "runtime_reported": rt, "rtt_ms": rtt}
+	if site != nil {
+		out["site"] = s.enrichSite(r.Context(), *site)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCollectSnapshot(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	snap, run, err := s.app.CollectSnapshot(r.Context(), app.AdminActor(), r.PathValue("id"), body.IdempotencyKey)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"snapshot": snap,
+		"run":      run,
+	})
+}
+
+func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
+	limit := queryInt(r, "limit", 100)
+	var (
+		snaps []store.Snapshot
+		err   error
+	)
+	if r.URL.Query().Get("include_body") == "1" {
+		snaps, err = s.app.ListSnapshots(r.Context(), r.PathValue("id"), limit)
+	} else {
+		snaps, err = s.app.ListSnapshotMetas(r.Context(), r.PathValue("id"), limit)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+}
+
+func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.app.GetSnapshot(r.Context(), r.PathValue("id"), r.PathValue("runId"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshot": snap})
+}
+
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.app.ListRuns(r.Context(), r.PathValue("id"), queryInt(r, "limit", 50))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+// ==================== File Manager ====================
+
+func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := s.app.FileList(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.ListRequest{
+		Path:     q.Get("path"),
+		Page:     queryInt(r, "page", 1),
+		PageSize: queryInt(r, "page_size", 100),
+		Sort:     q.Get("sort"),
+		Order:    q.Get("order"),
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
+	resp, err := s.app.FileRead(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.ReadRequest{
+		Path:      q.Get("path"),
+		Mode:      q.Get("mode"),
+		Offset:    offset,
+		StartLine: queryInt(r, "start_line", 1),
+		Limit:     queryInt(r, "limit", 0),
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path          string `json:"path"`
+		Content       string `json:"content"`
+		CreateParents bool   `json:"create_parents"`
+		Overwrite     *bool  `json:"overwrite"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	overwrite := true
+	if body.Overwrite != nil {
+		overwrite = *body.Overwrite
+	}
+	resp, err := s.app.FileWrite(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.WriteRequest{
+		Path:          body.Path,
+		Content:       []byte(body.Content),
+		CreateParents: body.CreateParents,
+		Overwrite:     overwrite,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	// Validate site exists and is not archived BEFORE spooling multipart body to disk
+	siteID := r.PathValue("id")
+	site, err := s.app.GetSite(r.Context(), siteID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if site.ArchivedAt != nil {
+		writeErr(w, app.ErrSiteArchived)
+		return
+	}
+
+	// Cap total upload body to 32 MiB to bound local staging disk usage
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "expected multipart/form-data upload (<= 32 MiB): "+err.Error())
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	remotePath := strings.TrimSpace(r.FormValue("path"))
+	if remotePath == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
+		return
+	}
+	createParents := r.FormValue("create_parents") == "1" || r.FormValue("create_parents") == "true"
+	overwriteRaw := strings.TrimSpace(r.FormValue("overwrite"))
+	if overwriteRaw == "0" || strings.EqualFold(overwriteRaw, "false") {
+		exists, err := s.app.FilePathExists(r.Context(), siteID, remotePath)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if exists {
+			writeErrCode(w, http.StatusConflict, "already_exists", "file already exists: "+remotePath)
+			return
+		}
+	}
+	chunkSize := fsmanager.DefaultChunkSize
+	if cs, err := strconv.Atoi(r.FormValue("chunk_size")); err == nil && cs > 0 {
+		chunkSize = cs
+	}
+
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "file field is required")
+		return
+	}
+	defer file.Close()
+
+	resp, err := s.app.FileUploadReader(r.Context(), app.AdminActor(), siteID, remotePath, file, hdr.Size, createParents, chunkSize, nil)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path   string `json:"path"`
+		SaveAs string `json:"save_as"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	remotePath := strings.TrimSpace(body.Path)
+	if remotePath == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
+		return
+	}
+	saveAs := strings.TrimSpace(body.SaveAs)
+	if saveAs == "" {
+		saveAs = filepath.Base(remotePath)
+	}
+	resp, err := s.app.FileDownloadToFile(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, saveAs, fsmanager.DefaultChunkSize, nil, true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	remotePath := strings.TrimSpace(q.Get("path"))
+	if remotePath == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
+		return
+	}
+	saveAs := strings.TrimSpace(q.Get("save_as"))
+	if saveAs == "" {
+		saveAs = filepath.Base(remotePath)
+	}
+
+	// Download via chunked verified transfer into private workspace staging directory (0700)
+	stageDir := filepath.Join(s.app.WorkspaceDir(), ".staging")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		writeErr(w, err)
+		return
+	}
+	tmpFile, err := os.CreateTemp(stageDir, "dl-*")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	resp, err := s.app.FileDownloadToFile(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, tmpPath, fsmanager.DefaultChunkSize, nil, false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer f.Close()
+
+	filename := sanitizeDownloadName(filepath.Base(remotePath))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-NoOne-SHA256")
+	w.Header().Set("Content-Length", strconv.FormatInt(resp.FileSize, 10))
+	w.Header().Set("X-NoOne-SHA256", resp.SHA256)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
+func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path      string `json:"path"`
+		Recursive bool   `json:"recursive"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.FileDelete(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.DeleteRequest{
+		Path:      body.Path,
+		Recursive: body.Recursive,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path          string `json:"path"`
+		CreateParents *bool  `json:"create_parents"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	createParents := true
+	if body.CreateParents != nil {
+		createParents = *body.CreateParents
+	}
+	resp, err := s.app.FileMkdir(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.MkdirRequest{
+		Path:          body.Path,
+		CreateParents: createParents,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path      string `json:"path"`
+		NewPath   string `json:"new_path"`
+		Overwrite bool   `json:"overwrite"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.FileRename(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.RenameRequest{
+		Path:      body.Path,
+		NewPath:   body.NewPath,
+		Overwrite: body.Overwrite,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// ==================== Command Terminal & Remote Plugin Manager ====================
+
+func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
+	var in cmdexec.ExecRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ExecCommand(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListSitePlugins(w http.ResponseWriter, r *http.Request) {
+	resp, err := s.app.ListSitePlugins(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleLoadSitePlugin(w http.ResponseWriter, r *http.Request) {
+	var in app.LoadSitePluginInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.LoadSitePlugin(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUnloadSitePlugin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PluginID string `json:"plugin_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.UnloadSitePlugin(r.Context(), app.AdminActor(), r.PathValue("id"), body.PluginID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleExecSitePlugin(w http.ResponseWriter, r *http.Request) {
+	var in app.ExecSitePluginInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ExecSitePlugin(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// ==================== MCP Server, Key & Site Authorizations ====================
+
+func (s *Server) mcpStatusPayload(status mcpserver.Status) map[string]any {
+	return map[string]any{
+		"running":         status.Running,
+		"address":         status.Address,
+		"url":             status.URL,
+		"configured_addr": status.ConfiguredAddr,
+		"tools":           s.mcp.ToolMetadata(),
+	}
+}
+
+func (s *Server) handleMCPStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.mcpStatusPayload(s.mcp.Status()))
+}
+
+func (s *Server) handleMCPStart(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Address string `json:"address"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	st, err := s.mcp.Start(body.Address)
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "mcp_start_failed", err.Error())
+		return
+	}
+	s.app.LogActivity(r.Context(), app.AdminActor(), "mcp.start", "", "ok")
+	writeJSON(w, http.StatusOK, s.mcpStatusPayload(st))
+}
+
+func (s *Server) handleMCPStop(w http.ResponseWriter, r *http.Request) {
+	if err := s.mcp.Stop(r.Context()); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.app.LogActivity(r.Context(), app.AdminActor(), "mcp.stop", "", "ok")
+	writeJSON(w, http.StatusOK, s.mcpStatusPayload(s.mcp.Status()))
+}
+
+func (s *Server) handleGetMCPKey(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.app.GetMCPConfig(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": cfg})
+}
+
+func (s *Server) handleRotateMCPKey(w http.ResponseWriter, r *http.Request) {
+	issued, err := s.app.RotateMCPKey(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, issued)
+}
+
+func (s *Server) handleUpdateMCPKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	cfg, err := s.app.SetMCPKeyStatus(r.Context(), body.Status)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": cfg})
+}
+
+func (s *Server) handleListMCPPermissions(w http.ResponseWriter, r *http.Request) {
+	perms, err := s.app.ListMCPSitePermissions(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": perms})
+}
+
+func (s *Server) handleSetMCPPermission(w http.ResponseWriter, r *http.Request) {
+	var in app.MCPSitePermissionInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	perm, err := s.app.SetMCPSitePermission(r.Context(), r.PathValue("siteId"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permission": perm})
+}
+
+func (s *Server) handleRevokeMCPPermission(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.RevokeMCPSitePermission(r.Context(), r.PathValue("siteId")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ==================== Static SPA ====================
+
+func (s *Server) serveIndexWithToken(w http.ResponseWriter, fsys fs.FS) {
+	data, err := fs.ReadFile(fsys, "index.html")
+	if err != nil {
+		http.NotFound(w, nil)
+		return
+	}
+	html := string(data)
+	if s.sessionToken != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     sessionCookieName,
+			Value:    s.sessionToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+		meta := fmt.Sprintf(`<meta name="noone-token" content="%s" />`, s.sessionToken)
+		if strings.Contains(html, "</head>") {
+			html = strings.Replace(html, "</head>", "  "+meta+"\n  </head>", 1)
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(html))
+}
+
+func (s *Server) staticHandler() http.Handler {
+	var fsys fs.FS
+	if s.staticFS != nil {
+		fsys = s.staticFS
+	} else if s.staticDir != "" {
+		if info, err := os.Stat(s.staticDir); err == nil && info.IsDir() {
+			fsys = os.DirFS(s.staticDir)
+		}
+	}
+	if fsys == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeErrCode(w, http.StatusNotFound, "not_found", "api route not found")
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("NoOne Desktop API running. Build frontend/dist to serve the Web UI."))
+		})
+	}
+	fileServer := http.FileServer(http.FS(fsys))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErrCode(w, http.StatusNotFound, "not_found", "api route not found")
+			return
+		}
+		clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+		if clean == "" || clean == "." || clean == "index.html" {
+			s.serveIndexWithToken(w, fsys)
+			return
+		}
+		if f, err := fsys.Open(clean); err == nil {
+			_ = f.Close()
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		s.serveIndexWithToken(w, fsys)
+	})
+}
+
+// ==================== Helpers ====================
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	defer r.Body.Close()
+	err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func queryInt(r *http.Request, key string, def int) int {
+	v := strings.TrimSpace(r.URL.Query().Get(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func sanitizeDownloadName(name string) string {
+	name = strings.NewReplacer(`"`, "_", "\r", "_", "\n", "_", "/", "_", "\\", "_").Replace(name)
+	if name == "" || name == "." || name == ".." {
+		return "download.bin"
+	}
+	return name
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"error_code":    code,
+		"error_message": msg,
+	})
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	if err == nil {
+		return
+	}
+	var te *nnep.TransportError
+	if errors.As(err, &te) {
+		status := http.StatusBadGateway
+		switch te.Code {
+		case nnep.TransportErrTimeout:
+			status = http.StatusGatewayTimeout
+		case nnep.TransportErrPayloadExceedsCarrierLimit:
+			status = http.StatusRequestEntityTooLarge
+		case nnep.TransportErrInvalidEndpoint, nnep.TransportErrInvalidCACert, nnep.TransportErrInvalidProxy, nnep.TransportErrInvalidHeaders:
+			status = http.StatusBadRequest
+		}
+		writeErrCode(w, status, string(te.Code), te.Message)
+		return
+	}
+	var fe *fsmanager.Error
+	if errors.As(err, &fe) {
+		status := http.StatusBadRequest
+		switch fe.Code {
+		case "path_not_found":
+			status = http.StatusNotFound
+		case "permission_denied":
+			status = http.StatusForbidden
+		case "already_exists", "dir_not_empty":
+			status = http.StatusConflict
+		case "payload_too_large":
+			status = http.StatusRequestEntityTooLarge
+		case "io_error":
+			status = http.StatusInternalServerError
+		}
+		writeErrCode(w, status, fe.Code, fe.Message)
+		return
+	}
+	var ce *cmdexec.Error
+	if errors.As(err, &ce) {
+		status := http.StatusBadRequest
+		switch ce.Code {
+		case "exec_disabled", "unsupported_runtime":
+			status = http.StatusForbidden
+		case "exec_timeout":
+			status = http.StatusGatewayTimeout
+		case "exec_failed":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, ce.Code, ce.Message)
+		return
+	}
+	var pe *nnep.PluginError
+	if errors.As(err, &pe) {
+		writeErrCode(w, http.StatusBadGateway, pe.Code, pe.Error())
+		return
+	}
+	switch {
+	case errors.Is(err, app.ErrInvalidInput):
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	case errors.Is(err, javagen.ErrUnavailable):
+		writeErrCode(w, http.StatusServiceUnavailable, "javagen_unavailable", err.Error())
+	case errors.Is(err, javagen.ErrTimeout):
+		writeErrCode(w, http.StatusGatewayTimeout, "javagen_timeout", err.Error())
+	case errors.Is(err, javagen.ErrIntegrity):
+		writeErrCode(w, http.StatusInternalServerError, "javagen_integrity_error", err.Error())
+	case errors.Is(err, context.DeadlineExceeded):
+		writeErrCode(w, http.StatusGatewayTimeout, "timeout", err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		writeErrCode(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, store.ErrConflict):
+		writeErrCode(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, app.ErrSiteArchived):
+		writeErrCode(w, http.StatusConflict, "site_archived", err.Error())
+	case errors.Is(err, app.ErrMCPKeyNotConfigured):
+		writeErrCode(w, http.StatusPreconditionFailed, "mcp_key_not_configured", err.Error())
+	case errors.Is(err, app.ErrPluginNotAuthorized):
+		writeErrCode(w, http.StatusForbidden, "authorization_required", err.Error())
+	case errors.Is(err, app.ErrPluginAuthExpired):
+		writeErrCode(w, http.StatusForbidden, "authorization_expired", err.Error())
+	case errors.Is(err, app.ErrCredentialMissing):
+		writeErrCode(w, http.StatusPreconditionFailed, "credential_missing", err.Error())
+	case errors.Is(err, app.ErrCredentialUnbound):
+		writeErrCode(w, http.StatusPreconditionFailed, "credential_unbound", err.Error())
+	case errors.Is(err, store.ErrAlreadyRunning):
+		writeErrCode(w, http.StatusConflict, "already_running", err.Error())
+	case errors.Is(err, store.ErrIdempotencyClash):
+		writeErrCode(w, http.StatusConflict, "idempotency_conflict", err.Error())
+	case errors.Is(err, app.ErrAccessDenied):
+		writeErrCode(w, http.StatusForbidden, "access_denied", err.Error())
+	default:
+		writeErrCode(w, http.StatusInternalServerError, "internal_error", err.Error())
+	}
+}

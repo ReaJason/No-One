@@ -1,0 +1,585 @@
+export type RuntimeType = 'java' | 'php' | 'dotnet' | 'nodejs' | 'asp';
+
+export const DEFAULT_GROUP_ID = 'default';
+
+export interface SiteGroup {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  sort_order: number;
+  is_default: boolean;
+  created_at: string;
+  site_count: number;
+}
+
+export interface Site {
+  id: string;
+  group_id: string;
+  group_name?: string;
+  name: string;
+  runtime: RuntimeType;
+  endpoint: string;
+  proxy_url?: string;
+  proxy_has_auth?: boolean;
+  proxy_display?: string;
+  tls_verify: boolean;
+  ca_cert_pem?: string;
+  custom_header_names?: string[];
+  custom_headers?: Record<string, string>;
+  custom_query_param_names?: string[];
+  custom_query_params?: Record<string, string>;
+  traffic_profile?: TrafficProfile;
+  traffic_profile_id?: string;
+  traffic_profile_hash?: string;
+  pending_hash?: string;
+  deployed_traffic_hash?: string;
+  credential_ref: string;
+  credential_bound: boolean;
+  last_connected_at?: string;
+  last_error?: string;
+  created_at: string;
+  archived_at?: string;
+  protocol: 'none' | 'http' | 'https';
+  tls_mode: 'none' | 'http' | 'https_insecure' | 'https_custom_ca' | 'https_strict';
+  status: 'pending_deploy' | 'connected' | 'offline' | 'archived' | 'credential_unbound';
+  latest_snapshot_at?: string;
+  latest_run_status?: string;
+  latest_run_error?: string;
+  snapshot_count: number;
+}
+
+export interface ScriptProfile {
+  id: string;
+  label: string;
+  filename: string;
+}
+
+export type JavaContainer =
+  | 'tomcat'
+  | 'spring_mvc'
+  | 'spring_webflux'
+  | 'jetty'
+  | 'jetty5'
+  | 'undertow'
+  | 'jboss'
+  | 'resin'
+  | 'resin2'
+  | 'weblogic'
+  | 'websphere'
+  | 'glassfish'
+  | 'tongweb'
+  | 'bes'
+  | 'inforsuite'
+  | 'apusic'
+  | 'xxljob'
+  | 'struts2';
+export type JavaComponent =
+  | 'filter'
+  | 'jakarta_filter'
+  | 'valve'
+  | 'jakarta_valve'
+  | 'listener'
+  | 'jakarta_listener'
+  | 'servlet'
+  | 'jakarta_servlet'
+  | 'upgrade'
+  | 'agent_filter_chain'
+  | 'catalina_agent_context_valve'
+  | 'raw_websocket'
+  | 'jakarta_raw_websocket'
+  | 'spring_interceptor'
+  | 'spring_jakarta_interceptor'
+  | 'spring_controller'
+  | 'spring_jakarta_controller'
+  | 'spring_agent_framework_servlet'
+  | 'spring_webflux_filter'
+  | 'spring_webflux_netty_handler'
+  | 'spring_webflux_handler_method'
+  | 'spring_webflux_handler_function'
+  | 'customizer'
+  | 'jetty_agent_handler'
+  | 'undertow_agent_servlet_handler'
+  | 'xxljob_netty_handler'
+  | 'struts2_action';
+export type JavaPacker = string;
+export type JavaTrafficMatchMode = 'header' | 'req_param' | 'none';
+
+export interface JavaTrafficMatch {
+  mode: JavaTrafficMatchMode;
+  name?: string;
+  value?: string;
+}
+
+export interface JavaGenOptions {
+  container: JavaContainer;
+  component: JavaComponent;
+  server_version?: string;
+  target_jdk: number;
+  debug?: boolean;
+  by_pass_java_module?: boolean;
+  shrink?: boolean;
+  lambda_suffix?: boolean;
+  static_initialize?: boolean;
+  injector_helper_class_name?: string;
+  obfuscation?: { enabled: boolean };
+  obfuscation_scope?: 'ALL' | 'MEMSHELL_INJECTOR' | 'INJECTOR' | 'MEMSHELL';
+  packer: JavaPacker;
+  url_pattern?: string;
+  class_name?: string;
+  traffic_match?: JavaTrafficMatch;
+  traffic_profile?: TrafficProfile;
+}
+
+export interface JavaPackerCategory {
+  name: string;
+  children: string[];
+}
+
+export interface JavaGenServer {
+  name: string;
+  minimum_target_jre_version: number;
+  shell_types: string[];
+}
+
+export interface JavaGenStatus {
+  available: boolean;
+  dir?: string;
+  connector_sha256?: string;
+  reason?: string;
+  packers?: JavaPackerCategory[];
+  servers?: JavaGenServer[];
+}
+
+export interface ScriptArtifact {
+  filename: string;
+  content_type: string;
+  encoding: 'utf8' | 'base64';
+  content: string;
+  sha256: string;
+}
+
+export interface ConnectionPatch {
+  suggested_headers?: Record<string, string>;
+  suggested_query_params?: Record<string, string>;
+}
+
+export type TrafficCarrierType =
+  | 'raw_body'
+  | 'template'
+  | 'form_field'
+  | 'multipart_field'
+  | 'header'
+  | 'cookie'
+  | 'query';
+export type TrafficEncoding = 'raw' | 'base64' | 'base64url' | 'hex';
+export type TrafficMatchLocation = 'header' | 'query' | 'cookie' | 'content_type' | 'path';
+export type TrafficMatchOp = 'exact' | 'prefix' | 'contains' | 'exists';
+
+export interface TrafficMatchRule {
+  location: TrafficMatchLocation;
+  name: string;
+  op: TrafficMatchOp;
+  value?: string;
+}
+
+export interface TrafficCarrier {
+  type: TrafficCarrierType;
+  template?: string;
+  left_anchor?: string;
+  right_anchor?: string;
+  field_name?: string;
+  file_name?: string;
+  part_content_type?: string;
+  extra_fields?: Record<string, string>;
+}
+
+export interface TrafficRequestSpec {
+  method: 'POST' | 'PUT' | 'PATCH' | 'GET';
+  content_type?: string;
+  match?: TrafficMatchRule[];
+  carrier: TrafficCarrier;
+  encoding: TrafficEncoding;
+  headers?: Record<string, string>;
+  query_params?: Record<string, string>;
+  cookies?: Record<string, string>;
+}
+
+export interface TrafficResponseSpec {
+  status_code: number;
+  content_type: string;
+  headers?: Record<string, string>;
+  carrier: TrafficCarrier;
+  encoding: TrafficEncoding;
+  fallback_status?: number;
+  fallback_content_type?: string;
+  fallback_body?: string;
+}
+
+export interface TrafficProfile {
+  id: string;
+  name: string;
+  description?: string;
+  builtin: boolean;
+  hash: string;
+  request: TrafficRequestSpec;
+  response: TrafficResponseSpec;
+}
+
+export interface TrafficProfilePreview {
+  request_text: string;
+  response_text: string;
+  contract_hash: string;
+  max_encoded_request_bytes: number;
+  max_encoded_response_bytes: number;
+  json_valid: boolean;
+}
+
+export interface GeneratedScript {
+  runtime: RuntimeType;
+  profile?: string;
+  filename: string;
+  content_type: string;
+  content: string;
+  preview_content?: string;
+  deploy_guide: string;
+  rollback_guide: string;
+  sha256: string;
+  connector_sha256?: string;
+  artifacts?: ScriptArtifact[];
+  connection_patch?: ConnectionPatch;
+  traffic_profile?: TrafficProfile;
+  traffic_profile_id?: string;
+  traffic_profile_hash?: string;
+  available_profiles?: ScriptProfile[];
+}
+
+export interface CollectionRun {
+  id: string;
+  site_id: string;
+  client_id: string;
+  idempotency_key?: string;
+  status: 'running' | 'succeeded' | 'failed' | 'interrupted';
+  started_at: string;
+  finished_at?: string;
+  error_code?: string;
+  error_detail?: string;
+}
+
+export interface Snapshot {
+  run_id: string;
+  site_id: string;
+  observed_at: string;
+  received_at: string;
+  schema_version: string;
+  collector_version: string;
+  runtime: string;
+  summary_text: string;
+  body_json?: string;
+}
+
+export interface ConnectResult {
+  site: Site;
+  runtime_reported: string;
+  rtt_ms?: number;
+  auto_collected: boolean;
+  initial_snapshot?: Snapshot;
+  auto_collect_error?: string;
+}
+
+export interface CheckConnectionResult {
+  ok: boolean;
+  runtime_reported: string;
+  rtt_ms?: number;
+  site: Site;
+}
+
+export interface DraftScriptPreview {
+  draft_id: string;
+  script: GeneratedScript;
+}
+
+export interface DraftConnectionResult {
+  ok: boolean;
+  runtime_reported: string;
+  rtt_ms: number;
+  runtime_match: boolean;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file' | 'symlink' | 'other';
+  size: number;
+  mtime: number;
+  readable: boolean;
+  writable: boolean;
+  symlink_target?: string;
+}
+
+export interface FsListResponse {
+  resolved_path: string;
+  parent_path: string;
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  entries: FsEntry[];
+}
+
+export interface FsReadResponse {
+  resolved_path: string;
+  file_size: number;
+  offset: number;
+  next_offset: number;
+  eof: boolean;
+  is_binary: boolean;
+  encoding: string;
+  content_text?: string;
+  content_hex?: string;
+  bytes_read: number;
+}
+
+export interface FsWriteResponse {
+  resolved_path: string;
+  bytes_written: number;
+  mtime: number;
+}
+
+export interface FsUploadResponse {
+  resolved_path: string;
+  received_bytes: number;
+  sha256: string;
+  chunks: number;
+}
+
+export interface FsDownloadResponse {
+  resolved_path: string;
+  local_path: string;
+  file_size: number;
+  mtime: number;
+  sha256: string;
+  chunks: number;
+}
+
+export interface FsDeleteResponse {
+  resolved_path: string;
+  deleted_count: number;
+}
+
+export interface FsMkdirResponse {
+  resolved_path: string;
+}
+
+export interface FsRenameResponse {
+  resolved_path: string;
+}
+
+export interface MCPToolInfo {
+  name: string;
+  description: string;
+}
+
+export interface MCPStatus {
+  running: boolean;
+  address: string;
+  url: string;
+  configured_addr?: string;
+  tools?: MCPToolInfo[];
+}
+
+export interface MCPKeyConfig {
+  configured: boolean;
+  status: 'active' | 'disabled';
+  created_at?: string;
+  rotated_at?: string | null;
+  last_used_at?: string | null;
+}
+
+export interface IssuedMCPKey {
+  key: MCPKeyConfig;
+  token: string;
+}
+
+export interface MCPSitePermission {
+  site_id: string;
+  scopes: string[];
+  allowed_roots: string[];
+  expires_at?: string | null;
+  updated_at?: string;
+}
+
+export interface WorkspaceInfo {
+  workspace_dir: string;
+  db_path: string;
+  downloads_dir: string;
+  user_version: number;
+  mcp_status: MCPStatus;
+  desktop_mode?: boolean;
+  open_site_windows?: string[];
+  api_url?: string;
+  dev_mode?: boolean;
+  dev_browser_entry?: boolean;
+  authenticated?: boolean;
+}
+
+export interface DevBrowserSessionResult {
+  token: string;
+  api_url: string;
+  dev_url: string;
+  workspace_dir: string;
+  session_mode: 'dev_browser';
+}
+
+export type SiteTab = 'diagnostics' | 'files' | 'terminal' | 'plugins';
+
+export interface CmdExecRequest {
+  cmd: string;
+  cwd?: string;
+  shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
+  timeout_ms?: number;
+}
+
+export interface CmdExecResponse {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  cwd: string;
+  backend: string;
+  duration_ms: number;
+  truncated: boolean;
+  timed_out?: boolean;
+}
+
+export interface CachedPluginInfo {
+  PluginID: string;
+  PluginVer: string;
+  SizeBytes: number;
+  Hits: number;
+  SHA256Hex: string;
+}
+
+export interface BuiltinPluginDescriptor {
+  plugin_id: string;
+  plugin_ver: string;
+  description: string;
+  supported: boolean;
+  size_bytes: number;
+  loaded: boolean;
+}
+
+export interface SitePluginsResponse {
+  runtime: string;
+  cache_mode: string;
+  cache_count: number;
+  cache_cap: number;
+  cache_bytes: number;
+  cache_max_bytes: number;
+  max_payload_bytes: number;
+  plugins: CachedPluginInfo[];
+  builtins: BuiltinPluginDescriptor[];
+}
+
+export interface PluginLoadResponse {
+  Runtime: string;
+  PluginID: string;
+  PluginVer: string;
+  AlreadyLoaded: boolean;
+  Evicted?: string[];
+}
+
+export interface PluginUnloadResponse {
+  Runtime: string;
+  Unloaded: number;
+}
+
+export interface PluginExecResponse {
+  runtime: string;
+  plugin_id: string;
+  plugin_ver: string;
+  cache_hit: boolean;
+  duration_ms: number;
+  result: Record<string, string>;
+}
+
+export interface OpenWindowResult {
+  mode: 'desktop' | 'browser';
+  site_id: string;
+  url: string;
+  focused_existing: boolean;
+}
+
+export interface WindowsStatus {
+  desktop_mode: boolean;
+  open_site_ids: string[];
+}
+
+export interface ActivityAuthScope {
+  required_scope?: string;
+  scopes?: string[];
+  allowed_roots?: string[];
+  expires_at?: string;
+  expired?: boolean;
+}
+
+export interface ActivityDetails {
+  summary?: string;
+  params?: Record<string, unknown>;
+  target_path?: string;
+  auth_scope?: ActivityAuthScope;
+  result?: Record<string, unknown>;
+  high_risk?: boolean;
+}
+
+export interface ActivityEntry {
+  id: string;
+  created_at: string;
+  actor_type: 'admin' | 'mcp';
+  client_id?: string;
+  request_id: string;
+  action: string;
+  target_site_id?: string;
+  target_path?: string;
+  decision: 'allow' | 'deny';
+  result_code: string;
+  details?: ActivityDetails;
+}
+
+export type ActivityExportFormat = 'json' | 'csv';
+
+export interface ActivityListParams {
+  limit?: number;
+  page?: number;
+  page_size?: number;
+  offset?: number;
+  actor?: string;
+  site_id?: string;
+  decision?: string;
+  action?: string;
+  request_id?: string;
+  q?: string;
+  high_risk?: boolean;
+  from?: string;
+  to?: string;
+}
+
+export interface ActivityListResponse {
+  items: ActivityEntry[];
+  total: number;
+  page: number;
+  page_size: number;
+  offset?: number;
+  has_more: boolean;
+  actions?: string[];
+}
+
+export interface ActivityExportResult {
+  filename: string;
+  count: number;
+  truncated: boolean;
+}
+
+export interface ExportResult {
+  path: string;
+  size_bytes: number;
+  notice: string;
+}

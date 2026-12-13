@@ -1,0 +1,310 @@
+name: Test
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+# 主分支推送完整跑完以便发布与回归追踪，PR 新提交自动取消旧任务。
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }})
+    # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
+    permissions:
+      contents: read
+      actions: write
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: ubuntu-latest
+            part: race
+          - os: macos-latest
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      # Windows 若开启 core.autocrlf 会改写文本连接器/插件换行符，导致 sources.sha256 护栏校验失败。
+      - name: Keep LF line endings on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # 为每个 OS 与 part 维护独立 Go 缓存，并在主分支推送后滚动刷新，避免仅按 go.sum 命中的冷构建退化。
+      - name: Go cache paths
+        id: gocache
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "mod=$(go env GOMODCACHE)"
+            echo "key=go-${RUNNER_OS}-${RUNNER_ARCH}-${PART:-whole}-"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.gocache.outputs.build }}
+            ${{ steps.gocache.outputs.mod }}
+          key: ${{ steps.gocache.outputs.key }}${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.key }}
+            setup-go-${{ runner.os }}-
+
+      - name: Download Go modules
+        timeout-minutes: 10
+        run: go mod download
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux' && matrix.part == ''
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Linux' && matrix.part == ''
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Gofmt
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: |
+          out="$(gofmt -l cmd internal tests)"
+          if [ -n "$out" ]; then
+            echo "Unformatted Go files (run: gofmt -w cmd internal tests):"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: Go vet
+        if: matrix.part == ''
+        shell: bash
+        run: CGO_ENABLED=0 go vet ./cmd/... ./internal/...
+
+      - name: Go test (CGO_ENABLED=0)
+        if: matrix.part == ''
+        timeout-minutes: 20
+        shell: bash
+        run: CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
+
+      - name: Go test (-race)
+        if: matrix.part == 'race'
+        timeout-minutes: 25
+        shell: bash
+        run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
+
+      - name: Drop older Go cache
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.gocache.outputs.key }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$KEY" --limit 100 --json id -q '.[].id' |
+            while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+
+      - name: Save Go cache
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.gocache.outputs.build }}
+            ${{ steps.gocache.outputs.mod }}
+          key: ${{ steps.gocache.outputs.key }}${{ github.run_id }}
+
+  frontend-and-cross-build:
+    name: frontend & 5-platform nogui build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Frontend unit tests
+        run: pnpm --dir frontend test
+
+      - name: Check i18n catalog and hardcoded text
+        run: pnpm --dir frontend run check:i18n
+
+      - name: Typecheck and build frontend
+        run: pnpm --dir frontend build
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Cross-compile 5-platform nogui/embedui binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf internal/uiassets/dist
+          mkdir -p internal/uiassets/dist
+          cp -R frontend/dist/. internal/uiassets/dist/
+          trap 'rm -rf internal/uiassets/dist' EXIT
+
+          mkdir -p "$RUNNER_TEMP/noone-bins"
+          for target in windows/amd64 linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            ext=""
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
+            echo "==> Building ${goos}/${goarch} (nogui,embedui)"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -tags "nogui,embedui" -trimpath -ldflags="-s -w" \
+              -o "$RUNNER_TEMP/noone-bins/noone-${goos}-${goarch}${ext}" \
+              ./cmd/noone-desktop
+          done
+
+      - name: Smoke-test embedded Linux binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/noone-bins/noone-linux-amd64"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-smoke.log"
+          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18791/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::noone-linux-amd64 failed to start"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18791/ | grep -qi '<!doctype html>'
+          curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+  javagen:
+    name: javagen-cli & distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run javagen-cli Gradle tests
+        working-directory: javagen-cli
+        run: ./gradlew test --console=plain
+
+      - name: Run distribution script unit tests
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+      - name: Stage and verify pending javagen payload
+        run: ./scripts/build-javagen.sh build/javagen pending
+
+  e2e-headless:
+    name: e2e (headless, ${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+
+      - name: Install frontend and e2e dependencies
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
+
+      - name: Build frontend and headless binary
+        run: |
+          pnpm --dir frontend build
+          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Install Playwright browser (${{ matrix.project }})
+        timeout-minutes: 15
+        run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
+
+      - name: Run headless Playwright specs
+        timeout-minutes: 20
+        run: |
+          pnpm --dir e2e exec playwright test \
+            --project=${{ matrix.project }} \
+            --retries=1 \
+            tests/groups.spec.ts \
+            tests/webkit-compat.spec.ts \
+            tests/hover-overlays.spec.ts \
+            tests/site-wizard-home.spec.ts \
+            tests/dev-browser-entry.spec.ts \
+            tests/ui-states.spec.ts \
+            tests/site-workbench.spec.ts \
+            tests/filemanager.spec.ts \
+            tests/traffic-profile.spec.ts
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-headless-${{ matrix.project }}-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7

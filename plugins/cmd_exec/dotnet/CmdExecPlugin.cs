@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+/// <summary>
+/// NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
+/// Zero external dependencies; targets C# 3.0 / CLR 2.0.
+/// </summary>
+public sealed class NoOnePlugin
+{
+    private const int DefaultTimeoutMs = 10000;
+    private const int MaxTimeoutMs = 25000;
+    private const int MaxStdoutChars = 256 * 1024;
+    private const int MaxStderrChars = 128 * 1024;
+
+    private sealed class BoundedCollector
+    {
+        private readonly object _lock = new object();
+        private readonly StringBuilder _sb = new StringBuilder();
+        private readonly int _cap;
+        public bool Truncated;
+
+        public BoundedCollector(int cap) { _cap = cap; }
+
+        public void OnData(object sender, DataReceivedEventArgs e)
+        {
+            if (e.Data == null) return;
+            lock (_lock)
+            {
+                if (_sb.Length >= _cap) { Truncated = true; return; }
+                string line = e.Data + "\n";
+                int rem = _cap - _sb.Length;
+                if (line.Length <= rem) _sb.Append(line);
+                else { _sb.Append(line.Substring(0, rem)); Truncated = true; }
+            }
+        }
+
+        public string GetText()
+        {
+            lock (_lock) { return _sb.ToString(); }
+        }
+    }
+
+    public override bool Equals(object obj)
+    {
+        if (object.ReferenceEquals(this, obj)) return true;
+        object[] ctx = obj as object[];
+        if (ctx == null || ctx.Length < 1) return false;
+        string action = ctx[0] as string;
+        if (action == "close") return true;
+        if (action != "exec" || ctx.Length < 3) return false;
+        Dictionary<string, byte[]> args = ctx[1] as Dictionary<string, byte[]>;
+        Dictionary<string, byte[]> output = ctx[2] as Dictionary<string, byte[]>;
+        if (args == null || output == null) return false;
+        RunExec(args, output);
+        return true;
+    }
+
+    public override int GetHashCode() { return 0x434D4445; }
+
+    private static void RunExec(Dictionary<string, byte[]> args, Dictionary<string, byte[]> output)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        string cmd = ArgStr(args, "cmd", "").Trim();
+        if (cmd.Length == 0)
+        {
+            SetErr(output, "invalid_command", "command is required");
+            return;
+        }
+        string cwdArg = ArgStr(args, "cwd", "").Trim();
+        string shell = ArgStr(args, "shell", "auto").Trim().ToLowerInvariant();
+        int timeoutMs = ArgInt(args, "timeout_ms", DefaultTimeoutMs);
+        if (timeoutMs < 500) timeoutMs = 500;
+        if (timeoutMs > MaxTimeoutMs) timeoutMs = MaxTimeoutMs;
+
+        string cwd = cwdArg.Length > 0 ? cwdArg : Environment.CurrentDirectory;
+        try { cwd = Path.GetFullPath(cwd); } catch { }
+        if (!Directory.Exists(cwd))
+        {
+            SetErr(output, "invalid_cwd", "working directory does not exist: " + cwdArg);
+            return;
+        }
+
+        if (IsStandaloneCd(cmd))
+        {
+            string target = ExtractCdTarget(cmd);
+            string nextDir;
+            if (target.Length == 0 || target == "~")
+            {
+                nextDir = Environment.GetEnvironmentVariable("HOME")
+                    ?? Environment.GetEnvironmentVariable("USERPROFILE")
+                    ?? cwd;
+            }
+            else
+            {
+                nextDir = Path.IsPathRooted(target) ? target : Path.Combine(cwd, target);
+            }
+            try { nextDir = Path.GetFullPath(nextDir); } catch { }
+            if (!Directory.Exists(nextDir))
+            {
+                PutStr(output, "ok", "1");
+                PutStr(output, "exit_code", "1");
+                PutStr(output, "stdout", "");
+                PutStr(output, "stderr", "cd: no such directory: " + target + "\n");
+                PutStr(output, "cwd", cwd);
+                PutStr(output, "backend", "builtin-cd");
+                PutStr(output, "duration_ms", sw.ElapsedMilliseconds.ToString());
+                PutStr(output, "truncated", "0");
+                return;
+            }
+            PutStr(output, "ok", "1");
+            PutStr(output, "exit_code", "0");
+            PutStr(output, "stdout", "");
+            PutStr(output, "stderr", "");
+            PutStr(output, "cwd", nextDir);
+            PutStr(output, "backend", "builtin-cd");
+            PutStr(output, "duration_ms", sw.ElapsedMilliseconds.ToString());
+            PutStr(output, "truncated", "0");
+            return;
+        }
+
+        bool isWin = Path.DirectorySeparatorChar == '\\';
+        string fileName;
+        string procArgs;
+        if (shell == "powershell")
+        {
+            fileName = "powershell.exe";
+            procArgs = "-NoProfile -NonInteractive -Command \"" + cmd.Replace("\"", "\\\"") + "\"";
+        }
+        else if (shell == "cmd" || (shell == "auto" && isWin))
+        {
+            fileName = "cmd.exe";
+            procArgs = "/c " + cmd;
+        }
+        else if (shell == "bash")
+        {
+            fileName = "/bin/bash";
+            procArgs = "-c \"" + cmd.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+        else
+        {
+            fileName = "/bin/sh";
+            procArgs = "-c \"" + cmd.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        Process proc = null;
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = fileName;
+            psi.Arguments = procArgs;
+            psi.WorkingDirectory = cwd;
+            psi.UseShellExecute = false;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.CreateNoWindow = true;
+
+            BoundedCollector stdCol = new BoundedCollector(MaxStdoutChars);
+            BoundedCollector errCol = new BoundedCollector(MaxStderrChars);
+
+            proc = new Process();
+            proc.StartInfo = psi;
+            proc.OutputDataReceived += stdCol.OnData;
+            proc.ErrorDataReceived += errCol.OnData;
+
+            if (!proc.Start())
+            {
+                SetErr(output, "exec_failed", "failed to start process");
+                return;
+            }
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            bool exited = proc.WaitForExit(timeoutMs);
+            if (!exited)
+            {
+                try { proc.Kill(); } catch { }
+                try { proc.WaitForExit(1000); } catch { }
+                PutStr(output, "ok", "0");
+                PutStr(output, "error_code", "exec_timeout");
+                PutStr(output, "error_message", "command exceeded timeout (" + timeoutMs + " ms)");
+                PutStr(output, "stdout", stdCol.GetText());
+                PutStr(output, "stderr", errCol.GetText());
+                PutStr(output, "cwd", cwd);
+                PutStr(output, "backend", "Diagnostics.Process");
+                PutStr(output, "duration_ms", sw.ElapsedMilliseconds.ToString());
+                PutStr(output, "truncated", (stdCol.Truncated || errCol.Truncated) ? "1" : "0");
+                return;
+            }
+            // Flush async event buffers
+            proc.WaitForExit();
+
+            PutStr(output, "ok", "1");
+            PutStr(output, "exit_code", proc.ExitCode.ToString());
+            PutStr(output, "stdout", stdCol.GetText());
+            PutStr(output, "stderr", errCol.GetText());
+            PutStr(output, "cwd", cwd);
+            PutStr(output, "backend", "Diagnostics.Process");
+            PutStr(output, "duration_ms", sw.ElapsedMilliseconds.ToString());
+            PutStr(output, "truncated", (stdCol.Truncated || errCol.Truncated) ? "1" : "0");
+        }
+        catch (Exception ex)
+        {
+            if (proc != null) { try { proc.Kill(); } catch { } }
+            SetErr(output, "exec_failed", ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            if (proc != null) { try { proc.Dispose(); } catch { } }
+        }
+    }
+
+    private static bool IsStandaloneCd(string cmd)
+    {
+        if (cmd == "cd") return true;
+        if (!cmd.StartsWith("cd ")) return false;
+        return cmd.IndexOf("&&", StringComparison.Ordinal) < 0
+            && cmd.IndexOf("||", StringComparison.Ordinal) < 0
+            && cmd.IndexOf(';') < 0
+            && cmd.IndexOf('|') < 0
+            && cmd.IndexOf('\n') < 0;
+    }
+
+    private static string ExtractCdTarget(string cmd)
+    {
+        if (cmd.Length <= 2) return "";
+        string t = cmd.Substring(2).Trim();
+        if (t.Length >= 2 && ((t[0] == '"' && t[t.Length - 1] == '"') || (t[0] == '\'' && t[t.Length - 1] == '\'')))
+        {
+            t = t.Substring(1, t.Length - 2);
+        }
+        return t;
+    }
+
+    private static string ArgStr(Dictionary<string, byte[]> args, string key, string def)
+    {
+        byte[] v;
+        if (!args.TryGetValue(key, out v) || v == null || v.Length == 0) return def;
+        return Encoding.UTF8.GetString(v);
+    }
+
+    private static int ArgInt(Dictionary<string, byte[]> args, string key, int def)
+    {
+        string s = ArgStr(args, key, "").Trim();
+        int n;
+        return int.TryParse(s, out n) ? n : def;
+    }
+
+    private static void PutStr(Dictionary<string, byte[]> output, string key, string val)
+    {
+        output[key] = Encoding.UTF8.GetBytes(val ?? "");
+    }
+
+    private static void SetErr(Dictionary<string, byte[]> output, string code, string msg)
+    {
+        PutStr(output, "ok", "0");
+        PutStr(output, "error_code", code);
+        PutStr(output, "error_message", msg ?? code);
+    }
+}

@@ -1,0 +1,214 @@
+import { useCallback, useEffect, useRef } from 'react';
+
+import { useSiteConnectionTest } from '@/components/site-config/hooks/useSiteConnectionTest';
+import { useSiteFormState } from '@/components/site-config/hooks/useSiteFormState';
+import { useSiteScriptPreview } from '@/components/site-config/hooks/useSiteScriptPreview';
+import type { RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
+
+export interface SiteConfigModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  site?: Site | null;
+  groups?: SiteGroup[];
+  allSites?: Site[];
+  defaultGroupId?: string | null;
+  defaultRuntime?: RuntimeType;
+  onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
+  onUpdated?: (site: Site) => Promise<void> | void;
+  onOpenTrafficProfilesLibrary?: () => void;
+}
+
+export function useSiteConfigController(props: SiteConfigModalProps) {
+  const { open, site = null, defaultRuntime, onUpdated } = props;
+  const resetTestRef = useRef<() => void>(() => {});
+  const onResetConnectionTest = useCallback(() => {
+    resetTestRef.current();
+  }, []);
+
+  const form = useSiteFormState(props);
+
+  const preview = useSiteScriptPreview({
+    open,
+    isEdit: form.isEdit,
+    site,
+    localSite: form.localSite,
+    setLocalSite: form.setLocalSite,
+    runtime: form.runtime,
+    setRuntime: form.setRuntime,
+    defaultRuntime,
+    trafficProfileJSON: form.trafficProfileJSON,
+    trafficJsonError: form.trafficJsonError,
+    parsedTrafficProfile: form.parsedTrafficProfile,
+    selectedTrafficProfileID: form.selectedTrafficProfileID,
+    setSelectedTrafficProfileID: form.setSelectedTrafficProfileID,
+    setValidTrafficProfile: form.setValidTrafficProfile,
+    setError: form.setError,
+    onResetConnectionTest,
+    onEditConnectionPatch: form.syncTrafficGatePatch,
+    onUpdated,
+  });
+
+  const connTest = useSiteConnectionTest({
+    open,
+    isEdit: form.isEdit,
+    localSite: form.localSite,
+    setLocalSite: form.setLocalSite,
+    name: form.name,
+    groupId: form.groupId,
+    runtime: form.runtime,
+    endpoint: form.endpoint,
+    proxyUrl: form.proxyUrl,
+    tlsVerify: form.tlsVerify,
+    caCertPem: form.caCertPem,
+    headerRows: form.headerRows,
+    initialHeadersJSON: form.initialHeadersJSON,
+    setInitialHeadersJSON: form.setInitialHeadersJSON,
+    queryParamRows: form.queryParamRows,
+    initialQueryParamsJSON: form.initialQueryParamsJSON,
+    setInitialQueryParamsJSON: form.setInitialQueryParamsJSON,
+    trafficProfileJSON: form.trafficProfileJSON,
+    initialTrafficProfileJSON: form.initialTrafficProfileJSON,
+    setInitialTrafficProfileJSON: form.setInitialTrafficProfileJSON,
+    trafficJsonError: form.trafficJsonError,
+    parsedTrafficProfile: form.parsedTrafficProfile,
+    selectedTrafficProfileID: form.selectedTrafficProfileID,
+    draftId: preview.draftId,
+    setDraftId: preview.setDraftId,
+    scriptProfile: preview.scriptProfile,
+    setScript: preview.setScript,
+    setError: form.setError,
+    onUpdated,
+  });
+
+  resetTestRef.current = connTest.resetTestState;
+
+  const prevConnParamsKeyRef = useRef(form.connectionParamsKey);
+  const { resetTestState, testState } = connTest;
+  const { setValidTrafficProfile, setSelectedTrafficProfileID, setShowTrafficProfile, syncTrafficGatePatch, handleSubmit: submitForm } = form;
+  const previewPatch = preview.script?.connection_patch;
+  const previewDraftId = preview.draftId;
+
+  useEffect(() => {
+    if (prevConnParamsKeyRef.current === form.connectionParamsKey) return;
+    prevConnParamsKeyRef.current = form.connectionParamsKey;
+    if (testState.status !== 'idle') {
+      resetTestState();
+    }
+  }, [form.connectionParamsKey, testState.status, resetTestState]);
+
+  const handleSelectTrafficProfile = useCallback(
+    (profile: TrafficProfile) => {
+      setValidTrafficProfile(profile);
+      setSelectedTrafficProfileID(profile.id);
+      setShowTrafficProfile(true);
+    },
+    [setValidTrafficProfile, setSelectedTrafficProfileID, setShowTrafficProfile]
+  );
+
+  const syncTrafficGate = useCallback(() => {
+    syncTrafficGatePatch(previewPatch);
+  }, [syncTrafficGatePatch, previewPatch]);
+
+  const handleSubmit = useCallback(
+    (enterAfter: boolean) => submitForm(enterAfter, previewDraftId || undefined),
+    [submitForm, previewDraftId]
+  );
+
+  return {
+    isEdit: form.isEdit,
+    isBusy: form.isBusy,
+    localSite: form.localSite,
+    groupOptions: form.groupOptions,
+    name: form.name,
+    setName: form.setName,
+    groupId: form.groupId,
+    setGroupId: form.setGroupId,
+    runtime: form.runtime,
+    endpoint: form.endpoint,
+    setEndpoint: form.setEndpoint,
+    endpointError: form.endpointError,
+    proxyUrl: form.proxyUrl,
+    setProxyUrl: form.setProxyUrl,
+    tlsVerify: form.tlsVerify,
+    setTlsVerify: form.setTlsVerify,
+    caCertPem: form.caCertPem,
+    setCaCertPem: form.setCaCertPem,
+    showAdvancedTLS: form.showAdvancedTLS,
+    setShowAdvancedTLS: form.setShowAdvancedTLS,
+    headerRows: form.headerRows,
+    setHeaderRows: form.setHeaderRows,
+    showCustomHeaders: form.showCustomHeaders,
+    setShowCustomHeaders: form.setShowCustomHeaders,
+    queryParamRows: form.queryParamRows,
+    setQueryParamRows: form.setQueryParamRows,
+    showCustomQueryParams: form.showCustomQueryParams,
+    setShowCustomQueryParams: form.setShowCustomQueryParams,
+    hasKeyValueError: form.hasKeyValueError,
+    nextRowId: form.nextRowId,
+    trafficProfiles: form.trafficProfiles,
+    setTrafficProfiles: form.setTrafficProfiles,
+    trafficProfileJSON: form.trafficProfileJSON,
+    trafficJsonError: form.trafficJsonError,
+    trafficProfileMode: form.trafficProfileMode,
+    setTrafficProfileMode: form.setTrafficProfileMode,
+    selectedTrafficProfileID: form.selectedTrafficProfileID,
+    showTrafficProfile: form.showTrafficProfile,
+    setShowTrafficProfile: form.setShowTrafficProfile,
+    parsedTrafficProfile: form.parsedTrafficProfile,
+    referencedSiteCount: form.referencedSiteCount,
+    advancedConfiguredCount: form.advancedConfiguredCount,
+    editedProfileDirtyForScript: preview.editedProfileDirtyForScript,
+    handleSelectTrafficProfile,
+    handleChangeTrafficProfile: form.handleChangeTrafficProfile,
+    handleChangeTrafficRawJSON: form.handleChangeTrafficRawJSON,
+    handleResetToLastValidJSON: form.handleResetToLastValidJSON,
+    handleApplyTrafficProfileToSite: form.handleApplyTrafficProfileToSite,
+    handleRegenerateForEditedProfile: preview.handleRegenerateForEditedProfile,
+    javaGenAvailable: preview.javaGenAvailable,
+    javaGenPackers: preview.javaGenPackers,
+    javaGenServers: preview.javaGenServers,
+    javaGenMode: preview.javaGenMode,
+    setJavaGenMode: preview.setJavaGenMode,
+    javaOpts: preview.javaOpts,
+    setJavaOpts: preview.setJavaOpts,
+    isJavaOptsDirty: preview.isJavaOptsDirty,
+    generatedJavaOptsKey: preview.generatedJavaOptsKey,
+    setGeneratedJavaOptsKey: preview.setGeneratedJavaOptsKey,
+    isBuiltinDirty: preview.isBuiltinDirty,
+    generatedBuiltinKey: preview.generatedBuiltinKey,
+    setGeneratedBuiltinKey: preview.setGeneratedBuiltinKey,
+    draftId: preview.draftId,
+    scriptProfile: preview.scriptProfile,
+    setScriptProfile: preview.setScriptProfile,
+    script: preview.script,
+    setScript: preview.setScript,
+    scriptLoading: preview.scriptLoading,
+    scriptExported: preview.scriptExported,
+    guideTab: preview.guideTab,
+    setGuideTab: preview.setGuideTab,
+    savingMode: form.savingMode,
+    rotatingKey: preview.rotatingKey,
+    rotateConfirmOpen: preview.rotateConfirmOpen,
+    setRotateConfirmOpen: preview.setRotateConfirmOpen,
+    discardConfirmOpen: form.discardConfirmOpen,
+    setDiscardConfirmOpen: form.setDiscardConfirmOpen,
+    confirmDiscard: form.confirmDiscard,
+    error: form.error,
+    setError: form.setError,
+    testState: connTest.testState,
+    setTestState: connTest.setTestState,
+    testAbortRef: connTest.testAbortRef,
+    selectRuntimeForCreate: preview.selectRuntimeForCreate,
+    refreshPreviewForRuntime: preview.refreshPreviewForRuntime,
+    syncTrafficGate,
+    handleTestConnection: connTest.handleTestConnection,
+    handleConfirmCredential: form.handleConfirmCredential,
+    handleRotateKeyConfirm: preview.handleRotateKeyConfirm,
+    handleSubmit,
+    handleDownloadScript: preview.handleDownloadScript,
+    handleCopyScript: preview.handleCopyScript,
+    requestClose: form.requestClose,
+  };
+}
+
+export type SiteConfigController = ReturnType<typeof useSiteConfigController>;

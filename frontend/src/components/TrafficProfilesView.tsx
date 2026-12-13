@@ -1,0 +1,1173 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  AlertCircleIcon,
+  Copy01Icon,
+  Delete02Icon,
+  Download01Icon,
+  PlusSignIcon,
+  RefreshIcon,
+  SlidersHorizontalIcon,
+  Upload01Icon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { api, formatErrorHint } from '@/api';
+import { saveFileWithPicker } from '@/lib/saveFile';
+import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { pushToast } from '@/components/ui/toast';
+import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useI18n, type I18nKey } from '@/lib/i18n';
+import {
+  cloneTrafficProfile,
+  createBlankTrafficProfile,
+  estimateMaxEncodedBytes,
+  formatTrafficByteLimit,
+  isJsonProfile,
+  isNonBodyCarrier,
+  parseTrafficProfileJSON,
+  serializeTrafficProfile,
+  shortContractHash,
+  suggestCloneName,
+} from '@/lib/trafficProfile';
+import type { Site, TrafficProfile, TrafficProfilePreview } from '@/types';
+
+type TrafficTaskCategory = 'json-api' | 'form-submit' | 'file-upload' | 'light-probe' | 'raw-message';
+
+const TRAFFIC_TASK_CATEGORIES: TrafficTaskCategory[] = [
+  'json-api',
+  'form-submit',
+  'file-upload',
+  'light-probe',
+  'raw-message',
+];
+
+function getTrafficTaskCategory(profile: TrafficProfile): TrafficTaskCategory {
+  const requestCarrier = profile.request.carrier.type;
+  if (requestCarrier === 'multipart_field') return 'file-upload';
+  if (requestCarrier === 'form_field') return 'form-submit';
+  if (profile.request.method === 'GET' || isNonBodyCarrier(requestCarrier)) return 'light-probe';
+  if (profile.id.includes('json') || isJsonProfile(profile)) return 'json-api';
+  return 'raw-message';
+}
+
+const CATEGORY_LABEL_KEYS: Record<TrafficTaskCategory, I18nKey> = {
+  'json-api': 'tp.task_json_api',
+  'form-submit': 'tp.task_form_submit',
+  'file-upload': 'tp.task_file_upload',
+  'light-probe': 'tp.task_light_probe',
+  'raw-message': 'tp.task_raw_message',
+};
+
+const CATEGORY_DESC_KEYS: Record<TrafficTaskCategory, I18nKey> = {
+  'json-api': 'tp.task_json_api_desc',
+  'form-submit': 'tp.task_form_submit_desc',
+  'file-upload': 'tp.task_file_upload_desc',
+  'light-probe': 'tp.task_light_probe_desc',
+  'raw-message': 'tp.task_raw_message_desc',
+};
+
+function categoryLabelKey(category: TrafficTaskCategory): I18nKey {
+  return CATEGORY_LABEL_KEYS[category];
+}
+
+function categoryDescriptionKey(category: TrafficTaskCategory): I18nKey {
+  return CATEGORY_DESC_KEYS[category];
+}
+
+function buildExampleRequest(profile: TrafficProfile): string {
+  const request = profile.request;
+  const target = request.method === 'GET' ? '/health' : '/api/sync';
+  const lines = [`${request.method} ${target} HTTP/1.1`, 'Host: target.example'];
+  if (request.content_type) lines.push(`Content-Type: ${request.content_type}`);
+  for (const [name, value] of Object.entries(request.headers || {})) {
+    lines.push(`${name}: ${value}`);
+  }
+  for (const [name, value] of Object.entries(request.cookies || {})) {
+    lines.push(`Cookie: ${name}=${value}`);
+  }
+  if (request.carrier.type === 'template' && request.carrier.template) {
+    lines.push('', request.carrier.template.replace('{{payload}}', 'BASE64URL_PAYLOAD'));
+  } else if (request.carrier.type === 'form_field') {
+    lines.push('', `${request.carrier.field_name || 'payload'}=BASE64URL_PAYLOAD`);
+  } else if (request.carrier.type === 'multipart_field') {
+    lines.push('', `--boundary\nContent-Disposition: form-data; name="${request.carrier.field_name || 'file'}"; filename="${request.carrier.file_name || 'blob.bin'}"\n\n<binary payload>\n--boundary--`);
+  } else if (request.carrier.type === 'header') {
+    lines.splice(2, 0, `${request.carrier.field_name || 'X-Trace-Data'}: BASE64URL_PAYLOAD`);
+  } else if (request.carrier.type === 'cookie') {
+    lines.splice(2, 0, `Cookie: ${request.carrier.field_name || 'nn_req'}=BASE64URL_PAYLOAD`);
+  } else if (request.carrier.type === 'query') {
+    lines[0] = `${request.method} ${target}?${request.carrier.field_name || 'payload'}=BASE64URL_PAYLOAD HTTP/1.1`;
+  } else {
+    lines.push('', '<raw binary payload>');
+  }
+  return lines.join('\n');
+}
+
+function getSiteCompatibility(site: Site, profile: TrafficProfile): 'bound' | 'drift' | 'unbound' {
+  const siteProfileID = site.traffic_profile_id || site.traffic_profile?.id;
+  const activeHash = site.traffic_profile_hash || site.traffic_profile?.hash;
+  const sameProfile =
+    (Boolean(siteProfileID) && siteProfileID === profile.id) ||
+    (Boolean(activeHash) && Boolean(profile.hash) && activeHash === profile.hash);
+  if (!sameProfile) return 'unbound';
+  if ((activeHash && profile.hash && activeHash !== profile.hash) ||
+      (site.deployed_traffic_hash && profile.hash && site.deployed_traffic_hash !== profile.hash)) {
+    return 'drift';
+  }
+  return 'bound';
+}
+
+interface Props {
+  sites: Site[];
+  onRefreshSites?: () => Promise<void>;
+}
+
+export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) => {
+  const { t, locale } = useI18n();
+
+  const [profiles, setProfiles] = useState<TrafficProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedId, setSelectedId] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | TrafficTaskCategory>('all');
+  const [error, setError] = useState('');
+
+  // Editor state for the selected profile
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [rawJSON, setRawJSON] = useState('');
+  const [lastValidJSON, setLastValidJSON] = useState('');
+  const [jsonError, setJsonError] = useState('');
+  const [editMode, setEditMode] = useState<'structured' | 'json'>('structured');
+  const [preview, setPreview] = useState<TrafficProfilePreview | null>(null);
+  const [previewSample, setPreviewSample] = useState(() => t('tp.preview_sample_default'));
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [savingAction, setSavingAction] = useState<'none' | 'save-custom' | 'create-dialog'>('none');
+
+  // Create / Clone modal
+  const [nameDialogMode, setNameDialogMode] = useState<'none' | 'create' | 'clone'>('none');
+  const [dialogName, setDialogName] = useState('');
+  const [dialogDesc, setDialogDesc] = useState('');
+  const [cloneSource, setCloneSource] = useState<TrafficProfile | null>(null);
+
+  // Delete confirm
+  const [deleteTarget, setDeleteTarget] = useState<TrafficProfile | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const showRefreshSpin = useDelayedLoading(loading);
+  const showPreviewSpinner = useDelayedLoading(previewLoading);
+  const showSavingSpinner = useDelayedAction(savingAction, 'none');
+  const showDeletingSpinner = useDelayedLoading(deleting);
+
+  const siteRefCountByProfileId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of sites) {
+      const pid = s.traffic_profile_id || s.traffic_profile?.id;
+      if (!pid) continue;
+      counts.set(pid, (counts.get(pid) || 0) + 1);
+    }
+    return counts;
+  }, [sites]);
+
+  const profileCountByCategory = useMemo(() => {
+    const counts = new Map<TrafficTaskCategory, number>();
+    for (const profile of profiles) {
+      const category = getTrafficTaskCategory(profile);
+      counts.set(category, (counts.get(category) || 0) + 1);
+    }
+    return counts;
+  }, [profiles]);
+  const [showAllSites, setShowAllSites] = useState(false);
+  const [pendingSelectProfile, setPendingSelectProfile] = useState<TrafficProfile | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedProfile = useMemo(
+    () => profiles.find((p) => p.id === selectedId) || null,
+    [profiles, selectedId]
+  );
+
+  const isCustomDirty = useMemo(() => {
+    if (!selectedProfile || selectedProfile.builtin) return false;
+    const origSerialized = serializeTrafficProfile(selectedProfile);
+    return (
+      editName !== selectedProfile.name ||
+      editDesc !== (selectedProfile.description || '') ||
+      rawJSON !== origSerialized
+    );
+  }, [selectedProfile, editName, editDesc, rawJSON]);
+
+  const parsedEditingProfile = useMemo(() => {
+    if (!rawJSON.trim()) return undefined;
+    try {
+      return parseTrafficProfileJSON(rawJSON);
+    } catch {
+      return undefined;
+    }
+  }, [rawJSON]);
+  const workingProfile = parsedEditingProfile || selectedProfile;
+  const workingCategory = workingProfile ? getTrafficTaskCategory(workingProfile) : null;
+  const visibleCategories = useMemo(
+    () =>
+      categoryFilter === 'all'
+        ? TRAFFIC_TASK_CATEGORIES
+        : TRAFFIC_TASK_CATEGORIES.filter((category) => category === categoryFilter),
+    [categoryFilter]
+  );
+
+  const loadEditorFromProfile = useCallback((profile: TrafficProfile | null) => {
+    if (!profile) {
+      setEditName('');
+      setEditDesc('');
+      setRawJSON('');
+      setLastValidJSON('');
+      setJsonError('');
+      setPreview(null);
+      setPreviewSample(t('tp.preview_sample_default'));
+      return;
+    }
+    const serialized = serializeTrafficProfile(profile);
+    setEditName(profile.name);
+    setEditDesc(profile.description || '');
+    setRawJSON(serialized);
+    setLastValidJSON(serialized);
+    setJsonError('');
+    setPreview(null);
+    setPreviewSample(t('tp.preview_sample_default'));
+  }, [t]);
+
+  const loadProfiles = useCallback(
+    async (preferId?: string) => {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await api.listTrafficProfiles();
+        const list = res.traffic_profiles || [];
+        setProfiles(list);
+        const targetId = preferId || selectedId;
+        const visualFirst =
+          TRAFFIC_TASK_CATEGORIES.flatMap((cat) =>
+            list.filter((p) => getTrafficTaskCategory(p) === cat)
+          )[0] ||
+          list[0] ||
+          null;
+        const found = list.find((p) => p.id === targetId) || visualFirst;
+        setSelectedId(found?.id || '');
+        loadEditorFromProfile(found);
+      } catch (err) {
+        setError(formatErrorHint(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [selectedId, loadEditorFromProfile]
+  );
+
+  useEffect(() => {
+    void loadProfiles();
+  }, []);
+
+  function commitSelectItem(profile: TrafficProfile) {
+    setSelectedId(profile.id);
+    setError('');
+    setEditMode('structured');
+    setShowAllSites(false);
+    loadEditorFromProfile(profile);
+  }
+
+  function handleSelectItem(profile: TrafficProfile) {
+    if (profile.id === selectedId) return;
+    if (isCustomDirty) {
+      setPendingSelectProfile(profile);
+      return;
+    }
+    commitSelectItem(profile);
+  }
+
+  async function handleExportProfileJSON(profile: TrafficProfile) {
+    const content = serializeTrafficProfile(profile);
+    const slug = (profile.name || profile.id || 'traffic-profile')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-');
+    try {
+      const res = await saveFileWithPicker({
+        filename: `${slug}.json`,
+        content,
+        encoding: 'utf8',
+        contentType: 'application/json;charset=utf-8',
+      });
+      if (res.status === 'saved') {
+        pushToast(t('tp.toast_exported', { name: profile.name }), 'success');
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
+  }
+
+  async function handleImportProfileFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseTrafficProfileJSON(text);
+      if (!parsed) throw new Error(t('tp.json_error_title'));
+      const importName = parsed.name?.trim() || file.name.replace(/\.json$/i, '');
+      const created = await api.createTrafficProfile({
+        ...parsed,
+        id: '',
+        builtin: false,
+        hash: '',
+        name: importName,
+      });
+      pushToast(t('tp.toast_imported', { name: created.traffic_profile.name }), 'success');
+      await loadProfiles(created.traffic_profile.id);
+      if (onRefreshSites) await onRefreshSites();
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
+  }
+
+  function handleChangeStructuredProfile(next: TrafficProfile) {
+    const merged: TrafficProfile = {
+      ...next,
+      name: editName,
+      description: editDesc || undefined,
+    };
+    const serialized = serializeTrafficProfile(merged);
+    setRawJSON(serialized);
+    setLastValidJSON(serialized);
+    setJsonError('');
+    setPreview(null);
+  }
+
+  function handleChangeRawJSON(raw: string) {
+    setRawJSON(raw);
+    setPreview(null);
+    if (!raw.trim()) {
+      setJsonError('');
+      return;
+    }
+    try {
+      const parsed = parseTrafficProfileJSON(raw);
+      setLastValidJSON(raw);
+      setJsonError('');
+      if (parsed) {
+        if (parsed.name) setEditName(parsed.name);
+        if (parsed.description !== undefined) setEditDesc(parsed.description || '');
+      }
+    } catch (err) {
+      setJsonError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function handleResetJSON() {
+    setRawJSON(lastValidJSON);
+    setJsonError('');
+  }
+
+  async function handlePreview() {
+    if (!parsedEditingProfile) {
+      setError(t('tp.json_error_title'));
+      return;
+    }
+    setPreviewLoading(true);
+    setError('');
+    try {
+      const res = await api.previewTrafficProfile({
+        traffic_profile: parsedEditingProfile,
+        sample: previewSample,
+      });
+      setPreview(res);
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleSaveCustomChanges() {
+    if (!selectedProfile || selectedProfile.builtin || !parsedEditingProfile) return;
+    if (!editName.trim()) {
+      setError(t('tp.profile_name'));
+      return;
+    }
+    setSavingAction('save-custom');
+    setError('');
+    try {
+      const payload: TrafficProfile = {
+        ...parsedEditingProfile,
+        id: selectedProfile.id,
+        name: editName.trim(),
+        description: editDesc.trim() || undefined,
+        builtin: false,
+        hash: '',
+      };
+      const res = await api.updateTrafficProfile(selectedProfile.id, payload);
+      const updated = res.traffic_profile;
+      setProfiles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      loadEditorFromProfile(updated);
+      pushToast(t('tp.toast_updated', { name: updated.name }), 'success');
+      if (onRefreshSites) await onRefreshSites();
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setSavingAction('none');
+    }
+  }
+
+  function openCreateDialog() {
+    setNameDialogMode('create');
+    setCloneSource(null);
+    setDialogName('');
+    setDialogDesc('');
+  }
+
+  function openCloneDialog(source: TrafficProfile) {
+    setNameDialogMode('clone');
+    setCloneSource(source);
+    setDialogName(suggestCloneName(source.name, locale));
+    setDialogDesc(source.description || '');
+  }
+
+  async function handleNameDialogSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!dialogName.trim()) return;
+    setSavingAction('create-dialog');
+    setError('');
+    try {
+      const payload =
+        nameDialogMode === 'clone' && cloneSource
+          ? cloneTrafficProfile(cloneSource, dialogName, dialogDesc)
+          : createBlankTrafficProfile(dialogName, dialogDesc);
+      const res = await api.createTrafficProfile(payload);
+      const created = res.traffic_profile;
+      setProfiles((prev) => [...prev.filter((item) => item.id !== created.id), created]);
+      setSelectedId(created.id);
+      loadEditorFromProfile(created);
+      setNameDialogMode('none');
+      pushToast(t('tp.toast_created', { name: created.name }), 'success');
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setSavingAction('none');
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget || deleteTarget.builtin) return;
+    const target = deleteTarget;
+    setDeleting(true);
+    setError('');
+    try {
+      await api.deleteTrafficProfile(target.id);
+      const remaining = profiles.filter((p) => p.id !== target.id);
+      setProfiles(remaining);
+      setDeleteTarget(null);
+      if (selectedId === target.id) {
+        const next = remaining[0] || null;
+        setSelectedId(next?.id || '');
+        loadEditorFromProfile(next);
+      }
+      pushToast(t('tp.toast_deleted', { name: target.name }), 'info');
+      if (onRefreshSites) await onRefreshSites();
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  function renderProfileCard(profile: TrafficProfile) {
+    const active = profile.id === selectedId;
+    const refCount = siteRefCountByProfileId.get(profile.id) || 0;
+    const category = getTrafficTaskCategory(profile);
+    const reqMax = estimateMaxEncodedBytes(
+      profile.request.encoding,
+      profile.request.carrier.type,
+      profile.request.carrier.template?.length || 0
+    );
+    const respMax = estimateMaxEncodedBytes(
+      profile.response.encoding,
+      profile.response.carrier.type,
+      profile.response.carrier.template?.length || 0
+    );
+
+    return (
+      <div
+        key={profile.id}
+        role="button"
+        tabIndex={0}
+        data-testid={`traffic-profile-card-${profile.id}`}
+        onClick={() => handleSelectItem(profile)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleSelectItem(profile);
+          }
+        }}
+        className={cn(
+          'flex cursor-pointer flex-col gap-1.5 rounded-md border p-3 text-left transition-colors',
+          active
+            ? 'border-primary bg-primary/5'
+            : 'border-border/70 bg-card hover:border-border hover:bg-muted/30'
+        )}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-foreground">{profile.name}</span>
+              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10px] text-accent-foreground">
+                {t(categoryLabelKey(category))}
+              </span>
+              <span
+                className={cn(
+                  'rounded-sm px-1.5 py-0.5 text-[10px]',
+                  profile.builtin
+                    ? 'bg-muted text-muted-foreground'
+                    : 'bg-primary/15 text-primary'
+                )}
+              >
+                {profile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
+              </span>
+            </div>
+            {profile.description && (
+              <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                {profile.description}
+              </p>
+            )}
+          </div>
+          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+            {t('tp.library_ref_sites', { count: refCount })}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-muted-foreground">
+          <span className="font-semibold text-foreground">{profile.request.method}</span>
+          <span>
+            {profile.request.carrier.type}/{profile.request.encoding} →{' '}
+            {profile.response.carrier.type}/{profile.response.encoding}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+          <span>
+            ↑ {formatTrafficByteLimit(reqMax)} · ↓ {formatTrafficByteLimit(respMax)}
+          </span>
+          {profile.hash && (
+            <TooltipLabel content={profile.hash} touchBehavior="tap">
+              <span
+                tabIndex={0}
+                className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+              >
+                #{shortContractHash(profile.hash)}
+              </span>
+            </TooltipLabel>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-6" data-testid="traffic-profiles-view">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <HugeiconsIcon
+            icon={SlidersHorizontalIcon}
+            strokeWidth={2}
+            className="size-4 text-muted-foreground"
+          />
+          <h2 className="font-heading text-sm font-semibold text-foreground">
+            {t('tp.library_title')}
+          </h2>
+          <span className="font-mono text-xs text-muted-foreground">({profiles.length})</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={loading}
+            onClick={() => void loadProfiles()}
+          >
+            <HugeiconsIcon
+              icon={RefreshIcon}
+              strokeWidth={2}
+              data-icon="inline-start"
+              className={cn(showRefreshSpin && 'animate-spin')}
+            />
+            {t('common.refresh')}
+          </Button>
+          <Button
+            size="sm"
+            data-testid="tp-library-new-btn"
+            onClick={openCreateDialog}
+          >
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+            {t('tp.library_new_btn')}
+          </Button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => void handleImportProfileFile(e)}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="tp-library-import-btn"
+            onClick={() => importInputRef.current?.click()}
+          >
+            <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('tp.import_json')}
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={t('tp.task_filter_aria')}>
+          <Button
+            size="xs"
+            variant={categoryFilter === 'all' ? 'default' : 'outline'}
+            role="tab"
+            aria-selected={categoryFilter === 'all'}
+            data-testid="tp-task-filter-all"
+            onClick={() => setCategoryFilter('all')}
+          >
+            {t('tp.task_all')} <span className="ml-1 font-mono text-[10px] opacity-75">{profiles.length}</span>
+          </Button>
+          {TRAFFIC_TASK_CATEGORIES.map((category) => (
+            <Button
+              key={category}
+              size="xs"
+              variant={categoryFilter === category ? 'default' : 'outline'}
+              role="tab"
+              aria-selected={categoryFilter === category}
+              data-testid={`tp-task-filter-${category}`}
+              onClick={() => setCategoryFilter(category)}
+            >
+              {t(categoryLabelKey(category))}
+              <span className="ml-1 font-mono text-[10px] opacity-75">
+                {profileCountByCategory.get(category) || 0}
+              </span>
+            </Button>
+          ))}
+      </div>
+
+      {error && (
+        <Alert variant="destructive">
+          <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      {loading && profiles.length === 0 ? (
+        <div className="flex items-center gap-2 py-12 text-xs text-muted-foreground">
+          <Spinner />
+          {t('common.loading')}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Left Library List */}
+          <div className="flex flex-col gap-5 lg:col-span-5">
+            {visibleCategories.map((category) => {
+              const categoryProfiles = profiles.filter((profile) => getTrafficTaskCategory(profile) === category);
+              if (categoryProfiles.length === 0) return null;
+              return (
+                <section key={category} className="flex flex-col gap-2" data-testid={`tp-task-section-${category}`}>
+                  <h3 className="text-xs font-semibold text-foreground">{t(categoryLabelKey(category))}</h3>
+                  <div className="flex flex-col gap-2">{categoryProfiles.map(renderProfileCard)}</div>
+                </section>
+              );
+            })}
+            {profiles.filter((profile) => categoryFilter === 'all' || getTrafficTaskCategory(profile) === categoryFilter).length === 0 && (
+              <Empty className="py-10">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
+                  </EmptyMedia>
+                  <EmptyTitle>{t('tp.task_empty_category')}</EmptyTitle>
+                </EmptyHeader>
+              </Empty>
+            )}
+          </div>
+
+          {/* Right Detail / Editor Panel */}
+          <div className="flex flex-col gap-4 rounded-md border border-border/70 bg-muted/15 p-4 lg:col-span-7">
+            {!selectedProfile ? (
+              <Empty className="py-16">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
+                  </EmptyMedia>
+                  <EmptyTitle>{t('tp.library_select_hint')}</EmptyTitle>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="truncate font-heading text-sm font-semibold text-foreground">
+                        {selectedProfile.name}
+                      </h3>
+                      <span
+                        className={cn(
+                          'rounded-sm px-1.5 py-0.5 text-[10px]',
+                          selectedProfile.builtin
+                            ? 'bg-muted text-muted-foreground'
+                            : 'bg-primary/15 text-primary'
+                        )}
+                      >
+                        {selectedProfile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
+                      </span>
+                      {selectedProfile.hash && (
+                        <TooltipLabel content={selectedProfile.hash} touchBehavior="tap">
+                          <span
+                            tabIndex={0}
+                            className="rounded-xs font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                          >
+                            {t('tp.script_hash_label')} {shortContractHash(selectedProfile.hash)}
+                          </span>
+                        </TooltipLabel>
+                      )}
+                    </div>
+                    {selectedProfile.builtin && (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {t('tp.library_readonly_notice')}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-testid="tp-library-preview-btn"
+                      disabled={previewLoading || Boolean(jsonError)}
+                      onClick={handlePreview}
+                    >
+                      {showPreviewSpinner ? (
+                        <Spinner data-icon="inline-start" />
+                      ) : (
+                        <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                      )}
+                      {t('tp.task_trial_run')}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-testid="tp-library-clone-btn"
+                      onClick={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('common.clone')}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-testid="tp-library-export-btn"
+                      onClick={() => void handleExportProfileJSON(parsedEditingProfile || selectedProfile)}
+                    >
+                      <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('tp.export_json')}
+                    </Button>
+                    {!selectedProfile.builtin && (
+                      <>
+                        <Button
+                          size="xs"
+                          data-testid="tp-library-save-btn"
+                          disabled={savingAction === 'save-custom' || Boolean(jsonError) || !editName.trim()}
+                          onClick={handleSaveCustomChanges}
+                        >
+                          {showSavingSpinner === 'save-custom' && <Spinner data-icon="inline-start" />}
+                          {t('tp.save_changes')}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="destructive-ghost"
+                          data-testid="tp-library-delete-btn"
+                          disabled={deleting}
+                          onClick={() => setDeleteTarget(selectedProfile)}
+                        >
+                          <HugeiconsIcon
+                            icon={Delete02Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('common.delete')}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {!selectedProfile.builtin && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="tp-lib-name">{t('tp.profile_name')}</FieldLabel>
+                      <Input
+                        id="tp-lib-name"
+                        data-testid="tp-library-edit-name"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="tp-lib-desc">{t('tp.profile_desc')}</FieldLabel>
+                      <Input
+                        id="tp-lib-desc"
+                        data-testid="tp-library-edit-desc"
+                        value={editDesc}
+                        onChange={(e) => setEditDesc(e.target.value)}
+                      />
+                    </Field>
+                  </div>
+                )}
+
+                {workingProfile && workingCategory && (
+                  <div className="flex flex-col gap-3 rounded-md border border-border/60 bg-background/70 p-3" data-testid="tp-task-guidance">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            {t('tp.task_scenario_label')}
+                          </span>
+                          <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            {t(categoryLabelKey(workingCategory))}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-foreground">
+                          {t(categoryDescriptionKey(workingCategory))}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {workingProfile.request.method} · {workingProfile.request.carrier.type} · {workingProfile.request.encoding}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div className="rounded-md border border-border/60 bg-muted/20 p-2">
+                        <div className="text-[10px] font-semibold text-foreground">{t('tp.task_limits_label')}</div>
+                        <div className="mt-1 flex flex-col gap-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                          <span>
+                            {t('tp.payload_limit_label')}:{' '}
+                            <strong className="font-mono text-foreground">
+                              {isNonBodyCarrier(workingProfile.request.carrier.type) ? '4 KiB' : '5 MiB'}
+                            </strong>
+                          </span>
+                          <span>
+                            {t('tp.encoded_limit_label')}:{' '}
+                            {isNonBodyCarrier(workingProfile.request.carrier.type)
+                              ? t('tp.task_limit_non_body')
+                              : t('tp.task_limit_body', {
+                                  request: formatTrafficByteLimit(
+                                    estimateMaxEncodedBytes(
+                                      workingProfile.request.encoding,
+                                      workingProfile.request.carrier.type,
+                                      workingProfile.request.carrier.template?.length || 0
+                                    )
+                                  ),
+                                  response: formatTrafficByteLimit(
+                                    estimateMaxEncodedBytes(
+                                      workingProfile.response.encoding,
+                                      workingProfile.response.carrier.type,
+                                      workingProfile.response.carrier.template?.length || 0
+                                    )
+                                  ),
+                                })}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="rounded-md border border-border/60 bg-muted/20 p-2">
+                        <div className="text-[10px] font-semibold text-foreground">{t('tp.task_deploy_label')}</div>
+                        <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                          {isNonBodyCarrier(workingProfile.request.carrier.type)
+                            ? t('tp.task_deploy_non_body')
+                            : t('tp.task_deploy_body')}
+                        </div>
+                      </div>
+                      <div className="rounded-md border border-border/60 bg-muted/20 p-2">
+                        <div className="text-[10px] font-semibold text-foreground">{t('tp.task_compatibility_label')}</div>
+                        <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                          {(['bound', 'drift', 'unbound'] as const).map((state) => {
+                            const count = sites.filter((site) => getSiteCompatibility(site, workingProfile) === state).length;
+                            return (
+                              <span key={state} className={cn(
+                                'rounded-sm px-1.5 py-0.5',
+                                state === 'bound' && 'bg-status-ok/15 text-status-ok',
+                                state === 'drift' && 'bg-status-warn/15 text-status-warn',
+                                state === 'unbound' && 'bg-muted text-muted-foreground'
+                              )}>
+                                {t(`tp.task_compatibility_${state}` as Parameters<typeof t>[0])} {count}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+                      <div>
+                        <div className="mb-1 text-[10px] font-semibold text-foreground">{t('tp.task_example_label')}</div>
+                        <pre className="max-h-44 overflow-auto rounded-md bg-muted/35 p-2 font-mono text-[10px] leading-relaxed text-foreground" data-testid="tp-task-example-request">
+                          {buildExampleRequest(workingProfile)}
+                        </pre>
+                      </div>
+                      <div>
+                        <div className="mb-1 text-[10px] font-semibold text-foreground">{t('tp.task_check_label')}</div>
+                        <div className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-muted/20 p-2 text-[11px] text-muted-foreground">
+                          <span className={cn('flex items-center gap-1.5', workingProfile.request.match?.length ? 'text-status-ok' : 'text-status-warn')}>
+                            <span className="size-1.5 rounded-full bg-current" />
+                            {workingProfile.request.match?.length ? t('tp.task_check_gate_ok') : t('tp.task_check_gate_missing')}
+                          </span>
+                          <span className={cn('flex items-center gap-1.5', workingProfile.request.method === 'GET' || workingProfile.request.content_type ? 'text-status-ok' : 'text-status-warn')}>
+                            <span className="size-1.5 rounded-full bg-current" />
+                            {workingProfile.request.method === 'GET' || workingProfile.request.content_type ? t('tp.task_check_content_ok') : t('tp.task_check_content_missing')}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <Field>
+                      <FieldLabel htmlFor="tp-preview-sample">{t('tp.preview_sample_label')}</FieldLabel>
+                      <Input
+                        id="tp-preview-sample"
+                        data-testid="tp-preview-sample"
+                        value={previewSample}
+                        onChange={(event) => {
+                          setPreviewSample(event.target.value);
+                          setPreview(null);
+                        }}
+                        placeholder={t('tp.preview_sample_placeholder')}
+                      />
+                    </Field>
+
+                    {(() => {
+                      const linkedSites = sites.filter(
+                        (site) => getSiteCompatibility(site, workingProfile) !== 'unbound'
+                      );
+                      const displayedSites = showAllSites ? sites : linkedSites;
+                      return (
+                        <div className="border-t border-border/60 pt-2">
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold text-foreground">
+                              {t('tp.task_sites_label')}
+                            </span>
+                            {sites.length > linkedSites.length && (
+                              <button
+                                type="button"
+                                className="cursor-pointer text-[10px] text-primary hover:underline"
+                                onClick={() => setShowAllSites((v) => !v)}
+                              >
+                                {showAllSites
+                                  ? t('tp.show_linked_only', { count: linkedSites.length })
+                                  : t('tp.show_all_sites', { count: sites.length })}
+                              </button>
+                            )}
+                          </div>
+                          {displayedSites.length === 0 ? (
+                            <div className="text-[11px] text-muted-foreground">{t('tp.task_sites_empty')}</div>
+                          ) : (
+                            <div className="flex max-h-32 flex-col gap-1 overflow-auto">
+                              {displayedSites.map((site) => {
+                                const state = getSiteCompatibility(site, workingProfile);
+                                return (
+                                  <div key={site.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                    <TruncatedTooltip
+                                      className="min-w-0 text-muted-foreground"
+                                      content={site.name}
+                                    >
+                                      {site.name}
+                                    </TruncatedTooltip>
+                                    <span className={cn(
+                                      'shrink-0 rounded-sm px-1.5 py-0.5',
+                                      state === 'bound' && 'bg-status-ok/15 text-status-ok',
+                                      state === 'drift' && 'bg-status-warn/15 text-status-warn',
+                                      state === 'unbound' && 'bg-muted text-muted-foreground'
+                                    )}>
+                                      {t(`tp.task_compatibility_${state}` as Parameters<typeof t>[0])}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                <TrafficProfileEditorFields
+                  profile={parsedEditingProfile || selectedProfile}
+                  rawJSON={rawJSON}
+                  jsonError={jsonError}
+                  mode={editMode}
+                  readOnly={selectedProfile.builtin}
+                  preview={preview}
+                  onChangeMode={setEditMode}
+                  onChangeProfile={handleChangeStructuredProfile}
+                  onChangeRawJSON={handleChangeRawJSON}
+                  onResetToLastValidJSON={handleResetJSON}
+                />
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Create / Clone Dialog */}
+      <Dialog
+        open={nameDialogMode !== 'none'}
+        onOpenChange={(open) => {
+          if (!open) setNameDialogMode('none');
+        }}
+      >
+        <DialogContent className="sm:max-w-md" data-testid="tp-library-name-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {nameDialogMode === 'clone'
+                ? t('tp.clone_dialog_title')
+                : t('tp.create_dialog_title')}
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleNameDialogSubmit} className="flex flex-col gap-4">
+            <FieldGroup className="gap-3">
+              <Field>
+                <FieldLabel htmlFor="tp-dialog-name">{t('tp.profile_name')}</FieldLabel>
+                <Input
+                  id="tp-dialog-name"
+                  data-testid="tp-library-dialog-name"
+                  autoFocus
+                  value={dialogName}
+                  onChange={(e) => setDialogName(e.target.value)}
+                  required
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="tp-dialog-desc">{t('tp.profile_desc')}</FieldLabel>
+                <Input
+                  id="tp-dialog-desc"
+                  data-testid="tp-library-dialog-desc"
+                  value={dialogDesc}
+                  onChange={(e) => setDialogDesc(e.target.value)}
+                />
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingAction === 'create-dialog'}
+                onClick={() => setNameDialogMode('none')}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                data-testid="tp-library-dialog-submit"
+                disabled={savingAction === 'create-dialog' || !dialogName.trim()}
+              >
+                {showSavingSpinner === 'create-dialog' && <Spinner data-icon="inline-start" />}
+                {nameDialogMode === 'clone' ? t('common.clone') : t('common.create')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Unsaved Switch Confirm Dialog */}
+      <AlertDialog
+        open={Boolean(pendingSelectProfile)}
+        onOpenChange={(open) => {
+          if (!open) setPendingSelectProfile(null);
+        }}
+      >
+        <AlertDialogContent data-testid="tp-unsaved-switch-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('tp.unsaved_switch_title')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('tp.unsaved_switch_desc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPendingSelectProfile(null)}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="tp-unsaved-switch-confirm"
+              onClick={() => {
+                const next = pendingSelectProfile;
+                setPendingSelectProfile(null);
+                if (next) commitSelectItem(next);
+              }}
+            >
+              {t('tp.unsaved_switch_discard')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete Confirm Dialog */}
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="tp-library-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('tp.delete_dialog_title', { name: deleteTarget?.name || '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('tp.delete_dialog_desc', {
+                name: deleteTarget?.name || '',
+                count: deleteTarget ? siteRefCountByProfileId.get(deleteTarget.id) || 0 : 0,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="tp-library-delete-confirm"
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmDelete();
+              }}
+            >
+              {showDeletingSpinner && <Spinner data-icon="inline-start" />}
+              {t('common.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};

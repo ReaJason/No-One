@@ -1,0 +1,1394 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  AppWindowIcon,
+  ArrowRight01Icon,
+  Database01Icon,
+  GithubIcon,
+  Key01Icon,
+  McpServerIcon,
+  RefreshIcon,
+  Search01Icon,
+  SlidersHorizontalIcon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import {
+  ApiError,
+  api,
+  bootstrapDevBrowserSessionFromHash,
+  classifyError,
+  clearDevBrowserSessionToken,
+  formatErrorHint,
+  getSessionSource,
+  hasSessionToken,
+  isDesktopSession,
+  setDevBrowserSessionToken,
+  type AppError,
+  type SessionSource,
+} from '@/api';
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { GroupModal } from '@/components/GroupModal';
+import { HomeView } from '@/components/HomeView';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { LocaleSwitcher } from '@/components/LocaleSwitcher';
+import { LocalDataView } from '@/components/LocalDataView';
+import { MCPView } from '@/components/MCPView';
+import { QuickSwitcher } from '@/components/QuickSwitcher';
+import { SiteGroupTree } from '@/components/SiteGroupTree';
+import { SiteWorkspaceWindow } from '@/components/SiteWorkspaceWindow';
+import { SitesView } from '@/components/SitesView';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { TrafficProfilesView } from '@/components/TrafficProfilesView';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { TooltipGroup, TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+} from '@/components/ui/sidebar';
+import { Spinner } from '@/components/ui/spinner';
+import { Toaster, pushToast } from '@/components/ui/toast';
+import { useI18n } from '@/lib/i18n';
+import {
+  getDescendantGroupIds,
+  getGroupDisplayName,
+  getGroupPathLabel,
+  type SiteGroupTreeNode,
+} from '@/lib/siteGroups';
+import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import {
+  openSiteInNewTab,
+  openSiteManagementWindow,
+  postSyncMessage,
+  subscribeSyncMessages,
+  useSyncedTheme,
+} from '@/lib/windowSync';
+import { DEFAULT_GROUP_ID, type Site, type SiteGroup, type SiteTab, type WorkspaceInfo } from '@/types';
+
+const EXPANDED_GROUPS_KEY = 'noone-expanded-groups';
+
+function loadExpandedGroups(): Set<string> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_GROUPS_KEY);
+    if (!raw) return new Set([DEFAULT_GROUP_ID]);
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set([DEFAULT_GROUP_ID]);
+}
+
+function saveExpandedGroups(ids: Set<string>) {
+  try {
+    localStorage.setItem(EXPANDED_GROUPS_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export type HubTab = 'home' | 'sites' | 'traffic-profiles' | 'mcp' | 'local';
+
+function parseSiteRoute(pathname: string): string | null {
+  const match = pathname.match(/^\/sites\/([^/]+)\/?$/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function extractURLHost(raw?: string): string {
+  if (!raw) return '';
+  try {
+    return new URL(raw).host;
+  } catch {
+    return raw;
+  }
+}
+
+function DevSessionFooterControl({
+  workspace,
+  sessionSource,
+  onLeaveDevSession,
+}: {
+  workspace: WorkspaceInfo | null;
+  sessionSource: SessionSource;
+  onLeaveDevSession?: () => void;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  if (!workspace?.dev_mode && sessionSource !== 'dev_browser') {
+    return null;
+  }
+
+  const apiAddress = workspace?.api_url || window.location.origin;
+  const apiHost = extractURLHost(apiAddress);
+  const sessionLabel =
+    sessionSource === 'dev_browser'
+      ? t('auth.status_dev_active')
+      : sessionSource === 'desktop'
+      ? t('auth.status_desktop_active')
+      : t('auth.status_headless_active');
+
+  return (
+    <div className="relative" ref={containerRef}>
+      <TooltipLabel content={`${sessionLabel} (${apiAddress})`} side="right" disabled={open}>
+        <button
+          type="button"
+          data-testid="footer-session-status"
+          data-sidebar-lamp-row="true"
+          data-sidebar-lamp-tone="muted"
+          aria-expanded={open}
+          onClick={(e) => {
+            setOpen((v) => !v);
+            e.currentTarget.blur();
+          }}
+          className="flex h-[26px] w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-[11.5px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+        >
+          <span
+            aria-hidden="true"
+            className="size-[7px] shrink-0 rounded-full bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]"
+          />
+          <span
+            data-sidebar-lamp-text="true"
+            className="min-w-0 truncate tabular-nums group-data-[collapsible=icon]:hidden"
+          >
+            {apiHost
+              ? t('auth.dev_footer_label', { host: apiHost })
+              : t('auth.dev_footer_fallback')}
+          </span>
+        </button>
+      </TooltipLabel>
+
+      {open && (
+        <div
+          data-testid="dev-session-popover"
+          className="absolute bottom-full left-0 z-30 mb-1.5 flex w-72 flex-col gap-2.5 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+        >
+          <div className="font-heading text-[11px] font-semibold text-foreground">
+            {t('auth.dev_popover_title')}
+          </div>
+          <dl className="flex flex-col gap-1.5 text-[11px]">
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
+              <TruncatedTooltip
+                as="dd"
+                data-testid="dev-popover-api-url"
+                className="font-mono text-foreground"
+                content={apiAddress}
+              >
+                {apiAddress}
+              </TruncatedTooltip>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-muted-foreground">{t('auth.status_workspace')}</dt>
+              <TruncatedTooltip
+                as="dd"
+                data-testid="dev-popover-workspace"
+                className="font-mono text-foreground"
+                content={workspace?.workspace_dir || '—'}
+              >
+                {workspace?.workspace_dir || '—'}
+              </TruncatedTooltip>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-muted-foreground">{t('auth.status_session')}</dt>
+              <dd
+                data-testid="dev-popover-session-state"
+                className="flex items-center gap-1.5 text-foreground"
+              >
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-ok" />
+                <span className="truncate">{sessionLabel}</span>
+              </dd>
+            </div>
+          </dl>
+          {sessionSource === 'dev_browser' && onLeaveDevSession && (
+            <div className="border-t border-border pt-2">
+              <Button
+                variant="outline"
+                size="xs"
+                className="w-full"
+                data-testid="leave-dev-session-btn"
+                onClick={() => {
+                  setOpen(false);
+                  onLeaveDevSession();
+                }}
+              >
+                {t('auth.dev_leave_session')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MainControlWindow({
+  onUnauthorized,
+  onLeaveDevSession,
+}: {
+  onUnauthorized?: () => void;
+  onLeaveDevSession?: () => void;
+}) {
+  const [tab, setTab] = useState<HubTab>('home');
+  const [sites, setSites] = useState<Site[]>([]);
+  const [groups, setGroups] = useState<SiteGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(loadExpandedGroups);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<SiteGroup | null>(null);
+  const [newGroupParentId, setNewGroupParentId] = useState<string | null>(null);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<SiteGroupTreeNode | null>(null);
+  const [deletingGroup, setDeletingGroup] = useState(false);
+  const showDeletingGroupSpinner = useDelayedLoading(deletingGroup);
+
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [initialErrorRaw, setInitialErrorRaw] = useState<unknown>(null);
+  const [retryingInitial, setRetryingInitial] = useState(false);
+  const showInitialRetrySpinner = useDelayedLoading(retryingInitial);
+  const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set());
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [pendingCreateSite, setPendingCreateSite] = useState(false);
+  const [windowsMenuOpen, setWindowsMenuOpen] = useState(false);
+  const windowsMenuRef = useRef<HTMLDivElement | null>(null);
+  const pingNonceRef = useRef(0);
+  const pingRepliesRef = useRef<Set<string>>(new Set());
+  const pingTimerRef = useRef<number | null>(null);
+  const desktopModeRef = useRef(false);
+  const lastFocusRefreshAtRef = useRef(0);
+
+  const { resolvedDark, setThemeMode } = useSyncedTheme();
+  const { t, locale } = useI18n();
+  const defaultGroupLabel = t('groups.default_name');
+  const sessionSource = getSessionSource();
+  const isDesktopWindow = Boolean(workspace?.desktop_mode) && isDesktopSession();
+
+  useEffect(() => {
+    desktopModeRef.current = isDesktopWindow;
+  }, [isDesktopWindow]);
+
+  const switchHubTab = useCallback((next: HubTab) => {
+    setWindowsMenuOpen(false);
+    setTab(next);
+  }, []);
+
+  // Reap closed browser tabs using BroadcastChannel liveness probe
+  const probeBrowserSiteWindows = useCallback(() => {
+    if (desktopModeRef.current) return;
+    if (pingTimerRef.current !== null) {
+      window.clearTimeout(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    const nonce = ++pingNonceRef.current;
+    pingRepliesRef.current = new Set();
+    postSyncMessage({ type: 'site-window-ping', nonce });
+    pingTimerRef.current = window.setTimeout(() => {
+      pingTimerRef.current = null;
+      if (desktopModeRef.current || pingNonceRef.current !== nonce) return;
+      const alive = pingRepliesRef.current;
+      setOpenSiteIds((prev) => {
+        if (prev.size === 0 && alive.size === 0) return prev;
+        let changed = prev.size !== alive.size;
+        if (!changed) {
+          for (const id of prev) {
+            if (!alive.has(id)) {
+              changed = true;
+              break;
+            }
+          }
+        }
+        return changed ? new Set(alive) : prev;
+      });
+    }, 450);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickOpen((v) => !v);
+      } else if (e.key === 'Escape' && windowsMenuOpen) {
+        setWindowsMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [windowsMenuOpen]);
+
+  // Close open-windows popover on outside click
+  useEffect(() => {
+    if (!windowsMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (windowsMenuRef.current && !windowsMenuRef.current.contains(e.target as Node)) {
+        setWindowsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [windowsMenuOpen]);
+
+  const refreshAll = useCallback(async (broadcastSiteId?: string) => {
+    const [sRes, gRes, wRes] = await Promise.all([
+      api.listSites(true),
+      api.listGroups(),
+      api.getWorkspace(),
+    ]);
+    const nextSites = sRes.sites || [];
+    const nextGroups = gRes.groups || [];
+    setSites(nextSites);
+    setGroups(nextGroups);
+    setSelectedGroupId((prev) =>
+      prev && !nextGroups.some((g) => g.id === prev) ? null : prev
+    );
+    setWorkspace(wRes);
+    setInitialErrorRaw(null);
+    if (wRes.desktop_mode && isDesktopSession() && Array.isArray(wRes.open_site_windows)) {
+      setOpenSiteIds(new Set(wRes.open_site_windows));
+    } else {
+      const validIds = new Set(nextSites.map((s) => s.id));
+      setOpenSiteIds((prev) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (validIds.has(id)) next.add(id);
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (broadcastSiteId !== undefined) {
+      postSyncMessage({ type: 'sites-changed', siteId: broadcastSiteId || undefined });
+    }
+  }, []);
+
+  const refreshDesktopWindows = useCallback(async () => {
+    try {
+      const res = await api.listWindows();
+      if (res.desktop_mode) {
+        setOpenSiteIds(new Set(res.open_site_ids || []));
+      }
+    } catch {
+      // ignore transient window list errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'sites' && !selectedGroupId) {
+      setTab('home');
+    }
+  }, [tab, selectedGroupId]);
+
+  const initialError: AppError | null = useMemo(
+    () => (initialErrorRaw ? classifyError(initialErrorRaw, locale) : null),
+    [initialErrorRaw, locale]
+  );
+
+  const loadInitialWorkspace = useCallback(
+    async (isRetry = false) => {
+      if (isRetry) {
+        setRetryingInitial(true);
+      } else {
+        setInitialLoading(true);
+      }
+      try {
+        await refreshAll();
+        if (!desktopModeRef.current) probeBrowserSiteWindows();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          onUnauthorized?.();
+          return;
+        }
+        setInitialErrorRaw(err);
+      } finally {
+        setInitialLoading(false);
+        setRetryingInitial(false);
+      }
+    },
+    [refreshAll, onUnauthorized, probeBrowserSiteWindows]
+  );
+
+  useEffect(() => {
+    document.title = 'NoOne';
+    void loadInitialWorkspace(false);
+    postSyncMessage({ type: 'site-window-query' });
+  }, [loadInitialWorkspace]);
+
+  useEffect(() => {
+    const unsub = subscribeSyncMessages((msg) => {
+      if (msg.type === 'sites-changed') {
+        refreshAll().catch(() => {});
+      } else if (msg.type === 'site-window-hello') {
+        setOpenSiteIds((prev) => {
+          const next = new Set(prev);
+          next.add(msg.siteId);
+          return next;
+        });
+      } else if (msg.type === 'site-window-pong') {
+        if (msg.nonce === pingNonceRef.current) {
+          pingRepliesRef.current.add(msg.siteId);
+        }
+        setOpenSiteIds((prev) => {
+          if (prev.has(msg.siteId)) return prev;
+          const next = new Set(prev);
+          next.add(msg.siteId);
+          return next;
+        });
+      } else if (msg.type === 'site-window-bye' || msg.type === 'site-deleted') {
+        setOpenSiteIds((prev) => {
+          if (!prev.has(msg.siteId)) return prev;
+          const next = new Set(prev);
+          next.delete(msg.siteId);
+          return next;
+        });
+        if (msg.type === 'site-deleted') {
+          refreshAll().catch(() => {});
+        }
+      }
+    });
+
+    const onWindowsChanged = () => {
+      refreshDesktopWindows();
+    };
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshAtRef.current < 3000) return;
+      lastFocusRefreshAtRef.current = now;
+      refreshAll().catch(() => {});
+      probeBrowserSiteWindows();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        probeBrowserSiteWindows();
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (!desktopModeRef.current && document.visibilityState === 'visible') {
+        probeBrowserSiteWindows();
+      }
+    }, 10000);
+
+    window.addEventListener('noone:windows-changed', onWindowsChanged);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      unsub();
+      window.clearInterval(intervalId);
+      if (pingTimerRef.current !== null) {
+        window.clearTimeout(pingTimerRef.current);
+      }
+      window.removeEventListener('noone:windows-changed', onWindowsChanged);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refreshAll, refreshDesktopWindows, probeBrowserSiteWindows]);
+
+  const handleEnterSite = useCallback(
+    async (site: Site, targetTab?: SiteTab) => {
+      try {
+        const res = await openSiteManagementWindow(site, {
+          desktopMode: isDesktopWindow,
+          tab: targetTab,
+        });
+        if (res.blocked) {
+          pushToast(t('sites.toast_popup_blocked', { name: site.name }), 'error', 6000, {
+            label: t('sites.open_in_new_tab'),
+            onClick: () => openSiteInNewTab(site.id, targetTab),
+          });
+          return;
+        }
+        if (isDesktopWindow) {
+          await refreshDesktopWindows();
+        }
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error');
+      }
+    },
+    [refreshDesktopWindows, isDesktopWindow, t]
+  );
+
+  const handleToggleExpand = useCallback((groupId: string) => {
+    setExpandedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      saveExpandedGroups(next);
+      return next;
+    });
+  }, []);
+
+  const expandGroupAncestors = useCallback(
+    (groupId: string | null | undefined, allGroups: SiteGroup[]) => {
+      if (!groupId) return;
+      const byId = new Map(allGroups.map((g) => [g.id, g]));
+      setExpandedGroupIds((prev) => {
+        const next = new Set(prev);
+        let cur: string | null | undefined = groupId;
+        const seen = new Set<string>();
+        while (cur && !seen.has(cur)) {
+          seen.add(cur);
+          next.add(cur);
+          cur = byId.get(cur)?.parent_id;
+        }
+        saveExpandedGroups(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleOpenCreateGroup = useCallback((parentId?: string | null) => {
+    setEditingGroup(null);
+    setNewGroupParentId(parentId || null);
+    setGroupModalOpen(true);
+  }, []);
+
+  const handleOpenEditGroup = useCallback((group: SiteGroup) => {
+    setEditingGroup(group);
+    setNewGroupParentId(group.parent_id || null);
+    setGroupModalOpen(true);
+  }, []);
+
+  const handleConfirmDeleteGroup = useCallback(async () => {
+    if (!deleteGroupTarget) return;
+    const target = deleteGroupTarget;
+    setDeletingGroup(true);
+    try {
+      const res = await api.deleteGroup(target.group.id);
+      const deletedSet = new Set(res.deleted_group_ids || [target.group.id]);
+      setSelectedGroupId((prev) => {
+        if (prev && deletedSet.has(prev)) {
+          setTab('home');
+          return null;
+        }
+        return prev;
+      });
+      setDeleteGroupTarget(null);
+      await refreshAll('');
+      if (res.moved_sites_count > 0) {
+        pushToast(
+          t('groups.toast_deleted_moved', {
+            name: target.group.name,
+            count: res.moved_sites_count,
+            defaultGroup: defaultGroupLabel,
+          }),
+          'info',
+          4200
+        );
+      } else {
+        pushToast(t('groups.toast_deleted', { name: target.group.name }), 'info');
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 4200);
+    } finally {
+      setDeletingGroup(false);
+    }
+  }, [deleteGroupTarget, refreshAll, t, defaultGroupLabel]);
+
+  const handleDropSiteToGroup = useCallback(
+    async (siteId: string, targetGroupId: string) => {
+      const site = sites.find((s) => s.id === siteId);
+      const targetGroup = groups.find((g) => g.id === targetGroupId);
+      if (!site || !targetGroup) return;
+      if ((site.group_id || DEFAULT_GROUP_ID) === targetGroup.id) return;
+      try {
+        await api.updateSite(site.id, { group_id: targetGroup.id });
+        expandGroupAncestors(targetGroup.id, groups);
+        await refreshAll(site.id);
+        pushToast(
+          t('groups.toast_site_moved', {
+            site: site.name,
+            group: getGroupDisplayName(targetGroup, defaultGroupLabel),
+          }),
+          'success'
+        );
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error', 4200);
+      }
+    },
+    [sites, groups, expandGroupAncestors, refreshAll, t, defaultGroupLabel]
+  );
+
+  const selectedGroupPath = useMemo(
+    () => (selectedGroupId ? getGroupPathLabel(groups, selectedGroupId, defaultGroupLabel) : null),
+    [groups, selectedGroupId, defaultGroupLabel]
+  );
+
+  const mcpStatus = workspace?.mcp_status;
+  const mcpHost = useMemo(() => {
+    if (!mcpStatus) return '';
+    if (mcpStatus.url) {
+      try {
+        return new URL(mcpStatus.url).host;
+      } catch {
+        // Fallback to raw address when url cannot be parsed
+      }
+    }
+    return mcpStatus.address || mcpStatus.configured_addr || '';
+  }, [mcpStatus]);
+
+  const pageTitle: Record<HubTab, string> = {
+    home: t('nav.home'),
+    sites: selectedGroupPath || t('nav.home'),
+    'traffic-profiles': t('nav.traffic_profiles'),
+    mcp: t('nav.mcp'),
+    local: t('nav.local_data'),
+  };
+
+  const openWindowCount = openSiteIds.size;
+
+  return (
+    <SidebarProvider>
+      <Sidebar collapsible="offcanvas">
+        <SidebarHeader className="window-drag h-10 justify-center py-0">
+          {!isDesktopWindow && (
+            <div className="flex items-center px-2">
+              <span className="truncate font-heading text-xs font-semibold tracking-tight text-sidebar-foreground/80">
+                NoOne
+              </span>
+            </div>
+          )}
+        </SidebarHeader>
+
+        <SidebarContent>
+          <SiteGroupTree
+            groups={groups}
+            sites={sites}
+            isHomeTab={tab === 'home'}
+            isSitesTab={tab === 'sites'}
+            selectedGroupId={selectedGroupId}
+            expandedIds={expandedGroupIds}
+            onToggleExpand={handleToggleExpand}
+            onSelectHome={() => {
+              switchHubTab('home');
+              setSelectedGroupId(null);
+            }}
+            onSelectGroup={(gid) => {
+              switchHubTab('sites');
+              setSelectedGroupId(gid);
+            }}
+            onCreateGroup={handleOpenCreateGroup}
+            onEditGroup={handleOpenEditGroup}
+            onDeleteGroup={(node) => setDeleteGroupTarget(node)}
+            onDropSiteToGroup={handleDropSiteToGroup}
+          />
+
+          <SidebarGroup>
+            <SidebarGroupLabel>{t('nav.access_data')}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={tab === 'traffic-profiles'}
+                    tooltip={t('nav.traffic_profiles')}
+                    data-testid="nav-traffic-profiles"
+                    onClick={() => switchHubTab('traffic-profiles')}
+                  >
+                    <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
+                    <span>{t('nav.traffic_profiles')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={tab === 'mcp'}
+                    tooltip={t('nav.mcp')}
+                    data-testid="nav-mcp"
+                    onClick={() => switchHubTab('mcp')}
+                  >
+                    <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
+                    <span>{t('nav.mcp')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={tab === 'local'}
+                    tooltip={t('nav.local_data')}
+                    data-testid="nav-local"
+                    onClick={() => switchHubTab('local')}
+                  >
+                    <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
+                    <span>{t('nav.local_data')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+
+        <SidebarFooter className="gap-0.5 border-t border-sidebar-border/70">
+          <TooltipGroup tight side="right" sideOffset={6} className="flex flex-col gap-0.5">
+            <TooltipLabel
+              content={
+                mcpStatus?.running
+                  ? mcpStatus.url
+                    ? `MCP ${mcpStatus.url}`
+                    : t('nav.mcp_running')
+                  : mcpHost
+                  ? `${t('nav.mcp_stopped')} (${mcpHost})`
+                  : t('nav.mcp_stopped')
+              }
+              side="right"
+            >
+              <button
+                type="button"
+                data-testid="footer-mcp-status"
+                data-sidebar-lamp-row="true"
+                data-sidebar-lamp-tone="muted"
+                onClick={(e) => {
+                  switchHubTab('mcp');
+                  e.currentTarget.blur();
+                }}
+                className="flex h-[26px] w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-[11.5px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-[7px] shrink-0 rounded-full transition-shadow duration-200',
+                    mcpStatus?.running
+                      ? 'bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]'
+                      : 'bg-muted-foreground/40 shadow-none'
+                  )}
+                />
+                <span
+                  data-sidebar-lamp-text="true"
+                  className="min-w-0 truncate tabular-nums group-data-[collapsible=icon]:hidden"
+                >
+                  {mcpStatus?.running
+                    ? mcpHost
+                      ? `MCP ${mcpHost}`
+                      : t('nav.mcp_running')
+                    : t('nav.mcp_stopped')}
+                </span>
+              </button>
+            </TooltipLabel>
+            <DevSessionFooterControl
+              workspace={workspace}
+              sessionSource={sessionSource}
+              onLeaveDevSession={onLeaveDevSession}
+            />
+          </TooltipGroup>
+        </SidebarFooter>
+      </Sidebar>
+
+      <SidebarInset className="min-w-0 overflow-x-clip">
+        <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
+          <div className="flex min-w-0 items-center gap-3">
+            <SidebarTrigger />
+            <h1
+              className="truncate font-heading text-sm font-semibold"
+              data-testid="hub-page-title"
+            >
+              {pageTitle[tab]}
+            </h1>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-2 text-muted-foreground hover:text-foreground"
+              data-testid="quick-switcher-trigger"
+              onClick={() => setQuickOpen(true)}
+            >
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-3.5" />
+              <span className="hidden sm:inline">{t('nav.search')}</span>
+              <span className="hidden font-mono text-[10px] text-muted-foreground sm:inline">
+                ⌘K
+              </span>
+            </Button>
+
+            {openWindowCount > 0 && (
+              <div className="relative" ref={windowsMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !windowsMenuOpen;
+                    setWindowsMenuOpen(next);
+                    if (next) probeBrowserSiteWindows();
+                  }}
+                  aria-expanded={windowsMenuOpen}
+                  className="inline-flex items-center gap-1.5 px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  data-testid="open-windows-count"
+                >
+                  <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-3.5" />
+                  <span className="tabular-nums">
+                    {openWindowCount}{' '}
+                    {openWindowCount === 1
+                      ? t('nav.open_window_one')
+                      : t('nav.open_window_many')}
+                  </span>
+                </button>
+                {windowsMenuOpen && (
+                  <div
+                    className="absolute right-0 z-30 mt-1.5 w-60 rounded-md bg-popover p-1 shadow-md ring-1 ring-foreground/10"
+                    data-testid="open-windows-menu"
+                  >
+                    {Array.from(openSiteIds).map((id) => {
+                      const st = sites.find((s) => s.id === id);
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                          onClick={() => {
+                            setWindowsMenuOpen(false);
+                            if (st) handleEnterSite(st);
+                          }}
+                        >
+                          <span className="truncate font-medium text-foreground">
+                            {st?.name || id}
+                          </span>
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            {st ? getRuntimeMeta(st.runtime, t).label : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-0.5">
+              <LocaleSwitcher />
+              <ThemeSwitcher resolvedDark={resolvedDark} onChange={setThemeMode} />
+              <TooltipLabel content="GitHub" side="bottom">
+                <a
+                  href="https://github.com/ReaJason/No-One"
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="GitHub"
+                  data-testid="github-link"
+                  className="window-no-drag inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-4" />
+                </a>
+              </TooltipLabel>
+            </TooltipGroup>
+          </div>
+        </header>
+
+        <div className="mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6">
+          {initialLoading ? (
+            <div className="flex flex-1 flex-col gap-4" data-testid="hub-initial-loading">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Skeleton className="h-20 w-full rounded-md" />
+                <Skeleton className="h-20 w-full rounded-md" />
+                <Skeleton className="h-20 w-full rounded-md" />
+              </div>
+              <Skeleton className="h-64 w-full rounded-md" />
+            </div>
+          ) : initialError ? (
+            <div
+              className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8"
+              data-testid="hub-initial-error"
+            >
+              <ErrorFeedbackPanel error={initialError} />
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={retryingInitial}
+                  onClick={() => void loadInitialWorkspace(true)}
+                  data-testid="hub-initial-retry-btn"
+                >
+                  <HugeiconsIcon
+                    icon={RefreshIcon}
+                    strokeWidth={2}
+                    data-icon="inline-start"
+                    className={showInitialRetrySpinner ? 'animate-spin' : undefined}
+                  />
+                  {t('common.retry')}
+                </Button>
+              </div>
+            </div>
+          ) : (
+          <div key={tab} className="noone-view-enter flex flex-1 flex-col gap-6">
+            {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
+              <HomeView
+                sites={sites}
+                groups={groups}
+                openSiteIds={openSiteIds}
+                mcpStatus={mcpStatus}
+                mcpHost={mcpHost}
+                autoOpenCreateSite={pendingCreateSite}
+                onConsumeAutoOpenCreateSite={() => setPendingCreateSite(false)}
+                onEnterSite={handleEnterSite}
+                onRefresh={refreshAll}
+                onSelectGroup={(gid) => {
+                  if (gid) {
+                    switchHubTab('sites');
+                    setSelectedGroupId(gid);
+                    expandGroupAncestors(gid, groups);
+                  } else {
+                    switchHubTab('home');
+                    setSelectedGroupId(null);
+                  }
+                }}
+                onCreateGroup={handleOpenCreateGroup}
+                onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                onOpenMcpAccess={() => switchHubTab('mcp')}
+                onOpenLocalData={() => switchHubTab('local')}
+                onOpenQuickSwitcher={() => setQuickOpen(true)}
+              />
+            )}
+            {tab === 'sites' && selectedGroupId && (
+              <SitesView
+                sites={sites}
+                groups={groups}
+                selectedGroupId={selectedGroupId}
+                openSiteIds={openSiteIds}
+                onSelectGroup={(gid) => {
+                  if (gid) {
+                    switchHubTab('sites');
+                    setSelectedGroupId(gid);
+                    expandGroupAncestors(gid, groups);
+                  } else {
+                    switchHubTab('home');
+                    setSelectedGroupId(null);
+                  }
+                }}
+                onCreateGroup={handleOpenCreateGroup}
+                onEnterSite={handleEnterSite}
+                onRefresh={refreshAll}
+                onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+              />
+            )}
+            {tab === 'traffic-profiles' && (
+              <TrafficProfilesView sites={sites} onRefreshSites={() => refreshAll()} />
+            )}
+            {tab === 'mcp' && (
+              <MCPView
+                sites={sites}
+                initialStatus={workspace?.mcp_status}
+                onRefreshSites={() => refreshAll()}
+                onCreateSite={() => {
+                  setPendingCreateSite(true);
+                  switchHubTab('home');
+                  setSelectedGroupId(null);
+                }}
+              />
+            )}
+            {tab === 'local' && <LocalDataView sites={sites} />}
+          </div>
+          )}
+        </div>
+      </SidebarInset>
+
+      <GroupModal
+        open={groupModalOpen}
+        onOpenChange={setGroupModalOpen}
+        groups={groups}
+        editingGroup={editingGroup}
+        defaultParentId={newGroupParentId}
+        onSaved={async (saved, mode) => {
+          await refreshAll('');
+          if (saved.parent_id) {
+            setExpandedGroupIds((prev) => {
+              const next = new Set(prev);
+              next.add(saved.parent_id!);
+              saveExpandedGroups(next);
+              return next;
+            });
+          }
+          if (mode === 'create') {
+            switchHubTab('sites');
+            setSelectedGroupId(saved.id);
+          }
+        }}
+      />
+
+      <AlertDialog
+        open={Boolean(deleteGroupTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deletingGroup) setDeleteGroupTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="delete-group-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('groups.delete_title', { name: deleteGroupTarget?.group.name || '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {(() => {
+                if (!deleteGroupTarget) return null;
+                const subCount = deleteGroupTarget.descendantGroupCount;
+                const affectedSiteCount = deleteGroupTarget.totalSiteCount;
+                const descendantIds = getDescendantGroupIds(groups, deleteGroupTarget.group.id);
+                const liveSiteCount = sites.filter((s) =>
+                  descendantIds.has(s.group_id || DEFAULT_GROUP_ID)
+                ).length;
+                const count = Math.max(affectedSiteCount, liveSiteCount);
+                let subPart = '';
+                if (subCount === 1) subPart = t('groups.delete_desc_sub_one');
+                else if (subCount > 1) subPart = t('groups.delete_desc_sub_many', { count: subCount });
+                let sitePart = t('groups.delete_desc_no_sites');
+                if (count === 1) sitePart = t('groups.delete_desc_sites_one');
+                else if (count > 1) sitePart = t('groups.delete_desc_sites_many', { count });
+                return `${t('groups.delete_desc_base', { name: deleteGroupTarget.group.name })}${subPart}${sitePart}`;
+              })()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingGroup}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="confirm-delete-group-btn"
+              disabled={deletingGroup}
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmDeleteGroup();
+              }}
+            >
+              {showDeletingGroupSpinner && <Spinner data-icon="inline-start" />}
+              {t('groups.delete_confirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <QuickSwitcher
+        open={quickOpen}
+        onOpenChange={setQuickOpen}
+        sites={sites}
+        groups={groups}
+        openSiteIds={openSiteIds}
+        onEnterSite={handleEnterSite}
+        onSelectGroup={(gid) => {
+          switchHubTab('sites');
+          setSelectedGroupId(gid);
+          expandGroupAncestors(gid, groups);
+        }}
+        onSwitchHubTab={switchHubTab}
+      />
+      <Toaster />
+    </SidebarProvider>
+  );
+}
+
+function SessionTokenGuide({
+  authError,
+  onAuthenticated,
+  onRetry,
+}: {
+  authError: boolean;
+  onAuthenticated: () => void;
+  onRetry: () => void;
+}) {
+  const { t } = useI18n();
+  const { resolvedDark, setThemeMode } = useSyncedTheme();
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [probing, setProbing] = useState(true);
+  const [enteringDev, setEnteringDev] = useState(false);
+  const [devError, setDevError] = useState('');
+  const probeSeqRef = useRef(0);
+
+  const probeWorkspace = useCallback(async () => {
+    const seq = ++probeSeqRef.current;
+    setProbing(true);
+    setDevError('');
+    try {
+      const ws = await api.getWorkspace();
+      if (seq !== probeSeqRef.current) return;
+      setWorkspace(ws);
+      if (ws.authenticated && hasSessionToken()) {
+        onAuthenticated();
+      }
+    } catch {
+      if (seq !== probeSeqRef.current) return;
+      setWorkspace(null);
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setProbing(false);
+      }
+    }
+  }, [onAuthenticated]);
+
+  useEffect(() => {
+    probeWorkspace().catch(() => {});
+  }, [probeWorkspace]);
+
+  const handleEnterDevSession = useCallback(async () => {
+    setEnteringDev(true);
+    setDevError('');
+    try {
+      const res = await api.createDevBrowserSession();
+      setDevBrowserSessionToken(res.token);
+      onAuthenticated();
+    } catch (err) {
+      setDevError(t('auth.dev_entry_failed', { error: formatErrorHint(err) }));
+    } finally {
+      setEnteringDev(false);
+    }
+  }, [onAuthenticated, t]);
+
+  const handleReload = useCallback(() => {
+    if (bootstrapDevBrowserSessionFromHash()) {
+      onAuthenticated();
+      return;
+    }
+    if (authError && hasSessionToken()) {
+      onRetry();
+      return;
+    }
+    probeWorkspace().catch(() => {});
+  }, [authError, onAuthenticated, onRetry, probeWorkspace]);
+
+  const canEnterDevSession = Boolean(workspace?.dev_browser_entry);
+  const apiAddressDisplay = probing
+    ? '…'
+    : workspace?.api_url || t('auth.api_unreachable_value');
+  const workspaceDisplay = probing ? '…' : workspace?.workspace_dir || '—';
+
+  let sessionStatusLabel = t('auth.status_token_missing');
+  let sessionDotClass = 'bg-status-warn';
+  if (probing) {
+    sessionStatusLabel = t('auth.status_checking');
+    sessionDotClass = 'bg-muted-foreground/50';
+  } else if (!workspace) {
+    sessionStatusLabel = t('auth.status_unreachable');
+    sessionDotClass = 'bg-destructive';
+  } else if (authError) {
+    sessionStatusLabel = t('auth.status_expired');
+    sessionDotClass = 'bg-destructive';
+  } else if (canEnterDevSession) {
+    sessionStatusLabel = t('auth.status_dev_ready');
+    sessionDotClass = 'bg-status-ok';
+  }
+
+  return (
+    <div
+      className="flex min-h-screen flex-col items-center justify-center bg-background px-6 py-12 text-foreground"
+      data-testid="session-token-guide"
+    >
+      <div className="absolute top-4 right-4 flex items-center gap-1">
+        <LocaleSwitcher />
+        <ThemeSwitcher resolvedDark={resolvedDark} onChange={setThemeMode} />
+      </div>
+
+      <div className="flex w-full max-w-xl flex-col gap-5 rounded-md border border-border bg-card p-6 shadow-sm">
+        <div className="flex items-start gap-3">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-primary">
+            <HugeiconsIcon icon={Key01Icon} strokeWidth={2} className="size-4" />
+          </div>
+          <div className="flex flex-col gap-1">
+            <h1 className="font-heading text-base font-semibold tracking-tight">
+              {t('auth.token_title')}
+            </h1>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {t('auth.token_desc')}
+            </p>
+          </div>
+        </div>
+
+        <dl
+          data-testid="session-status-panel"
+          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-md border border-border bg-muted/25 px-3.5 py-3 text-xs"
+        >
+          <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
+          <TruncatedTooltip
+            as="dd"
+            data-testid="session-status-api-url"
+            className="font-mono text-foreground"
+            content={apiAddressDisplay}
+          >
+            {apiAddressDisplay}
+          </TruncatedTooltip>
+          <dt className="text-muted-foreground">{t('auth.status_workspace')}</dt>
+          <TruncatedTooltip
+            as="dd"
+            data-testid="session-status-workspace"
+            className="font-mono text-foreground"
+            content={workspaceDisplay}
+          >
+            {workspaceDisplay}
+          </TruncatedTooltip>
+          <dt className="text-muted-foreground">{t('auth.status_session')}</dt>
+          <dd
+            data-testid="session-status-state"
+            className="flex items-center gap-2 text-foreground"
+          >
+            <span
+              aria-hidden="true"
+              className={cn('size-2 shrink-0 rounded-full', sessionDotClass)}
+            />
+            <span className="truncate">{sessionStatusLabel}</span>
+          </dd>
+        </dl>
+
+        {canEnterDevSession && (
+          <div
+            data-testid="dev-browser-entry-card"
+            className="flex flex-col gap-3 rounded-md border border-primary/30 bg-primary/5 p-3.5 text-xs"
+          >
+            <div className="flex flex-col gap-1">
+              <span className="font-medium text-foreground">
+                {t('auth.dev_entry_title')}
+              </span>
+              <p className="leading-relaxed text-muted-foreground">
+                {t('auth.dev_entry_desc')}
+              </p>
+            </div>
+            {devError && (
+              <p className="text-destructive" data-testid="dev-browser-entry-error">
+                {devError}
+              </p>
+            )}
+            <div className="flex items-center justify-end">
+              <Button
+                size="sm"
+                data-testid="enter-dev-session-btn"
+                disabled={enteringDev}
+                onClick={handleEnterDevSession}
+              >
+                {enteringDev ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon
+                    icon={ArrowRight01Icon}
+                    strokeWidth={2}
+                    data-icon="inline-start"
+                  />
+                )}
+                {enteringDev
+                  ? t('auth.dev_entry_connecting')
+                  : t('auth.dev_entry_action')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-3 border-t border-border pt-4 text-xs">
+          <div className="flex flex-col gap-1.5">
+            <span className="font-medium text-foreground">
+              {t('auth.option1_title')}
+            </span>
+            <p className="text-muted-foreground">
+              {t('auth.option1_desc')}
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="font-medium text-foreground">
+              {t('auth.option2_title')}
+            </span>
+            <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] text-foreground">
+              ./bin/noone-desktop -headless -secret-mode file -workspace /tmp/noone-ws -static-dir frontend/dist
+            </pre>
+            <p className="text-muted-foreground">
+              {t('auth.option2_desc')}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="session-guide-reload-btn"
+            disabled={probing}
+            onClick={handleReload}
+          >
+            <HugeiconsIcon
+              icon={RefreshIcon}
+              strokeWidth={2}
+              data-icon="inline-start"
+              className={cn(probing && 'animate-spin')}
+            />
+            {t('auth.reload')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [authError, setAuthError] = useState(false);
+  const [, setSessionRevision] = useState(0);
+
+  const handleAuthenticated = useCallback(() => {
+    setAuthError(false);
+    setSessionRevision((n) => n + 1);
+  }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    clearDevBrowserSessionToken();
+    setAuthError(true);
+  }, []);
+
+  const handleLeaveDevSession = useCallback(() => {
+    clearDevBrowserSessionToken();
+    setAuthError(false);
+    setSessionRevision((n) => n + 1);
+  }, []);
+
+  if (!hasSessionToken() || authError) {
+    return (
+      <SessionTokenGuide
+        authError={authError}
+        onAuthenticated={handleAuthenticated}
+        onRetry={() => window.location.reload()}
+      />
+    );
+  }
+
+  const siteId = parseSiteRoute(window.location.pathname);
+  if (siteId) {
+    return <SiteWorkspaceWindow siteId={siteId} />;
+  }
+  return (
+    <MainControlWindow
+      onUnauthorized={handleUnauthorized}
+      onLeaveDevSession={handleLeaveDevSession}
+    />
+  );
+}

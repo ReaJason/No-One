@@ -1,0 +1,576 @@
+import React, { useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  ArrowUpRight01Icon,
+  Copy01Icon,
+  Delete02Icon,
+  RefreshIcon,
+  SlidersHorizontalIcon,
+} from '@hugeicons/core-free-icons';
+
+import { api, formatErrorHint } from '@/api';
+import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Spinner } from '@/components/ui/spinner';
+import { pushToast } from '@/components/ui/toast';
+import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useI18n } from '@/lib/i18n';
+import {
+  cloneTrafficProfile,
+  hasTrafficProfileDrift,
+  serializeTrafficProfile,
+  shortContractHash,
+  suggestCloneName,
+} from '@/lib/trafficProfile';
+import type { Site, TrafficProfile, TrafficProfilePreview } from '@/types';
+
+interface Props {
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  isEdit: boolean;
+  localSite: Site | null;
+  profiles: TrafficProfile[];
+  onProfilesChange: (next: TrafficProfile[]) => void;
+  selectedProfileId: string;
+  currentProfile: TrafficProfile | undefined;
+  rawJSON: string;
+  jsonError: string;
+  mode: 'structured' | 'json';
+  onChangeMode: (nextMode: 'structured' | 'json') => void;
+  onSelectProfile: (profile: TrafficProfile) => void;
+  onChangeProfile: (profile: TrafficProfile) => void;
+  onChangeRawJSON: (raw: string) => void;
+  onResetToLastValidJSON: () => void;
+  onApplyToSite?: () => void;
+  onOpenTrafficProfilesLibrary?: () => void;
+  referencedSiteCount?: number;
+  wizardMode?: boolean;
+  onError: (msg: string) => void;
+}
+
+export const TrafficProfileSection: React.FC<Props> = ({
+  expanded,
+  onToggleExpanded,
+  isEdit,
+  localSite,
+  profiles,
+  onProfilesChange,
+  selectedProfileId,
+  currentProfile,
+  rawJSON,
+  jsonError,
+  mode,
+  onChangeMode,
+  onSelectProfile,
+  onChangeProfile,
+  onChangeRawJSON,
+  onResetToLastValidJSON,
+  onApplyToSite,
+  onOpenTrafficProfilesLibrary,
+  referencedSiteCount = 0,
+  wizardMode = false,
+  onError,
+}) => {
+  const { t, locale } = useI18n();
+
+  const [preview, setPreview] = useState<TrafficProfilePreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [savingAction, setSavingAction] = useState<'none' | 'save-custom' | 'clone-dialog'>('none');
+  const [syncing, setSyncing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showFieldEditor, setShowFieldEditor] = useState(false);
+
+  const showPreviewSpinner = useDelayedLoading(previewLoading);
+  const showSavingSpinner = useDelayedAction(savingAction, 'none');
+  const showSyncSpinner = useDelayedLoading(syncing);
+  const showDeleteSpinner = useDelayedLoading(deleting);
+
+  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [cloneName, setCloneName] = useState('');
+  const [cloneDesc, setCloneDesc] = useState('');
+
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
+  const selectedLibraryItem = profiles.find((item) => item.id === selectedProfileId);
+  const canEditSelectedCustom = Boolean(selectedLibraryItem && !selectedLibraryItem.builtin);
+  const drift = hasTrafficProfileDrift(localSite);
+  const fieldEditorVisible = !wizardMode || showFieldEditor || Boolean(jsonError);
+  const isBuiltinReadOnly = Boolean(selectedLibraryItem?.builtin || currentProfile?.builtin);
+
+  async function handlePreview() {
+    if (!currentProfile) {
+      onError(t('tp.json_error_title'));
+      return;
+    }
+    setPreviewLoading(true);
+    try {
+      const res = await api.previewTrafficProfile({ traffic_profile: currentProfile });
+      setPreview(res);
+      onError('');
+    } catch (err) {
+      onError(formatErrorHint(err));
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleUpdateCustomProfile() {
+    if (!selectedLibraryItem || selectedLibraryItem.builtin || !currentProfile) return;
+    setSavingAction('save-custom');
+    try {
+      const payload: TrafficProfile = {
+        ...currentProfile,
+        id: selectedLibraryItem.id,
+        name: currentProfile.name || selectedLibraryItem.name,
+        builtin: false,
+        hash: '',
+      };
+      const res = await api.updateTrafficProfile(selectedLibraryItem.id, payload);
+      const updated = res.traffic_profile;
+      onProfilesChange(profiles.map((item) => (item.id === updated.id ? updated : item)));
+      onSelectProfile(updated);
+      setPreview(null);
+      pushToast(t('tp.toast_updated', { name: updated.name }), 'success');
+    } catch (err) {
+      onError(formatErrorHint(err));
+    } finally {
+      setSavingAction('none');
+    }
+  }
+
+  function openCloneDialog() {
+    if (!currentProfile) {
+      onError(t('tp.json_error_title'));
+      return;
+    }
+    setCloneName(suggestCloneName(currentProfile.name || 'Traffic Profile', locale));
+    setCloneDesc(currentProfile.description || '');
+    setCloneModalOpen(true);
+  }
+
+  async function handleCloneSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentProfile || !cloneName.trim()) return;
+    setSavingAction('clone-dialog');
+    try {
+      const payload = cloneTrafficProfile(currentProfile, cloneName, cloneDesc);
+      const res = await api.createTrafficProfile(payload);
+      const created = res.traffic_profile;
+      onProfilesChange([...profiles.filter((item) => item.id !== created.id), created]);
+      onSelectProfile(created);
+      setPreview(null);
+      setCloneModalOpen(false);
+      pushToast(t('tp.toast_created', { name: created.name }), 'success');
+    } catch (err) {
+      onError(formatErrorHint(err));
+    } finally {
+      setSavingAction('none');
+    }
+  }
+
+  async function handleDeleteCustomProfile() {
+    if (!selectedLibraryItem || selectedLibraryItem.builtin) return;
+    setDeleting(true);
+    try {
+      await api.deleteTrafficProfile(selectedLibraryItem.id);
+      const remaining = profiles.filter((item) => item.id !== selectedLibraryItem.id);
+      onProfilesChange(remaining);
+      setDeleteConfirmOpen(false);
+      pushToast(t('tp.toast_deleted', { name: selectedLibraryItem.name }), 'info');
+      if (remaining[0]) {
+        onSelectProfile(remaining[0]);
+      }
+    } catch (err) {
+      onError(formatErrorHint(err));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function handleSyncLatest() {
+    if (!selectedProfileId) return;
+    setSyncing(true);
+    try {
+      const res = await api.listTrafficProfiles();
+      const refreshed = res.traffic_profiles || [];
+      onProfilesChange(refreshed);
+      const latest = refreshed.find((item) => item.id === selectedProfileId);
+      if (!latest) {
+        pushToast(t('tp.toast_profile_not_found'), 'info');
+        return;
+      }
+      const nextSerialized = serializeTrafficProfile(latest);
+      if (nextSerialized === rawJSON) {
+        pushToast(t('tp.toast_already_latest'), 'info');
+        return;
+      }
+      onSelectProfile(latest);
+      setPreview(null);
+      pushToast(t('tp.toast_synced'), 'success');
+    } catch (err) {
+      onError(formatErrorHint(err));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  return (
+    <div
+      className={
+        wizardMode
+          ? 'overflow-hidden rounded-md border border-border/80 bg-muted/15'
+          : 'flex flex-col gap-2 border-t border-border/60 pt-2.5'
+      }
+    >
+      <button
+        type="button"
+        className={
+          wizardMode
+            ? 'flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40'
+            : 'flex cursor-pointer items-center justify-between gap-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+        }
+        onClick={onToggleExpanded}
+        aria-expanded={expanded}
+        data-testid="toggle-traffic-profile-btn"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <HugeiconsIcon
+            icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <span>{t('tp.section_title')}</span>
+          {currentProfile?.name && (
+            <span className="max-w-44 truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] font-normal text-foreground">
+              {currentProfile.name}
+            </span>
+          )}
+          {drift && (
+            <span className="rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn">
+              {t('sites.profile_drift')}
+            </span>
+          )}
+        </span>
+        {currentProfile && (
+          <span className="shrink-0 font-mono text-[10px] font-normal text-muted-foreground">
+            {currentProfile.request.method} · {currentProfile.request.carrier.type}
+          </span>
+        )}
+      </button>
+
+      {expanded && (
+        <Field
+          className={
+            wizardMode ? 'gap-2.5 border-t border-border/70 px-3.5 py-3' : undefined
+          }
+        >
+          <FieldDescription>{t('tp.description')}</FieldDescription>
+          <div
+            className={
+              wizardMode
+                ? 'flex flex-col gap-2.5'
+                : 'flex flex-col gap-2.5 rounded-md border border-border/70 bg-muted/20 p-2.5'
+            }
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <NativeSelect
+                className="min-w-44 flex-1"
+                data-testid="traffic-profile-select"
+                value={selectedProfileId}
+                onChange={(e) => {
+                  const selected = profiles.find((item) => item.id === e.target.value);
+                  if (selected) {
+                    onSelectProfile(selected);
+                    setPreview(null);
+                  }
+                }}
+              >
+                <NativeSelectOption value="">{t('tp.unbound_option')}</NativeSelectOption>
+                {profiles.map((item) => (
+                  <NativeSelectOption key={item.id} value={item.id}>
+                    {item.name}
+                    {item.builtin ? ` · ${t('tp.builtin_badge')}` : ` · ${t('tp.custom_badge')}`}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+
+              {!wizardMode && canEditSelectedCustom && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="tp-save-custom-btn"
+                  disabled={savingAction === 'save-custom' || Boolean(jsonError)}
+                  onClick={handleUpdateCustomProfile}
+                >
+                  {showSavingSpinner === 'save-custom' && <Spinner data-icon="inline-start" />}
+                  {t('tp.save_changes')}
+                </Button>
+              )}
+
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="tp-save-copy-btn"
+                disabled={savingAction !== 'none' || Boolean(jsonError)}
+                onClick={openCloneDialog}
+              >
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('tp.save_as_copy')}
+              </Button>
+
+              {!wizardMode && canEditSelectedCustom && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  data-testid="tp-delete-custom-btn"
+                  disabled={deleting}
+                  onClick={() => setDeleteConfirmOpen(true)}
+                >
+                  <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('tp.delete_profile')}
+                </Button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="tp-preview-btn"
+                disabled={previewLoading || Boolean(jsonError)}
+                onClick={handlePreview}
+              >
+                {showPreviewSpinner ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {t('tp.preview_wire')}
+              </Button>
+              {wizardMode && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={fieldEditorVisible ? 'secondary' : 'outline'}
+                  data-testid="tp-toggle-customize-btn"
+                  onClick={() => setShowFieldEditor((v) => !v)}
+                >
+                  <HugeiconsIcon
+                    icon={SlidersHorizontalIcon}
+                    strokeWidth={2}
+                    data-icon="inline-start"
+                  />
+                  {fieldEditorVisible ? t('tp.hide_custom_fields') : t('tp.customize_fields')}
+                </Button>
+              )}
+              {!wizardMode && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="tp-sync-latest-btn"
+                  disabled={!selectedProfileId || syncing}
+                  onClick={handleSyncLatest}
+                >
+                  {showSyncSpinner && <Spinner data-icon="inline-start" />}
+                  {t('tp.sync_latest')}
+                </Button>
+              )}
+              {isEdit && onApplyToSite && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="tp-apply-to-site-btn"
+                  disabled={Boolean(jsonError)}
+                  onClick={onApplyToSite}
+                >
+                  {t('tp.apply_to_site')}
+                </Button>
+              )}
+              {onOpenTrafficProfilesLibrary && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="ml-auto text-primary"
+                  data-testid="tp-open-library-btn"
+                  onClick={onOpenTrafficProfilesLibrary}
+                >
+                  {t('tp.open_library')}
+                  <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={2} data-icon="inline-end" />
+                </Button>
+              )}
+            </div>
+
+            {!fieldEditorVisible && currentProfile && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm bg-background/60 px-2.5 py-1.5 font-mono text-[10px] text-muted-foreground">
+                <span>
+                  {currentProfile.request.method} · {currentProfile.request.carrier.type} (
+                  {currentProfile.request.encoding}) → {currentProfile.response.carrier.type} (
+                  {currentProfile.response.encoding})
+                </span>
+                {currentProfile.description && (
+                  <span className="truncate font-sans text-[11px]">{currentProfile.description}</span>
+                )}
+              </div>
+            )}
+
+            {!fieldEditorVisible && preview && (
+              <div className="flex flex-col gap-1.5 pt-1" data-testid="traffic-profile-preview-box">
+                <div className="text-[10px] font-semibold text-foreground">
+                  {t('tp.preview_run_result')}
+                </div>
+                <pre className="max-h-32 overflow-auto rounded-md bg-background p-2 font-mono text-[10px] text-foreground">
+                  {preview.request_text}
+                  {'\n\n'}
+                  {preview.response_text}
+                </pre>
+              </div>
+            )}
+
+            {fieldEditorVisible && (
+              <TrafficProfileEditorFields
+                profile={currentProfile}
+                rawJSON={rawJSON}
+                jsonError={jsonError}
+                mode={mode}
+                preview={preview}
+                muteDefaultGateWarning={isBuiltinReadOnly}
+                onChangeMode={onChangeMode}
+                onChangeProfile={(next) => {
+                  onChangeProfile(next);
+                  setPreview(null);
+                }}
+                onChangeRawJSON={(raw) => {
+                  onChangeRawJSON(raw);
+                  setPreview(null);
+                }}
+                onResetToLastValidJSON={onResetToLastValidJSON}
+              />
+            )}
+
+            {drift && localSite && (
+              <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1 text-[11px] text-status-warn">
+                {t('tp.drift_banner', {
+                  active: shortContractHash(localSite.traffic_profile_hash),
+                  deployed: shortContractHash(localSite.deployed_traffic_hash),
+                })}
+              </div>
+            )}
+          </div>
+        </Field>
+      )}
+
+      {/* Save As Copy Dialog */}
+      <Dialog open={cloneModalOpen} onOpenChange={setCloneModalOpen}>
+        <DialogContent className="sm:max-w-md" data-testid="tp-clone-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('tp.clone_dialog_title')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCloneSubmit} className="flex flex-col gap-4">
+            <FieldGroup className="gap-3">
+              <Field>
+                <FieldLabel htmlFor="tp-clone-name-input">{t('tp.profile_name')}</FieldLabel>
+                <Input
+                  id="tp-clone-name-input"
+                  data-testid="tp-clone-name-input"
+                  autoFocus
+                  value={cloneName}
+                  onChange={(e) => setCloneName(e.target.value)}
+                  required
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="tp-clone-desc-input">{t('tp.profile_desc')}</FieldLabel>
+                <Input
+                  id="tp-clone-desc-input"
+                  data-testid="tp-clone-desc-input"
+                  value={cloneDesc}
+                  onChange={(e) => setCloneDesc(e.target.value)}
+                />
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingAction === 'clone-dialog'}
+                onClick={() => setCloneModalOpen(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                data-testid="tp-clone-submit-btn"
+                disabled={savingAction === 'clone-dialog' || !cloneName.trim()}
+              >
+                {showSavingSpinner === 'clone-dialog' && <Spinner data-icon="inline-start" />}
+                {t('common.save')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Custom Profile Confirm */}
+      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <AlertDialogContent data-testid="tp-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('tp.delete_dialog_title', { name: selectedLibraryItem?.name || '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('tp.delete_dialog_desc', {
+                name: selectedLibraryItem?.name || '',
+                count: referencedSiteCount,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="tp-delete-confirm-btn"
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                handleDeleteCustomProfile();
+              }}
+            >
+              {showDeleteSpinner && <Spinner data-icon="inline-start" />}
+              {t('common.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};

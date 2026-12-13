@@ -1,0 +1,686 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { api, formatErrorHint } from '@/api';
+import {
+  keyValueRowsToRecord,
+  recordToKeyValueRows,
+  validateKeyValueRows,
+  type KeyValueRow,
+} from '@/components/site-config/KeyValueListEditor';
+import { pushToast } from '@/components/ui/toast';
+import { useI18n } from '@/lib/i18n';
+import { DEFAULT_RUNTIME } from '@/lib/runtimeMeta';
+import { flattenGroupOptions } from '@/lib/siteGroups';
+import {
+  parseTrafficProfileJSON,
+  serializeTrafficProfile,
+} from '@/lib/trafficProfile';
+import {
+  DEFAULT_GROUP_ID,
+  type ConnectionPatch,
+  type RuntimeType,
+  type Site,
+  type SiteGroup,
+  type TrafficProfile,
+} from '@/types';
+
+export interface SiteFormInitParams {
+  open: boolean;
+  site?: Site | null;
+  groups?: SiteGroup[];
+  allSites?: Site[];
+  defaultGroupId?: string | null;
+  defaultRuntime?: RuntimeType;
+  onOpenChange: (open: boolean) => void;
+  onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
+  onUpdated?: (site: Site) => Promise<void> | void;
+}
+
+export function useSiteFormState({
+  open,
+  site = null,
+  groups = [],
+  allSites = [],
+  defaultGroupId = null,
+  defaultRuntime,
+  onOpenChange,
+  onCreated,
+  onUpdated,
+}: SiteFormInitParams) {
+  const { t } = useI18n();
+  const defaultGroupLabel = t('groups.default_name');
+  const isEdit = Boolean(site);
+  const initialRuntime = defaultRuntime ?? DEFAULT_RUNTIME;
+
+  const [name, setName] = useState('');
+  const [groupId, setGroupId] = useState<string>(DEFAULT_GROUP_ID);
+  const [runtime, setRuntime] = useState<RuntimeType>(initialRuntime);
+  const [endpoint, setEndpoint] = useState('');
+  const [proxyUrl, setProxyUrl] = useState('');
+  const [tlsVerify, setTlsVerify] = useState(false);
+  const [caCertPem, setCaCertPem] = useState('');
+  const [showAdvancedTLS, setShowAdvancedTLS] = useState(false);
+
+  const [headerRows, setHeaderRows] = useState<KeyValueRow[]>([]);
+  const [initialHeadersJSON, setInitialHeadersJSON] = useState('{}');
+  const [showCustomHeaders, setShowCustomHeaders] = useState(false);
+
+  const [queryParamRows, setQueryParamRows] = useState<KeyValueRow[]>([]);
+  const [initialQueryParamsJSON, setInitialQueryParamsJSON] = useState('{}');
+  const [showCustomQueryParams, setShowCustomQueryParams] = useState(false);
+
+  const [trafficProfiles, setTrafficProfiles] = useState<TrafficProfile[]>([]);
+  const [trafficProfileJSON, setTrafficProfileJSON] = useState('');
+  const [lastValidTrafficJSON, setLastValidTrafficJSON] = useState('');
+  const [initialTrafficProfileJSON, setInitialTrafficProfileJSON] = useState('');
+  const [trafficJsonError, setTrafficJsonError] = useState('');
+  const [trafficProfileMode, setTrafficProfileMode] = useState<'structured' | 'json'>('structured');
+  const [selectedTrafficProfileID, setSelectedTrafficProfileID] = useState('');
+  const [showTrafficProfile, setShowTrafficProfile] = useState(false);
+
+  const [savingMode, setSavingMode] = useState<'none' | 'save' | 'enter'>('none');
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [localSite, setLocalSite] = useState<Site | null>(site);
+
+  const rowIdRef = useRef(1);
+  const detailSeqRef = useRef(0);
+  const pendingCloseActionRef = useRef<(() => void) | null>(null);
+  const lastSyncedGatePatchRef = useRef<ConnectionPatch | undefined>(undefined);
+  const nextRowId = useCallback(() => rowIdRef.current++, []);
+
+  const endpointError = useMemo(() => {
+    const trimmed = endpoint.trim();
+    if (!trimmed) return '';
+    if (!/^https?:\/\//i.test(trimmed)) {
+      return t('modal.endpoint_protocol_error');
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.hostname) return t('modal.endpoint_invalid_error');
+      return '';
+    } catch {
+      return t('modal.endpoint_invalid_error');
+    }
+  }, [endpoint, t]);
+
+  const headerValidation = useMemo(() => validateKeyValueRows(headerRows, true), [headerRows]);
+  const queryParamValidation = useMemo(
+    () => validateKeyValueRows(queryParamRows, false),
+    [queryParamRows]
+  );
+  const hasKeyValueError = headerValidation.hasEmptyKey || queryParamValidation.hasEmptyKey;
+
+  const connectionParamsKey = useMemo(
+    () =>
+      JSON.stringify([
+        endpoint,
+        proxyUrl,
+        tlsVerify,
+        caCertPem,
+        headerRows.map((r) => [r.name, r.value]),
+        queryParamRows.map((r) => [r.name, r.value]),
+      ]),
+    [endpoint, proxyUrl, tlsVerify, caCertPem, headerRows, queryParamRows]
+  );
+
+  const groupOptions = useMemo(() => {
+    const opts = flattenGroupOptions(groups, {
+      includeDefault: true,
+      defaultLabel: defaultGroupLabel,
+    });
+    if (opts.length === 0) {
+      return [
+        {
+          id: DEFAULT_GROUP_ID,
+          label: defaultGroupLabel,
+          pathLabel: defaultGroupLabel,
+          depth: 1,
+          isDefault: true,
+        },
+      ];
+    }
+    return opts;
+  }, [groups, defaultGroupLabel]);
+
+  const parsedTrafficProfile = useMemo(() => {
+    if (!trafficProfileJSON.trim()) return undefined;
+    try {
+      return parseTrafficProfileJSON(trafficProfileJSON);
+    } catch {
+      return undefined;
+    }
+  }, [trafficProfileJSON]);
+
+  const setValidTrafficProfile = useCallback(
+    (profile: TrafficProfile | undefined, syncInitial = false) => {
+      const raw = serializeTrafficProfile(profile);
+      setTrafficProfileJSON(raw);
+      setLastValidTrafficJSON(raw);
+      setTrafficJsonError('');
+      if (syncInitial) setInitialTrafficProfileJSON(raw);
+    },
+    []
+  );
+
+  const handleChangeTrafficProfile = useCallback(
+    (profile: TrafficProfile) => {
+      setValidTrafficProfile(profile);
+    },
+    [setValidTrafficProfile]
+  );
+
+  const handleChangeTrafficRawJSON = useCallback((raw: string) => {
+    setTrafficProfileJSON(raw);
+    if (!raw.trim()) {
+      setTrafficJsonError('');
+      return;
+    }
+    try {
+      parseTrafficProfileJSON(raw);
+      setLastValidTrafficJSON(raw);
+      setTrafficJsonError('');
+    } catch (err) {
+      setTrafficJsonError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleResetToLastValidJSON = useCallback(() => {
+    setTrafficProfileJSON(lastValidTrafficJSON);
+    setTrafficJsonError('');
+  }, [lastValidTrafficJSON]);
+
+  // Initialize / reset form state when dialog opens or closes
+  useEffect(() => {
+    if (!open) {
+      detailSeqRef.current++;
+      setName('');
+      setGroupId(DEFAULT_GROUP_ID);
+      setRuntime(initialRuntime);
+      setEndpoint('');
+      setProxyUrl('');
+      setTlsVerify(false);
+      setCaCertPem('');
+      setShowAdvancedTLS(false);
+      setHeaderRows([]);
+      setInitialHeadersJSON('{}');
+      setShowCustomHeaders(false);
+      setQueryParamRows([]);
+      setInitialQueryParamsJSON('{}');
+      setShowCustomQueryParams(false);
+      setTrafficProfiles([]);
+      setTrafficProfileJSON('');
+      setLastValidTrafficJSON('');
+      setInitialTrafficProfileJSON('');
+      setTrafficJsonError('');
+      setShowTrafficProfile(false);
+      setSelectedTrafficProfileID('');
+      setTrafficProfileMode('structured');
+      setError('');
+      setSavingMode('none');
+      setDiscardConfirmOpen(false);
+      pendingCloseActionRef.current = null;
+      lastSyncedGatePatchRef.current = undefined;
+      setLocalSite(null);
+      return;
+    }
+
+    setError('');
+    setTrafficJsonError('');
+
+    const loadSeq = ++detailSeqRef.current;
+    api
+      .listTrafficProfiles()
+      .then((res) => {
+        if (loadSeq !== detailSeqRef.current) return;
+        const list = res.traffic_profiles || [];
+        setTrafficProfiles(list);
+        if (!site && list.length > 0) {
+          const defaultProfile =
+            list.find((item) => item.id === 'nnep-http-raw-v1') ||
+            list.find((item) => item.builtin) ||
+            list[0];
+          setValidTrafficProfile(defaultProfile, true);
+          setSelectedTrafficProfileID(defaultProfile.id);
+        }
+      })
+      .catch(() => {
+        if (loadSeq === detailSeqRef.current) setTrafficProfiles([]);
+      });
+
+    if (site) {
+      setLocalSite(site);
+      setName(site.name);
+      setGroupId(site.group_id || DEFAULT_GROUP_ID);
+      setRuntime(site.runtime);
+      setEndpoint(site.endpoint || '');
+      setProxyUrl(site.proxy_url || '');
+      setTlsVerify(site.tls_verify);
+      setCaCertPem(site.ca_cert_pem || '');
+      setShowAdvancedTLS(Boolean(site.tls_verify || site.ca_cert_pem));
+      const initialRec = site.custom_headers || {};
+      setHeaderRows(recordToKeyValueRows(initialRec, nextRowId));
+      setInitialHeadersJSON(JSON.stringify(initialRec));
+      setShowCustomHeaders(Boolean((site.custom_header_names?.length || 0) > 0));
+      const initialQRec = site.custom_query_params || {};
+      setQueryParamRows(recordToKeyValueRows(initialQRec, nextRowId));
+      setInitialQueryParamsJSON(JSON.stringify(initialQRec));
+      setShowCustomQueryParams(
+        Boolean((site.custom_query_param_names?.length || Object.keys(initialQRec).length) > 0)
+      );
+      setValidTrafficProfile(site.traffic_profile, true);
+      setShowTrafficProfile(Boolean(site.traffic_profile));
+      setSelectedTrafficProfileID(site.traffic_profile_id || site.traffic_profile?.id || '');
+
+      api
+        .getSite(site.id)
+        .then(({ site: detail }) => {
+          if (loadSeq !== detailSeqRef.current) return;
+          setLocalSite(detail);
+          const rec = detail.custom_headers || {};
+          setHeaderRows(recordToKeyValueRows(rec, nextRowId));
+          setInitialHeadersJSON(JSON.stringify(rec));
+          if (Object.keys(rec).length > 0) setShowCustomHeaders(true);
+          const qrec = detail.custom_query_params || {};
+          setQueryParamRows(recordToKeyValueRows(qrec, nextRowId));
+          setInitialQueryParamsJSON(JSON.stringify(qrec));
+          if (Object.keys(qrec).length > 0) setShowCustomQueryParams(true);
+          setValidTrafficProfile(detail.traffic_profile, true);
+          setShowTrafficProfile(Boolean(detail.traffic_profile));
+          setSelectedTrafficProfileID(detail.traffic_profile_id || detail.traffic_profile?.id || '');
+        })
+        .catch(() => {});
+    } else {
+      setLocalSite(null);
+      setName('');
+      setGroupId(defaultGroupId || DEFAULT_GROUP_ID);
+      setRuntime(initialRuntime);
+      setEndpoint('');
+      setProxyUrl('');
+      setTlsVerify(false);
+      setCaCertPem('');
+      setShowAdvancedTLS(false);
+      setHeaderRows([]);
+      setInitialHeadersJSON('{}');
+      setShowCustomHeaders(false);
+      setQueryParamRows([]);
+      setInitialQueryParamsJSON('{}');
+      setShowCustomQueryParams(false);
+      setValidTrafficProfile(undefined, true);
+      setShowTrafficProfile(false);
+      setSelectedTrafficProfileID('');
+    }
+  }, [open, site?.id, defaultGroupId, initialRuntime, nextRowId, setValidTrafficProfile]);
+
+  const syncTrafficGatePatch = useCallback(
+    (patch: ConnectionPatch | undefined) => {
+      const prevPatch = lastSyncedGatePatchRef.current;
+      const prevHeaders = prevPatch?.suggested_headers || {};
+      const prevQuery = prevPatch?.suggested_query_params || {};
+      const nextHeaders = patch?.suggested_headers || {};
+      const nextQuery = patch?.suggested_query_params || {};
+
+      const nextHeaderKeysLower = new Set(Object.keys(nextHeaders).map((k) => k.toLowerCase()));
+      const removedHeaderEntries = Object.entries(prevHeaders).filter(
+        ([k]) => !nextHeaderKeysLower.has(k.toLowerCase())
+      );
+      const hasNextHeaders = Object.keys(nextHeaders).length > 0;
+      if (hasNextHeaders || removedHeaderEntries.length > 0) {
+        if (hasNextHeaders) setShowCustomHeaders(true);
+        setHeaderRows((prev) => {
+          let next = prev.filter((row) => {
+            const nameLower = row.name.trim().toLowerCase();
+            return !removedHeaderEntries.some(
+              ([rk, rv]) => rk.toLowerCase() === nameLower && row.value === rv
+            );
+          });
+          for (const [k, v] of Object.entries(nextHeaders)) {
+            const idx = next.findIndex((r) => r.name.trim().toLowerCase() === k.toLowerCase());
+            if (idx >= 0) next[idx] = { ...next[idx], name: k, value: v };
+            else next = [...next, { id: nextRowId(), name: k, value: v }];
+          }
+          return next;
+        });
+      }
+
+      const nextQueryKeys = new Set(Object.keys(nextQuery));
+      const removedQueryEntries = Object.entries(prevQuery).filter(([k]) => !nextQueryKeys.has(k));
+      const hasNextQuery = Object.keys(nextQuery).length > 0;
+      if (hasNextQuery || removedQueryEntries.length > 0) {
+        if (hasNextQuery) setShowCustomQueryParams(true);
+        setQueryParamRows((prev) => {
+          let next = prev.filter((row) => {
+            const name = row.name.trim();
+            return !removedQueryEntries.some(([rk, rv]) => rk === name && row.value === rv);
+          });
+          for (const [k, v] of Object.entries(nextQuery)) {
+            const idx = next.findIndex((r) => r.name.trim() === k);
+            if (idx >= 0) next[idx] = { ...next[idx], name: k, value: v };
+            else next = [...next, { id: nextRowId(), name: k, value: v }];
+          }
+          return next;
+        });
+      }
+
+      lastSyncedGatePatchRef.current = patch;
+    },
+    [nextRowId]
+  );
+
+  const handleConfirmCredential = useCallback(async () => {
+    if (!localSite) return;
+    setError('');
+    try {
+      const { site: bound } = await api.confirmCredential(localSite.id);
+      setLocalSite(bound);
+      await onUpdated?.(bound);
+      pushToast(t('modal.toast_credential_confirmed'), 'success');
+    } catch (err) {
+      setError(formatErrorHint(err));
+    }
+  }, [localSite, onUpdated, t]);
+
+  const handleApplyTrafficProfileToSite = useCallback(async () => {
+    if (!isEdit || !localSite) return;
+    if (!parsedTrafficProfile || trafficJsonError) {
+      setError(t('tp.json_error_title'));
+      return;
+    }
+    try {
+      const result = await api.updateSite(localSite.id, {
+        traffic_profile: parsedTrafficProfile,
+        traffic_profile_id: selectedTrafficProfileID || parsedTrafficProfile.id || undefined,
+      });
+      setLocalSite(result.site);
+      setInitialTrafficProfileJSON(trafficProfileJSON);
+      await onUpdated?.(result.site);
+      pushToast(t('tp.toast_applied_site'), 'success');
+    } catch (err) {
+      setError(formatErrorHint(err));
+    }
+  }, [
+    isEdit,
+    localSite,
+    parsedTrafficProfile,
+    trafficJsonError,
+    selectedTrafficProfileID,
+    trafficProfileJSON,
+    onUpdated,
+    t,
+  ]);
+
+  const handleSubmit = useCallback(
+    async (enterAfter: boolean, draftId?: string) => {
+      if (!name.trim()) {
+        setError(t('modal.name_required'));
+        return;
+      }
+      if (endpointError) {
+        setError(endpointError);
+        return;
+      }
+      if (hasKeyValueError) {
+        setError(t('modal.kv_empty_key_error'));
+        return;
+      }
+      if (trafficJsonError) {
+        setError(trafficJsonError);
+        return;
+      }
+      const customHeadersRec = keyValueRowsToRecord(headerRows);
+      const headersDirty = JSON.stringify(customHeadersRec) !== initialHeadersJSON;
+      const customQueryRec = keyValueRowsToRecord(queryParamRows);
+      const queryDirty = JSON.stringify(customQueryRec) !== initialQueryParamsJSON;
+
+      setError('');
+      setSavingMode(enterAfter ? 'enter' : 'save');
+      try {
+        if (isEdit && localSite) {
+          const updatePayload: Parameters<typeof api.updateSite>[1] = {
+            name: name.trim(),
+            group_id: groupId,
+            runtime,
+            endpoint,
+            proxy_url: proxyUrl,
+            tls_verify: tlsVerify,
+            ca_cert_pem: caCertPem,
+          };
+          if (headersDirty) updatePayload.custom_headers = customHeadersRec;
+          if (queryDirty) updatePayload.custom_query_params = customQueryRec;
+          if (trafficProfileJSON !== initialTrafficProfileJSON) {
+            updatePayload.traffic_profile = parsedTrafficProfile;
+            updatePayload.traffic_profile_id = selectedTrafficProfileID || undefined;
+          }
+          const { site: updated } = await api.updateSite(localSite.id, updatePayload);
+          onOpenChange(false);
+          await onUpdated?.(updated);
+          pushToast(t('modal.toast_saved_settings', { name: updated.name }), 'success');
+        } else {
+          const createPayload: Parameters<typeof api.createSite>[0] = {
+            name: name.trim(),
+            group_id: groupId,
+            runtime,
+            endpoint,
+            proxy_url: proxyUrl,
+            tls_verify: tlsVerify,
+            ca_cert_pem: caCertPem,
+          };
+          if (Object.keys(customHeadersRec).length > 0) {
+            createPayload.custom_headers = customHeadersRec;
+          }
+          if (Object.keys(customQueryRec).length > 0) {
+            createPayload.custom_query_params = customQueryRec;
+          }
+          if (parsedTrafficProfile) {
+            createPayload.traffic_profile = parsedTrafficProfile;
+          }
+          if (selectedTrafficProfileID) {
+            createPayload.traffic_profile_id = selectedTrafficProfileID;
+          }
+          if (draftId) {
+            createPayload.draft_id = draftId;
+          }
+          const { site: created } = await api.createSite(createPayload);
+          onOpenChange(false);
+          await onCreated?.(created, { enterAfter });
+        }
+      } catch (err) {
+        setError(formatErrorHint(err));
+      } finally {
+        setSavingMode('none');
+      }
+    },
+    [
+      name,
+      endpointError,
+      hasKeyValueError,
+      trafficJsonError,
+      headerRows,
+      initialHeadersJSON,
+      queryParamRows,
+      initialQueryParamsJSON,
+      isEdit,
+      localSite,
+      groupId,
+      runtime,
+      endpoint,
+      proxyUrl,
+      tlsVerify,
+      caCertPem,
+      trafficProfileJSON,
+      initialTrafficProfileJSON,
+      parsedTrafficProfile,
+      selectedTrafficProfileID,
+      onOpenChange,
+      onUpdated,
+      onCreated,
+      t,
+    ]
+  );
+
+  const hasUnsavedChanges = useMemo(() => {
+    const curHeaders = JSON.stringify(keyValueRowsToRecord(headerRows));
+    const curQuery = JSON.stringify(keyValueRowsToRecord(queryParamRows));
+    if (isEdit && localSite) {
+      return (
+        name !== localSite.name ||
+        groupId !== (localSite.group_id || DEFAULT_GROUP_ID) ||
+        runtime !== localSite.runtime ||
+        endpoint !== (localSite.endpoint || '') ||
+        proxyUrl !== (localSite.proxy_url || '') ||
+        tlsVerify !== localSite.tls_verify ||
+        caCertPem !== (localSite.ca_cert_pem || '') ||
+        curHeaders !== initialHeadersJSON ||
+        curQuery !== initialQueryParamsJSON ||
+        trafficProfileJSON !== initialTrafficProfileJSON
+      );
+    }
+    return (
+      Boolean(name.trim()) ||
+      Boolean(endpoint.trim()) ||
+      Boolean(proxyUrl.trim()) ||
+      tlsVerify ||
+      Boolean(caCertPem.trim()) ||
+      curHeaders !== initialHeadersJSON ||
+      curQuery !== initialQueryParamsJSON ||
+      trafficProfileJSON !== initialTrafficProfileJSON
+    );
+  }, [
+    isEdit,
+    localSite,
+    name,
+    groupId,
+    runtime,
+    endpoint,
+    proxyUrl,
+    tlsVerify,
+    caCertPem,
+    headerRows,
+    queryParamRows,
+    initialHeadersJSON,
+    initialQueryParamsJSON,
+    trafficProfileJSON,
+    initialTrafficProfileJSON,
+  ]);
+
+  const referencedSiteCount = useMemo(() => {
+    if (!selectedTrafficProfileID) return 0;
+    return allSites.filter(
+      (item) => (item.traffic_profile_id || item.traffic_profile?.id) === selectedTrafficProfileID
+    ).length;
+  }, [allSites, selectedTrafficProfileID]);
+
+  const advancedConfiguredCount = useMemo(() => {
+    let count = 0;
+    if (proxyUrl.trim()) count++;
+    if (tlsVerify || caCertPem.trim()) count++;
+    const headerCount = Object.keys(keyValueRowsToRecord(headerRows)).length;
+    if (headerCount > 0) count++;
+    const queryCount = Object.keys(keyValueRowsToRecord(queryParamRows)).length;
+    if (queryCount > 0) count++;
+    return count;
+  }, [proxyUrl, tlsVerify, caCertPem, headerRows, queryParamRows]);
+
+  const isBusy = savingMode !== 'none';
+
+  const requestClose = useCallback(
+    (afterClose?: () => void) => {
+      if (isBusy) return;
+      if (hasUnsavedChanges) {
+        pendingCloseActionRef.current = afterClose ?? null;
+        setDiscardConfirmOpen(true);
+        return;
+      }
+      pendingCloseActionRef.current = null;
+      onOpenChange(false);
+      afterClose?.();
+    },
+    [isBusy, hasUnsavedChanges, onOpenChange]
+  );
+
+  const handleDiscardConfirmOpenChange = useCallback((nextOpen: boolean) => {
+    setDiscardConfirmOpen(nextOpen);
+    if (!nextOpen) {
+      pendingCloseActionRef.current = null;
+    }
+  }, []);
+
+  const confirmDiscard = useCallback(() => {
+    const action = pendingCloseActionRef.current;
+    pendingCloseActionRef.current = null;
+    setDiscardConfirmOpen(false);
+    onOpenChange(false);
+    action?.();
+  }, [onOpenChange]);
+
+  return {
+    isEdit,
+    isBusy,
+    localSite,
+    setLocalSite,
+    groupOptions,
+    name,
+    setName,
+    groupId,
+    setGroupId,
+    runtime,
+    setRuntime,
+    endpoint,
+    setEndpoint,
+    endpointError,
+    proxyUrl,
+    setProxyUrl,
+    tlsVerify,
+    setTlsVerify,
+    caCertPem,
+    setCaCertPem,
+    showAdvancedTLS,
+    setShowAdvancedTLS,
+    headerRows,
+    setHeaderRows,
+    initialHeadersJSON,
+    setInitialHeadersJSON,
+    showCustomHeaders,
+    setShowCustomHeaders,
+    queryParamRows,
+    setQueryParamRows,
+    initialQueryParamsJSON,
+    setInitialQueryParamsJSON,
+    showCustomQueryParams,
+    setShowCustomQueryParams,
+    hasKeyValueError,
+    connectionParamsKey,
+    nextRowId,
+    trafficProfiles,
+    setTrafficProfiles,
+    trafficProfileJSON,
+    initialTrafficProfileJSON,
+    setInitialTrafficProfileJSON,
+    trafficJsonError,
+    trafficProfileMode,
+    setTrafficProfileMode,
+    selectedTrafficProfileID,
+    setSelectedTrafficProfileID,
+    showTrafficProfile,
+    setShowTrafficProfile,
+    parsedTrafficProfile,
+    referencedSiteCount,
+    advancedConfiguredCount,
+    setValidTrafficProfile,
+    handleChangeTrafficProfile,
+    handleChangeTrafficRawJSON,
+    handleResetToLastValidJSON,
+    syncTrafficGatePatch,
+    handleConfirmCredential,
+    handleApplyTrafficProfileToSite,
+    handleSubmit,
+    savingMode,
+    discardConfirmOpen,
+    setDiscardConfirmOpen: handleDiscardConfirmOpenChange,
+    confirmDiscard,
+    error,
+    setError,
+    hasUnsavedChanges,
+    requestClose,
+  };
+}

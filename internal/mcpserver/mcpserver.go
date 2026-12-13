@@ -1,0 +1,517 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"noone/internal/app"
+	"noone/internal/nnep"
+	"noone/internal/store"
+)
+
+type ctxKeyReqID struct{}
+type ctxKeyHTTPReqCtx struct{}
+
+type Status struct {
+	Running        bool   `json:"running"`
+	Address        string `json:"address"`
+	URL            string `json:"url"`
+	ConfiguredAddr string `json:"configured_addr"`
+}
+
+type Server struct {
+	app *app.Service
+
+	mu             sync.Mutex
+	srv            *http.Server
+	ln             net.Listener
+	addr           string
+	configuredAddr string
+	running        bool
+}
+
+func New(appSvc *app.Service) *Server {
+	return &Server{app: appSvc, configuredAddr: "127.0.0.1:18765"}
+}
+
+func (s *Server) SetConfiguredAddr(addr string) {
+	if strings.TrimSpace(addr) == "" {
+		return
+	}
+	s.mu.Lock()
+	s.configuredAddr = addr
+	s.mu.Unlock()
+}
+
+func (s *Server) Status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		return Status{Running: false, Address: s.addr, ConfiguredAddr: s.configuredAddr}
+	}
+	return Status{
+		Running:        true,
+		Address:        s.addr,
+		URL:            fmt.Sprintf("http://%s/mcp", s.addr),
+		ConfiguredAddr: s.configuredAddr,
+	}
+}
+
+func (s *Server) Start(addr string) (Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return Status{
+			Running:        true,
+			Address:        s.addr,
+			URL:            fmt.Sprintf("http://%s/mcp", s.addr),
+			ConfiguredAddr: s.configuredAddr,
+		}, nil
+	}
+	if strings.TrimSpace(addr) == "" {
+		if strings.TrimSpace(s.configuredAddr) != "" {
+			addr = s.configuredAddr
+		} else {
+			addr = "127.0.0.1:18765"
+		}
+	}
+	s.configuredAddr = addr
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return Status{}, fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q", host)
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return Status{}, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", s.Handler())
+
+	httpSrv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	s.ln = ln
+	s.srv = httpSrv
+	s.addr = ln.Addr().String()
+	s.running = true
+
+	go func() {
+		_ = httpSrv.Serve(ln)
+		s.mu.Lock()
+		if s.srv == httpSrv {
+			s.running = false
+			s.srv = nil
+			s.ln = nil
+		}
+		s.mu.Unlock()
+	}()
+
+	return Status{
+		Running:        true,
+		Address:        s.addr,
+		URL:            fmt.Sprintf("http://%s/mcp", s.addr),
+		ConfiguredAddr: s.configuredAddr,
+	}, nil
+}
+
+func (s *Server) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return nil
+	}
+	srv := s.srv
+	s.srv = nil
+	s.ln = nil
+	s.running = false
+	s.mu.Unlock()
+
+	if srv != nil {
+		return srv.Shutdown(ctx)
+	}
+	return nil
+}
+
+func (s *Server) Handler() http.Handler {
+	mcpSrv := s.buildServer()
+	jsonHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+		return mcpSrv
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:                    true,
+		JSONResponse:                 true,
+		PropagateRequestCancellation: true,
+	})
+	sseHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+		return mcpSrv
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:                    true,
+		JSONResponse:                 false,
+		PropagateRequestCancellation: true,
+	})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID := fmt.Sprintf("mcp_%d", time.Now().UnixNano())
+
+		if !isAllowedLoopbackHost(r.Host) {
+			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.host", "", "", "host_denied")
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			if !isAllowedLoopbackOrigin(origin) {
+				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.origin", "", "", "origin_denied")
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+		}
+
+		authz := strings.TrimSpace(r.Header.Get("Authorization"))
+		if !strings.HasPrefix(authz, "Bearer ") {
+			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
+			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		token := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+		if _, err := s.app.AuthenticateMCPToken(r.Context(), token); err != nil {
+			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
+			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
+			http.Error(w, "invalid or disabled platform mcp key", http.StatusUnauthorized)
+			return
+		}
+
+		useSSE := false
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, 4*1024*1024)
+			bodyBytes, err := io.ReadAll(r.Body)
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					http.Error(w, "request body exceeds 4 MiB limit", http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, "failed to read request body", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+
+			if err := validateHeaderConsistency(r.Header, bodyBytes); err != nil {
+				s.app.LogMCPDenied(r.Context(), app.PlatformMCPClientID, reqID, "mcp.header_check", "", "", "header_mismatch")
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			useSSE = wantsProgressStream(r.Header, bodyBytes)
+		}
+
+		httpReqCtx := r.Context()
+		ctx := context.WithValue(httpReqCtx, ctxKeyReqID{}, reqID)
+		ctx = context.WithValue(ctx, ctxKeyHTTPReqCtx{}, httpReqCtx)
+		if useSSE {
+			sseHandler.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		jsonHandler.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isAllowedLoopbackHost(hostHeader string) bool {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		return isLoopbackHostname(parsedHost)
+	}
+	return isLoopbackHostname(strings.Trim(h, "[]"))
+}
+
+func isAllowedLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return isLoopbackHostname(u.Hostname())
+}
+
+type jsonRPCEnvelope struct {
+	Method string `json:"method"`
+	Params struct {
+		Name string `json:"name"`
+		Meta struct {
+			ProgressToken any `json:"progressToken"`
+		} `json:"_meta"`
+	} `json:"params"`
+}
+
+func wantsProgressStream(h http.Header, body []byte) bool {
+	accept := strings.ToLower(h.Get("Accept"))
+	if !strings.Contains(accept, "text/event-stream") {
+		return false
+	}
+	var env jsonRPCEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return false
+	}
+	return env.Params.Meta.ProgressToken != nil
+}
+
+// Tie tool execution to the originating HTTP request across all MCP protocol versions
+// and emit monotonic progress notifications when _meta.progressToken is supplied.
+func withToolContext(ctx context.Context, req *mcp.CallToolRequest) (context.Context, func()) {
+	workCtx, cancel := context.WithCancel(ctx)
+	var stopAfter func() bool
+	if httpCtx, ok := ctx.Value(ctxKeyHTTPReqCtx{}).(context.Context); ok && httpCtx != nil && httpCtx != ctx {
+		stopAfter = context.AfterFunc(httpCtx, cancel)
+	}
+	if req != nil && req.Session != nil && req.Params != nil {
+		if token := req.Params.GetProgressToken(); token != nil {
+			var mu sync.Mutex
+			var lastProgress float64 = -1
+			workCtx = app.WithProgress(workCtx, func(progress, total float64, message string) {
+				if workCtx.Err() != nil {
+					return
+				}
+				mu.Lock()
+				if progress <= lastProgress {
+					mu.Unlock()
+					return
+				}
+				lastProgress = progress
+				mu.Unlock()
+				_ = req.Session.NotifyProgress(workCtx, &mcp.ProgressNotificationParams{
+					ProgressToken: token,
+					Progress:      progress,
+					Total:         total,
+					Message:       message,
+				})
+			})
+		}
+	}
+	return workCtx, func() {
+		if stopAfter != nil {
+			stopAfter()
+		}
+		cancel()
+	}
+}
+
+func validateHeaderConsistency(h http.Header, body []byte) error {
+	hdrMethod := strings.TrimSpace(h.Get("Mcp-Method"))
+	hdrName := strings.TrimSpace(h.Get("Mcp-Name"))
+	if hdrMethod == "" && hdrName == "" {
+		return nil
+	}
+	var env jsonRPCEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return errors.New("malformed JSON-RPC body")
+	}
+	if hdrMethod != "" && hdrMethod != env.Method {
+		return fmt.Errorf("Mcp-Method header %q does not match JSON-RPC method %q", hdrMethod, env.Method)
+	}
+	if hdrName != "" {
+		if env.Method != "tools/call" && env.Method != "prompts/get" {
+			return fmt.Errorf("Mcp-Name header %q is not valid for JSON-RPC method %q", hdrName, env.Method)
+		}
+		if env.Params.Name == "" || hdrName != env.Params.Name {
+			return fmt.Errorf("Mcp-Name header %q does not match JSON-RPC params.name %q", hdrName, env.Params.Name)
+		}
+	}
+	return nil
+}
+
+func actorFromCtx(ctx context.Context) app.Actor {
+	reqID, _ := ctx.Value(ctxKeyReqID{}).(string)
+	return app.Actor{
+		Type:      "mcp",
+		ClientID:  app.PlatformMCPClientID,
+		RequestID: reqID,
+	}
+}
+
+func (s *Server) buildServer() *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{
+		Name:    "noone-mcp",
+		Version: "0.2.0",
+	}, nil)
+
+	for _, spec := range s.Tools() {
+		spec.Register(srv)
+	}
+
+	return srv
+}
+
+func (s *Server) authorizePluginTool(ctx context.Context, actor app.Actor, toolName, siteID, path, requiredScope string) ([]string, *mcp.CallToolResult) {
+	roots, err := s.app.AuthorizeMCPPlugin(ctx, siteID, requiredScope)
+	if err == nil {
+		return roots, nil
+	}
+	code := "access_denied"
+	msg := err.Error()
+	switch {
+	case errors.Is(err, app.ErrPluginNotAuthorized):
+		code = "authorization_required"
+		msg = fmt.Sprintf(
+			"authorization_required: site %q is not authorized for %q. Grant this plugin permission for the site in NoOne Desktop -> MCP Access -> Site Plugin Authorizations.",
+			siteID, requiredScope,
+		)
+	case errors.Is(err, app.ErrPluginAuthExpired):
+		code = "authorization_expired"
+		msg = fmt.Sprintf(
+			"authorization_expired: plugin authorization for site %q has expired. Renew it in NoOne Desktop -> MCP Access -> Site Plugin Authorizations.",
+			siteID,
+		)
+	case errors.Is(err, app.ErrSiteArchived):
+		code = "site_archived"
+		msg = fmt.Sprintf("site_archived: site %q is archived; remote plugin operations are disabled.", siteID)
+	}
+	scopes, effectiveRoots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, siteID)
+	authScope := &store.ActivityAuthScope{
+		RequiredScope: requiredScope,
+		Scopes:        scopes,
+		AllowedRoots:  effectiveRoots,
+		Expired:       expired,
+	}
+	if expiresAt != nil {
+		authScope.ExpiresAt = *expiresAt
+	}
+	s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, path, code, &store.ActivityDetails{
+		Summary: "MCP tool authorization denied",
+		Params: map[string]any{
+			"tool":           toolName,
+			"requested_path": path,
+		},
+		TargetPath: path,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"error_code":    code,
+			"error_message": msg,
+		},
+		HighRisk: requiredScope == app.ScopeFileWrite,
+	})
+	return nil, &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
+	}
+}
+
+func errToolResult(err error) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+	}
+}
+
+func redactEndpoint(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func (s *Server) enrichMCPSite(ctx context.Context, st store.Site) map[string]any {
+	scopes, roots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, st.ID)
+	permInfo := map[string]any{
+		"scopes":        scopes,
+		"allowed_roots": roots,
+	}
+	if expiresAt != nil {
+		permInfo["expires_at"] = *expiresAt
+		permInfo["expired"] = expired
+	}
+	return s.formatMCPSite(st, permInfo)
+}
+
+func (s *Server) enrichMCPSiteWithPerm(st store.Site, p store.MCPSitePermission, exists bool) map[string]any {
+	scopes := []string{}
+	roots := []string{}
+	permInfo := map[string]any{}
+	if exists {
+		expired := false
+		if p.ExpiresAt != nil && strings.TrimSpace(*p.ExpiresAt) != "" {
+			t, err := time.Parse(time.RFC3339, *p.ExpiresAt)
+			if err != nil || time.Now().UTC().After(t) {
+				expired = true
+			}
+			permInfo["expires_at"] = *p.ExpiresAt
+			permInfo["expired"] = expired
+		}
+		if !expired {
+			if p.Scopes != nil {
+				scopes = p.Scopes
+			}
+			if p.AllowedRoots != nil {
+				roots = p.AllowedRoots
+			}
+		}
+	}
+	permInfo["scopes"] = scopes
+	permInfo["allowed_roots"] = roots
+	return s.formatMCPSite(st, permInfo)
+}
+
+func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[string]any {
+	return map[string]any{
+		"id":                       st.ID,
+		"group_id":                 st.GroupID,
+		"name":                     st.Name,
+		"runtime":                  st.Runtime,
+		"endpoint":                 redactEndpoint(st.Endpoint),
+		"proxy_url":                nnep.RedactProxyURL(st.ProxyURL),
+		"proxy_has_auth":           st.ProxyHasAuth,
+		"tls_verify":               st.TLSVerify,
+		"has_custom_ca":            st.CACertPEM != "",
+		"custom_header_names":      st.CustomHeaderNames,
+		"custom_query_param_names": st.CustomQueryParamNames,
+		"traffic_profile_id":       st.TrafficProfileID,
+		"traffic_profile_hash":     st.TrafficProfileHash,
+		"pending_hash":             st.PendingTrafficHash,
+		"deployed_traffic_hash":    st.DeployedTrafficHash,
+		"credential_bound":         st.CredentialBound,
+		"last_connected_at":        st.LastConnectedAt,
+		"last_error":               st.LastError,
+		"created_at":               st.CreatedAt,
+		"plugin_permissions":       permInfo,
+	}
+}
+
+func toMap(v any) map[string]any {
+	b, _ := json.Marshal(v)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	return m
+}

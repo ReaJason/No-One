@@ -1,0 +1,355 @@
+import React from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  ArrowRight01Icon,
+  ArrowTurnBackwardIcon,
+  Copy01Icon,
+  Delete02Icon,
+  FileAddIcon,
+  FolderAddIcon,
+  RefreshIcon,
+  Search01Icon,
+  SidebarLeftIcon,
+  Upload01Icon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { FolderIcon } from '@/components/file-manager/FileIcons';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { pushToast } from '@/components/ui/toast';
+import { TooltipGroup, TooltipGroupStrip, TooltipLabel } from '@/components/ui/tooltip';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { copyText } from '@/lib/clipboard';
+import { useI18n } from '@/lib/i18n';
+import type { FsListResponse, RuntimeType } from '@/types';
+
+export interface BreadcrumbItem {
+  label: string;
+  path: string;
+  collapsed: boolean;
+}
+
+interface Props {
+  runtime: RuntimeType;
+  treeOpen: boolean;
+  onToggleTree: () => void;
+  listing: FsListResponse | null;
+  pathInput: string;
+  onPathInputChange: (value: string) => void;
+  onNavigate: (path: string) => void;
+  onRefresh: () => void;
+  busy: boolean;
+  refreshing: boolean;
+  offlineCachedMode: boolean;
+  onOpenMkdir: () => void;
+  onOpenNewFile: () => void;
+  uploadInputRef: React.RefObject<HTMLInputElement | null>;
+  onUploadChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  compactBreadcrumbs: BreadcrumbItem[];
+  entryFilter: string;
+  onEntryFilterChange: (value: string) => void;
+  sortBy: 'name' | 'size' | 'mtime';
+  onChangeSortBy: (v: 'name' | 'size' | 'mtime') => void;
+  order: 'asc' | 'desc';
+  onChangeOrder: (v: 'asc' | 'desc') => void;
+  pageSize: number;
+  onChangePageSize: (v: number) => void;
+  selectedCount: number;
+  onOpenBatchDelete: () => void;
+  onClearSelection: () => void;
+}
+
+export const FileManagerToolbar: React.FC<Props> = ({
+  runtime,
+  treeOpen,
+  onToggleTree,
+  listing,
+  pathInput,
+  onPathInputChange,
+  onNavigate,
+  onRefresh,
+  busy,
+  refreshing,
+  offlineCachedMode,
+  onOpenMkdir,
+  onOpenNewFile,
+  uploadInputRef,
+  onUploadChange,
+  compactBreadcrumbs,
+  entryFilter,
+  onEntryFilterChange,
+  sortBy,
+  onChangeSortBy,
+  order,
+  onChangeOrder,
+  pageSize,
+  onChangePageSize,
+  selectedCount,
+  onOpenBatchDelete,
+  onClearSelection,
+}) => {
+  const { t } = useI18n();
+  const showRefreshSpin = useDelayedLoading(refreshing);
+
+  return (
+    <TooltipGroup side="bottom" sideOffset={4}>
+      {/* Row 1: Path Navigation & Primary Actions */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 pb-2">
+        <TooltipLabel content={treeOpen ? t('fm.hide_tree') : t('fm.show_tree')}>
+          <Button
+            size="icon-sm"
+            variant={treeOpen ? 'secondary' : 'ghost'}
+            aria-label={treeOpen ? t('fm.hide_tree') : t('fm.show_tree')}
+            data-testid="fs-tree-toggle"
+            onClick={onToggleTree}
+          >
+            <HugeiconsIcon icon={SidebarLeftIcon} strokeWidth={2} />
+          </Button>
+        </TooltipLabel>
+
+        <Button
+          size="sm"
+          variant="ghost"
+          data-testid="fs-parent-btn"
+          onClick={() => listing?.parent_path && onNavigate(listing.parent_path)}
+          disabled={busy || !listing?.parent_path}
+        >
+          <HugeiconsIcon icon={ArrowTurnBackwardIcon} strokeWidth={2} data-icon="inline-start" />
+          {t('fm.parent')}
+        </Button>
+
+        <div className="flex min-w-52 flex-1 items-center gap-1">
+          <Input
+            className="h-7 min-w-0 flex-1 font-mono text-xs"
+            data-testid="fs-path-input"
+            value={pathInput}
+            onChange={(e) => onPathInputChange(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && onNavigate(pathInput)}
+            placeholder={
+              runtime === 'dotnet'
+                ? t('fm.path_placeholder_dotnet')
+                : t('fm.path_placeholder_unix')
+            }
+          />
+          <Button size="sm" data-testid="fs-go-btn" onClick={() => onNavigate(pathInput)}>
+            {t('fm.open')}
+          </Button>
+          <TooltipLabel content={t('common.refresh')}>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              data-testid="fs-refresh-btn"
+              aria-label={t('common.refresh')}
+              onClick={onRefresh}
+              disabled={busy}
+            >
+              <HugeiconsIcon
+                icon={RefreshIcon}
+                strokeWidth={2}
+                className={cn(showRefreshSpin && 'animate-spin')}
+              />
+            </Button>
+          </TooltipLabel>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="fs-mkdir-btn"
+            onClick={onOpenMkdir}
+            disabled={busy || !listing || offlineCachedMode}
+          >
+            <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} data-icon="inline-start" />
+            {t('fm.new_folder')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="fs-new-file-btn"
+            onClick={onOpenNewFile}
+            disabled={busy || !listing || offlineCachedMode}
+          >
+            <HugeiconsIcon icon={FileAddIcon} strokeWidth={2} data-icon="inline-start" />
+            {t('fm.new_file')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="fs-upload-btn"
+            onClick={() => uploadInputRef.current?.click()}
+            disabled={busy || !listing || offlineCachedMode}
+          >
+            <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('fm.upload')}
+          </Button>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            data-testid="fs-upload-input"
+            className="hidden"
+            onChange={onUploadChange}
+          />
+        </div>
+      </div>
+
+      {/* Row 2: Breadcrumb Bar + Filter / Sort Controls */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2.5 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {compactBreadcrumbs.length > 0 ? (
+            <TooltipGroupStrip className="flex min-w-0 items-center overflow-x-auto">
+              <nav
+                aria-label={t('fm.breadcrumb_aria')}
+                className="flex min-w-0 items-center gap-0.5"
+              >
+                {compactBreadcrumbs.map((crumb, idx) => {
+                  const isLast = idx === compactBreadcrumbs.length - 1;
+                  return (
+                    <React.Fragment key={`${crumb.path}-${idx}`}>
+                      {idx > 0 && (
+                        <HugeiconsIcon
+                          icon={ArrowRight01Icon}
+                          strokeWidth={2}
+                          className="size-3 shrink-0 text-muted-foreground/50"
+                        />
+                      )}
+                      <TooltipLabel content={crumb.path}>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(crumb.path)}
+                          className={cn(
+                            'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-muted',
+                            isLast
+                              ? 'font-semibold text-foreground'
+                              : 'text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          {idx === 0 && <FolderIcon className="size-3 shrink-0" />}
+                          <span className="truncate">{crumb.label}</span>
+                        </button>
+                      </TooltipLabel>
+                    </React.Fragment>
+                  );
+                })}
+              </nav>
+            </TooltipGroupStrip>
+          ) : (
+            <span className="font-mono text-[11px] text-muted-foreground">-</span>
+          )}
+
+          <span className="sr-only" data-testid="fs-resolved-path">
+            {listing?.resolved_path || '-'}
+          </span>
+
+          {listing?.resolved_path && (
+            <TooltipLabel content={`${t('common.copy')}: ${listing.resolved_path}`}>
+              <button
+                type="button"
+                aria-label={t('common.copy')}
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={async () => {
+                  if (await copyText(listing.resolved_path)) {
+                    pushToast(t('fm.toast_copied_dir'), 'success');
+                  }
+                }}
+              >
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
+              </button>
+            </TooltipLabel>
+          )}
+
+          <span
+            className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+            data-testid="fs-total-count"
+          >
+            {t('fm.items_count', { count: listing?.total ?? 0 })}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <InputGroup size="sm" className="w-40">
+            <InputGroupAddon align="inline-start">
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+            </InputGroupAddon>
+            <InputGroupInput
+              placeholder={t('fm.filter_name')}
+              data-testid="fs-filter-input"
+              value={entryFilter}
+              onChange={(e) => onEntryFilterChange(e.target.value)}
+            />
+          </InputGroup>
+          <NativeSelect
+            size="sm"
+            className="w-28"
+            aria-label={t('fm.sort_field_aria')}
+            data-testid="fs-sort-select"
+            value={sortBy}
+            disabled={offlineCachedMode}
+            onChange={(e) => onChangeSortBy(e.target.value as 'name' | 'size' | 'mtime')}
+          >
+            <NativeSelectOption value="name">{t('fm.sort_name')}</NativeSelectOption>
+            <NativeSelectOption value="size">{t('fm.sort_size')}</NativeSelectOption>
+            <NativeSelectOption value="mtime">{t('fm.sort_mtime')}</NativeSelectOption>
+          </NativeSelect>
+          <NativeSelect
+            size="sm"
+            className="w-20"
+            aria-label={t('fm.sort_order_aria')}
+            data-testid="fs-order-select"
+            value={order}
+            disabled={offlineCachedMode}
+            onChange={(e) => onChangeOrder(e.target.value as 'asc' | 'desc')}
+          >
+            <NativeSelectOption value="asc">{t('fm.order_asc')}</NativeSelectOption>
+            <NativeSelectOption value="desc">{t('fm.order_desc')}</NativeSelectOption>
+          </NativeSelect>
+          <NativeSelect
+            size="sm"
+            className="w-24"
+            aria-label={t('fm.items_per_page_aria')}
+            data-testid="fs-pagesize-select"
+            value={pageSize}
+            disabled={offlineCachedMode}
+            onChange={(e) => onChangePageSize(Number(e.target.value))}
+          >
+            <NativeSelectOption value={20}>20 {t('common.per_page')}</NativeSelectOption>
+            <NativeSelectOption value={50}>50 {t('common.per_page')}</NativeSelectOption>
+            <NativeSelectOption value={100}>100 {t('common.per_page')}</NativeSelectOption>
+            <NativeSelectOption value={200}>200 {t('common.per_page')}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      </div>
+
+      {/* Batch Action Bar */}
+      {selectedCount > 0 && !offlineCachedMode && (
+        <div
+          className="mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-md border border-sidebar-primary/20 bg-sidebar-primary/8 px-3 py-1.5 text-xs"
+          data-testid="fs-batch-bar"
+        >
+          <span className="font-medium text-foreground">
+            {t('fm.selected_count', { count: selectedCount })}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="destructive"
+              data-testid="fs-batch-delete-btn"
+              disabled={busy}
+              onClick={onOpenBatchDelete}
+            >
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('fm.delete_selected')}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={onClearSelection}>
+              {t('common.clear')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </TooltipGroup>
+  );
+};

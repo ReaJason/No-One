@@ -1,0 +1,121 @@
+package scriptgen
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"noone/internal/javagen"
+	"noone/internal/nnep"
+)
+
+// GenerateWithOptions generates a script/artifact set, routing advanced Java options to javagen CLI when provided.
+func GenerateWithOptions(ctx context.Context, runtime, profile, pskHex string, javaOpts *javagen.JavaOptions) (*GeneratedScript, error) {
+	if strings.EqualFold(strings.TrimSpace(runtime), "java") && javaOpts != nil {
+		return generateJavaCLI(ctx, pskHex, *javaOpts)
+	}
+	return GenerateWithProfile(runtime, profile, pskHex)
+}
+
+func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOptions) (*GeneratedScript, error) {
+	trafficProfile := nnep.DefaultTrafficProfile()
+	if opts.TrafficProfile != nil {
+		withHash, err := opts.TrafficProfile.WithHash()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		trafficProfile = withHash
+		opts.TrafficProfile = &trafficProfile
+	}
+	resp, err := javagen.DefaultRunner().Generate(ctx, pskHex, opts)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Artifacts) == 0 {
+		return nil, fmt.Errorf("javagen returned empty artifacts")
+	}
+
+	artifacts := make([]ScriptArtifact, len(resp.Artifacts))
+	for i, a := range resp.Artifacts {
+		artifacts[i] = ScriptArtifact{
+			Filename:    a.Filename,
+			ContentType: a.ContentType,
+			Encoding:    a.Encoding,
+			Content:     a.Content,
+			SHA256:      a.SHA256,
+		}
+	}
+
+	primary := artifacts[0]
+	var patch *ConnectionPatch
+	if opts.TrafficMatch != nil {
+		mode := strings.ToLower(strings.TrimSpace(opts.TrafficMatch.Mode))
+		name := strings.TrimSpace(opts.TrafficMatch.Name)
+		val := strings.TrimSpace(opts.TrafficMatch.Value)
+		if name != "" {
+			switch mode {
+			case "header":
+				if strings.EqualFold(name, "User-Agent") {
+					val = embedTokenInFakeUserAgent(val)
+				}
+				patch = &ConnectionPatch{
+					SuggestedHeaders: map[string]string{name: val},
+				}
+			case "req_param":
+				patch = &ConnectionPatch{
+					SuggestedQueryParams: map[string]string{name: val},
+				}
+			}
+		}
+	}
+	if opts.TrafficProfile != nil {
+		if patch == nil {
+			patch = &ConnectionPatch{}
+		}
+		for _, rule := range opts.TrafficProfile.Request.Match {
+			if !strings.EqualFold(strings.TrimSpace(rule.Op), "exact") || strings.TrimSpace(rule.Value) == "" || strings.Contains(rule.Value, "{{") {
+				continue
+			}
+			switch strings.ToLower(rule.Location) {
+			case "header":
+				if patch.SuggestedHeaders == nil {
+					patch.SuggestedHeaders = map[string]string{}
+				}
+				patch.SuggestedHeaders[rule.Name] = rule.Value
+			case "query":
+				if patch.SuggestedQueryParams == nil {
+					patch.SuggestedQueryParams = map[string]string{}
+				}
+				patch.SuggestedQueryParams[rule.Name] = rule.Value
+			}
+		}
+		if len(patch.SuggestedHeaders) == 0 && len(patch.SuggestedQueryParams) == 0 {
+			patch = nil
+		}
+	}
+
+	profileID := fmt.Sprintf("javagen:%s-%s-%s",
+		strings.ToLower(strings.TrimSpace(opts.Container)),
+		strings.ToLower(strings.TrimSpace(opts.Component)),
+		strings.ToLower(strings.TrimSpace(opts.Packer)),
+	)
+
+	return &GeneratedScript{
+		Runtime:            "java",
+		Profile:            profileID,
+		Filename:           primary.Filename,
+		ContentType:        primary.ContentType,
+		Content:            primary.Content,
+		PreviewContent:     redactScriptPreview(primary.Content, pskHex),
+		DeployGuide:        resp.DeployGuide,
+		RollbackGuide:      resp.RollbackGuide,
+		SHA256:             primary.SHA256,
+		ConnectorSHA256:    resp.ConnectorSHA256,
+		Artifacts:          artifacts,
+		ConnectionPatch:    patch,
+		AvailableProfiles:  ProfilesForRuntime("java"),
+		TrafficProfile:     &trafficProfile,
+		TrafficProfileID:   trafficProfile.ID,
+		TrafficProfileHash: trafficProfile.Hash,
+	}, nil
+}

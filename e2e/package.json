@@ -1,0 +1,15 @@
+{
+  "name": "noone-e2e-tests",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "playwright test",
+    "test:chromium": "playwright test --project=chromium",
+    "test:webkit": "playwright test --project=webkit",
+    "test:smoke": "playwright test tests/groups.spec.ts tests/webkit-compat.spec.ts",
+    "test:javagen": "playwright test tests/javagen.spec.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0"
+  }
+}

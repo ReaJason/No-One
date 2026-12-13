@@ -1,0 +1,54 @@
+# 桌面运行时与前端应用
+
+NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条件编译支持 macOS 原生 `WKWebView`（`mygo`）、跨平台浏览器托起（`nogui` / Linux / Windows）以及无头模式（`-headless`）三种运行形态。
+
+## 职责与事实源
+
+| 组件 | 职责 | 源码与配置入口 |
+| --- | --- | --- |
+| 启动入口与模式分发 | CLI 参数解析（`-workspace`、`-dev-url`、`-http-addr`、`-mcp-addr`、`-static-dir`、`-secret-mode`、`-headless`）、会话令牌生成与预加载脚本注入 | [`main.go`](../../cmd/noone-desktop/main.go) |
+| macOS 原生桌面壳 | `!nogui && darwin` 构建入口，集成 `mygo` 窗口管理、多站点独立窗口、系统主题同步与原生保存文件对话框 | [`desktop_mygo.go`](../../cmd/noone-desktop/desktop_mygo.go)、[`windows.go`](../../cmd/noone-desktop/windows.go) |
+| 无原生 GUI 运行器 | `nogui || !darwin` 构建入口，启动回环控制面并按平台调起系统默认浏览器 | [`desktop_nogui.go`](../../cmd/noone-desktop/desktop_nogui.go) |
+| 前端资源嵌入层 | 通过 `-tags embedui` 将 `frontend/dist` 嵌入单一发布二进制；未带 tag 时返回 `nil` 并由 `-static-dir` 或 `-dev-url` 提供静态资源 | [`uiassets.go`](../../internal/uiassets/uiassets.go)、[`uiassets_embed.go`](../../internal/uiassets/uiassets_embed.go) |
+| 前端 API 唯一入口与核心壳 | 收口全部后端 HTTP 调用、会话令牌读取与注入（桌面 `window.__NOONE__` / `<meta>` / 开发态 `sessionStorage`）、主界面与类型定义 | [`api.ts`](../../frontend/src/api.ts)、[`App.tsx`](../../frontend/src/App.tsx)、[`types.ts`](../../frontend/src/types.ts) |
+| 前端错误分类与双语 i18n | 统一错误分类与提示映射、中英文文案字典（`EN_MESSAGES` / `ZH_MESSAGES`）与静态检查脚本 | [`errors.ts`](../../frontend/src/lib/errors.ts)、[`i18n.tsx`](../../frontend/src/lib/i18n.tsx)、[`check-i18n.mjs`](../../frontend/scripts/check-i18n.mjs) |
+
+## 主运行路径与状态流转
+
+### 1. 三种启动形态与静态资源来源
+
+| 运行形态 | 构建/启动条件 | UI 承载方式 | 会话令牌传递 |
+| --- | --- | --- | --- |
+| macOS 原生桌面 | 默认 `darwin` 构建（`!nogui`） | `mygo` `WKWebView` 主窗口 + 按站点打开独立工作台窗口（`desktopWindowManager`） | 预加载脚本注入 `window.__NOONE__ = { apiBaseURL, token }` |
+| 跨平台单文件发布 | `-tags nogui,embedui`（或非 macOS `-tags embedui`） | `uiassets.FS()` 内存提供静态资源，自动拉起系统默认浏览器 | 同源 HTML `<meta>` / Cookie 会话 |
+| 无头与自动化调试 | `-headless -secret-mode file -workspace <tmp> [-static-dir frontend/dist]`（`just headless`） | 不打开窗口或浏览器，监听回环 HTTP 服务 | 由控制面输出或开发态换票（`POST /api/dev/session`）获取 |
+
+### 2. 多窗口与桌面能力桥接
+
+- `desktopWindowManager` 维护主窗口与各 `siteID` 工作台窗口的映射；打开同一站点时聚焦既有窗口避免重复创建，并在窗口开关时通过事件通知主窗口同步状态。
+- `SetThemeSource` 将前端主题切换（`system` / `light` / `dark`）同步到 `mygo.Theme`；`SaveFile` 调用原生保存对话框并以临时文件原子写入落盘（`writeFileAtomically`）。
+
+### 3. 前端请求与状态约定
+
+- 前端所有后端通信必须经由 [`api.ts`](../../frontend/src/api.ts)，自动附带 `X-NoOne-Token` 并将后端 `error_code` 转换为结构化 `ApiError` / `AppError`。
+- 所有用户可见文本通过 [`i18n.tsx`](../../frontend/src/lib/i18n.tsx) 的 `t()` 输出，严禁在 TSX 组件中硬编码面向用户的可见文案。
+
+## 约束与失败行为
+
+1. **桌面依赖隔离**：`nogui` 及 Linux/Windows 构建严禁链接 `github.com/egoist/mygo` 与 `github.com/ebitengine/purego`，由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestNoGUIBinaryDecoupledFromMyGo` 验证；链接器死代码消除由 `TestNothingKeepsEveryMethod` 守护。
+2. **回环地址强制约束**：`-dev-url` 与回环 HTTP 监听地址均经 `isLoopbackHost` 校验（[`cmd/noone-desktop/guardrails_test.go`](../../cmd/noone-desktop/guardrails_test.go)），拒绝非回环开发源地址。
+3. **前端 API 收口**：除 `frontend/src/api.ts` 外，禁止任何 `.ts`/`.tsx` 文件直接调用 `fetch` 或 `new XMLHttpRequest`，由 `TestFrontendFetchCentralizedInAPITS` 强制拦截。
+4. **双语文案一致性**：[`i18n_guardrails_test.go`](../../internal/guardrails/i18n_guardrails_test.go) 的 `TestI18nCatalogCompleteness` 与 `pnpm --dir frontend run check:i18n` 共同校验 `EN_MESSAGES` 与 `ZH_MESSAGES` 键集完全对称、无重复/空值、模板占位符一致且无硬编码可见文本。
+
+## 验证命令
+
+```bash
+# 桌面入口单测、前端单测、i18n 检查、TypeScript 类型检查与生产构建
+just check
+CGO_ENABLED=0 go test -v ./cmd/noone-desktop/...
+
+# 无头模式联调与 Playwright E2E（含 Chromium / WebKit 兼容）
+just headless
+just e2e-smoke
+just e2e
+```

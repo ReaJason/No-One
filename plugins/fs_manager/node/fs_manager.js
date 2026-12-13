@@ -1,0 +1,807 @@
+'use strict';
+
+/**
+ * NoOne Official File Manager Plugin (fs.manager v1.0.0) for Node.js 16+.
+ * Zero external dependencies: uses built-in fs, path, os, crypto only.
+ */
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const MAX_WRITE_BYTES = 512 * 1024;
+const MAX_READ_BYTES = 512 * 1024;
+const DEFAULT_READ_BYTES = 64 * 1024;
+const MAX_READ_LINES = 1000;
+const DEFAULT_READ_LINES = 200;
+const MAX_CHUNK_BYTES = 1024 * 1024;
+const DEFAULT_CHUNK_BYTES = 256 * 1024;
+const MAX_PAGE_SIZE = 500;
+const DEFAULT_PAGE_SIZE = 100;
+const RE_UPLOAD_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+function argStr(args, k, def) {
+  if (!args || !args[k] || args[k].length === 0) return def;
+  return args[k].toString('utf8');
+}
+
+function argInt(args, k, def) {
+  const s = argStr(args, k, '');
+  if (s === '') return def;
+  const v = parseInt(s, 10);
+  return Number.isFinite(v) ? v : def;
+}
+
+function errOut(code, msg) {
+  return { ok: '0', error_code: code, error_message: String(msg || code) };
+}
+
+function mapFsErr(e) {
+  const c = e && e.code ? e.code : '';
+  if (c === 'ENOENT') return errOut('path_not_found', e.message);
+  if (c === 'EACCES' || c === 'EPERM' || c === 'EROFS') return errOut('permission_denied', e.message);
+  if (c === 'EEXIST') return errOut('already_exists', e.message);
+  if (c === 'EISDIR') return errOut('not_a_file', e.message);
+  if (c === 'ENOTDIR') return errOut('not_a_directory', e.message);
+  if (c === 'ENOTEMPTY') return errOut('dir_not_empty', e.message);
+  return errOut('io_error', e && e.message ? e.message : String(e));
+}
+
+function isDanglingSymlink(rawPath) {
+  const abs = path.resolve(rawPath || process.cwd());
+  try {
+    const lst = fs.lstatSync(abs);
+    if (lst.isSymbolicLink()) {
+      try {
+        fs.realpathSync(abs);
+        return false;
+      } catch (_) {
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
+function resolveRealOrParent(p) {
+  const abs = path.resolve(p || process.cwd());
+  try {
+    return fs.realpathSync(abs);
+  } catch (_) {
+    // Walk up until an existing ancestor is found, then join the remaining segments
+    const parts = [];
+    let cur = abs;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return abs;
+      }
+      parts.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realAnc = fs.realpathSync(cur);
+        return path.join(realAnc, ...parts);
+      } catch (__) {}
+    }
+  }
+}
+
+function isWithinAllowedRoots(resolvedPath, allowedRootsRaw) {
+  if (!allowedRootsRaw) return true;
+  const roots = allowedRootsRaw.split('\n').map((s) => s.trim()).filter(Boolean);
+  if (roots.length === 0) return true;
+  const normTarget = path.resolve(resolvedPath);
+  for (const r of roots) {
+    const normRoot = resolveRealOrParent(r);
+    if (normTarget === normRoot) return true;
+    const prefix = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+    if (normTarget.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function isRootPath(p) {
+  const parsed = path.parse(path.resolve(p));
+  return path.resolve(p) === parsed.root;
+}
+
+function detectBinary(buf) {
+  const n = Math.min(buf.length, 8192);
+  if (n === 0) return false;
+  let ctrl = 0;
+  for (let i = 0; i < n; i++) {
+    const b = buf[i];
+    if (b === 0) return true;
+    if (b < 7 || (b > 13 && b < 32 && b !== 27)) ctrl++;
+  }
+  return (ctrl / n) > 0.1;
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(65536);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(buf.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function checkAccess(p, mode) {
+  try {
+    fs.accessSync(p, mode);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function handleList(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '') || process.cwd();
+  const page = Math.max(1, argInt(args, 'page', 1));
+  const pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, argInt(args, 'page_size', DEFAULT_PAGE_SIZE)));
+  const sortBy = argStr(args, 'sort', 'name');
+  const order = argStr(args, 'order', 'asc') === 'desc' ? 'desc' : 'asc';
+
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  let st;
+  try {
+    st = fs.statSync(resolved);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  if (!st.isDirectory()) {
+    return errOut('not_a_directory', 'path is not a directory');
+  }
+
+  let names;
+  try {
+    names = fs.readdirSync(resolved);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  if (names.length > 50000) {
+    return errOut('payload_too_large', 'directory exceeds 50000 entry listing cap');
+  }
+
+  const entries = [];
+  for (const name of names) {
+    const full = path.join(resolved, name);
+    let lst = null;
+    let rst = null;
+    let symlinkTarget = '';
+    try {
+      lst = fs.lstatSync(full);
+      if (lst.isSymbolicLink()) {
+        try { symlinkTarget = fs.readlinkSync(full); } catch (_) {}
+        try { rst = fs.statSync(full); } catch (_) { rst = lst; }
+      } else {
+        rst = lst;
+      }
+    } catch (_) {
+      continue;
+    }
+    let type = 'other';
+    if (lst.isSymbolicLink() && !rst.isDirectory() && !rst.isFile()) {
+      type = 'symlink';
+    } else if (rst.isDirectory()) {
+      type = 'dir';
+    } else if (rst.isFile()) {
+      type = 'file';
+    }
+    entries.push({
+      name,
+      path: full,
+      type,
+      size: rst.isDirectory() ? 0 : rst.size,
+      mtime: Math.floor(rst.mtimeMs / 1000),
+      readable: checkAccess(full, fs.constants.R_OK),
+      writable: checkAccess(full, fs.constants.W_OK),
+      symlink_target: symlinkTarget,
+    });
+  }
+
+  const dirMult = order === 'desc' ? -1 : 1;
+  entries.sort((a, b) => {
+    let cmp = 0;
+    if (sortBy === 'size') {
+      cmp = a.size - b.size;
+    } else if (sortBy === 'mtime') {
+      cmp = a.mtime - b.mtime;
+    } else {
+      cmp = a.name.localeCompare(b.name);
+    }
+    if (cmp !== 0) return cmp * dirMult;
+    return a.name.localeCompare(b.name);
+  });
+
+  const total = entries.length;
+  const start = (page - 1) * pageSize;
+  const slice = start < total ? entries.slice(start, start + pageSize) : [];
+  const hasMore = (start + slice.length) < total;
+  const parentPath = isRootPath(resolved) ? '' : path.dirname(resolved);
+
+  return {
+    ok: '1',
+    resolved_path: resolved,
+    parent_path: parentPath,
+    total: String(total),
+    page: String(page),
+    page_size: String(pageSize),
+    has_more: hasMore ? '1' : '0',
+    entries: JSON.stringify(slice),
+  };
+}
+
+function handleRead(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  if (isDanglingSymlink(rawPath)) {
+    return errOut('permission_denied', 'refusing unresolved symlink');
+  }
+  const mode = argStr(args, 'mode', 'bytes');
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  let st;
+  try {
+    st = fs.statSync(resolved);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  if (st.isDirectory()) return errOut('not_a_file', 'path is a directory');
+  const fileSize = st.size;
+
+  if (mode === 'lines') {
+    const startLine = Math.max(1, argInt(args, 'start_line', 1));
+    const maxLines = Math.max(1, Math.min(MAX_READ_LINES, argInt(args, 'limit', DEFAULT_READ_LINES)));
+    let fd;
+    try {
+      fd = fs.openSync(resolved, 'r');
+    } catch (e) {
+      return mapFsErr(e);
+    }
+    try {
+      // Sample first 8 KiB for binary check (use actual read count pn to avoid uninitialized memory)
+      const probe = Buffer.allocUnsafe(Math.min(8192, fileSize));
+      const pn = probe.length > 0 ? fs.readSync(fd, probe, 0, probe.length, 0) : 0;
+      const sample = probe.subarray(0, pn);
+      if (detectBinary(sample)) {
+        return {
+          ok: '1',
+          resolved_path: resolved,
+          file_size: String(fileSize),
+          offset: '0',
+          next_offset: String(pn),
+          eof: pn >= fileSize ? '1' : '0',
+          is_binary: '1',
+          encoding: 'binary',
+          content: sample,
+        };
+      }
+      // Byte-accurate line scan: preserves UTF-8 across block boundaries, O(1) memory while skipping,
+      // enforces MAX_READ_BYTES per line, and computes EOF strictly from consumedBytes >= fileSize.
+      const ioBuf = Buffer.allocUnsafe(65536);
+      let filePos = 0;
+      let curLine = 1;
+      const outChunks = [];
+      let outBytes = 0;
+      let linesRead = 0;
+      let lineParts = [];
+      let lineBytes = 0;
+      let hitByteCap = false;
+      let consumedBytes = 0;
+
+      while (filePos < fileSize && linesRead < maxLines && !hitByteCap) {
+        const n = fs.readSync(fd, ioBuf, 0, ioBuf.length, filePos);
+        if (n <= 0) break;
+        let segStart = 0;
+        for (let i = 0; i < n; i++) {
+          if (ioBuf[i] === 0x0a) {
+            const sliceLen = (i + 1) - segStart;
+            if (curLine >= startLine) {
+              if (lineBytes + sliceLen > MAX_READ_BYTES) {
+                if (linesRead === 0) {
+                  return errOut('payload_too_large', 'single line exceeds 512 KiB; use bytes mode');
+                }
+                hitByteCap = true;
+                break;
+              }
+              const piece = Buffer.from(ioBuf.subarray(segStart, i + 1));
+              lineParts.push(piece);
+              lineBytes += piece.length;
+              if (outBytes + lineBytes > MAX_READ_BYTES) {
+                if (linesRead === 0) {
+                  return errOut('payload_too_large', 'single line exceeds 512 KiB; use bytes mode');
+                }
+                hitByteCap = true;
+                break;
+              }
+              for (const p of lineParts) outChunks.push(p);
+              outBytes += lineBytes;
+              linesRead++;
+              consumedBytes = filePos + i + 1;
+              lineParts = [];
+              lineBytes = 0;
+              curLine++;
+              segStart = i + 1;
+              if (linesRead >= maxLines) break;
+            } else {
+              curLine++;
+              segStart = i + 1;
+            }
+          }
+        }
+        if (!hitByteCap && linesRead < maxLines && segStart < n) {
+          if (curLine >= startLine) {
+            const remLen = n - segStart;
+            if (lineBytes + remLen > MAX_READ_BYTES) {
+              if (linesRead === 0) {
+                return errOut('payload_too_large', 'single line exceeds 512 KiB; use bytes mode');
+              }
+              hitByteCap = true;
+            } else {
+              lineParts.push(Buffer.from(ioBuf.subarray(segStart, n)));
+              lineBytes += remLen;
+            }
+          }
+        }
+        filePos += n;
+      }
+
+      if (!hitByteCap && linesRead < maxLines && filePos >= fileSize) {
+        if (lineBytes > 0 && curLine >= startLine) {
+          if (outBytes + lineBytes <= MAX_READ_BYTES) {
+            for (const p of lineParts) outChunks.push(p);
+            outBytes += lineBytes;
+            linesRead++;
+            consumedBytes = fileSize;
+          } else if (linesRead === 0) {
+            return errOut('payload_too_large', 'single line exceeds 512 KiB; use bytes mode');
+          } else {
+            hitByteCap = true;
+          }
+        } else {
+          consumedBytes = fileSize;
+        }
+      }
+
+      const eof = !hitByteCap && consumedBytes >= fileSize;
+      return {
+        ok: '1',
+        resolved_path: resolved,
+        file_size: String(fileSize),
+        offset: String(startLine),
+        next_offset: String(startLine + linesRead),
+        eof: eof ? '1' : '0',
+        is_binary: '0',
+        encoding: 'utf-8',
+        content: Buffer.concat(outChunks),
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  // Default: bytes mode
+  const offset = argInt(args, 'offset', 0);
+  const limit = Math.max(1, Math.min(MAX_READ_BYTES, argInt(args, 'limit', DEFAULT_READ_BYTES)));
+  if (offset < 0 || offset > fileSize) {
+    return errOut('invalid_range', 'offset out of range');
+  }
+  const toRead = Math.min(limit, fileSize - offset);
+  let fd;
+  try {
+    fd = fs.openSync(resolved, 'r');
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  try {
+    const buf = Buffer.allocUnsafe(toRead);
+    let n = 0;
+    if (toRead > 0) {
+      n = fs.readSync(fd, buf, 0, toRead, offset);
+    }
+    const content = buf.subarray(0, n);
+    let isBin = detectBinary(content);
+    if (!isBin && offset > 0 && fileSize > 0) {
+      const head = Buffer.allocUnsafe(Math.min(8192, fileSize));
+      const hn = fs.readSync(fd, head, 0, head.length, 0);
+      isBin = detectBinary(head.subarray(0, hn));
+    }
+    const nextOffset = offset + n;
+    return {
+      ok: '1',
+      resolved_path: resolved,
+      file_size: String(fileSize),
+      offset: String(offset),
+      next_offset: String(nextOffset),
+      eof: nextOffset >= fileSize ? '1' : '0',
+      is_binary: isBin ? '1' : '0',
+      encoding: isBin ? 'binary' : 'utf-8',
+      content,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function handleWrite(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  if (isDanglingSymlink(rawPath)) {
+    return errOut('permission_denied', 'refusing to write through unresolved symlink');
+  }
+  const content = (args && Buffer.isBuffer(args.content)) ? args.content : Buffer.alloc(0);
+  if (content.length > MAX_WRITE_BYTES) {
+    return errOut('payload_too_large', 'content exceeds 512 KiB');
+  }
+  const createParents = argStr(args, 'create_parents', '0') === '1';
+  const overwrite = argStr(args, 'overwrite', '1') !== '0';
+
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+
+  let exists = false;
+  try {
+    const st = fs.statSync(resolved);
+    if (st.isDirectory()) return errOut('not_a_file', 'target is a directory');
+    exists = true;
+  } catch (e) {
+    if (e.code !== 'ENOENT') return mapFsErr(e);
+  }
+  if (exists && !overwrite) {
+    return errOut('already_exists', 'file already exists');
+  }
+
+  const parentDir = path.dirname(resolved);
+  if (!fs.existsSync(parentDir)) {
+    if (!createParents) return errOut('path_not_found', 'parent directory does not exist');
+    try {
+      fs.mkdirSync(parentDir, { recursive: true });
+    } catch (e) {
+      return mapFsErr(e);
+    }
+  }
+
+  try {
+    fs.writeFileSync(resolved, content);
+    const st = fs.statSync(resolved);
+    return {
+      ok: '1',
+      resolved_path: fs.realpathSync(resolved),
+      bytes_written: String(content.length),
+      mtime: String(Math.floor(st.mtimeMs / 1000)),
+    };
+  } catch (e) {
+    return mapFsErr(e);
+  }
+}
+
+function handleUpload(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  const uploadId = argStr(args, 'upload_id', '');
+  const offset = argInt(args, 'offset', -1);
+  const isLast = argStr(args, 'is_last', '0') === '1';
+  const expectedSha = argStr(args, 'expected_sha256', '').toLowerCase();
+  const createParents = argStr(args, 'create_parents', '0') === '1';
+  const chunk = (args && Buffer.isBuffer(args.chunk)) ? args.chunk : Buffer.alloc(0);
+
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing to upload through unresolved symlink');
+  if (!RE_UPLOAD_ID.test(uploadId)) return errOut('invalid_argument', 'invalid upload_id');
+  if (offset < 0) return errOut('invalid_range', 'offset must be >= 0');
+  if (chunk.length > MAX_CHUNK_BYTES) return errOut('payload_too_large', 'chunk exceeds 1 MiB');
+
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+
+  const tmpPath = path.join(os.tmpdir(), 'noone-upload-' + uploadId + '.part');
+  try {
+    if (offset === 0) {
+      fs.writeFileSync(tmpPath, chunk);
+    } else {
+      let st;
+      try {
+        st = fs.statSync(tmpPath);
+      } catch (e) {
+        return errOut('invalid_range', 'upload session not found for non-zero offset');
+      }
+      if (st.size !== offset) {
+        return errOut('invalid_range', `expected offset ${st.size}, got ${offset}`);
+      }
+      fs.appendFileSync(tmpPath, chunk);
+    }
+
+    const receivedBytes = offset + chunk.length;
+    if (!isLast) {
+      return {
+        ok: '1',
+        resolved_path: resolved,
+        received_bytes: String(receivedBytes),
+        finished: '0',
+      };
+    }
+
+    const actualSha = sha256File(tmpPath);
+    if (expectedSha && actualSha !== expectedSha) {
+      try { fs.unlinkSync(tmpPath); } catch (_) {}
+      return errOut('checksum_mismatch', `expected ${expectedSha}, got ${actualSha}`);
+    }
+
+    const parentDir = path.dirname(resolved);
+    if (!fs.existsSync(parentDir)) {
+      if (!createParents) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        return errOut('path_not_found', 'parent directory does not exist');
+      }
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
+
+    // Atomic replace (fallback to copy+rename in target dir if cross-device EXDEV)
+    try {
+      fs.renameSync(tmpPath, resolved);
+    } catch (e) {
+      if (e && e.code === 'EXDEV') {
+        const localTmp = path.join(parentDir, '.noone-tmp-' + uploadId);
+        fs.copyFileSync(tmpPath, localTmp);
+        fs.renameSync(localTmp, resolved);
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+      } else {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        throw e;
+      }
+    }
+
+    return {
+      ok: '1',
+      resolved_path: fs.realpathSync(resolved),
+      received_bytes: String(receivedBytes),
+      finished: '1',
+      sha256: actualSha,
+    };
+  } catch (e) {
+    return mapFsErr(e);
+  }
+}
+
+function handleDownload(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  const offset = argInt(args, 'offset', 0);
+  const chunkSize = Math.max(1, Math.min(MAX_CHUNK_BYTES, argInt(args, 'chunk_size', DEFAULT_CHUNK_BYTES)));
+  const withSha = argStr(args, 'with_sha256', '0') === '1';
+
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  let st;
+  try {
+    st = fs.statSync(resolved);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  if (st.isDirectory()) return errOut('not_a_file', 'path is a directory');
+  const fileSize = st.size;
+  if (offset < 0 || offset > fileSize) {
+    return errOut('invalid_range', 'offset out of range');
+  }
+  const toRead = Math.min(chunkSize, fileSize - offset);
+  let fd;
+  try {
+    fd = fs.openSync(resolved, 'r');
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  let chunk;
+  try {
+    const buf = Buffer.allocUnsafe(toRead);
+    const n = toRead > 0 ? fs.readSync(fd, buf, 0, toRead, offset) : 0;
+    chunk = buf.subarray(0, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const nextOffset = offset + chunk.length;
+  const eof = nextOffset >= fileSize;
+  const resp = {
+    ok: '1',
+    resolved_path: resolved,
+    file_size: String(fileSize),
+    mtime: String(Math.floor(st.mtimeMs / 1000)),
+    offset: String(offset),
+    next_offset: String(nextOffset),
+    eof: eof ? '1' : '0',
+    chunk,
+  };
+  if (withSha && eof) {
+    resp.sha256 = sha256File(resolved);
+  }
+  return resp;
+}
+
+function countTree(p) {
+  let lst;
+  try { lst = fs.lstatSync(p); } catch (_) { return 0; }
+  if (!lst.isDirectory()) return 1;
+  let total = 1;
+  for (const name of fs.readdirSync(p)) {
+    total += countTree(path.join(p, name));
+  }
+  return total;
+}
+
+function handleDelete(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  const recursive = argStr(args, 'recursive', '0') === '1';
+
+  const abs = path.resolve(rawPath);
+  if (isRootPath(abs)) {
+    return errOut('permission_denied', 'refusing to delete root directory');
+  }
+  // Authorize parent directory without dereferencing the final symlink component
+  const parentReal = resolveRealOrParent(path.dirname(abs));
+  const target = path.join(parentReal, path.basename(abs));
+  if (isRootPath(target)) {
+    return errOut('permission_denied', 'refusing to delete root directory');
+  }
+  if (!isWithinAllowedRoots(parentReal, allowedRoots) || !isWithinAllowedRoots(target, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+
+  let st;
+  try {
+    st = fs.lstatSync(target);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+
+  try {
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      fs.unlinkSync(target);
+      return { ok: '1', resolved_path: target, deleted_count: '1' };
+    }
+    const children = fs.readdirSync(target);
+    if (children.length > 0 && !recursive) {
+      return errOut('dir_not_empty', 'directory is not empty');
+    }
+    const count = recursive ? countTree(target) : 1;
+    if (recursive) {
+      fs.rmSync(target, { recursive: true, force: false });
+    } else {
+      fs.rmdirSync(target);
+    }
+    return { ok: '1', resolved_path: target, deleted_count: String(count) };
+  } catch (e) {
+    return mapFsErr(e);
+  }
+}
+
+function handleMkdir(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+  if (isDanglingSymlink(rawPath)) {
+    return errOut('permission_denied', 'refusing unresolved symlink');
+  }
+  const createParents = argStr(args, 'create_parents', '1') !== '0';
+
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  try {
+    fs.lstatSync(resolved);
+    return errOut('already_exists', 'path already exists');
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') return mapFsErr(e);
+  }
+  const parentDir = path.dirname(resolved);
+  if (!createParents && !fs.existsSync(parentDir)) {
+    return errOut('path_not_found', 'parent directory does not exist');
+  }
+  try {
+    fs.mkdirSync(resolved, { recursive: createParents });
+    return {
+      ok: '1',
+      resolved_path: fs.realpathSync(resolved),
+    };
+  } catch (e) {
+    return mapFsErr(e);
+  }
+}
+
+function handleRename(args, allowedRoots) {
+  const rawSrc = argStr(args, 'path', '');
+  const rawDst = argStr(args, 'new_path', '');
+  if (!rawSrc || !rawDst) return errOut('invalid_argument', 'path and new_path are required');
+  const overwrite = argStr(args, 'overwrite', '0') === '1';
+
+  const srcAbs = path.resolve(rawSrc);
+  const dstAbs = path.resolve(rawDst);
+  if (isRootPath(srcAbs) || isRootPath(dstAbs)) {
+    return errOut('permission_denied', 'refusing to rename root directory');
+  }
+  const srcParentReal = resolveRealOrParent(path.dirname(srcAbs));
+  const srcTarget = path.join(srcParentReal, path.basename(srcAbs));
+  const dstParentReal = resolveRealOrParent(path.dirname(dstAbs));
+  const dstTarget = path.join(dstParentReal, path.basename(dstAbs));
+
+  if (isRootPath(srcTarget) || isRootPath(dstTarget)) {
+    return errOut('permission_denied', 'refusing to rename root directory');
+  }
+  if (
+    !isWithinAllowedRoots(srcParentReal, allowedRoots) ||
+    !isWithinAllowedRoots(srcTarget, allowedRoots) ||
+    !isWithinAllowedRoots(dstParentReal, allowedRoots) ||
+    !isWithinAllowedRoots(dstTarget, allowedRoots)
+  ) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+
+  let srcStat;
+  try {
+    srcStat = fs.lstatSync(srcTarget);
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  if (srcTarget === dstTarget) {
+    return { ok: '1', resolved_path: dstTarget };
+  }
+  try {
+    const pst = fs.statSync(dstParentReal);
+    if (!pst.isDirectory()) return errOut('not_a_directory', 'destination parent is not a directory');
+  } catch (e) {
+    return mapFsErr(e);
+  }
+  const srcPrefix = srcTarget.endsWith(path.sep) ? srcTarget : srcTarget + path.sep;
+  if (srcStat.isDirectory() && !srcStat.isSymbolicLink() && dstTarget.startsWith(srcPrefix)) {
+    return errOut('invalid_argument', 'cannot move directory into itself');
+  }
+  let dstExists = false;
+  try {
+    fs.lstatSync(dstTarget);
+    dstExists = true;
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') return mapFsErr(e);
+  }
+  if (dstExists && !overwrite) {
+    return errOut('already_exists', 'destination already exists');
+  }
+  try {
+    fs.renameSync(srcTarget, dstTarget);
+    return { ok: '1', resolved_path: dstTarget };
+  } catch (e) {
+    return mapFsErr(e);
+  }
+}
+
+module.exports = {
+  exec(args) {
+    const action = argStr(args, 'action', '');
+    const allowedRoots = argStr(args, 'allowed_roots', '');
+    if (action === 'list') return handleList(args, allowedRoots);
+    if (action === 'read') return handleRead(args, allowedRoots);
+    if (action === 'write') return handleWrite(args, allowedRoots);
+    if (action === 'upload') return handleUpload(args, allowedRoots);
+    if (action === 'download') return handleDownload(args, allowedRoots);
+    if (action === 'delete') return handleDelete(args, allowedRoots);
+    if (action === 'mkdir') return handleMkdir(args, allowedRoots);
+    if (action === 'rename') return handleRename(args, allowedRoots);
+    return errOut('invalid_argument', 'unknown action: ' + action);
+  },
+  close() {},
+};

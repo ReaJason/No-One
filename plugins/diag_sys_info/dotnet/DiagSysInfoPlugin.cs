@@ -1,0 +1,371 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime;
+using System.Text;
+using System.Threading;
+
+/// <summary>
+/// NoOne Thin Diagnostic Collector Plugin (diag.sys_info v1.0.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
+/// Collects raw target-side facts ONLY; all hashing, parsing, normalization, and derivation happen in Go.
+/// </summary>
+public sealed class NoOnePlugin
+{
+    public override bool Equals(object obj)
+    {
+        if (object.ReferenceEquals(this, obj)) return true;
+        object[] ctx = obj as object[];
+        if (ctx == null || ctx.Length < 1) return false;
+        string action = ctx[0] as string;
+        if (action == "close") return true;
+        if (action != "exec" || ctx.Length < 3) return false;
+        Dictionary<string, byte[]> args = ctx[1] as Dictionary<string, byte[]>;
+        Dictionary<string, byte[]> output = ctx[2] as Dictionary<string, byte[]>;
+        if (args == null || output == null) return false;
+        RunProbe(args, output);
+        return true;
+    }
+
+    public override int GetHashCode() { return 0x44494147; }
+
+    private static void RunProbe(Dictionary<string, byte[]> args, Dictionary<string, byte[]> output)
+    {
+        List<string> warnings = new List<string>();
+        string scope = GetArg(args, "scope", "basic");
+        string customSecs = GetArg(args, "sections", "");
+        bool isHs = scope == "handshake", isFull = scope == "full", isCustom = scope == "custom";
+
+        bool incProc = !isHs && (!isCustom || HasSec(customSecs, "process"));
+        bool incCont = !isHs && (!isCustom || HasSec(customSecs, "container"));
+        bool incMem = !isHs && (!isCustom || HasSec(customSecs, "memory"));
+        bool incFs = !isHs && (!isCustom || HasSec(customSecs, "filesystem"));
+        bool incNet = OvBool(args, "include_network", !isHs && (!isCustom || HasSec(customSecs, "network")));
+        bool incExt = OvBool(args, "include_extensions", !isHs && (!isCustom || HasSec(customSecs, "extensions")));
+        bool incEnv = OvBool(args, "include_env", !isHs && (!isCustom || HasSec(customSecs, "env")));
+        bool incSec = !isHs && (!isCustom || HasSec(customSecs, "security_context"));
+        bool incMounts = OvBool(args, "include_mounts", isFull);
+        bool incDet = OvBool(args, "include_runtime_details", !isHs);
+
+        string clrVer = Environment.Version.ToString();
+        string fwDesc = ProbeRtInfo("FrameworkDescription");
+        string osDesc = ProbeRtInfo("OSDescription") ?? Environment.OSVersion.ToString();
+        string osArch = ProbeRtInfo("OSArchitecture") ?? ProbeRtInfo("ProcessArchitecture") ?? (IntPtr.Size == 8 ? "amd64" : "386");
+        bool isCore = fwDesc != null && (fwDesc.IndexOf(".NET Core", StringComparison.OrdinalIgnoreCase) >= 0
+            || (fwDesc.StartsWith(".NET ") && fwDesc.IndexOf("Framework", StringComparison.OrdinalIgnoreCase) < 0));
+        bool alc = HasCollectibleAlc();
+        bool isLinux = osDesc.IndexOf("Linux", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        Assembly[] asms = new Assembly[0];
+        try { asms = AppDomain.CurrentDomain.GetAssemblies(); } catch { }
+        bool isAspNetCore = false, isSystemWeb = false;
+        List<string> asmNames = new List<string>();
+        for (int i = 0; i < asms.Length; i++)
+        {
+            string an = asms[i].GetName().Name ?? "";
+            if (an.Length == 0) continue;
+            asmNames.Add(an);
+            if (an.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase)) isAspNetCore = true;
+            if (string.Equals(an, "System.Web", StringComparison.OrdinalIgnoreCase)) isSystemWeb = true;
+        }
+
+        string tmpDir = Path.GetTempPath();
+        bool tmpW = Directory.Exists(tmpDir);
+        Process curProc = null;
+        try { curProc = Process.GetCurrentProcess(); } catch { warnings.Add("process:unavailable"); }
+
+        StringBuilder sb = new StringBuilder(2048);
+        sb.Append("{\"runtime\":{");
+        Kv(sb, "language", "dotnet", false);
+        Kv(sb, "language_version", !string.IsNullOrEmpty(fwDesc) ? fwDesc : clrVer, true);
+        Kv(sb, "implementation", isCore ? ".NET CoreCLR" : ".NET CLR", true);
+        Kv(sb, "vendor", "Microsoft", true);
+        Kv(sb, "framework", isAspNetCore ? "aspnet-core" : (isSystemWeb ? "aspnet" : "standalone"), true);
+        Kv(sb, "sapi_or_host", isAspNetCore ? "aspnet-core" : (isSystemWeb ? "iis-aspnet" : "dotnet-standalone"), true);
+        sb.Append(",\"bitness\":").Append(IntPtr.Size * 8).Append(",\"reactive\":false");
+        try { Kv(sb, "charset", Encoding.Default.WebName, true); } catch { }
+        try { Kv(sb, "timezone", TimeZoneInfo.Local.Id, true); } catch { }
+        if (incDet)
+        {
+            int wa, ioa, wm, iom;
+            ThreadPool.GetAvailableThreads(out wa, out ioa);
+            ThreadPool.GetMaxThreads(out wm, out iom);
+            sb.Append(",\"details\":{\"dotnet\":{");
+            Kv(sb, "clr_version", clrVer, false);
+            if (!string.IsNullOrEmpty(fwDesc)) Kv(sb, "framework_description", fwDesc, true);
+            sb.Append(",\"is_core\":").Append(B(isCore));
+            Kv(sb, "app_domain_name", AppDomain.CurrentDomain.FriendlyName, true);
+            sb.Append(",\"is_iis_hosted\":").Append(B(isSystemWeb))
+              .Append(",\"is_aspnet_core\":").Append(B(isAspNetCore))
+              .Append(",\"threadpool_worker_avail\":").Append(wa)
+              .Append(",\"threadpool_worker_max\":").Append(wm)
+              .Append(",\"threadpool_io_avail\":").Append(ioa)
+              .Append(",\"threadpool_io_max\":").Append(iom);
+            Kv(sb, "gc_latency_mode", GCSettings.LatencyMode.ToString(), true);
+            sb.Append(",\"assembly_load_context_collectible\":").Append(B(alc)).Append("}}");
+        }
+        sb.Append('}');
+
+        // host
+        sb.Append(",\"host\":{");
+        Kv(sb, "hostname", Environment.MachineName ?? "", false);
+        Kv(sb, "os_name", osDesc, true);
+        Kv(sb, "os_version", Environment.OSVersion.Version.ToString(), true);
+        Kv(sb, "arch", osArch, true);
+        if (!isHs) sb.Append(",\"cpu_cores\":").Append(Environment.ProcessorCount);
+        sb.Append('}');
+
+        // process
+        if (incProc)
+        {
+            sb.Append(",\"process\":{");
+            bool f = true;
+            if (curProc != null)
+            {
+                try { sb.Append("\"pid\":").Append(curProc.Id); f = false; } catch { }
+                try
+                {
+                    DateTime st = curProc.StartTime.ToUniversalTime();
+                    long stMs = (long)(st - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+                    sb.Append(f ? "" : ",").Append("\"start_time_unix_ms\":").Append(stMs)
+                      .Append(",\"uptime_sec\":").Append((long)(DateTime.UtcNow - st).TotalSeconds);
+                    f = false;
+                }
+                catch { }
+                try { sb.Append(f ? "" : ",").Append("\"thread_count\":").Append(curProc.Threads.Count); f = false; } catch { }
+                try { sb.Append(f ? "" : ",").Append("\"handle_count\":").Append(curProc.HandleCount); f = false; } catch { }
+                try { sb.Append(f ? "" : ",").Append("\"cpu_time_ms\":").Append((long)curProc.TotalProcessorTime.TotalMilliseconds); f = false; } catch { }
+            }
+            if (!string.IsNullOrEmpty(Environment.UserName)) Kv(sb, "user", Environment.UserName, !f);
+            sb.Append('}');
+        }
+
+        if (incCont) sb.Append(",\"container\":{\"is_container\":false,\"runtime\":\"none\"}");
+
+        if (incMem)
+        {
+            sb.Append(",\"memory\":{\"model\":\"process_heap\",\"heap_used_bytes\":").Append(GC.GetTotalMemory(false));
+            if (curProc != null) { try { sb.Append(",\"rss_bytes\":").Append(curProc.WorkingSet64); } catch { } }
+            sb.Append(",\"gc\":{\"gen0_count\":").Append(GC.CollectionCount(0))
+              .Append(",\"gen1_count\":").Append(GC.CollectionCount(1))
+              .Append(",\"gen2_count\":").Append(GC.CollectionCount(2))
+              .Append(",\"server_gc\":").Append(B(GCSettings.IsServerGC)).Append("}}");
+        }
+
+        // capabilities
+        sb.Append(",\"capabilities\":{\"memory_resident\":true,\"collectible_plugin_loader\":").Append(B(alc))
+          .Append(",\"non_blocking_only\":false,\"websocket_upgrade\":").Append(B(isAspNetCore || isSystemWeb))
+          .Append(",\"http2_supported\":").Append(B(isCore))
+          .Append(",\"http2_trailers\":").Append(B(isCore))
+          .Append(",\"downstream_chunked_streaming\":true,\"outbound_http\":true,\"outbound_tcp\":true,\"dns_resolve\":true,\"exec_subprocess\":true,\"fs_read\":true,\"fs_write_temp\":").Append(B(tmpW))
+          .Append(",\"crypto_native\":");
+        JArr(sb, ProbeCrypto());
+        sb.Append('}');
+
+        // filesystem
+        if (incFs)
+        {
+            sb.Append(",\"filesystem\":{");
+            Kv(sb, "path_separator", Path.DirectorySeparatorChar.ToString(), false);
+            Kv(sb, "line_separator", Environment.NewLine, true);
+            try { Kv(sb, "working_dir", Environment.CurrentDirectory, true); } catch { }
+            try { Kv(sb, "app_root", AppDomain.CurrentDomain.BaseDirectory, true); } catch { }
+            Kv(sb, "temp_dir", tmpDir, true);
+            sb.Append(",\"temp_writable\":").Append(B(tmpW));
+            if (incMounts)
+            {
+                try
+                {
+                    DriveInfo[] drs = DriveInfo.GetDrives();
+                    sb.Append(",\"mounts\":[");
+                    int n = 0;
+                    for (int i = 0; i < drs.Length; i++)
+                    {
+                        try
+                        {
+                            if (!drs[i].IsReady) continue;
+                            string dn = drs[i].Name ?? "";
+                            if (isLinux && (dn == "/proc" || dn.StartsWith("/proc/")
+                                || dn == "/sys" || dn.StartsWith("/sys/")
+                                || dn == "/dev" || dn.StartsWith("/dev/")
+                                || dn == "/run" || dn.StartsWith("/run/")
+                                || dn.StartsWith("/etc/"))) continue;
+                            if (n++ > 0) sb.Append(',');
+                            sb.Append("{\"path\":").Append(Js(dn))
+                              .Append(",\"total_bytes\":").Append(drs[i].TotalSize)
+                              .Append(",\"free_bytes\":").Append(drs[i].AvailableFreeSpace).Append('}');
+                        }
+                        catch { }
+                    }
+                    sb.Append(']');
+                }
+                catch { warnings.Add("filesystem.mounts:unavailable"); }
+            }
+            sb.Append('}');
+        }
+
+        if (incNet) AppendNetwork(sb, isFull, warnings);
+
+        if (incExt)
+        {
+            sb.Append(",\"extensions\":{\"loaded_count\":").Append(asmNames.Count).Append(",\"modules\":");
+            JArr(sb, asmNames);
+            sb.Append('}');
+        }
+
+        if (incEnv)
+        {
+            sb.Append(",\"env\":{");
+            try
+            {
+                bool f = true;
+                foreach (DictionaryEntry de in Environment.GetEnvironmentVariables())
+                {
+                    string key = de.Key as string;
+                    string value = de.Value as string;
+                    if (!string.IsNullOrEmpty(key) && value != null) { Kv(sb, key, value, !f); f = false; }
+                }
+            }
+            catch { warnings.Add("env:unavailable"); }
+            sb.Append('}');
+        }
+
+        if (incSec) sb.Append(",\"security_context\":{\"sandbox_restrictions\":[]}");
+
+        if (isLinux && !isHs)
+        {
+            sb.Append(",\"raw_linux\":{\"dockerenv\":").Append(B(File.Exists("/.dockerenv")));
+            string s;
+            if (incCont)
+            {
+                if ((s = ReadSmall("/proc/1/cgroup", 4096)) != null) Kv(sb, "cgroup1", s, true);
+                if ((s = ReadSmall("/sys/fs/cgroup/memory.max", 128)) != null) Kv(sb, "cg_v2_max", s, true);
+                if ((s = ReadSmall("/sys/fs/cgroup/memory.current", 128)) != null) Kv(sb, "cg_v2_cur", s, true);
+                if ((s = ReadSmall("/sys/fs/cgroup/memory/memory.limit_in_bytes", 128)) != null) Kv(sb, "cg_v1_max", s, true);
+                if ((s = ReadSmall("/sys/fs/cgroup/memory/memory.usage_in_bytes", 128)) != null) Kv(sb, "cg_v1_cur", s, true);
+                if ((s = ReadSmall("/var/run/secrets/kubernetes.io/serviceaccount/namespace", 256)) != null) Kv(sb, "k8s_ns_file", s, true);
+            }
+            if ((s = ReadSmall("/proc/loadavg", 128)) != null) Kv(sb, "loadavg", s, true);
+            if ((s = ReadSmall("/proc/meminfo", 4096)) != null) Kv(sb, "meminfo", s, true);
+            if ((s = ReadSmall("/proc/uptime", 128)) != null) Kv(sb, "uptime", s, true);
+            if (incProc && (s = ReadSmall("/proc/self/status", 4096)) != null) Kv(sb, "self_status", s, true);
+            sb.Append('}');
+        }
+
+        if (warnings.Count > 0) { sb.Append(",\"warnings\":"); JArr(sb, warnings); }
+        sb.Append('}');
+        output["data"] = Encoding.UTF8.GetBytes(sb.ToString());
+    }
+
+    private static void AppendNetwork(StringBuilder sb, bool isFull, List<string> warnings)
+    {
+        List<string> localIps = new List<string>();
+        StringBuilder ifJson = new StringBuilder();
+        try
+        {
+            NetworkInterface[] nis = NetworkInterface.GetAllNetworkInterfaces();
+            for (int i = 0; i < nis.Length; i++)
+            {
+                bool isLo = nis[i].NetworkInterfaceType == NetworkInterfaceType.Loopback;
+                bool isUp = nis[i].OperationalStatus == OperationalStatus.Up;
+                List<string> ips = new List<string>();
+                try
+                {
+                    foreach (UnicastIPAddressInformation ua in nis[i].GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily == AddressFamily.InterNetwork || ua.Address.AddressFamily == AddressFamily.InterNetworkV6)
+                        {
+                            string ip = ua.Address.ToString();
+                            int pct = ip.IndexOf('%'); if (pct >= 0) ip = ip.Substring(0, pct);
+                            ips.Add(ip);
+                            if (!isLo && isUp) localIps.Add(ip);
+                        }
+                    }
+                }
+                catch { }
+                if (isFull && ips.Count > 0)
+                {
+                    if (ifJson.Length > 0) ifJson.Append(',');
+                    ifJson.Append("{\"name\":").Append(Js(nis[i].Name)).Append(",\"ips\":"); JArr(ifJson, ips);
+                    ifJson.Append(",\"is_loopback\":").Append(B(isLo)).Append(",\"is_up\":").Append(B(isUp)).Append('}');
+                }
+            }
+        }
+        catch { warnings.Add("network.interfaces:unavailable"); }
+        sb.Append(",\"network\":{\"local_ips\":"); JArr(sb, localIps);
+        if (isFull && ifJson.Length > 0) sb.Append(",\"interfaces\":[").Append(ifJson.ToString()).Append(']');
+        sb.Append('}');
+    }
+
+    private static List<string> ProbeCrypto()
+    {
+        List<string> l = new List<string>();
+        l.Add("hmac-sha256");
+        if (Type.GetType("System.Security.Cryptography.AesGcm") != null || Type.GetType("System.Security.Cryptography.AesGcm, System.Security.Cryptography.Algorithms") != null) l.Add("aes-256-gcm");
+        if (Type.GetType("System.Security.Cryptography.ChaCha20Poly1305") != null) l.Add("chacha20-poly1305");
+        if (Type.GetType("System.Security.Cryptography.ECDiffieHellman") != null) l.Add("p256");
+        return l;
+    }
+
+    private static bool HasCollectibleAlc()
+    {
+        Type t = Type.GetType("System.Runtime.Loader.AssemblyLoadContext") ?? Type.GetType("System.Runtime.Loader.AssemblyLoadContext, System.Runtime.Loader");
+        return t != null && t.GetConstructor(new Type[] { typeof(string), typeof(bool) }) != null;
+    }
+
+    private static string ProbeRtInfo(string prop)
+    {
+        try
+        {
+            Type t = Type.GetType("System.Runtime.InteropServices.RuntimeInformation") ?? Type.GetType("System.Runtime.InteropServices.RuntimeInformation, System.Runtime.InteropServices.RuntimeInformation");
+            PropertyInfo p = t != null ? t.GetProperty(prop, BindingFlags.Public | BindingFlags.Static) : null;
+            object v = p != null ? p.GetValue(null, null) : null;
+            return v != null ? v.ToString() : null;
+        }
+        catch { return null; }
+    }
+
+    private static string ReadSmall(string path, int max)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                byte[] buf = new byte[max];
+                int n = fs.Read(buf, 0, max);
+                return n > 0 ? Encoding.UTF8.GetString(buf, 0, n) : "";
+            }
+        }
+        catch { return null; }
+    }
+
+    private static string GetArg(Dictionary<string, byte[]> a, string k, string def) { byte[] b; return a.TryGetValue(k, out b) && b != null && b.Length > 0 ? Encoding.UTF8.GetString(b) : def; }
+    private static bool OvBool(Dictionary<string, byte[]> a, string k, bool def) { string v = GetArg(a, k, ""); return v == "1" || v == "true" ? true : (v == "0" || v == "false" ? false : def); }
+    private static bool HasSec(string csv, string n) { return ("," + csv + ",").IndexOf("," + n + ",") >= 0; }
+    private static string B(bool v) { return v ? "true" : "false"; }
+    private static void Kv(StringBuilder sb, string k, string v, bool c) { if (c) sb.Append(','); sb.Append(Js(k)).Append(':').Append(Js(v)); }
+    private static void JArr(StringBuilder sb, List<string> l) { sb.Append('['); for (int i = 0; i < l.Count; i++) { if (i > 0) sb.Append(','); sb.Append(Js(l[i])); } sb.Append(']'); }
+    private static string Js(string s)
+    {
+        if (s == null) return "null";
+        StringBuilder sb = new StringBuilder(s.Length + 4);
+        sb.Append('"');
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '"') sb.Append("\\\"");
+            else if (c == '\\') sb.Append("\\\\");
+            else if (c == '\n') sb.Append("\\n");
+            else if (c == '\r') sb.Append("\\r");
+            else if (c == '\t') sb.Append("\\t");
+            else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4"));
+            else sb.Append(c);
+        }
+        return sb.Append('"').ToString();
+    }
+}

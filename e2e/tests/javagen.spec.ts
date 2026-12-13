@@ -1,0 +1,1449 @@
+import { test, expect, type Download, type Page } from '@playwright/test';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  ensureAdvancedOptionsExpanded,
+  ensureScriptOptionsExpanded,
+  switchEditSiteTab,
+  wizardNext,
+} from './helpers/siteWizard';
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const BIN_PATH = path.join(REPO_ROOT, 'bin', 'noone-desktop');
+const STATIC_DIR = path.join(REPO_ROOT, 'frontend', 'dist');
+const REAL_JAVAGEN_DIR = path.join(REPO_ROOT, 'javagen-cli', 'build', 'javagen-dist');
+const JAVAGEN_DISTRIBUTION_TOOL = path.join(REPO_ROOT, 'scripts', 'javagen_distribution.py');
+const LAB_TOMCAT_BASE_URL = process.env.LAB_TOMCAT_BASE_URL || 'http://127.0.0.1:28082';
+const LAB_TOMCAT_WEB_DIR = path.join(REPO_ROOT, 'lab', 'runtime', 'java', 'web');
+const LAB_COMPOSE_FILE = path.join(REPO_ROOT, 'lab', 'compose.yaml');
+
+async function isTomcatLabReachable(): Promise<boolean> {
+  try {
+    const res = await fetch(`${LAB_TOMCAT_BASE_URL}/index.jsp`, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return false;
+    const body = await res.json();
+    return body?.business_ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function restartTomcatLabAndWait(timeoutMs = 20_000) {
+  execFileSync('docker', ['compose', '-f', LAB_COMPOSE_FILE, 'restart', 'tomcat10'], {
+    cwd: REPO_ROOT,
+    stdio: 'pipe',
+  });
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${LAB_TOMCAT_BASE_URL}/index.jsp`, { signal: AbortSignal.timeout(1500) });
+      if (res.ok) {
+        const body = await res.json();
+        if (body?.business_ok === true) return;
+      }
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out waiting for Tomcat 10.1 lab after restart: ${String(lastErr)}`);
+}
+
+async function assertTomcatBusinessPostPassthrough(extra?: {
+  headers?: Record<string, string>;
+  query?: string;
+}) {
+  const url = extra?.query
+    ? `${LAB_TOMCAT_BASE_URL}/index.jsp?${extra.query}`
+    : `${LAB_TOMCAT_BASE_URL}/index.jsp`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(extra?.headers || {}),
+    },
+    body: JSON.stringify({ probe: 'ordinary-business-post', ts: Date.now() }),
+  });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body).toEqual({
+    service: 'lab-tomcat10',
+    business_ok: true,
+    method: 'POST',
+  });
+}
+
+function prepareRealJavaGenDir(): { dir: string; cleanup: () => void } {
+  if (!fs.existsSync(path.join(REAL_JAVAGEN_DIR, 'javagen-cli.jar'))) {
+    throw new Error('Run ./scripts/build-javagen.sh before the JavaGen E2E suite.');
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-javagen-dist-'));
+  const dir = path.join(tmpDir, 'runtime');
+  execFileSync('python3', [
+    '-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir, 'pending',
+  ], { cwd: REPO_ROOT, stdio: 'pipe' });
+  return {
+    dir,
+    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
+  };
+}
+
+interface ServerHandle {
+  baseURL: string;
+  workspaceDir: string;
+  stop: () => Promise<void>;
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close();
+        reject(new Error('failed to allocate free port'));
+        return;
+      }
+      const { port } = addr;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForServer(url: string, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${url}/api/workspace`);
+      if (r.ok) return;
+      lastErr = new Error(`HTTP ${r.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((res) => setTimeout(res, 150));
+  }
+  throw new Error(`Timed out waiting for NoOne server at ${url}: ${String(lastErr)}`);
+}
+
+function ensureDesktopBinary() {
+  execFileSync('go', ['build', '-o', BIN_PATH, './cmd/noone-desktop'], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, CGO_ENABLED: '0' },
+    stdio: 'inherit',
+  });
+}
+
+async function startNoOneServer(opts: { javagenDir?: string; prefix: string }): Promise<ServerHandle> {
+  ensureDesktopBinary();
+  const httpPort = await getFreePort();
+  const mcpPort = await getFreePort();
+  const baseURL = `http://127.0.0.1:${httpPort}`;
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), `noone-e2e-${opts.prefix}-`));
+
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.NOONE_JAVAGEN_DIR;
+  delete env.MYGO_DEV;
+  delete env.MYGO_DEV_URL;
+  delete env.MYGO_ENV;
+  if (opts.javagenDir) {
+    env.NOONE_JAVAGEN_DIR = opts.javagenDir;
+  }
+
+  let proc: ChildProcess | null = spawn(
+    BIN_PATH,
+    [
+      '-headless',
+      '-static-dir', STATIC_DIR,
+      '-workspace', workspaceDir,
+      '-http-addr', `127.0.0.1:${httpPort}`,
+      '-mcp-addr', `127.0.0.1:${mcpPort}`,
+      '-secret-mode', 'file',
+    ],
+    { cwd: REPO_ROOT, env, stdio: 'pipe' }
+  );
+
+  try {
+    await waitForServer(baseURL);
+  } catch (err) {
+    proc.kill('SIGTERM');
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    throw err;
+  }
+
+  return {
+    baseURL,
+    workspaceDir,
+    stop: async () => {
+      if (proc) {
+        const p = proc;
+        proc = null;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000);
+          p.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          p.kill('SIGTERM');
+        });
+      }
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function readDownloadBuffer(download: Download): Promise<Buffer> {
+  const stream = await download.createReadStream();
+  if (!stream) {
+    const filePath = await download.path();
+    if (!filePath) throw new Error('download stream and path both unavailable');
+    return fs.readFileSync(filePath);
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function openNewSiteJava(page: Page, siteName = 'JavaGen Probe') {
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('wizard-runtime-card-java').click();
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('create-site-name').fill(siteName);
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  const previewPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('builtin-generate-btn').click();
+  const previewResp = await previewPromise;
+  expect(previewResp.ok()).toBeTruthy();
+  await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+  await ensureScriptOptionsExpanded(page);
+  return previewResp.json();
+}
+
+async function getSelectOptionValues(page: Page, testId: string): Promise<string[]> {
+  return page
+    .getByTestId(testId)
+    .locator('option')
+    .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+}
+
+async function ensureTrafficGateExpanded(page: Page) {
+  const toggle = page.getByTestId('javagen-traffic-gate-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+  await expect(page.getByTestId('javagen-traffic-gate-content')).toBeVisible();
+}
+
+async function selectPacker(page: Page, category: string, variant: string) {
+  const categoryInput = page.getByTestId('javagen-packer-category');
+  await categoryInput.click();
+  await categoryInput.fill(category);
+  await page.getByTestId(`javagen-packer-category-option-${category}`).click();
+
+  const variantInput = page.getByTestId('javagen-packer-variant');
+  await variantInput.click();
+  await variantInput.fill(variant);
+  await page.getByTestId(`javagen-packer-variant-option-${variant}`).click();
+  await expect(variantInput).toHaveValue(variant);
+}
+
+interface GeneratedJavaArtifact {
+  filename: string;
+  content: string;
+  artifacts: {
+    filename: string;
+    content_type: string;
+    encoding: 'utf8' | 'base64';
+    content: string;
+    sha256: string;
+  }[];
+}
+
+async function generateJavaArtifact(page: Page): Promise<GeneratedJavaArtifact> {
+  const responsePromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('javagen-generate-btn').click();
+  const response = await responsePromise;
+  expect(response.ok()).toBeTruthy();
+  return (await response.json()).script as GeneratedJavaArtifact;
+}
+
+function attachConsoleErrorCollector(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
+  return errors;
+}
+
+// ============================================================================
+// 1. Degraded & Availability State E2E
+// ============================================================================
+
+test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用且提示清晰，Builtin Template 预览与下载正常', async ({ page }) => {
+  const server = await startNoOneServer({ prefix: 'javagen-degraded' });
+  try {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+    await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+
+    const statusPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/javagen/status') && r.request().method() === 'GET'
+    );
+    const previewData = await openNewSiteJava(page);
+    const statusResp = await statusPromise;
+    expect(statusResp.ok()).toBeTruthy();
+    const statusBody = await statusResp.json();
+    expect(statusBody.available).toBe(false);
+
+    // Advanced Connector is disabled with a clear explanation; form does not render
+    await expect(page.getByTestId('javagen-mode-builtin')).toBeVisible();
+    await expect(page.getByTestId('javagen-mode-builtin')).toBeEnabled();
+    await expect(page.getByTestId('javagen-mode-advanced')).toBeVisible();
+    await expect(page.getByTestId('javagen-mode-advanced')).toBeDisabled();
+    const advancedWrapper = page.getByTestId('javagen-mode-advanced').locator('..');
+    await page.keyboard.press('Tab');
+    await advancedWrapper.focus();
+    const disabledTooltip = page.getByRole('tooltip');
+    await expect(disabledTooltip).toBeVisible();
+    await expect(disabledTooltip).toContainText(/Requires bundled JRE|Advanced javagen runtime not detected|需要内置 JRE/i);
+    const tooltipId = await disabledTooltip.getAttribute('id');
+    expect(tooltipId).toBeTruthy();
+    await expect(advancedWrapper).toHaveAttribute('aria-describedby', new RegExp(tooltipId!));
+    await page.keyboard.press('Escape');
+    await expect(disabledTooltip).toHaveCount(0);
+    await expect(page.getByTestId('javagen-unavailable-hint')).toBeVisible();
+    await expect(page.getByTestId('javagen-unavailable-hint')).toContainText(
+      /Requires bundled JRE|Advanced javagen runtime not detected|需要内置 JRE/i
+    );
+    await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
+
+    // Builtin Template preview works 100%
+    expect(previewData.script.filename).toBe('noone.jsp');
+    expect(previewData.script.content).toContain('NN_PSK_HEX');
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('NN_PSK_HEX');
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+    await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
+
+    // Builtin Template download works 100%
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('create-site-download-script').click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('noone.jsp');
+    const downloadedBuf = await readDownloadBuffer(download);
+    const downloadedText = downloadedBuf.toString('utf8');
+    expect(downloadedText).toBe(previewData.script.content);
+    expect(downloadedText).toContain('NN_PSK_HEX');
+
+    // Java builtin template only exposes JSP; non-JSP components are exclusively under Advanced Connector
+    expect(previewData.script.available_profiles?.map((p: { id: string }) => p.id)).toEqual(['jsp']);
+    await expect(page.getByTestId('script-profile-select')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+  } finally {
+    await server.stop();
+  }
+});
+
+// ============================================================================
+// 1b, 2, 3, 4. Real build/javagen E2E Suite
+// ============================================================================
+
+test.describe('Real build/javagen E2E', () => {
+  let server: ServerHandle;
+  let cleanupJavaGenDir = () => {};
+
+  test.beforeAll(async () => {
+    const staged = prepareRealJavaGenDir();
+    cleanupJavaGenDir = staged.cleanup;
+    server = await startNoOneServer({
+      javagenDir: staged.dir,
+      prefix: 'javagen-real',
+    });
+  });
+
+  test.afterAll(async () => {
+    if (server) {
+      await server.stop();
+    }
+    cleanupJavaGenDir();
+  });
+
+  test('1b. 可用性状态 E2E：携带真实 build/javagen 启动时 Advanced Connector 可用', async ({ page }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+
+    const statusPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/javagen/status') && r.request().method() === 'GET'
+    );
+    await openNewSiteJava(page);
+    const statusResp = await statusPromise;
+    expect(statusResp.ok()).toBeTruthy();
+    const statusBody = await statusResp.json();
+    expect(statusBody.available).toBe(true);
+    expect(statusBody.servers.map((server: { name: string }) => server.name)).toEqual([
+      'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
+      'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'SpringWebMvc',
+      'SpringWebFlux', 'XXLJOB', 'Struts2',
+    ]);
+    expect(statusBody.packers.length).toBeGreaterThan(30);
+    const packerLeaves = statusBody.packers.flatMap(
+      (category: { name: string; children: string[] }) =>
+        category.children.length > 0 ? category.children : [category.name]
+    );
+    expect(packerLeaves).toEqual(
+      expect.arrayContaining([
+        'ClassLoaderJSP',
+        'JSPX',
+        'DefaultBase64',
+        'GzipBase64',
+        'SpELSpringGzip',
+        'JavaCommonsBeanutils19',
+        'Jar',
+        'AgentJar',
+        'FilelessAgent',
+      ])
+    );
+
+    await expect(page.getByTestId('javagen-mode-advanced')).toBeVisible();
+    await expect(page.getByTestId('javagen-mode-advanced')).toBeEnabled();
+    await expect(page.getByTestId('javagen-unavailable-hint')).toHaveCount(0);
+
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+    await expect(page.getByTestId('javagen-container')).toHaveValue('tomcat');
+    await expect(page.getByTestId('javagen-server-version')).toBeVisible();
+    await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    expect(await getSelectOptionValues(page, 'javagen-target-jdk')).toEqual(['6', '8', '11', '17']);
+
+    const containerBox = await page.getByTestId('javagen-container').boundingBox();
+    const serverVersionBox = await page.getByTestId('javagen-server-version').boundingBox();
+    expect(containerBox).not.toBeNull();
+    expect(serverVersionBox).not.toBeNull();
+    expect(Math.abs(containerBox!.y - serverVersionBox!.y)).toBeLessThan(8);
+    expect(serverVersionBox!.x).toBeGreaterThan(containerBox!.x);
+
+    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('javagen-traffic-gate-content')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-gate-badge')).toContainText('User-Agent');
+    await expect(page.getByTestId('javagen-traffic-gate-toggle').locator('svg')).toHaveCount(1);
+    await expect(page.getByTestId('javagen-build-options-toggle').locator('svg')).toHaveCount(1);
+
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
+    const initialGateToken = await page.getByTestId('javagen-traffic-value').inputValue();
+    expect(initialGateToken).toMatch(/^[A-Za-z]{6}$/);
+    await page.getByTestId('javagen-regen-gate-value-btn').click();
+    const regeneratedGateToken = await page.getByTestId('javagen-traffic-value').inputValue();
+    expect(regeneratedGateToken).toMatch(/^[A-Za-z]{6}$/);
+    await page.getByTestId('javagen-traffic-gate-toggle').click();
+    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await page.getByTestId('javagen-server-version').fill('9.0');
+    await expect(page.getByTestId('javagen-build-options-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('javagen-build-options-badge')).toHaveText('Default');
+    await page.getByTestId('javagen-server-version').fill('');
+
+    await page.getByTestId('javagen-component').selectOption('jakarta_filter');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
+    await page.getByTestId('javagen-component').selectOption('valve');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await page.getByTestId('javagen-component').selectOption('filter');
+    const supportedContainers = [
+      'tomcat', 'jetty', 'jetty5', 'undertow', 'jboss', 'resin', 'resin2', 'weblogic',
+      'websphere', 'glassfish', 'tongweb', 'bes', 'inforsuite', 'apusic', 'spring_mvc',
+      'spring_webflux', 'xxljob', 'struts2',
+    ];
+    await expect(page.getByTestId('javagen-container').locator('option')).toHaveText(
+      [
+        'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
+        'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'Spring MVC',
+        'Spring WebFlux', 'XXLJOB', 'Struts2',
+      ]
+    );
+    for (const container of supportedContainers) {
+      await page.getByTestId('javagen-container').selectOption(container);
+      await expect(page.getByTestId('javagen-component')).toHaveValue(/.+/);
+    }
+    await expect(page.getByTestId('javagen-generate-btn')).toBeEnabled();
+    await expect(page.getByTestId('javagen-awaiting-artifact')).toBeVisible();
+    await expect(page.getByTestId('javagen-awaiting-artifact')).toContainText(
+      'Ready to generate connector artifact'
+    );
+    await expect(page.getByTestId('javagen-delivery-tab-quick-usage')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-delivery-tab-generated-result')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-tab-deploy')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+
+    const trafficGateBox = await page.getByTestId('javagen-traffic-gate-section').boundingBox();
+    const packagingBox = await page.getByTestId('javagen-packaging-section').boundingBox();
+    const generateBtnBox = await page.getByTestId('javagen-generate-btn').boundingBox();
+    expect(trafficGateBox).not.toBeNull();
+    expect(packagingBox).not.toBeNull();
+    expect(generateBtnBox).not.toBeNull();
+    expect(packagingBox!.y).toBeGreaterThanOrEqual(trafficGateBox!.y + trafficGateBox!.height);
+    expect(generateBtnBox!.y).toBeGreaterThanOrEqual(packagingBox!.y + packagingBox!.height);
+    expect(generateBtnBox!.y - (packagingBox!.y + packagingBox!.height)).toBeLessThan(40);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('1c. Advanced 交付区域 E2E：初始待生成空白框、统一 Builtin 布局、过期重生成入口与二进制产物', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+
+    await page.getByTestId('open-create-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('wizard-runtime-card-java').click();
+    await page.getByTestId('create-site-name').fill('Advanced Delivery Probe');
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+
+    const panel = page.getByTestId('create-site-script-panel');
+    await expect(page.getByTestId('javagen-awaiting-artifact')).toBeVisible();
+    await expect(page.getByTestId('javagen-awaiting-artifact')).toContainText(
+      'Ready to generate connector artifact'
+    );
+    await expect(page.getByTestId('javagen-delivery-tab-quick-usage')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-delivery-tab-generated-result')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-tab-deploy')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+
+    const defaultGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const defaultResp = await defaultGenPromise;
+    expect(defaultResp.ok()).toBeTruthy();
+    const defaultScript = (await defaultResp.json()).script;
+    expect(defaultScript.filename).toMatch(/\.b64\.txt$/);
+    await expect(panel).toContainText(defaultScript.filename);
+    await expect(page.getByTestId('javagen-awaiting-artifact')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-panel-deploy')).not.toContainText('Connection Parameters');
+    await expect(page.getByTestId('wizard-panel-deploy')).not.toContainText('Quick Usage');
+    await expect(page.getByTestId('wizard-tab-deploy')).toBeVisible();
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText(
+      defaultScript.content.slice(0, 32)
+    );
+    await page.getByTestId('wizard-tab-rollback').click();
+    await expect(page.getByTestId('wizard-inline-rollback-guide')).toBeVisible();
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+    await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
+    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
+
+    const packagingGapAfterGen = await page.evaluate(() => {
+      const packaging = document.querySelector('[data-testid="javagen-packaging-section"]');
+      const generateBtn = document.querySelector('[data-testid="javagen-generate-btn"]');
+      if (!packaging || !generateBtn) return null;
+      const pRect = packaging.getBoundingClientRect();
+      const gRect = generateBtn.getBoundingClientRect();
+      return gRect.top - (pRect.top + pRect.height);
+    });
+    expect(packagingGapAfterGen).not.toBeNull();
+    expect(packagingGapAfterGen!).toBeGreaterThanOrEqual(0);
+    expect(packagingGapAfterGen!).toBeLessThan(40);
+    await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
+
+    await ensureTrafficGateExpanded(page);
+    await page.getByTestId('javagen-traffic-value').fill('delivery-probe-token');
+    await expect(page.getByTestId('script-card-regen-btn')).toBeVisible();
+    await expect(page.getByTestId('javagen-dirty-hint')).toBeVisible();
+    await expect(page.getByTestId('create-site-copy-script')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-download-script')).toHaveCount(0);
+
+    const regenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('script-card-regen-btn').click();
+    expect((await regenPromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    await selectPacker(page, 'class', 'class');
+    const classGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const classResp = await classGenPromise;
+    expect(classResp.ok()).toBeTruthy();
+    const primaryArtifact = (await classResp.json()).script.artifacts[0];
+    await expect(panel).toContainText(primaryArtifact.filename);
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('script-binary-manifest')).toContainText(
+      primaryArtifact.filename
+    );
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
+    await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('1d. packer 全量目录 E2E：分类/变体切换、JSPX/Base64/Jar/序列化产物与 Agent 过滤', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+    await openNewSiteJava(page);
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+
+    const categoryInput = page.getByTestId('javagen-packer-category');
+    const variantInput = page.getByTestId('javagen-packer-variant');
+    await expect(categoryInput).toHaveValue('Base64');
+    await expect(variantInput).toHaveValue('DefaultBase64');
+
+    await selectPacker(page, 'JSP', 'JSPX');
+    const jspx = await generateJavaArtifact(page);
+    expect(jspx.filename).toMatch(/\.jspx$/);
+    expect(jspx.artifacts[0].encoding).toBe('utf8');
+    expect(jspx.content).toContain('<jsp:root');
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    await selectPacker(page, 'Base64', 'GzipBase64');
+    const gzip = await generateJavaArtifact(page);
+    expect(gzip.filename).toMatch(/\.b64\.txt$/);
+    expect(gzip.artifacts[0].encoding).toBe('utf8');
+    expect(Buffer.from(gzip.content.trim(), 'base64').subarray(0, 2).toString('hex')).toBe('1f8b');
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    await selectPacker(page, 'Jar', 'Jar');
+    const jar = await generateJavaArtifact(page);
+    expect(jar.filename).toMatch(/Payload\.jar$/);
+    expect(jar.artifacts[0].encoding).toBe('base64');
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('script-binary-manifest')).toContainText(jar.filename);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
+
+    await selectPacker(page, 'JavaDeserialize', 'JavaCommonsBeanutils19');
+    const serialized = await generateJavaArtifact(page);
+    expect(serialized.filename).toMatch(/\.serialized\.bin$/);
+    expect(serialized.artifacts[0].encoding).toBe('base64');
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('script-binary-manifest')).toContainText(serialized.filename);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+
+    await page.getByTestId('javagen-component').selectOption('agent_filter_chain');
+    await expect(categoryInput).toHaveValue('AgentJar');
+    await expect(variantInput).toHaveValue('AgentJar');
+    const agent = await generateJavaArtifact(page);
+    expect(agent.filename).toMatch(/Agent\.jar$/);
+    expect(agent.artifacts[0].encoding).toBe('base64');
+
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await expect(categoryInput).toHaveValue('Base64');
+    await expect(variantInput).toHaveValue('DefaultBase64');
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('2. 表单联动与回归防线 E2E：Container/Component 联动、脏状态一致性、New/Custom PSK 重生成、切回 Builtin 不报错', async ({ page }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+
+    await openNewSiteJava(page);
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+
+    // --- 2a. Container / Component / URL Pattern / Traffic Gate linkage ---
+    // Servlet API selector is removed; Jakarta variants are selectable directly in Component.
+    await expect(page.getByTestId('javagen-servlet-api')).toHaveCount(0);
+
+    // Default: Tomcat -> Filter (full-traffic with URL Pattern)
+    expect(await getSelectOptionValues(page, 'javagen-component')).toEqual([
+      'listener',
+      'jakarta_listener',
+      'filter',
+      'jakarta_filter',
+      'valve',
+      'jakarta_valve',
+      'servlet',
+      'jakarta_servlet',
+      'agent_filter_chain',
+      'catalina_agent_context_valve',
+      'raw_websocket',
+      'jakarta_raw_websocket',
+      'upgrade',
+    ]);
+    await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
+    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+    await expect(page.getByTestId('javagen-traffic-name')).toBeVisible();
+    await expect(page.getByTestId('javagen-traffic-value')).toBeVisible();
+
+    // Tomcat -> JakartaFilter (auto-switches Target JDK to 17, keeps URL Pattern /*)
+    await page.getByTestId('javagen-component').selectOption('jakarta_filter');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+
+    // Tomcat -> Valve (full-traffic, no URL Pattern)
+    await page.getByTestId('javagen-component').selectOption('valve');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+
+    // Tomcat -> Listener (full-traffic, no URL Pattern)
+    await page.getByTestId('javagen-component').selectOption('listener');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+
+    // Tomcat -> Servlet (standalone: URL Pattern shown with /noone, Traffic Gate defaults to none)
+    await page.getByTestId('javagen-component').selectOption('servlet');
+    await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
+    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param', 'none']);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+    await expect(page.getByTestId('javagen-traffic-name')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-value')).toHaveCount(0);
+
+    // Tomcat -> JakartaServlet (standalone + JDK 17)
+    await page.getByTestId('javagen-component').selectOption('jakarta_servlet');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+
+    // Tomcat -> back to Filter (full-traffic: URL Pattern resets to /*, Traffic Gate switches back to header)
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-name')).toBeVisible();
+
+    // Spring MVC -> Interceptor (full-traffic, no URL Pattern) & Controller (standalone)
+    await page.getByTestId('javagen-container').selectOption('spring_mvc');
+    expect(await getSelectOptionValues(page, 'javagen-component')).toEqual([
+      'spring_interceptor',
+      'spring_jakarta_interceptor',
+      'spring_controller',
+      'spring_jakarta_controller',
+      'spring_agent_framework_servlet',
+    ]);
+    await expect(page.getByTestId('javagen-component')).toHaveValue('spring_interceptor');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+
+    await page.getByTestId('javagen-component').selectOption('spring_controller');
+    await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param', 'none']);
+
+    // Jetty -> Listener / Filter / Servlet
+    await page.getByTestId('javagen-container').selectOption('jetty');
+    expect(await getSelectOptionValues(page, 'javagen-component')).toEqual([
+      'listener',
+      'jakarta_listener',
+      'filter',
+      'jakarta_filter',
+      'servlet',
+      'jakarta_servlet',
+      'customizer',
+      'jetty_agent_handler',
+      'raw_websocket',
+      'jakarta_raw_websocket',
+    ]);
+    await expect(page.getByTestId('javagen-component')).toHaveValue('listener');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+
+    await page.getByTestId('javagen-component').selectOption('servlet');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+
+    // Undertow -> Listener / Filter / Servlet
+    await page.getByTestId('javagen-container').selectOption('undertow');
+    expect(await getSelectOptionValues(page, 'javagen-component')).toEqual([
+      'listener',
+      'jakarta_listener',
+      'filter',
+      'jakarta_filter',
+      'servlet',
+      'jakarta_servlet',
+      'raw_websocket',
+      'jakarta_raw_websocket',
+      'undertow_agent_servlet_handler',
+    ]);
+    await expect(page.getByTestId('javagen-component')).toHaveValue('listener');
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+
+    await page.getByTestId('javagen-component').selectOption('servlet');
+    await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+
+    // --- 2b. Dirty state consistency between form and Generate button ---
+    await page.getByTestId('javagen-container').selectOption('tomcat');
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
+    await page.getByTestId('javagen-traffic-name').fill('X-Dirty-Gate');
+    await page.getByTestId('javagen-traffic-value').fill('initial-val-1');
+
+    // Before first generation in Advanced mode: Generate is dirty, no manual sync button
+    await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'true');
+    await expect(page.getByTestId('javagen-generate-btn')).toContainText('Generate Artifact');
+    await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
+
+    const firstGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const firstGenResp = await firstGenPromise;
+    expect(firstGenResp.ok()).toBeTruthy();
+    const firstGenData = await firstGenResp.json();
+    expect(firstGenData.script.profile).toBe('javagen:tomcat-filter-defaultbase64');
+    expect(firstGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe('initial-val-1');
+    const firstDraftId: string = firstGenData.draft_id;
+    expect(firstDraftId).toMatch(/^draft_/);
+    expect(firstGenData.psk_hex).toBeUndefined();
+
+    // Clean state: Generate marked up-to-date
+    await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'false');
+    await expect(page.getByTestId('javagen-generate-btn')).toContainText('Generated');
+    await expect(page.getByTestId('javagen-dirty-hint')).toHaveCount(0);
+    await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
+
+    // Mutate form -> Generate flips dirty, dirty hint appears
+    await page.getByTestId('javagen-traffic-value').fill('mutated-val-2');
+    await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'true');
+    await expect(page.getByTestId('javagen-generate-btn')).toContainText('Regenerate Artifact');
+    await expect(page.getByTestId('javagen-dirty-hint')).toBeVisible();
+    await expect(page.getByTestId('script-card-regen-btn')).toBeVisible();
+
+    // Regenerate -> clean state restored with updated connection_patch
+    const secondGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const secondGenResp = await secondGenPromise;
+    expect(secondGenResp.ok()).toBeTruthy();
+    const secondGenData = await secondGenResp.json();
+    expect(secondGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe('mutated-val-2');
+    await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'false');
+    await expect(page.getByTestId('javagen-dirty-hint')).toHaveCount(0);
+    await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+
+    // --- 2c. P0 Regression Guard C: PSK controls stay hidden and server-held draft_id is reused ---
+    await expect(page.getByTestId('create-site-toggle-psk')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-psk-input')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-regen-psk')).toHaveCount(0);
+    expect(secondGenData.draft_id).toBe(firstDraftId);
+    expect(secondGenData.psk_hex).toBeUndefined();
+
+    // --- 2d. P0 Regression Guard B: Advanced -> Generate -> switch back to Builtin Template without error ---
+    await page.getByTestId('javagen-mode-builtin').click();
+    await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+    await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
+    const builtinSwitchPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('builtin-generate-btn').click();
+    const builtinResp = await builtinSwitchPromise;
+    expect(builtinResp.ok()).toBeTruthy();
+    const builtinReqBody = builtinResp.request().postDataJSON();
+    expect(builtinReqBody.java_options).toBeUndefined();
+    expect(builtinReqBody.profile).toBe('jsp');
+    const builtinData = await builtinResp.json();
+    expect(builtinData.script.filename).toBe('noone.jsp');
+    expect(builtinData.script.profile).toBe('jsp');
+    expect(builtinData.script.available_profiles?.map((p: { id: string }) => p.id)).toEqual(['jsp']);
+    expect(builtinData.script.connection_patch).toBeUndefined();
+    await expect(page.getByTestId('script-profile-select')).toHaveCount(0);
+
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-awaiting-artifact')).toBeVisible();
+    await page.getByTestId('javagen-mode-builtin').click();
+    await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+    const restoredBuiltinPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('builtin-generate-btn').click();
+    const restoredBuiltinResp = await restoredBuiltinPromise;
+    expect(restoredBuiltinResp.ok()).toBeTruthy();
+    expect(restoredBuiltinResp.request().postDataJSON().profile).toBe('jsp');
+    expect((await restoredBuiltinResp.json()).script.profile).toBe('jsp');
+
+    await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('NN_PSK_HEX');
+    await expect(page.getByTestId('create-site-modal').locator('[role="alert"]')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('3. 流量门控一键同步与持久化 E2E：header & req_param 同步、保存后 Edit Site 回显与修改/删除', async ({ page }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+
+    await openNewSiteJava(page, 'JavaGen Traffic Gate Site');
+    await page.getByTestId('javagen-mode-advanced').click();
+
+    // --- 3a-0. Default User-Agent + 6-letter token embeds inside realistic fake UA in Step 3 ---
+    await page.getByTestId('javagen-container').selectOption('tomcat');
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
+    const defaultToken = await page.getByTestId('javagen-traffic-value').inputValue();
+    expect(defaultToken).toMatch(/^[A-Za-z]{6}$/);
+
+    const defaultUaGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const defaultUaResp = await defaultUaGenPromise;
+    expect(defaultUaResp.ok()).toBeTruthy();
+    const defaultUaData = await defaultUaResp.json();
+    const suggestedUA: string = defaultUaData.script.connection_patch?.suggested_headers?.['User-Agent'] || '';
+    expect(suggestedUA).toMatch(/^Mozilla\/5\.0 \(/);
+    const tokenPos = suggestedUA.indexOf(defaultToken);
+    expect(tokenPos).toBeGreaterThan(0);
+    expect(tokenPos + defaultToken.length).toBeLessThan(suggestedUA.length);
+
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await expect(page.getByTestId('wizard-gate-synced-banner')).toBeVisible();
+    await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('User-Agent');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(suggestedUA);
+
+    // Return to Step 2 and verify custom non-UA header overrides cleanly
+    await page.getByTestId('wizard-prev-btn').click();
+    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+    // --- 3a. Header mode traffic gate auto-carries into Step 3 on Next ---
+    await ensureTrafficGateExpanded(page);
+    await page.getByTestId('javagen-traffic-mode').selectOption('header');
+    await page.getByTestId('javagen-traffic-name').fill('X-E2E-Gate');
+    await page.getByTestId('javagen-traffic-value').fill('hdr-token-alpha');
+
+    const hdrGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    expect((await hdrGenPromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
+
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await expect(page.getByTestId('wizard-gate-synced-banner')).toBeVisible();
+    await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('X-E2E-Gate');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue('hdr-token-alpha');
+
+    // --- 3b. Go back to Step 2, switch to req_param mode, regenerate, Next replaces old gate ---
+    await page.getByTestId('wizard-prev-btn').click();
+    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+    await ensureTrafficGateExpanded(page);
+    await page.getByTestId('javagen-traffic-mode').selectOption('req_param');
+    await page.getByTestId('javagen-traffic-name').fill('e2e_gate_param');
+    await page.getByTestId('javagen-traffic-value').fill('qry-token-beta');
+
+    const qryGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    expect((await qryGenPromise).ok()).toBeTruthy();
+
+    // Move to Step 3: old auto-synced header is cleared and new query gate is auto-applied
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await expect(page.getByTestId('wizard-gate-synced-banner')).toBeVisible();
+    await ensureAdvancedOptionsExpanded(page);
+    await expect(page.getByTestId('custom-header-name-0')).toHaveCount(0);
+    await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue('e2e_gate_param');
+    await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue('qry-token-beta');
+
+    // Also add a custom header alongside the auto-carried query gate to verify both persist & echo
+    await page.getByTestId('add-custom-header-btn').click();
+    await page.getByTestId('custom-header-name-0').fill('X-E2E-Gate');
+    await page.getByTestId('custom-header-value-0').fill('hdr-token-alpha');
+
+    // --- 3c. Save site & reopen Edit Site modal to verify persistence ---
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+    const createPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('create-site-submit').click();
+    const createResp = await createPromise;
+    expect(createResp.status()).toBe(201);
+    const siteId: string = (await createResp.json()).site.id;
+
+    // Reopen Edit Site modal
+    await page.getByTestId(`site-actions-menu-${siteId}`).click();
+    const getSitePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
+    );
+    await page.getByTestId(`edit-site-${siteId}`).click();
+    expect((await getSitePromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+    await switchEditSiteTab(page, 'transport');
+
+    await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('X-E2E-Gate');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue('hdr-token-alpha');
+
+    await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue('e2e_gate_param');
+    await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue('qry-token-beta');
+
+    // --- 3d. Modify custom header & query param in UI, save, and verify echo ---
+    await page.getByTestId('custom-header-value-0').fill('hdr-token-modified');
+    await page.getByTestId('custom-query-param-value-0').fill('qry-token-modified');
+    const patchModifyPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'PATCH'
+    );
+    await page.getByTestId('create-site-submit').click();
+    expect((await patchModifyPromise).ok()).toBeTruthy();
+
+    await page.getByTestId(`site-actions-menu-${siteId}`).click();
+    const getModifiedPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
+    );
+    await page.getByTestId(`edit-site-${siteId}`).click();
+    expect((await getModifiedPromise).ok()).toBeTruthy();
+    await switchEditSiteTab(page, 'transport');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue('hdr-token-modified');
+    await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue('qry-token-modified');
+
+    // --- 3e. Delete both entries in UI, save, and verify removal persists ---
+    await page.getByTestId('remove-custom-header-0').click();
+    await page.getByTestId('remove-custom-query-param-0').click();
+    await expect(page.getByTestId('custom-header-name-0')).toHaveCount(0);
+    await expect(page.getByTestId('custom-query-param-name-0')).toHaveCount(0);
+
+    const patchDeletePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'PATCH'
+    );
+    await page.getByTestId('create-site-submit').click();
+    expect((await patchDeletePromise).ok()).toBeTruthy();
+
+    await page.getByTestId(`site-actions-menu-${siteId}`).click();
+    const getDeletedPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
+    );
+    await page.getByTestId(`edit-site-${siteId}`).click();
+    const deletedDetail = await (await getDeletedPromise).json();
+    expect(deletedDetail.site.custom_headers).toBeUndefined();
+    expect(deletedDetail.site.custom_query_params).toBeUndefined();
+
+    // Expand both editors manually and verify 0 rows remain
+    await switchEditSiteTab(page, 'transport');
+    await page.getByTestId('toggle-custom-headers-btn').click();
+    await expect(page.getByTestId('custom-header-name-0')).toHaveCount(0);
+    await page.getByTestId('toggle-custom-query-params-btn').click();
+    await expect(page.getByTestId('custom-query-param-name-0')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('4. 文本产物与二进制产物渲染/下载 E2E：packer=jsp/base64 预览/复制/下载；packer=class manifest/禁用Copy/CAFEBABE 下载', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
+
+    // Intercept clipboard writes so both Chromium and WebKit can assert exact copied text
+    await page.addInitScript(() => {
+      const state = { lastCopied: '' };
+      (window as unknown as { __copiedSpy: typeof state }).__copiedSpy = state;
+      const origClipboard = navigator.clipboard;
+      const writeText = async (text: string) => {
+        state.lastCopied = text;
+        if (origClipboard?.writeText) {
+          try {
+            await origClipboard.writeText(text);
+          } catch {
+            // Headless WebKit may reject native clipboard access without user OS focus
+          }
+        }
+      };
+      try {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText,
+            readText: async () => state.lastCopied,
+          },
+        });
+      } catch {
+        // Fallback: patch writeText on existing clipboard object
+        if (origClipboard) {
+          origClipboard.writeText = writeText;
+        }
+      }
+    });
+
+    await page.goto(server.baseURL);
+    await openNewSiteJava(page);
+    await page.getByTestId('javagen-mode-advanced').click();
+
+    // --- 4a. packer = jsp: source preview, copy, download ---
+    await page.getByTestId('javagen-container').selectOption('tomcat');
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await selectPacker(page, 'JSP', 'ClassLoaderJSP');
+
+    const jspGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const jspResp = await jspGenPromise;
+    expect(jspResp.ok()).toBeTruthy();
+    const jspScript = (await jspResp.json()).script;
+    expect(jspScript.filename).toMatch(/\.jsp$/);
+    expect(jspScript.content).toContain('<%');
+    await expect(page.getByTestId('create-site-script-panel')).toContainText(jspScript.filename);
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('script-binary-manifest')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<%');
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    await page.getByTestId('create-site-copy-script').click();
+    await expect(page.getByTestId('toast-container')).toContainText(
+      `Copied ${jspScript.filename} to clipboard`
+    );
+    const copiedJsp = await page.evaluate(() => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied);
+    expect(copiedJsp).toBe(jspScript.content);
+
+    const [jspDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('create-site-download-script').click(),
+    ]);
+    expect(jspDownload.suggestedFilename()).toBe(jspScript.filename);
+    const jspBytes = await readDownloadBuffer(jspDownload);
+    expect(jspBytes.toString('utf8')).toBe(jspScript.content);
+
+    // --- 4b. packer = base64: source preview, copy, download ---
+    await selectPacker(page, 'Base64', 'DefaultBase64');
+    const b64GenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const b64Resp = await b64GenPromise;
+    expect(b64Resp.ok()).toBeTruthy();
+    const b64Script = (await b64Resp.json()).script;
+    expect(b64Script.filename).toMatch(/\.b64\.txt$/);
+    // Base64 text decodes to a JVM classfile starting with 0xCAFEBABE
+    const decodedFromB64Text = Buffer.from(b64Script.content.trim(), 'base64');
+    expect(decodedFromB64Text.subarray(0, 4).toString('hex')).toBe('cafebabe');
+
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('script-binary-manifest')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText(
+      b64Script.content.slice(0, 32)
+    );
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    await page.getByTestId('create-site-copy-script').click();
+    await expect(page.getByTestId('toast-container')).toContainText(
+      `Copied ${b64Script.filename} to clipboard`
+    );
+    const copiedB64 = await page.evaluate(() => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied);
+    expect(copiedB64).toBe(b64Script.content);
+
+    const [b64Download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('create-site-download-script').click(),
+    ]);
+    expect(b64Download.suggestedFilename()).toBe(b64Script.filename);
+    const b64Bytes = await readDownloadBuffer(b64Download);
+    expect(b64Bytes.toString('utf8')).toBe(b64Script.content);
+
+    // --- 4c. packer = class: binary manifest (filename, size, SHA-256), Copy disabled, download starts with 0xCAFEBABE ---
+    await selectPacker(page, 'class', 'class');
+    const classGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const classResp = await classGenPromise;
+    expect(classResp.ok()).toBeTruthy();
+    const classScript = (await classResp.json()).script;
+    const primaryArt = classScript.artifacts?.[0];
+    expect(primaryArt).toBeTruthy();
+    expect(primaryArt.encoding).toBe('base64');
+    expect(primaryArt.filename).toMatch(/\.class$/);
+    const expectedClassBytes = Buffer.from(primaryArt.content, 'base64');
+    expect(expectedClassBytes.length).toBeGreaterThan(100);
+
+    // Binary manifest card displays filename, byte size, and SHA-256 in inline Source tab; source box hidden; Copy disabled
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    const manifestCard = page.getByTestId('script-binary-manifest');
+    await expect(manifestCard).toBeVisible();
+    await expect(manifestCard).toContainText(primaryArt.filename);
+    await expect(page.getByTestId('script-binary-size')).toContainText(`${expectedClassBytes.length} bytes`);
+    await expect(manifestCard).toContainText(primaryArt.sha256);
+    await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
+    await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
+
+    // Download binary .class and verify first 4 bytes are 0xCAFEBABE + SHA-256 matches
+    const [classDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('create-site-download-script').click(),
+    ]);
+    expect(classDownload.suggestedFilename()).toBe(primaryArt.filename);
+    const downloadedClassBytes = await readDownloadBuffer(classDownload);
+    expect(downloadedClassBytes.length).toBe(expectedClassBytes.length);
+    expect(downloadedClassBytes.subarray(0, 4).toString('hex')).toBe('cafebabe');
+    const actualSha256 = crypto.createHash('sha256').update(downloadedClassBytes).digest('hex');
+    expect(actualSha256).toBe(primaryArt.sha256);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('5. 真实 Tomcat 10.1 靶场端到端闭环 E2E：Filter(Header Gate) & Valve(req_param Gate) 内存注入、删盘、Sync、Test Connection、Diagnostics/File Manager/Terminal 及普通 POST 业务透传', async ({
+    page,
+    context,
+  }) => {
+    const labReady = await isTomcatLabReachable();
+    const requireLab =
+      process.env.NOONE_REQUIRE_LAB === '1' || process.env.NOONE_REQUIRE_LAB === 'true';
+    if (!labReady && requireLab) {
+      throw new Error(
+        `Tomcat 10.1 Docker lab not reachable at ${LAB_TOMCAT_BASE_URL}/index.jsp while NOONE_REQUIRE_LAB=1`
+      );
+    }
+    test.skip(!labReady, `Tomcat 10.1 Docker lab not reachable at ${LAB_TOMCAT_BASE_URL}/index.jsp`);
+
+    // Start from a clean Tomcat 10.1 JVM so deterministic Filter/Valve class names register cleanly across runs/browsers
+    await restartTomcatLabAndWait();
+
+    const consoleErrors = attachConsoleErrorCollector(page);
+    const deployedJspPaths: string[] = [];
+
+    const scenarios: Array<{
+      siteName: string;
+      component: 'jakarta_filter' | 'jakarta_valve';
+      trafficMode: 'header' | 'req_param';
+      gateName: string;
+      gateValue: string;
+      wrongGateValue: string;
+      marker: string;
+    }> = [
+      {
+        siteName: 'Lab Tomcat10 Filter HeaderGate',
+        component: 'jakarta_filter',
+        trafficMode: 'header',
+        gateName: 'X-NoOne-Lab-Filter',
+        gateValue: `flt-${crypto.randomBytes(6).toString('hex')}`,
+        wrongGateValue: 'wrong-filter-gate',
+        marker: 'NOONE_TOMCAT_FILTER_OK',
+      },
+      {
+        siteName: 'Lab Tomcat10 Valve QueryGate',
+        component: 'jakarta_valve',
+        trafficMode: 'req_param',
+        gateName: 'nn_lab_valve',
+        gateValue: `vlv-${crypto.randomBytes(6).toString('hex')}`,
+        wrongGateValue: 'wrong-valve-gate',
+        marker: 'NOONE_TOMCAT_VALVE_OK',
+      },
+    ];
+
+    try {
+      await page.goto(server.baseURL);
+
+      for (const spec of scenarios) {
+        await page.getByTestId('nav-home').click();
+        await openNewSiteJava(page, spec.siteName);
+        await page.getByTestId('javagen-mode-advanced').click();
+        await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+
+        // 1. Configure Tomcat + JakartaFilter/JakartaValve + JDK 17 + JSP + Traffic Gate
+        await page.getByTestId('javagen-container').selectOption('tomcat');
+        await page.getByTestId('javagen-component').selectOption(spec.component);
+        await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
+        await selectPacker(page, 'JSP', 'ClassLoaderJSP');
+        if (spec.component === 'jakarta_filter') {
+          await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
+        } else {
+          await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
+        }
+        await ensureTrafficGateExpanded(page);
+        await page.getByTestId('javagen-traffic-mode').selectOption(spec.trafficMode);
+        await page.getByTestId('javagen-traffic-name').fill(spec.gateName);
+        await page.getByTestId('javagen-traffic-value').fill(spec.gateValue);
+
+        const genPromise = page.waitForResponse(
+          (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+        );
+        await page.getByTestId('javagen-generate-btn').click();
+        const genResp = await genPromise;
+        expect(genResp.ok()).toBeTruthy();
+        const genData = await genResp.json();
+        const jspContent: string = genData.script.content;
+        expect(jspContent).toContain('<%');
+
+        // 2. Write JSP to lab/runtime/java/web/ -> trigger HTTP GET registration -> immediately delete .jsp from disk
+        const jspName = `e2e_inject_${spec.component}_${crypto.randomBytes(4).toString('hex')}.jsp`;
+        const jspPath = path.join(LAB_TOMCAT_WEB_DIR, jspName);
+        const tmpPath = `${jspPath}.tmp.${Date.now()}`;
+        deployedJspPaths.push(jspPath);
+        fs.writeFileSync(tmpPath, jspContent, 'utf8');
+        fs.renameSync(tmpPath, jspPath);
+
+        try {
+          const injectResp = await fetch(`${LAB_TOMCAT_BASE_URL}/${jspName}`, { method: 'GET' });
+          expect(injectResp.status, `Injector GET /${jspName} failed`).toBe(200);
+        } finally {
+          fs.rmSync(jspPath, { force: true });
+        }
+
+        // Verify .jsp is immediately gone from local disk, and Tomcat returns 404 once JSP cache expires (default 4s)
+        expect(fs.existsSync(jspPath)).toBe(false);
+        await expect
+          .poll(
+            async () => (await fetch(`${LAB_TOMCAT_BASE_URL}/${jspName}`, { method: 'GET' })).status,
+            { timeout: 10_000, intervals: [250, 500, 1000] }
+          )
+          .toBe(404);
+
+        // 3. Advance to Step 3 and verify traffic gate auto-carried into request options
+        await wizardNext(page);
+        await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+        await ensureAdvancedOptionsExpanded(page);
+        if (spec.trafficMode === 'header') {
+          await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
+          await expect(page.getByTestId('custom-header-name-0')).toHaveValue(spec.gateName);
+          await expect(page.getByTestId('custom-header-value-0')).toHaveValue(spec.gateValue);
+        } else {
+          await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
+          await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue(spec.gateName);
+          await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue(spec.gateValue);
+        }
+
+        // 4. Configure Business Endpoint, then Test Connection
+        await page.getByTestId('create-site-endpoint').fill(`${LAB_TOMCAT_BASE_URL}/index.jsp`);
+
+        const testDraftPromise = page.waitForResponse(
+          (r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST'
+        );
+        await page.getByTestId('create-site-test-btn').click();
+        const testDraftResp = await testDraftPromise;
+        expect(testDraftResp.ok(), await testDraftResp.text()).toBeTruthy();
+        await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
+        await expect(page.getByTestId('create-site-test-result')).toContainText('17.');
+
+        // 5. Review & Save + Enter Site -> opens Site Management Window
+        await wizardNext(page);
+        await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+        const [sitePage] = await Promise.all([
+          context.waitForEvent('page'),
+          page.getByTestId('create-site-submit-enter').click(),
+        ]);
+        const siteErrors = attachConsoleErrorCollector(sitePage);
+        await sitePage.waitForLoadState('domcontentloaded');
+
+        // 5a. Diagnostics auto-connects & collects initial snapshot
+        await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+        await expect(sitePage.getByTestId('site-nav-diag-count')).toHaveText('1');
+        await expect(sitePage.getByTestId('snap-memory-model')).toContainText('process_heap');
+        await expect(sitePage.getByTestId('ai-summary-box')).toContainText('run_id=');
+        await sitePage.getByTestId('diag-tab-env').click();
+        await expect(sitePage.getByTestId('snap-env-tags')).toContainText('lab-tomcat10');
+
+        // 5b. File Manager lists /sandbox & reads hello.txt
+        await sitePage.getByTestId('site-nav-files').click();
+        await expect(sitePage.getByTestId('file-manager-view')).toBeVisible();
+        await sitePage.getByTestId('fs-path-input').fill('/sandbox');
+        await sitePage.getByTestId('fs-go-btn').click();
+        await expect(sitePage.getByTestId('fs-resolved-path')).toHaveText('/sandbox');
+        await expect(sitePage.getByTestId('fs-entry-hello.txt')).toBeVisible();
+        await sitePage.getByTestId('fs-view-hello.txt').click();
+        await expect(sitePage.getByTestId('fs-file-content')).toBeVisible();
+        await expect(sitePage.getByTestId('fs-file-content')).not.toBeEmpty();
+
+        // 5c. Terminal executes shell command cleanly
+        await sitePage.getByTestId('site-nav-terminal').click();
+        await expect(sitePage.getByTestId('terminal-view')).toBeVisible();
+        await sitePage.getByTestId('terminal-cmd-input').fill(`echo ${spec.marker} && uname -s`);
+        await sitePage.getByTestId('terminal-run-btn').click();
+        await expect(sitePage.getByTestId('terminal-transcript')).toContainText(spec.marker);
+        await expect(sitePage.getByTestId('terminal-transcript')).toContainText('Linux');
+
+        expect(siteErrors).toEqual([]);
+        await sitePage.close();
+
+        // 6. Verify ordinary business POST without traffic gate (and with wrong gate) passes through with zero disruption
+        await assertTomcatBusinessPostPassthrough();
+        if (spec.trafficMode === 'header') {
+          await assertTomcatBusinessPostPassthrough({
+            headers: { [spec.gateName]: spec.wrongGateValue },
+          });
+        } else {
+          await assertTomcatBusinessPostPassthrough({
+            query: `${encodeURIComponent(spec.gateName)}=${encodeURIComponent(spec.wrongGateValue)}`,
+          });
+        }
+      }
+
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      for (const p of deployedJspPaths) {
+        fs.rmSync(p, { force: true });
+      }
+      await restartTomcatLabAndWait();
+    }
+  });
+});

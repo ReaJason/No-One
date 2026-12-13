@@ -1,0 +1,170 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
+
+[private]
+default:
+    @just --list --unsorted
+
+# 日常桌面开发（React HMR + Go 自动重建重启）
+[group('dev')]
+dev *args:
+    go tool mygo dev "$@"
+
+# 单独启动前端 Vite 开发服务器
+[group('dev')]
+frontend-dev *args:
+    pnpm --dir frontend dev "$@"
+
+# 构建前端与零 CGO 二进制并以无头模式启动
+[group('dev')]
+headless workspace="/tmp/noone-dev" *args: frontend-build build-bin
+    ./bin/noone-desktop -headless -secret-mode file -workspace "$1" -static-dir frontend/dist "${@:2}"
+
+# 检查 mygo 桌面开发环境
+[group('dev')]
+doctor:
+    go tool mygo doctor
+
+# 使用 mygo 构建桌面应用
+[group('build')]
+build *args:
+    go tool mygo build "$@"
+
+# 构建零 CGO 后端二进制（bin/noone-desktop）
+[group('build')]
+build-bin *args:
+    CGO_ENABLED=0 go build "$@" -o bin/noone-desktop ./cmd/noone-desktop
+
+# 构建前端静态资源（tsc -b && vite build）
+[group('build')]
+frontend-build:
+    pnpm --dir frontend build
+
+# 重建嵌入式连接器与插件产物（需 JDK 8 + .NET 8 SDK）
+[group('build')]
+build-assets:
+    ./scripts/build-assets.sh
+
+# 构建并校验 JavaGen 分发产物（参数：[输出目录] [pending|approved]）
+[group('build')]
+build-javagen *args:
+    ./scripts/build-javagen.sh "$@"
+
+# 构建 jlink 精简 JRE（支持 --platform / --all --fetch-jmods 等）
+[group('build')]
+build-jre *args:
+    ./scripts/build-jre.sh "$@"
+
+# 构建带 javagen 注入与签名校验的 macOS .app 与 DMG
+[group('build')]
+build-macos *args:
+    ./scripts/build-macos.sh "$@"
+
+# 构建 5 平台离线发布压缩包（.zip / .tar.gz + SHA256SUMS.txt）
+[group('build')]
+build-release *args:
+    ./scripts/build-cross-platform.sh "$@"
+
+# 运行全套快速护栏检查（格式检查 + Go 单测 + 前端单测 + go vet + i18n 检查 + 前端类型检查与构建）
+[group('check')]
+check: fmt-check test frontend-test vet check-i18n frontend-build
+
+# 运行完整本地检查（快速护栏检查 + Go 竞态检测）
+[group('check')]
+check-full: check test-race
+
+# 检查 Go 代码格式（gofmt）
+[group('check')]
+fmt-check:
+    @out="$(gofmt -l cmd internal tests)"; if [ -n "$out" ]; then echo "以下 Go 文件未格式化（可执行 gofmt -w cmd internal tests 修复）："; echo "$out"; exit 1; fi
+
+# 运行 Go 静态检查（默认 ./cmd/... ./internal/...，可传入自定义包路径）
+[group('check')]
+vet *args:
+    if [ $# -eq 0 ]; then go vet ./cmd/... ./internal/...; else go vet "$@"; fi
+
+# 运行 mygo vet（Go vet + 原生 UI 检查）
+[group('check')]
+mygo-vet *args:
+    go tool mygo vet "$@"
+
+# 运行前端 TypeScript 类型检查
+[group('check')]
+typecheck:
+    pnpm --dir frontend exec tsc -b
+
+# 运行前端国际化文案检查
+[group('check')]
+check-i18n:
+    pnpm --dir frontend run check:i18n
+
+# 运行前端单元测试
+[group('test')]
+frontend-test:
+    pnpm --dir frontend test
+
+# 运行 Go 单元与架构护栏测试
+[group('test')]
+test *args:
+    CGO_ENABLED=0 go test "$@" ./cmd/... ./internal/...
+
+# 运行 Go 竞态检测测试
+[group('test')]
+test-race *args:
+    CGO_ENABLED=1 go test -race "$@" ./cmd/... ./internal/...
+
+# 运行 Go 集成测试（需先启动四语言靶场）
+[group('test')]
+test-integration *args:
+    go test -v "$@" ./tests/integration/...
+
+# 运行五语言互通测试（支持 --skip-build）
+[group('test')]
+test-interop *args:
+    ./scripts/run-interop.sh "$@"
+
+# 运行 javagen-cli Gradle 测试与分发脚本单元测试
+[group('test')]
+test-javagen:
+    (cd javagen-cli && ./gradlew test --console=plain)
+    python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+# 运行 Playwright E2E 测试（可透传用例路径或 --project=chromium/webkit）
+[group('test')]
+e2e *args:
+    pnpm --dir e2e exec playwright test "$@"
+
+# 运行 Playwright 冒烟测试
+[group('test')]
+e2e-smoke *args:
+    pnpm --dir e2e exec playwright test tests/groups.spec.ts tests/webkit-compat.spec.ts "$@"
+
+# 运行 JavaGen Playwright 测试
+[group('test')]
+e2e-javagen *args:
+    pnpm --dir e2e exec playwright test tests/javagen.spec.ts "$@"
+
+# 启动四语言 Docker 靶场（默认 --up-only，可传 full 同时构建产物）
+[group('lab')]
+lab-up mode="--up-only":
+    ./scripts/deploy-lab.sh "$1"
+
+# 停止并移除四语言 Docker 靶场容器
+[group('lab')]
+lab-down:
+    docker compose -f lab/compose.yaml down
+
+# 重置四语言靶场沙箱数据
+[group('lab')]
+lab-seed:
+    ./scripts/seed-sandbox.sh
+
+# 回滚靶场中已部署的管理脚本并校验基线页
+[group('lab')]
+lab-rollback:
+    ./scripts/rollback-lab.sh
+
+# 清理本地构建产物目录
+[group('clean')]
+clean:
+    rm -rf bin build frontend/dist frontend/tsconfig.tsbuildinfo .interop-work

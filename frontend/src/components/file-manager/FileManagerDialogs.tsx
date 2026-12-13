@@ -1,0 +1,437 @@
+import React from 'react';
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useI18n } from '@/lib/i18n';
+import type { FsEntry } from '@/types';
+
+export interface OverwriteConfirmState {
+  title: string;
+  description: string;
+  onConfirm: () => Promise<void>;
+}
+
+interface Props {
+  busy: boolean;
+  resolvedPath: string;
+  activeFilePath?: string;
+
+  mkdirModal: boolean;
+  onMkdirModalChange: (open: boolean) => void;
+  mkdirPath: string;
+  onMkdirPathChange: (val: string) => void;
+  mkdirCreateParents: boolean;
+  onMkdirCreateParentsChange: (val: boolean) => void;
+  onMkdirSubmit: (e: React.FormEvent) => void;
+
+  renameTarget: FsEntry | null;
+  onCloseRename: () => void;
+  renameNewPath: string;
+  onRenameNewPathChange: (val: string) => void;
+  renameOverwrite: boolean;
+  onRenameOverwriteChange: (val: boolean) => void;
+  onRenameSubmit: (e: React.FormEvent) => void;
+
+  newFileModal: boolean;
+  onNewFileModalChange: (open: boolean) => void;
+  newFilePath: string;
+  onNewFilePathChange: (val: string) => void;
+  newFileContent: string;
+  onNewFileContentChange: (val: string) => void;
+  createParents: boolean;
+  onCreateParentsChange: (val: boolean) => void;
+  onCreateFileSubmit: (e: React.FormEvent) => void;
+
+  pendingDiscardOpen: boolean;
+  onKeepEditing: () => void;
+  onDiscardChanges: () => void;
+
+  overwriteConfirm: OverwriteConfirmState | null;
+  onCloseOverwriteConfirm: () => void;
+
+  deleteTarget: FsEntry | null;
+  onCloseDeleteTarget: () => void;
+  deleteRecursive: boolean;
+  onDeleteRecursiveChange: (val: boolean) => void;
+  onConfirmDelete: () => void;
+
+  batchDeleteModal: boolean;
+  onBatchDeleteModalChange: (open: boolean) => void;
+  selectedEntries: FsEntry[];
+  batchDeleteRecursive: boolean;
+  onBatchDeleteRecursiveChange: (val: boolean) => void;
+  onConfirmBatchDelete: () => void;
+}
+
+export const FileManagerDialogs: React.FC<Props> = ({
+  busy,
+  resolvedPath,
+  activeFilePath,
+  mkdirModal,
+  onMkdirModalChange,
+  mkdirPath,
+  onMkdirPathChange,
+  mkdirCreateParents,
+  onMkdirCreateParentsChange,
+  onMkdirSubmit,
+  renameTarget,
+  onCloseRename,
+  renameNewPath,
+  onRenameNewPathChange,
+  renameOverwrite,
+  onRenameOverwriteChange,
+  onRenameSubmit,
+  newFileModal,
+  onNewFileModalChange,
+  newFilePath,
+  onNewFilePathChange,
+  newFileContent,
+  onNewFileContentChange,
+  createParents,
+  onCreateParentsChange,
+  onCreateFileSubmit,
+  pendingDiscardOpen,
+  onKeepEditing,
+  onDiscardChanges,
+  overwriteConfirm,
+  onCloseOverwriteConfirm,
+  deleteTarget,
+  onCloseDeleteTarget,
+  deleteRecursive,
+  onDeleteRecursiveChange,
+  onConfirmDelete,
+  batchDeleteModal,
+  onBatchDeleteModalChange,
+  selectedEntries,
+  batchDeleteRecursive,
+  onBatchDeleteRecursiveChange,
+  onConfirmBatchDelete,
+}) => {
+  const { t } = useI18n();
+  const showBusySpinner = useDelayedLoading(busy);
+
+  return (
+    <>
+      {/* New Folder Dialog */}
+      <Dialog open={mkdirModal} onOpenChange={onMkdirModalChange}>
+        <DialogContent className="sm:max-w-md" data-testid="fs-mkdir-modal">
+          <DialogHeader>
+            <DialogTitle>{t('fm.new_folder')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={onMkdirSubmit} className="flex flex-col gap-4">
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="fs-mkdir-path-input">{t('fm.folder_path')}</FieldLabel>
+                <Input
+                  id="fs-mkdir-path-input"
+                  className="font-mono"
+                  data-testid="fs-mkdir-path"
+                  value={mkdirPath}
+                  onChange={(e) => onMkdirPathChange(e.target.value)}
+                  placeholder={t('fm.folder_placeholder')}
+                  required
+                />
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-mkdir-parents-check"
+                  checked={mkdirCreateParents}
+                  onCheckedChange={(checked) => onMkdirCreateParentsChange(Boolean(checked))}
+                />
+                <FieldLabel htmlFor="fs-mkdir-parents-check" className="font-normal">
+                  {t('fm.create_parents')}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onMkdirModalChange(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" data-testid="fs-mkdir-submit" disabled={busy}>
+                {showBusySpinner && <Spinner data-icon="inline-start" />}
+                {t('fm.create_folder')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename / Move Dialog */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => {
+          if (!open) onCloseRename();
+        }}
+      >
+        <DialogContent className="sm:max-w-md" data-testid="fs-rename-modal">
+          <DialogHeader>
+            <DialogTitle>{t('fm.rename_move')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={onRenameSubmit} className="flex flex-col gap-4">
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="fs-rename-input">{t('fm.dest_path')}</FieldLabel>
+                <Input
+                  id="fs-rename-input"
+                  className="font-mono"
+                  data-testid="fs-rename-input"
+                  value={renameNewPath}
+                  onChange={(e) => onRenameNewPathChange(e.target.value)}
+                  required
+                />
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-rename-overwrite-check"
+                  data-testid="fs-rename-overwrite"
+                  checked={renameOverwrite}
+                  onCheckedChange={(checked) => onRenameOverwriteChange(Boolean(checked))}
+                />
+                <FieldLabel htmlFor="fs-rename-overwrite-check" className="font-normal">
+                  {t('fm.overwrite_dest')}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onCloseRename}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" data-testid="fs-rename-submit" disabled={busy}>
+                {showBusySpinner && <Spinner data-icon="inline-start" />}
+                {t('fm.rename_move')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* New File Dialog */}
+      <Dialog open={newFileModal} onOpenChange={onNewFileModalChange}>
+        <DialogContent className="sm:max-w-lg" data-testid="fs-new-file-modal">
+          <DialogHeader>
+            <DialogTitle>{t('fm.new_file')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={onCreateFileSubmit} className="flex flex-col gap-4">
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="fs-new-file-path-input">{t('fm.file_path')}</FieldLabel>
+                <Input
+                  id="fs-new-file-path-input"
+                  className="font-mono"
+                  data-testid="fs-new-file-path"
+                  value={newFilePath}
+                  onChange={(e) => onNewFilePathChange(e.target.value)}
+                  placeholder={t('fm.file_placeholder')}
+                  required
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="fs-new-file-content-input">{t('fm.file_content')}</FieldLabel>
+                <Textarea
+                  id="fs-new-file-content-input"
+                  className="min-h-32 font-mono"
+                  data-testid="fs-new-file-content"
+                  value={newFileContent}
+                  onChange={(e) => onNewFileContentChange(e.target.value)}
+                />
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-create-parents-check"
+                  checked={createParents}
+                  onCheckedChange={(checked) => onCreateParentsChange(Boolean(checked))}
+                />
+                <FieldLabel htmlFor="fs-create-parents-check" className="font-normal">
+                  {t('fm.create_parents')}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onNewFileModalChange(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" data-testid="fs-new-file-submit" disabled={busy}>
+                {showBusySpinner && <Spinner data-icon="inline-start" />}
+                {t('fm.write_file')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Unsaved Editor Guard */}
+      <AlertDialog
+        open={pendingDiscardOpen}
+        onOpenChange={(open) => {
+          if (!open) onKeepEditing();
+        }}
+      >
+        <AlertDialogContent data-testid="fs-unsaved-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('fm.discard_title')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('fm.discard_desc', { path: activeFilePath || '' })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="fs-unsaved-keep-btn" onClick={onKeepEditing}>
+              {t('fm.keep_editing')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="fs-unsaved-discard-btn"
+              onClick={onDiscardChanges}
+            >
+              {t('fm.discard_changes')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Overwrite Confirmation */}
+      <AlertDialog
+        open={Boolean(overwriteConfirm)}
+        onOpenChange={(open) => {
+          if (!open) onCloseOverwriteConfirm();
+        }}
+      >
+        <AlertDialogContent data-testid="fs-overwrite-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{overwriteConfirm?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{overwriteConfirm?.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={onCloseOverwriteConfirm}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => overwriteConfirm?.onConfirm()}
+            >
+              {t('common.overwrite')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Single Delete Confirmation */}
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) onCloseDeleteTarget();
+        }}
+      >
+        <AlertDialogContent data-testid="fs-delete-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('fm.delete_title')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('fm.delete_desc', { path: deleteTarget?.path || '' })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteTarget?.type === 'dir' && (
+            <Field orientation="horizontal">
+              <Checkbox
+                id="fs-delete-recursive-check"
+                data-testid="fs-delete-recursive"
+                checked={deleteRecursive}
+                onCheckedChange={(checked) => onDeleteRecursiveChange(Boolean(checked))}
+              />
+              <FieldLabel htmlFor="fs-delete-recursive-check" className="font-normal">
+                {t('fm.delete_recursive')}
+              </FieldLabel>
+            </Field>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={onCloseDeleteTarget}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="fs-confirm-delete-btn"
+              onClick={onConfirmDelete}
+              disabled={busy}
+            >
+              {showBusySpinner && <Spinner data-icon="inline-start" />}
+              {t('common.confirm_delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Batch Delete Confirmation */}
+      <AlertDialog
+        open={batchDeleteModal}
+        onOpenChange={(open) => {
+          if (!open && !busy) onBatchDeleteModalChange(false);
+        }}
+      >
+        <AlertDialogContent data-testid="fs-batch-delete-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('fm.batch_delete_title', { count: selectedEntries.length })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <span className="font-mono text-foreground">{resolvedPath}</span>:{' '}
+              <span className="font-mono text-foreground">
+                {selectedEntries
+                  .slice(0, 5)
+                  .map((e) => e.name)
+                  .join(', ')}
+                {selectedEntries.length > 5 ? ` (+${selectedEntries.length - 5})` : ''}
+              </span>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {selectedEntries.some((e) => e.type === 'dir') && (
+            <Field orientation="horizontal">
+              <Checkbox
+                id="fs-batch-delete-recursive-check"
+                checked={batchDeleteRecursive}
+                onCheckedChange={(checked) => onBatchDeleteRecursiveChange(Boolean(checked))}
+              />
+              <FieldLabel htmlFor="fs-batch-delete-recursive-check" className="font-normal">
+                {t('fm.batch_delete_recursive')}
+              </FieldLabel>
+            </Field>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy} onClick={() => onBatchDeleteModalChange(false)}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="fs-confirm-batch-delete-btn"
+              onClick={(e) => {
+                e.preventDefault();
+                onConfirmBatchDelete();
+              }}
+              disabled={busy}
+            >
+              {showBusySpinner && <Spinner data-icon="inline-start" />}
+              {t('common.confirm_delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+};

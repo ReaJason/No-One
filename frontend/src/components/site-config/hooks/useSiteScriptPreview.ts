@@ -1,0 +1,487 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { api, formatErrorHint } from '@/api';
+import { defaultJavaOptions } from '@/components/site-config/JavaGenAdvancedForm';
+import { pushToast } from '@/components/ui/toast';
+import { copySensitiveText } from '@/lib/clipboard';
+import { useI18n } from '@/lib/i18n';
+import { saveFileWithPicker } from '@/lib/saveFile';
+import { DEFAULT_RUNTIME, getDefaultBuiltinProfileId } from '@/lib/runtimeMeta';
+import { serializeTrafficProfile } from '@/lib/trafficProfile';
+import type {
+  ConnectionPatch,
+  GeneratedScript,
+  JavaGenOptions,
+  JavaGenServer,
+  JavaPackerCategory,
+  RuntimeType,
+  Site,
+  TrafficProfile,
+} from '@/types';
+
+interface UseSiteScriptPreviewParams {
+  open: boolean;
+  isEdit: boolean;
+  site?: Site | null;
+  localSite: Site | null;
+  setLocalSite: (site: Site | null) => void;
+  runtime: RuntimeType;
+  setRuntime: (rt: RuntimeType) => void;
+  defaultRuntime?: RuntimeType;
+  trafficProfileJSON: string;
+  trafficJsonError: string;
+  parsedTrafficProfile: TrafficProfile | undefined;
+  selectedTrafficProfileID: string;
+  setSelectedTrafficProfileID: (id: string) => void;
+  setValidTrafficProfile: (profile: TrafficProfile | undefined, syncInitial?: boolean) => void;
+  setError: (err: string) => void;
+  onResetConnectionTest: () => void;
+  onEditConnectionPatch?: (patch: ConnectionPatch | undefined) => void;
+  onUpdated?: (site: Site) => Promise<void> | void;
+}
+
+export function useSiteScriptPreview({
+  open,
+  isEdit,
+  site = null,
+  localSite,
+  setLocalSite,
+  runtime,
+  setRuntime,
+  defaultRuntime,
+  trafficProfileJSON,
+  parsedTrafficProfile,
+  selectedTrafficProfileID,
+  setValidTrafficProfile,
+  setError,
+  onResetConnectionTest,
+  onEditConnectionPatch,
+  onUpdated,
+}: UseSiteScriptPreviewParams) {
+  const { t } = useI18n();
+  const initialRuntime = defaultRuntime ?? DEFAULT_RUNTIME;
+
+  const [javaGenAvailable, setJavaGenAvailable] = useState(false);
+  const [javaGenPackers, setJavaGenPackers] = useState<JavaPackerCategory[]>([]);
+  const [javaGenServers, setJavaGenServers] = useState<JavaGenServer[]>([]);
+  const [javaGenMode, setJavaGenMode] = useState<'builtin' | 'advanced'>('builtin');
+  const [javaOpts, setJavaOpts] = useState<JavaGenOptions>(defaultJavaOptions);
+  const [generatedJavaOptsKey, setGeneratedJavaOptsKey] = useState<string | null>(null);
+  const [generatedBuiltinKey, setGeneratedBuiltinKey] = useState<string | null>(null);
+
+  const [draftId, setDraftId] = useState('');
+  const [scriptProfile, setScriptProfile] = useState('');
+  const [script, setScript] = useState<GeneratedScript | null>(null);
+  const [scriptLoading, setScriptLoading] = useState(false);
+  const [scriptCompiledProfileJSON, setScriptCompiledProfileJSON] = useState('');
+  const [guideTab, setGuideTab] = useState('script');
+
+  const [rotatingKey, setRotatingKey] = useState(false);
+  const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
+  const [scriptExported, setScriptExported] = useState(false);
+
+  const scriptSeqRef = useRef(0);
+  const downloadingRef = useRef(false);
+
+  // Initialize / reset script preview on modal open/close
+  useEffect(() => {
+    if (!open) {
+      scriptSeqRef.current++;
+      setScriptCompiledProfileJSON('');
+      setJavaGenMode('builtin');
+      setJavaGenPackers([]);
+      setJavaGenServers([]);
+      setJavaOpts(defaultJavaOptions());
+      setGeneratedJavaOptsKey(null);
+      setGeneratedBuiltinKey(null);
+      setDraftId('');
+      setScriptProfile('');
+      setScript(null);
+      setScriptLoading(false);
+      setGuideTab('script');
+      setRotateConfirmOpen(false);
+      setScriptExported(false);
+      return;
+    }
+
+    setScriptExported(false);
+    setGuideTab('script');
+    setJavaGenMode('builtin');
+    setJavaGenPackers([]);
+    setJavaGenServers([]);
+    setGeneratedJavaOptsKey(null);
+    setGeneratedBuiltinKey(null);
+
+    api
+      .javagenStatus()
+      .then((st) => {
+        setJavaGenAvailable(Boolean(st.available));
+        setJavaGenPackers(st.packers ?? []);
+        setJavaGenServers(st.servers ?? []);
+      })
+      .catch(() => {
+        setJavaGenAvailable(false);
+        setJavaGenPackers([]);
+        setJavaGenServers([]);
+      });
+
+    const seq = ++scriptSeqRef.current;
+
+    if (site) {
+      setScriptProfile('');
+      setScriptLoading(true);
+      api
+        .generateScript(site.id)
+        .then((gen) => {
+          if (seq === scriptSeqRef.current) {
+            setScript(gen);
+            setScriptProfile(gen.profile || getDefaultBuiltinProfileId(site.runtime));
+            setScriptCompiledProfileJSON(serializeTrafficProfile(gen.traffic_profile));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (seq === scriptSeqRef.current) setScriptLoading(false);
+        });
+    } else {
+      // Create wizard waits for an explicit "Generate Artifact" click in both Builtin and Advanced modes.
+      setScriptProfile(getDefaultBuiltinProfileId(initialRuntime));
+      setScript(null);
+      setScriptLoading(false);
+    }
+  }, [open, site?.id, site?.runtime, initialRuntime]);
+
+  const effectiveBuiltinProfile = useMemo(() => {
+    if (scriptProfile && !scriptProfile.startsWith('javagen:')) {
+      return scriptProfile;
+    }
+    return getDefaultBuiltinProfileId(runtime);
+  }, [runtime, scriptProfile]);
+
+  const selectRuntimeForCreate = useCallback(
+    (nextRt: RuntimeType) => {
+      if (nextRt === runtime) return;
+      const hadExported = scriptExported;
+      scriptSeqRef.current++;
+      setRuntime(nextRt);
+      setScriptProfile(getDefaultBuiltinProfileId(nextRt));
+      setJavaGenMode('builtin');
+      setGeneratedJavaOptsKey(null);
+      setGeneratedBuiltinKey(null);
+      setScript(null);
+      setScriptLoading(false);
+      setScriptExported(false);
+      onResetConnectionTest();
+      setError('');
+      if (hadExported) {
+        pushToast(
+          t('wizard.toast_runtime_changed_reexport', { filename: nextRt }),
+          'info',
+          4000
+        );
+      }
+    },
+    [runtime, scriptExported, setRuntime, onResetConnectionTest, setError, t]
+  );
+
+  const refreshPreviewForRuntime = useCallback(
+    async (
+      nextRt: RuntimeType,
+      forceNewKey = false,
+      nextProfile?: string,
+      explicitJavaOpts?: JavaGenOptions | null,
+      explicitTrafficProfile?: TrafficProfile
+    ) => {
+      const runtimeChanged = nextRt !== runtime;
+      let targetProfile = scriptProfile;
+      if (runtimeChanged) {
+        targetProfile = getDefaultBuiltinProfileId(nextRt);
+      } else if (nextProfile !== undefined) {
+        targetProfile = nextProfile;
+      }
+      const builtinProfile =
+        !targetProfile || targetProfile.startsWith('javagen:')
+          ? getDefaultBuiltinProfileId(nextRt)
+          : targetProfile;
+      let javaOptions: JavaGenOptions | undefined;
+      if (nextRt === 'java') {
+        if (explicitJavaOpts === null) {
+          javaOptions = undefined;
+        } else if (explicitJavaOpts !== undefined) {
+          javaOptions = explicitJavaOpts;
+        } else if (javaGenMode === 'advanced') {
+          javaOptions = javaOpts;
+        }
+      }
+      if (runtimeChanged && nextRt !== 'java') {
+        setJavaGenMode('builtin');
+        setGeneratedJavaOptsKey(null);
+      }
+      const targetTraffic = explicitTrafficProfile ?? parsedTrafficProfile;
+      const targetTrafficId = selectedTrafficProfileID || undefined;
+      const targetTrafficJSON = explicitTrafficProfile
+        ? serializeTrafficProfile(explicitTrafficProfile)
+        : trafficProfileJSON;
+
+      setRuntime(nextRt);
+      setScriptProfile(builtinProfile);
+      onResetConnectionTest();
+      setError('');
+      const seq = ++scriptSeqRef.current;
+      setScriptLoading(true);
+      try {
+        if (isEdit && localSite) {
+          const gen = await api.generateScript(
+            localSite.id,
+            nextRt,
+            builtinProfile || undefined,
+            javaOptions,
+            explicitTrafficProfile,
+            explicitTrafficProfile ? targetTrafficId : undefined
+          );
+          if (seq !== scriptSeqRef.current) return;
+          setScript(gen);
+          setScriptCompiledProfileJSON(
+            explicitTrafficProfile
+              ? targetTrafficJSON
+              : serializeTrafficProfile(gen.traffic_profile)
+          );
+          if (explicitTrafficProfile) {
+            pushToast(t('tp.toast_script_recompiled'), 'success');
+          }
+          setGeneratedJavaOptsKey(
+            javaOptions
+              ? JSON.stringify([javaOptions, selectedTrafficProfileID, targetTrafficJSON])
+              : null
+          );
+          if (javaOptions) {
+            onEditConnectionPatch?.(gen.connection_patch);
+          }
+          if (!gen.profile?.startsWith('javagen:')) {
+            setScriptProfile(gen.profile || builtinProfile);
+          }
+          if (runtimeChanged) {
+            const refreshed = await api.getSite(localSite.id);
+            setLocalSite(refreshed.site);
+            await onUpdated?.(refreshed.site);
+          }
+        } else {
+          const draftIdToUse = forceNewKey ? '' : draftId;
+          const res = await api.previewScript(
+            nextRt,
+            draftIdToUse || undefined,
+            undefined,
+            builtinProfile || undefined,
+            javaOptions,
+            targetTraffic,
+            targetTrafficId
+          );
+          if (seq !== scriptSeqRef.current) return;
+          setDraftId(res.draft_id);
+          setScript(res.script);
+          setScriptExported(false);
+          const resolvedTrafficJSON = targetTraffic
+            ? targetTrafficJSON
+            : serializeTrafficProfile(res.script.traffic_profile);
+          setScriptCompiledProfileJSON(resolvedTrafficJSON);
+          if (!trafficProfileJSON.trim() && res.script.traffic_profile) {
+            setValidTrafficProfile(res.script.traffic_profile, true);
+          }
+          if (javaOptions) {
+            setGeneratedJavaOptsKey(
+              JSON.stringify([javaOptions, selectedTrafficProfileID, resolvedTrafficJSON])
+            );
+            setGeneratedBuiltinKey(null);
+          } else {
+            const resolvedProfile =
+              res.script.profile && !res.script.profile.startsWith('javagen:')
+                ? res.script.profile
+                : builtinProfile;
+            setScriptProfile(resolvedProfile);
+            setGeneratedBuiltinKey(
+              JSON.stringify([nextRt, resolvedProfile, selectedTrafficProfileID, resolvedTrafficJSON])
+            );
+            setGeneratedJavaOptsKey(null);
+          }
+          if (forceNewKey) {
+            pushToast(t('modal.toast_draft_psk'), 'info');
+          }
+        }
+      } catch (err) {
+        if (seq === scriptSeqRef.current) setError(formatErrorHint(err));
+      } finally {
+        if (seq === scriptSeqRef.current) setScriptLoading(false);
+      }
+    },
+    [
+      runtime,
+      scriptProfile,
+      javaGenMode,
+      javaOpts,
+      parsedTrafficProfile,
+      selectedTrafficProfileID,
+      setRuntime,
+      onResetConnectionTest,
+      setError,
+      isEdit,
+      localSite,
+      trafficProfileJSON,
+      t,
+      setLocalSite,
+      onUpdated,
+      draftId,
+      setValidTrafficProfile,
+    ]
+  );
+
+  const handleRegenerateForEditedProfile = useCallback(() => {
+    if (!parsedTrafficProfile) return;
+    void refreshPreviewForRuntime(runtime, false, undefined, undefined, parsedTrafficProfile);
+  }, [parsedTrafficProfile, refreshPreviewForRuntime, runtime]);
+
+  const handleRotateKeyConfirm = useCallback(async () => {
+    if (!localSite) return;
+    setRotateConfirmOpen(false);
+    setError('');
+    setRotatingKey(true);
+    try {
+      const rotateJavaOpts =
+        runtime === 'java' && javaGenMode === 'advanced' ? javaOpts : undefined;
+      const gen = await api.rotateKey(
+        localSite.id,
+        runtime !== localSite.runtime ? runtime : undefined,
+        scriptProfile || undefined,
+        rotateJavaOpts,
+        parsedTrafficProfile,
+        selectedTrafficProfileID || undefined
+      );
+      setScript(gen);
+      setScriptCompiledProfileJSON(
+        parsedTrafficProfile ? trafficProfileJSON : serializeTrafficProfile(gen.traffic_profile)
+      );
+      setGeneratedJavaOptsKey(
+        rotateJavaOpts
+          ? JSON.stringify([rotateJavaOpts, selectedTrafficProfileID, trafficProfileJSON])
+          : null
+      );
+      if (rotateJavaOpts) {
+        onEditConnectionPatch?.(gen.connection_patch);
+      }
+      setGuideTab('script');
+      const refreshed = await api.getSite(localSite.id);
+      setLocalSite(refreshed.site);
+      await onUpdated?.(refreshed.site);
+      pushToast(t('modal.toast_key_rotated', { filename: gen.filename }), 'info', 4500);
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setRotatingKey(false);
+    }
+  }, [
+    localSite,
+    setError,
+    runtime,
+    javaGenMode,
+    javaOpts,
+    scriptProfile,
+    parsedTrafficProfile,
+    selectedTrafficProfileID,
+    trafficProfileJSON,
+    setLocalSite,
+    onUpdated,
+    t,
+  ]);
+
+  const handleDownloadScript = useCallback(async () => {
+    if (!script || downloadingRef.current) return;
+    downloadingRef.current = true;
+    try {
+      const primaryArt = script.artifacts?.[0];
+      const isBase64 = primaryArt?.encoding === 'base64';
+      const result = await saveFileWithPicker({
+        filename: script.filename,
+        content: isBase64 ? primaryArt.content : script.content,
+        encoding: isBase64 ? 'base64' : 'utf8',
+        contentType: isBase64
+          ? primaryArt.content_type || 'application/octet-stream'
+          : script.content_type,
+      });
+      if (result.status === 'saved') {
+        setScriptExported(true);
+        pushToast(t('modal.toast_downloaded_script', { filename: script.filename }), 'success');
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      downloadingRef.current = false;
+    }
+  }, [script, t]);
+
+  const handleCopyScript = useCallback(async () => {
+    if (!script) return;
+    await copySensitiveText(script.content);
+    setScriptExported(true);
+    pushToast(t('modal.toast_copied_script', { filename: script.filename }), 'success');
+  }, [script, t]);
+
+  const currentJavaOptsKey = useMemo(
+    () => JSON.stringify([javaOpts, selectedTrafficProfileID, trafficProfileJSON]),
+    [javaOpts, selectedTrafficProfileID, trafficProfileJSON]
+  );
+  const isJavaOptsDirty =
+    runtime === 'java' &&
+    javaGenMode === 'advanced' &&
+    generatedJavaOptsKey !== currentJavaOptsKey;
+
+  const currentBuiltinKey = useMemo(
+    () => JSON.stringify([runtime, effectiveBuiltinProfile, selectedTrafficProfileID, trafficProfileJSON]),
+    [runtime, effectiveBuiltinProfile, selectedTrafficProfileID, trafficProfileJSON]
+  );
+  const isBuiltinDirty =
+    !isEdit &&
+    (runtime !== 'java' || javaGenMode === 'builtin') &&
+    generatedBuiltinKey !== currentBuiltinKey;
+
+  const editedProfileDirtyForScript = Boolean(
+    isEdit &&
+      trafficProfileJSON.trim() &&
+      scriptCompiledProfileJSON &&
+      trafficProfileJSON !== scriptCompiledProfileJSON
+  );
+
+  return {
+    draftId,
+    setDraftId,
+    javaGenAvailable,
+    javaGenPackers,
+    javaGenServers,
+    javaGenMode,
+    setJavaGenMode,
+    javaOpts,
+    setJavaOpts,
+    isJavaOptsDirty,
+    generatedJavaOptsKey,
+    setGeneratedJavaOptsKey,
+    isBuiltinDirty,
+    generatedBuiltinKey,
+    setGeneratedBuiltinKey,
+    scriptProfile: effectiveBuiltinProfile,
+    setScriptProfile,
+    script,
+    setScript,
+    scriptLoading,
+    scriptExported,
+    guideTab,
+    setGuideTab,
+    rotatingKey,
+    rotateConfirmOpen,
+    setRotateConfirmOpen,
+    editedProfileDirtyForScript,
+    selectRuntimeForCreate,
+    refreshPreviewForRuntime,
+    handleRegenerateForEditedProfile,
+    handleRotateKeyConfirm,
+    handleDownloadScript,
+    handleCopyScript,
+  };
+}
