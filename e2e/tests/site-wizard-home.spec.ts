@@ -218,6 +218,14 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('home-fleet-section')).toBeVisible();
   await expect(page.getByTestId('sites-summary-bar')).toBeVisible();
   await expect(page.getByTestId('sites-filter-pending_deploy')).toContainText('1');
+  const runtimeFilterBox = await page.getByTestId('sites-runtime-filter').boundingBox();
+  const allFilterBox = await page.getByTestId('sites-filter-all').boundingBox();
+  const connectedFilterBox = await page.getByTestId('sites-filter-connected').boundingBox();
+  const pendingFilterBox = await page.getByTestId('sites-filter-pending_deploy').boundingBox();
+  expect(runtimeFilterBox && allFilterBox && connectedFilterBox && pendingFilterBox).toBeTruthy();
+  expect(allFilterBox!.height).toBe(connectedFilterBox!.height);
+  expect(allFilterBox!.height).toBe(pendingFilterBox!.height);
+  expect(allFilterBox!.height).toBeLessThanOrEqual(runtimeFilterBox!.height);
 
   await page.getByTestId(`site-row-${createdSiteId}`).click();
   await expect(page.getByTestId('site-inspector-sheet')).toBeVisible();
