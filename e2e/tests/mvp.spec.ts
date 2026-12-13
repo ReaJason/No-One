@@ -517,6 +517,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage.getByTestId('fs-editor-textarea')).toHaveValue(bigText);
     await sitePage.getByTestId('fs-save-edit-btn').click();
     await expect(sitePage.getByTestId('toast-container')).toContainText(largeTextName);
+    await expect(sitePage.getByTestId('fs-file-content')).toContainText('HEADER_LINE');
     expect(fs.readFileSync(bigTextHostPath, 'utf8')).toContain(tailMarker);
     fs.rmSync(bigTextHostPath, { force: true });
 

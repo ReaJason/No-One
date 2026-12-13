@@ -534,7 +534,7 @@ export const SitesView: React.FC<Props> = ({
       clearSiteDirCache(target.id);
       setDeleteTarget(null);
       postSyncMessage({ type: 'site-deleted', siteId: target.id });
-      await onRefresh(target.id);
+      await onRefresh();
       pushToast(t('sites.toast_deleted', { name: target.name }), 'info');
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');

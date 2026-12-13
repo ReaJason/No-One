@@ -545,10 +545,6 @@ export function useFileManagerController(
         create_parents: false,
         overwrite: true,
       });
-      pushToast(
-        t('fm.toast_saved_file', { path: res.resolved_path, bytes: res.bytes_written }),
-        'success'
-      );
       setEditing(false);
       await readFileChunk(
         activeFile.resolved_path,
@@ -556,6 +552,10 @@ export function useFileManagerController(
         []
       );
       await loadDir(listing?.resolved_path || pathInput, page);
+      pushToast(
+        t('fm.toast_saved_file', { path: res.resolved_path, bytes: res.bytes_written }),
+        'success'
+      );
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     } finally {

@@ -167,8 +167,10 @@ export function useSiteTransfers(
   const refreshSeqRef = useRef(0);
   const siteIdRef = useRef(siteId);
   siteIdRef.current = siteId;
+  const deletedRef = useRef(false);
 
   useEffect(() => {
+    deletedRef.current = false;
     refreshSeqRef.current++;
     setTransfers([]);
     setSummary(EMPTY_SUMMARY);
@@ -446,7 +448,7 @@ export function useSiteTransfers(
 
   const refresh = useCallback(
     async (silent = true) => {
-      if (!canPoll) return;
+      if (!canPoll || deletedRef.current) return;
       const targetSiteId = siteId;
       const seq = ++refreshSeqRef.current;
       if (!silent) setLoading(true);
@@ -499,7 +501,14 @@ export function useSiteTransfers(
   useEffect(() => {
     if (!canPoll) return;
     const unsub = subscribeSyncMessages((msg) => {
-      if (msg.type === 'transfers-changed' && msg.siteId === siteId) {
+      if (msg.type === 'site-deleted' && msg.siteId === siteId) {
+        deletedRef.current = true;
+        refreshSeqRef.current++;
+        if (pollTimerRef.current !== null) {
+          window.clearTimeout(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+      } else if (msg.type === 'transfers-changed' && msg.siteId === siteId) {
         void refresh(true);
       } else if (msg.type === 'transfer-exported' && msg.siteId === siteId) {
         autoExportedRef.current.add(msg.taskId);

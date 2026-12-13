@@ -237,9 +237,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   );
   const [pendingTabSwitch, setPendingTabSwitch] = useState<SiteTab | null>(null);
   const fileEditorDirtyRef = useRef<{ dirty: boolean; path: string }>({ dirty: false, path: '' });
+  const deletedRef = useRef(false);
   const [latestSnapData, setLatestSnapData] = useState<SysInfoSnapshotData | null>(null);
 
   useEffect(() => {
+    deletedRef.current = false;
     setLastFileManagerPath('');
     setTerminalSession(createInitialTerminalSession());
     setPendingTabSwitch(null);
@@ -357,6 +359,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   const fetchSite = useCallback(
     async (silent = false) => {
+      if (deletedRef.current) return;
       const seq = ++fetchSeqRef.current;
       if (!silent) setRefreshing(true);
       try {
@@ -467,6 +470,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
     const unsub = subscribeSyncMessages((msg) => {
       if (msg.type === 'site-deleted' && msg.siteId === siteId) {
+        deletedRef.current = true;
+        fetchSeqRef.current++;
+        probeAbortRef.current?.abort();
+        probeAbortRef.current = null;
         setSite(null);
         setLoadError(t('ws.site_deleted_error'));
         try {
@@ -475,7 +482,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           // ignore if browser blocks programmatic close
         }
       } else if (msg.type === 'sites-changed' && (!msg.siteId || msg.siteId === siteId)) {
-        fetchSite(true).catch(() => {});
+        if (!deletedRef.current) {
+          fetchSite(true).catch(() => {});
+        }
       } else if (msg.type === 'site-window-query') {
         postSyncMessage({ type: 'site-window-hello', siteId });
       } else if (msg.type === 'site-window-ping') {
@@ -496,6 +505,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
     };
     const onFocus = () => {
+      if (deletedRef.current) return;
       if (Date.now() - lastFetchAtRef.current < 3000) return;
       fetchSite(true).catch(() => {});
     };

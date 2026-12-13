@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -223,9 +225,50 @@ func (a authRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	return a.base.RoundTrip(r2)
 }
 
+var (
+	reJavaStringConcat = regexp.MustCompile(`"\)?\s*(?:\+|\.concat\()\s*"`)
+	reBase64Run        = regexp.MustCompile(`[A-Za-z0-9+/]{64,}={0,2}`)
+)
+
+// containsEmbeddedPSK inspects generated JSP/class payloads (including chunked Java string literals,
+// nested Base64, and GZIP layers) for the bound 64-hex PSK independent of randomized Java class names.
+func containsEmbeddedPSK(blob []byte, pskHex string, depth int) bool {
+	if len(blob) == 0 || pskHex == "" {
+		return false
+	}
+	needle := []byte(strings.ToLower(strings.TrimSpace(pskHex)))
+	if bytes.Contains(bytes.ToLower(blob), needle) {
+		return true
+	}
+	if depth <= 0 {
+		return false
+	}
+	normalized := reJavaStringConcat.ReplaceAll(blob, nil)
+	for _, match := range reBase64Run.FindAll(normalized, -1) {
+		decoded, err := base64.StdEncoding.DecodeString(string(match))
+		if err != nil || len(decoded) == 0 {
+			continue
+		}
+		if len(decoded) >= 2 && decoded[0] == 0x1f && decoded[1] == 0x8b {
+			if gr, gerr := gzip.NewReader(bytes.NewReader(decoded)); gerr == nil {
+				if unzipped, rerr := io.ReadAll(gr); rerr == nil && containsEmbeddedPSK(unzipped, pskHex, depth-1) {
+					_ = gr.Close()
+					return true
+				}
+				_ = gr.Close()
+			}
+		}
+		if containsEmbeddedPSK(decoded, pskHex, depth-1) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	requireRealJavaGenDir(t)
-	svc, mcpSrv, ts, token := newTestAppAndWeb(t)
+	env := newTestEnv(t)
+	svc, mcpSrv, ts, token := env.svc, env.mcpSrv, env.ts, env.token
 
 	// 1. Verify /api/javagen/status
 	stResp := doJSONReq(t, ts, token, http.MethodGet, "/api/javagen/status", nil)
@@ -311,7 +354,8 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify previewed PSK was bound to the created site (regenerating identical JavaGen options matches preview SHA256)
+	// Verify previewed PSK was bound to the created site (both preview and regenerated script embed the site's bound PSK,
+	// while class names are randomized independently per generation).
 	sameGenResp := doJSONReq(t, ts, token, http.MethodPost, "/api/sites/"+created.Site.ID+"/script", map[string]any{
 		"java_options": map[string]any{
 			"container":   "tomcat",
@@ -334,8 +378,23 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	if err := json.NewDecoder(sameGenResp.Body).Decode(&sameGen); err != nil {
 		t.Fatal(err)
 	}
-	if sameGen.SHA256 != prev.Script.SHA256 {
-		t.Fatalf("site script SHA256 = %s, want preview SHA256 %s (draft_id PSK was not bound)", sameGen.SHA256, prev.Script.SHA256)
+	boundSite, err := svc.GetSite(context.Background(), created.Site.ID)
+	if err != nil {
+		t.Fatalf("GetSite(%s): %v", created.Site.ID, err)
+	}
+	boundPSKBytes, err := env.sec.Get(boundSite.CredentialRef)
+	if err != nil {
+		t.Fatalf("sec.Get bound site PSK: %v", err)
+	}
+	boundPSKHex := hex.EncodeToString(boundPSKBytes)
+	if sameGen.ConnectorSHA256 != prev.Script.ConnectorSHA256 {
+		t.Fatalf("site script ConnectorSHA256 = %s, want preview ConnectorSHA256 %s", sameGen.ConnectorSHA256, prev.Script.ConnectorSHA256)
+	}
+	if !containsEmbeddedPSK([]byte(prev.Script.Content), boundPSKHex, 3) {
+		t.Fatalf("preview script does not embed bound site PSK (draft_id PSK was not bound)")
+	}
+	if !containsEmbeddedPSK([]byte(sameGen.Content), boundPSKHex, 3) {
+		t.Fatalf("regenerated site script does not embed bound site PSK")
 	}
 
 	// Reusing the consumed draft_id must be rejected
@@ -533,8 +592,11 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 		if serr != nil {
 			t.Fatalf("%s: GenerateScript failed: %v", stage, serr)
 		}
-		if curScript.SHA256 != origScript.SHA256 {
-			t.Fatalf("%s: generated script changed after failed rotation", stage)
+		if curScript.ConnectorSHA256 != origScript.ConnectorSHA256 {
+			t.Fatalf("%s: connector sha changed after failed rotation: got %s want %s", stage, curScript.ConnectorSHA256, origScript.ConnectorSHA256)
+		}
+		if !strings.Contains(curScript.Content, `NN_PSK_HEX = "`+oldPSKHex+`"`) {
+			t.Fatalf("%s: generated script no longer embeds original PSK after failed rotation", stage)
 		}
 		if rt, cerr := env.svc.CheckConnection(ctx, app.AdminActor(), site.ID); cerr != nil || rt != "java" {
 			t.Fatalf("%s: CheckConnection with old PSK failed: rt=%q err=%v", stage, rt, cerr)
