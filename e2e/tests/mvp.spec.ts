@@ -601,6 +601,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
 
   // Disable & re-enable single Platform Key
   await page.getByTestId('mcp-key-toggle-btn').click();
+  await expect(page.getByTestId('mcp-key-action-confirm-dialog')).toBeVisible();
+  await page.getByTestId('mcp-key-action-confirm-btn').click();
   await expect(page.getByTestId('mcp-key-status')).toHaveText('Disabled');
   await page.getByTestId('mcp-key-toggle-btn').click();
   await expect(page.getByTestId('mcp-key-status')).toHaveText('Active');
