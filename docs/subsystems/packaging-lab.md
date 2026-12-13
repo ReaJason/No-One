@@ -42,13 +42,13 @@
 ### 3. GitHub Actions CI/CD 流水线
 
 1. **核心护栏与跨平台测试（[`.github/workflows/test.yml`](../../.github/workflows/test.yml)）**：在推送主分支（`master`/`main`）与 PR 时自动执行：
-   - Go 跨平台矩阵（`ubuntu-latest`、`ubuntu-latest` `-race`、`macos-latest`、`windows-latest`），覆盖 `gofmt`、`go vet`、零 CGO 单测与全部架构护栏；主分支推送按 `(OS, Arch, Part)` 滚动刷新并清理旧 Go 缓存。
+   - Go 跨平台矩阵（`ubuntu-latest`、`ubuntu-latest` `-race`、`macos-latest`、`windows-latest`），覆盖全仓库 `gofmt`、`scripts/*.sh` 语法检查（`bash -n`）、`go vet ./...`、`tests/integration` 编译校验、零 CGO 全量单测与架构护栏，并在 macOS 与 Windows 原生执行二进制无头启动冒烟；主分支推送按 `(OS, Arch, Part)` 滚动刷新并清理旧 Go 缓存。
    - 前端单测、i18n 校验、TypeScript 与 Vite 构建，随后执行五平台零 CGO `nogui,embedui` 交叉编译与 Linux 二进制无头冒烟启动。
    - `javagen-cli` Gradle 锁依赖测试、分发脚本单测与 `pending` 清单校验。
-   - 无靶场 Playwright 浏览器 E2E（Chromium 与 WebKit 双引擎，覆盖除 `mvp.spec.ts` 与 `javagen.spec.ts` 外的全部隔离工作区用例）。
+   - 无靶场 Playwright 浏览器 E2E：在 Linux 上以 Chromium 与 WebKit 双引擎运行全部隔离工作区用例，并在 `macos-latest` 上执行真实 Darwin WebKit 兼容性测试（`webkit-compat.spec.ts`）。
 2. **五语言互通与四语言 Docker 靶场（[`.github/workflows/interop-lab.yml`](../../.github/workflows/interop-lab.yml)）**：核心代码、连接器、插件、靶场或测试路径变更时自动触发（另含每周定时巡检与手动 `workflow_dispatch`）：
    - 五语言连接器/插件互通验证（`run-interop.sh --skip-build`）与干净重建护栏检查。
-   - 四语言 Docker 靶场集成测试（`NOONE_REQUIRE_LAB=1`）及靶场 Playwright E2E（`mvp.spec.ts`、`javagen.spec.ts`）。
+   - 四语言 Docker 靶场集成测试（`NOONE_REQUIRE_LAB=1`）及 Chromium 与 WebKit 双引擎靶场 Playwright E2E（`mvp.spec.ts`、`javagen.spec.ts`）。
    - 手动触发时可勾选 `run_java_matrix` 按容器并行执行 Tomcat / Jetty / GlassFish / WildFly Testcontainers 矩阵。
 3. **跨平台打包与发布（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）**：推送 `v*` 标签或手动触发（默认 `publish=false` 执行干跑打包与冒烟验证）：
    - 严格遵循 JavaGen 许可门禁：`auto` 模式下仅当提交了 `javagen-cli/legal/review.json` 且仓库变量 `NOONE_JAVAGEN_LICENSE_APPROVED=1` 时才构建 `approved` 载荷与 5 平台 `jlink` JRE；否则显式以 `--without-javagen` 构建并输出警告。

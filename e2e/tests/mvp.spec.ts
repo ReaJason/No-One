@@ -875,7 +875,7 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await page.keyboard.press('Escape');
 
   const unexpectedErrors = consoleErrors.filter(
-    (e) => !e.includes('status of 502 (Bad Gateway)')
+    (e) => !e.includes('status of 502')
   );
   expect(unexpectedErrors).toEqual([]);
 });

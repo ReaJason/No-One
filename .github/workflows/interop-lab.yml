@@ -206,10 +206,14 @@ jobs:
           docker compose -f lab/compose.yaml down -v || true
 
   lab-e2e:
-    name: 4-runtime lab E2E (chromium)
+    name: 4-runtime lab E2E (${{ matrix.project }})
     needs: javagen-stage
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, webkit]
     steps:
       - uses: actions/checkout@v4
 
@@ -258,9 +262,9 @@ jobs:
           pnpm --dir frontend build
           CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
 
-      - name: Install Playwright Chromium
-        timeout-minutes: 10
-        run: pnpm --dir e2e exec playwright install --with-deps chromium
+      - name: Install Playwright browser (${{ matrix.project }})
+        timeout-minutes: 15
+        run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
 
       - name: Start 4-runtime Docker lab
         timeout-minutes: 10
@@ -274,7 +278,7 @@ jobs:
           NOONE_REQUIRE_LAB: '1'
         run: |
           pnpm --dir e2e exec playwright test \
-            --project=chromium \
+            --project=${{ matrix.project }} \
             --retries=1 \
             tests/mvp.spec.ts \
             tests/javagen.spec.ts
@@ -287,7 +291,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: lab-e2e-results
+          name: lab-e2e-${{ matrix.project }}-results
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7

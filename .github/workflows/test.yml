@@ -93,23 +93,107 @@ jobs:
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
         run: |
-          out="$(gofmt -l cmd internal tests)"
+          out="$(gofmt -l $(git ls-files '*.go'))"
           if [ -n "$out" ]; then
-            echo "Unformatted Go files (run: gofmt -w cmd internal tests):"
+            echo "Unformatted Go files (run: gofmt -w \$(git ls-files '*.go')):"
             echo "$out"
             exit 1
           fi
 
+      - name: Shell script syntax check
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: bash -n scripts/*.sh scripts/lib/*.sh
+
       - name: Go vet
         if: matrix.part == ''
         shell: bash
-        run: CGO_ENABLED=0 go vet ./cmd/... ./internal/...
+        run: CGO_ENABLED=0 go vet ./...
+
+      - name: Compile integration tests
+        if: matrix.part == ''
+        shell: bash
+        run: CGO_ENABLED=0 go test -run '^$' ./tests/integration/...
 
       - name: Go test (CGO_ENABLED=0)
         if: matrix.part == ''
         timeout-minutes: 20
         shell: bash
         run: CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
+
+      - name: Native macOS binary headless smoke test
+        if: runner.os == 'macOS' && matrix.part == ''
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/noone-desktop"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-macos-smoke.log"
+          CGO_ENABLED=0 go build -o "$BIN" ./cmd/noone-desktop
+          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS" "$BIN"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18791/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::macOS noone-desktop failed headless smoke check"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Native Windows binary headless smoke test
+        if: runner.os == 'Windows' && matrix.part == ''
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:RUNNER_TEMP 'noone-desktop.exe'
+          $ws = Join-Path $env:RUNNER_TEMP 'noone-win-smoke-ws'
+          $logOut = Join-Path $env:RUNNER_TEMP 'noone-win-smoke.out.log'
+          $logErr = Join-Path $env:RUNNER_TEMP 'noone-win-smoke.err.log'
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          $env:CGO_ENABLED = '0'
+          go build -o $bin ./cmd/noone-desktop
+          if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
+
+          $proc = Start-Process -FilePath $bin `
+            -ArgumentList @('-headless', '-secret-mode', 'file', '-workspace', $ws, '-http-addr', '127.0.0.1:18791', '-mcp-auto-start=false') `
+            -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+          try {
+            $ready = $false
+            foreach ($i in 1..30) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                throw "noone-desktop.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18791/api/workspace' -TimeoutSec 2
+                if ($resp.workspace_dir) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) {
+              Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+              throw 'noone-desktop.exe never answered /api/workspace'
+            }
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ws, $bin
+          }
 
       - name: Go test (-race)
         if: matrix.part == 'race'
@@ -327,6 +411,60 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e2e-headless-${{ matrix.project }}-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e-macos-webkit:
+    name: e2e (macos-latest, webkit)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+
+      - name: Install frontend and e2e dependencies
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
+
+      - name: Build frontend and native macOS binary
+        run: |
+          pnpm --dir frontend build
+          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Install Playwright WebKit
+        timeout-minutes: 15
+        run: pnpm --dir e2e exec playwright install webkit
+
+      - name: Run macOS WebKit compatibility spec
+        timeout-minutes: 10
+        run: |
+          pnpm --dir e2e exec playwright test \
+            --project=webkit \
+            --retries=1 \
+            tests/webkit-compat.spec.ts
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-macos-webkit-results
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
