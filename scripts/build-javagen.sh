@@ -3,10 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${1:-$ROOT/build/javagen}"
-MODE="pending"
-if [[ "${2:-}" == "approved" ]]; then
-  MODE="approved"
-elif [[ $# -gt 1 ]]; then
+MODE="${2:-pending}"
+if [[ "$MODE" != "pending" && "$MODE" != "approved" ]] || [[ $# -gt 2 ]]; then
   echo "用法：./scripts/build-javagen.sh [输出目录] [pending|approved]" >&2
   exit 1
 fi

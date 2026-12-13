@@ -124,6 +124,7 @@ type Service struct {
 	secretCache    map[string]cachedSiteSecrets
 	transportPools map[string]*pooledSiteTransport
 	draftPSKs      map[string]draftPSKEntry
+	draftPSKSeq    uint64
 }
 
 const (
@@ -134,6 +135,7 @@ const (
 type draftPSKEntry struct {
 	psk       []byte
 	expiresAt time.Time
+	seq       uint64
 }
 
 func (s *Service) pruneExpiredDraftPSKsLocked(now time.Time) {
@@ -158,19 +160,23 @@ func (s *Service) createDraftPSK() (string, []byte, error) {
 	if len(s.draftPSKs) >= maxActiveDraftPSKs {
 		var oldestID string
 		var oldestExp time.Time
+		var oldestSeq uint64
 		for id, entry := range s.draftPSKs {
-			if oldestID == "" || entry.expiresAt.Before(oldestExp) {
+			if oldestID == "" || entry.expiresAt.Before(oldestExp) || (entry.expiresAt.Equal(oldestExp) && entry.seq < oldestSeq) {
 				oldestID = id
 				oldestExp = entry.expiresAt
+				oldestSeq = entry.seq
 			}
 		}
 		if oldestID != "" {
 			delete(s.draftPSKs, oldestID)
 		}
 	}
+	s.draftPSKSeq++
 	s.draftPSKs[draftID] = draftPSKEntry{
 		psk:       stored,
 		expiresAt: now.Add(draftPSKTTL),
+		seq:       s.draftPSKSeq,
 	}
 	s.mu.Unlock()
 	return draftID, psk, nil
@@ -187,7 +193,9 @@ func (s *Service) resolveDraftPSK(draftID string) ([]byte, error) {
 	entry, ok := s.draftPSKs[id]
 	var out []byte
 	if ok {
+		s.draftPSKSeq++
 		entry.expiresAt = now.Add(draftPSKTTL)
+		entry.seq = s.draftPSKSeq
 		s.draftPSKs[id] = entry
 		out = append([]byte(nil), entry.psk...)
 	}

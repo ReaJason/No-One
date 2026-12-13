@@ -235,7 +235,17 @@ jobs:
 
       - name: Run javagen-cli Gradle tests
         working-directory: javagen-cli
-        run: ./gradlew test --console=plain
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew test --console=plain; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Gradle test failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - name: Run distribution script unit tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
