@@ -7,9 +7,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 
 import {
-  closeScriptPreviewDrawer,
   ensureAdvancedOptionsExpanded,
-  openScriptPreviewDrawer,
   selectWizardRuntime,
   wizardNext,
 } from './helpers/siteWizard';
@@ -293,44 +291,31 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
 
     // Step 1: select runtime & name
-    let scriptPayload: { runtime: string; filename: string; content: string };
-    if (spec.runtime === 'java') {
-      await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
-      await page.getByTestId('create-site-name').fill(spec.name);
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-      const regenPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
-      await page.getByTestId('create-site-regen-psk').click();
-      const regenResp = await regenPromise;
-      expect(regenResp.ok()).toBeTruthy();
-      scriptPayload = (await regenResp.json()).script;
-    } else {
-      const previewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+    if (spec.runtime !== 'java') {
       await selectWizardRuntime(page, spec.runtime);
-      const previewResp = await previewPromise;
-      expect(previewResp.ok()).toBeTruthy();
-      scriptPayload = (await previewResp.json()).script;
-      await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
-      await page.getByTestId('create-site-name').fill(spec.name);
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
     }
+    await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
+    await page.getByTestId('create-site-name').fill(spec.name);
+    await wizardNext(page);
+    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+    const previewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+    await page.getByTestId('builtin-generate-btn').click();
+    const previewResp = await previewPromise;
+    expect(previewResp.ok()).toBeTruthy();
+    const scriptPayload: { runtime: string; filename: string; content: string } = (await previewResp.json()).script;
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
     expect(scriptPayload.runtime).toBe(spec.runtime);
     expect(scriptPayload.filename).toBe(spec.scriptFilename);
     expect(scriptPayload.content).toContain(spec.scriptMarker);
 
-    // Inspect source, deploy & rollback guides in independent preview drawer
-    await openScriptPreviewDrawer(page);
-    await expect(page.getByTestId('script-content-box')).toContainText(spec.scriptMarker);
-    await page.getByTestId('tab-deploy-guide').click();
-    await expect(page.getByTestId('deploy-guide-box')).toContainText(spec.deployGuideKeyword);
-    await expect(page.getByTestId('deploy-guide-box')).toContainText('Deployment Guide');
-    await page.getByTestId('tab-rollback-guide').click();
-    await expect(page.getByTestId('rollback-guide-box')).toContainText(spec.deployGuideKeyword);
-    await expect(page.getByTestId('rollback-guide-box')).toContainText('Rollback Guide');
-    await closeScriptPreviewDrawer(page);
+    // Inspect deploy, source & rollback guides in inline Step 2 tabs
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(spec.deployGuideKeyword);
+    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText(spec.scriptMarker);
+    await page.getByTestId('wizard-tab-rollback').click();
+    await expect(page.getByTestId('wizard-inline-rollback-guide')).toContainText(spec.deployGuideKeyword);
 
     // Deploy the generated inline-PSK script to the live Docker container BEFORE saving!
     deployGeneratedScript(spec.runtime, scriptPayload.content);
@@ -733,27 +718,23 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('create-site-name').fill('Draft Onboarded PHP');
 
-  // Switch to PHP runtime and verify preview switches to noone.php
-  const phpPreviewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+  // Switch to PHP runtime and generate draft script on Step 2
   await selectWizardRuntime(page, 'php');
-  expect((await phpPreviewPromise).ok()).toBeTruthy();
 
   await wizardNext(page);
   await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-  await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
 
-  // Capture draft PHP script preview via preview API response when regenerating a fresh PSK
   const previewRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
-  await page.getByTestId('create-site-regen-psk').click();
+  await page.getByTestId('builtin-generate-btn').click();
   const previewResp = await previewRespPromise;
   expect(previewResp.ok()).toBeTruthy();
   const previewData = await previewResp.json();
   expect(previewData.draft_id).toMatch(/^draft_/);
   expect(previewData.psk_hex).toBeUndefined();
   expect(previewData.script.filename).toBe('noone.php');
-  await openScriptPreviewDrawer(page);
-  await expect(page.getByTestId('script-content-box')).toContainText('<SITE_PSK_REDACTED>');
-  await closeScriptPreviewDrawer(page);
+  await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
+  await page.getByTestId('wizard-tab-script').click();
+  await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<SITE_PSK_REDACTED>');
   await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
   // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!

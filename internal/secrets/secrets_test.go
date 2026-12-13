@@ -96,12 +96,43 @@ func TestFileStoreStringStoreAndPathSanitization(t *testing.T) {
 	}
 	found := false
 	for _, e := range entries {
+		if strings.Contains(e.Name(), ":") {
+			t.Fatalf("key filename %q contains Windows-illegal colon", e.Name())
+		}
 		if strings.HasSuffix(e.Name(), ".key") {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatal("expected sanitized key file inside keyringDir")
+	}
+
+	// Colon-delimited refs must produce Windows-safe filenames while remaining readable.
+	sitePSK := bytes.Repeat([]byte{0xcd}, 32)
+	if err := store.Put("noone:site:site_colon_check", sitePSK); err != nil {
+		t.Fatalf("Put colon ref: %v", err)
+	}
+	if got, err := store.Get("noone:site:site_colon_check"); err != nil || !bytes.Equal(got, sitePSK) {
+		t.Fatalf("Get colon ref = %x err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(keyringDir, "noone_site_site_colon_check.key")); err != nil {
+		t.Fatalf("expected Windows-safe sanitized filename: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		legacyPSK := bytes.Repeat([]byte{0xef}, 32)
+		legacyPath := filepath.Join(keyringDir, "noone:site:legacy_only.key")
+		if err := os.WriteFile(legacyPath, []byte(strings.Repeat("ef", 32)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.Get("noone:site:legacy_only"); err != nil || !bytes.Equal(got, legacyPSK) {
+			t.Fatalf("Get legacy colon key file = %x err=%v", got, err)
+		}
+		if err := store.Delete("noone:site:legacy_only"); err != nil {
+			t.Fatalf("Delete legacy colon key file: %v", err)
+		}
+		if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+			t.Fatalf("legacy key file was not removed on Delete: err=%v", err)
+		}
 	}
 }
 

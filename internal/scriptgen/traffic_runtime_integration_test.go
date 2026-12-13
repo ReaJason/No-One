@@ -157,7 +157,7 @@ func TestNodeTrafficProfileRealRuntimeRoundTripAndPassthrough(t *testing.T) {
 				if mode == "cjs" {
 					importLine = fmt.Sprintf("import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); const mw = require(%q);", mwPath)
 				} else {
-					importLine = fmt.Sprintf("import mw from %q;", mwPath)
+					importLine = fmt.Sprintf("import mw from %q;", "./"+gen.Filename)
 				}
 				serverCode := fmt.Sprintf(`import http from 'node:http';
 %s

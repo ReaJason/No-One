@@ -87,17 +87,18 @@ func TestLegacyQueryParamMetadataRecovery(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(path)
+	s2, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version, err := s.UserVersion(); err != nil || version != SchemaVersion {
+	defer s2.Close()
+	if version, err := s2.UserVersion(); err != nil || version != SchemaVersion {
 		t.Fatalf("completed migration repeated: version=%d err=%v", version, err)
 	}
-	if err := s.RecoverQueryParamMetadata(ctx, "legacy", nil); err != nil {
+	if err := s2.RecoverQueryParamMetadata(ctx, "legacy", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkQueryParamMetadataRecovered(); err != nil {
+	if err := s2.MarkQueryParamMetadataRecovered(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -204,9 +205,12 @@ func TestSchema8MigrationCreatesReadableBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer backup.Close()
 	if _, err := backup.GetSite(ctx, "s8"); err != nil {
+		_ = backup.Close()
 		t.Fatalf("backup site read: %v", err)
+	}
+	if err := backup.Close(); err != nil {
+		t.Fatalf("close backup: %v", err)
 	}
 
 	// Simulate an older stale backup and a second migration: Open prunes older backups to keep only latest 1.

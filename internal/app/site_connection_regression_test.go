@@ -168,7 +168,7 @@ func TestQueryParameterReadFailureRetriesWithoutDroppingGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queryPath := filepath.Join(svc.workspaceDir, "keyring", "noone:site-query:"+site.ID+".key")
+	queryPath := sec.PathFor("noone:site-query:" + site.ID)
 	if err := os.Rename(queryPath, queryPath+".saved"); err != nil {
 		t.Fatal(err)
 	}
@@ -245,12 +245,12 @@ func TestLegacyQueryParamRecoveryRetriesAfterReadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	queryPath := filepath.Join(ws, "keyring", "noone:site-query:legacy.key")
+	queryPath := sec.PathFor("noone:site-query:legacy")
 	if err := os.Mkdir(queryPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	_, err = Open(Options{WorkspaceDir: ws, SecretStore: sec, SkipLock: true})
-	if err == nil || !strings.Contains(err.Error(), "is a directory") {
+	if err == nil || !strings.Contains(err.Error(), "site legacy:") {
 		t.Fatalf("legacy query read failure was not returned: %v", err)
 	}
 	st, err = store.Open(filepath.Join(ws, "noone.db"))

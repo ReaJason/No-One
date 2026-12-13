@@ -145,9 +145,51 @@ func NewFileStore(dir string) (*FileStore, error) {
 	return &FileStore{dir: dir}, nil
 }
 
-func (f *FileStore) pathFor(ref string) string {
+var fileStoreUnsafeChars = strings.NewReplacer(
+	"/", "_",
+	"\\", "_",
+	"..", "_",
+	":", "_",
+	"<", "_",
+	">", "_",
+	"\"", "_",
+	"|", "_",
+	"?", "_",
+	"*", "_",
+)
+
+// PathFor returns the sanitized key file path for ref inside the keyring directory.
+func (f *FileStore) PathFor(ref string) string {
+	return filepath.Join(f.dir, fileStoreUnsafeChars.Replace(ref)+".key")
+}
+
+func (f *FileStore) legacyPathFor(ref string) string {
 	safe := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(ref)
 	return filepath.Join(f.dir, safe+".key")
+}
+
+func (f *FileStore) readKeyFile(ref string) ([]byte, error) {
+	cur := f.PathFor(ref)
+	b, err := os.ReadFile(cur)
+	if err == nil || !os.IsNotExist(err) {
+		return b, err
+	}
+	if runtime.GOOS != "windows" {
+		if legacy := f.legacyPathFor(ref); legacy != cur {
+			return os.ReadFile(legacy)
+		}
+	}
+	return nil, err
+}
+
+func (f *FileStore) removeLegacyKeyFile(ref string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	cur := f.PathFor(ref)
+	if legacy := f.legacyPathFor(ref); legacy != cur {
+		_ = os.Remove(legacy)
+	}
 }
 
 func writeSecretFileAtomic(dest string, data []byte) error {
@@ -185,13 +227,17 @@ func (f *FileStore) Put(ref string, psk []byte) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return writeSecretFileAtomic(f.pathFor(ref), []byte(hex.EncodeToString(psk)))
+	if err := writeSecretFileAtomic(f.PathFor(ref), []byte(hex.EncodeToString(psk))); err != nil {
+		return err
+	}
+	f.removeLegacyKeyFile(ref)
+	return nil
 }
 
 func (f *FileStore) Get(ref string) ([]byte, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	b, err := os.ReadFile(f.pathFor(ref))
+	b, err := f.readKeyFile(ref)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ErrNotFound
@@ -208,7 +254,8 @@ func (f *FileStore) Get(ref string) ([]byte, error) {
 func (f *FileStore) Delete(ref string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	err := os.Remove(f.pathFor(ref))
+	err := os.Remove(f.PathFor(ref))
+	f.removeLegacyKeyFile(ref)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -218,13 +265,17 @@ func (f *FileStore) Delete(ref string) error {
 func (f *FileStore) PutSecret(ref string, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return writeSecretFileAtomic(f.pathFor(ref), []byte(hex.EncodeToString([]byte(value))))
+	if err := writeSecretFileAtomic(f.PathFor(ref), []byte(hex.EncodeToString([]byte(value)))); err != nil {
+		return err
+	}
+	f.removeLegacyKeyFile(ref)
+	return nil
 }
 
 func (f *FileStore) GetSecret(ref string) (string, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	b, err := os.ReadFile(f.pathFor(ref))
+	b, err := f.readKeyFile(ref)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", ErrNotFound

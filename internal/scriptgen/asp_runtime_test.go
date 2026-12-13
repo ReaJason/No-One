@@ -1,6 +1,7 @@
 package scriptgen
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -39,8 +40,9 @@ func runClassicASPVM(t *testing.T, node, script, pskHex, method, contentType str
 	if err != nil {
 		t.Fatal(err)
 	}
-	js := `const vm = require('vm');
-const x = JSON.parse(process.argv[1]);
+	js := `const fs = require('fs');
+const vm = require('vm');
+const x = JSON.parse(fs.readFileSync(0, 'utf8'));
 const reqBody = Array.from(Buffer.from(x.body_b64 || '', 'base64'));
 const respHeaders = {};
 const bodyChunks = [];
@@ -87,7 +89,8 @@ process.stdout.write(JSON.stringify({
   headers: respHeaders,
   body_b64: Buffer.concat(bodyChunks).toString('base64')
 }));`
-	cmd := exec.CommandContext(context.Background(), node, "-e", js, string(payload))
+	cmd := exec.CommandContext(context.Background(), node, "-e", js)
+	cmd.Stdin = bytes.NewReader(payload)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("ASP VM execution failed: %v (%s)", err, strings.TrimSpace(string(out)))
