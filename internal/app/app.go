@@ -1488,6 +1488,9 @@ func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, si
 		options := *javaOpts
 		options.TrafficProfile = trafficProfile
 		gen, err = scriptgen.GenerateWithOptions(ctx, runtime, profile, hex.EncodeToString(psk), &options)
+		if err == nil {
+			s.preserveExistingUserAgentPatch(site.ID, &options, gen)
+		}
 	} else {
 		gen, err = scriptgen.GenerateWithTrafficProfile(runtime, profile, hex.EncodeToString(psk), trafficProfile)
 	}
@@ -1539,6 +1542,41 @@ func (s *Service) ConfirmDeployment(ctx context.Context, actor Actor, siteID, ha
 		Result:  map[string]any{"deployed_traffic_hash": hash},
 	})
 	return s.store.GetSite(ctx, site.ID)
+}
+
+func (s *Service) preserveExistingUserAgentPatch(siteID string, javaOpts *javagen.JavaOptions, gen *scriptgen.GeneratedScript) {
+	if javaOpts == nil || javaOpts.TrafficMatch == nil || gen == nil || gen.ConnectionPatch == nil || len(gen.ConnectionPatch.SuggestedHeaders) == 0 {
+		return
+	}
+	if javaOpts.TrafficProfile != nil && len(javaOpts.TrafficProfile.Request.Match) > 0 {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(javaOpts.TrafficMatch.Mode), "header") {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(javaOpts.TrafficMatch.Name), "User-Agent") {
+		return
+	}
+	existingHeaders, err := s.getCustomHeaders(siteID)
+	if err != nil || len(existingHeaders) == 0 {
+		return
+	}
+	var existingUA string
+	for k, v := range existingHeaders {
+		if strings.EqualFold(strings.TrimSpace(k), "User-Agent") {
+			existingUA = strings.TrimSpace(v)
+			break
+		}
+	}
+	if !scriptgen.PreservesExistingUserAgentForGate(existingUA, javaOpts.TrafficMatch.Value) {
+		return
+	}
+	for k := range gen.ConnectionPatch.SuggestedHeaders {
+		if strings.EqualFold(strings.TrimSpace(k), "User-Agent") {
+			gen.ConnectionPatch.SuggestedHeaders[k] = existingUA
+			return
+		}
+	}
 }
 
 func (s *Service) resolveSiteScriptTrafficProfile(ctx context.Context, siteID string, override *nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
@@ -1881,6 +1919,9 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 		options := *javaOpts
 		options.TrafficProfile = trafficProfile
 		gen, err = scriptgen.GenerateWithOptions(ctx, runtime, profile, hex.EncodeToString(psk), &options)
+		if err == nil {
+			s.preserveExistingUserAgentPatch(site.ID, &options, gen)
+		}
 	} else {
 		gen, err = scriptgen.GenerateWithTrafficProfile(runtime, profile, hex.EncodeToString(psk), trafficProfile)
 	}

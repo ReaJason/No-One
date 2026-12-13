@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"noone/internal/scriptgen"
 )
 
 func repoRoot(t *testing.T) string {
@@ -578,5 +580,26 @@ func TestNothingKeepsEveryMethod(t *testing.T) {
 				t.Errorf("reachable <ReflectMethod> symbols keep every exported method in %s:\n%s", tc.name, strings.Join(names, "\n"))
 			}
 		})
+	}
+}
+
+func TestFakeUserAgentTemplatesParity(t *testing.T) {
+	root := repoRoot(t)
+	tsPath := filepath.Join(root, "frontend", "src", "lib", "javaTrafficGate.ts")
+	raw, err := os.ReadFile(tsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", tsPath, err)
+	}
+	rePair := regexp.MustCompile(`withToken:\s*'([^']+)'\s*,\s*plain:\s*'([^']+)'`)
+	matches := rePair.FindAllStringSubmatch(string(raw), -1)
+	goTemplates := scriptgen.FakeUserAgentTemplates()
+	if len(matches) != len(goTemplates) {
+		t.Fatalf("frontend FAKE_USER_AGENT_TEMPLATES has %d entries, Go fakeUserAgentTemplates has %d", len(matches), len(goTemplates))
+	}
+	for i, tpl := range goTemplates {
+		if matches[i][1] != tpl.WithToken || matches[i][2] != tpl.Plain {
+			t.Errorf("fake UA template[%d] mismatch:\n  ts: withToken=%q plain=%q\n  go: withToken=%q plain=%q",
+				i, matches[i][1], matches[i][2], tpl.WithToken, tpl.Plain)
+		}
 	}
 }

@@ -36,6 +36,8 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     runtime: form.runtime,
     setRuntime: form.setRuntime,
     defaultRuntime,
+    headerRows: form.headerRows,
+    queryParamRows: form.queryParamRows,
     trafficProfileJSON: form.trafficProfileJSON,
     trafficJsonError: form.trafficJsonError,
     parsedTrafficProfile: form.parsedTrafficProfile,

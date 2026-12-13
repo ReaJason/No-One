@@ -9,6 +9,7 @@ import {
 } from '@/components/site-config/KeyValueListEditor';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
+import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
 import { DEFAULT_RUNTIME } from '@/lib/runtimeMeta';
 import { flattenGroupOptions } from '@/lib/siteGroups';
 import {
@@ -328,18 +329,30 @@ export function useSiteFormState({
       if (hasNextHeaders || removedHeaderEntries.length > 0) {
         if (hasNextHeaders) setShowCustomHeaders(true);
         setHeaderRows((prev) => {
+          let changed = false;
           let next = prev.filter((row) => {
             const nameLower = row.name.trim().toLowerCase();
-            return !removedHeaderEntries.some(
-              ([rk, rv]) => rk.toLowerCase() === nameLower && row.value === rv
+            const shouldRemove = removedHeaderEntries.some(
+              ([rk, rv]) =>
+                rk.toLowerCase() === nameLower && doesHeaderValueSatisfyGatePatch(rk, row.value, rv)
             );
+            if (shouldRemove) changed = true;
+            return !shouldRemove;
           });
           for (const [k, v] of Object.entries(nextHeaders)) {
             const idx = next.findIndex((r) => r.name.trim().toLowerCase() === k.toLowerCase());
-            if (idx >= 0) next[idx] = { ...next[idx], name: k, value: v };
-            else next = [...next, { id: nextRowId(), name: k, value: v }];
+            if (idx >= 0) {
+              if (doesHeaderValueSatisfyGatePatch(k, next[idx].value, v)) {
+                continue;
+              }
+              next[idx] = { ...next[idx], name: k, value: v };
+              changed = true;
+            } else {
+              next = [...next, { id: nextRowId(), name: k, value: v }];
+              changed = true;
+            }
           }
-          return next;
+          return changed ? next : prev;
         });
       }
 

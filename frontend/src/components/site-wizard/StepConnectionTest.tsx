@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
+import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 
 interface Props {
@@ -38,7 +39,9 @@ export const StepConnectionTest: React.FC<Props> = ({
       Object.entries(currentHeaders).map(([k, v]) => [k.toLowerCase(), v])
     );
     for (const [k, v] of Object.entries(patch.suggested_headers || {})) {
-      if (currentHeadersLower.get(k.toLowerCase()) !== v) return false;
+      if (!doesHeaderValueSatisfyGatePatch(k, currentHeadersLower.get(k.toLowerCase()), v)) {
+        return false;
+      }
     }
     const currentQuery = keyValueRowsToRecord(c.queryParamRows);
     for (const [k, v] of Object.entries(patch.suggested_query_params || {})) {

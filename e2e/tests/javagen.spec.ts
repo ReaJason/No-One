@@ -1091,6 +1091,115 @@ test.describe('Real build/javagen E2E', () => {
     expect(consoleErrors).toEqual([]);
   });
 
+  test('3b. 编辑已有站点回显高级连接器 User-Agent 门控令牌且重生成不漂移 E2E', async ({ page }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+
+    // 1. Create a Java site using Advanced Connector with default User-Agent + embedded token
+    await openNewSiteJava(page, 'Existing UA Token Site');
+    await page.getByTestId('javagen-mode-advanced').click();
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
+    await page.getByTestId('javagen-traffic-value').fill('lLAqLK');
+
+    const firstGenPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const firstGenResp = await firstGenPromise;
+    expect(firstGenResp.ok()).toBeTruthy();
+    const initialUA: string =
+      (await firstGenResp.json()).script.connection_patch?.suggested_headers?.['User-Agent'] || '';
+    expect(initialUA).toContain('lLAqLK');
+    expect(initialUA).toMatch(/^Mozilla\/5\.0 \(/);
+
+    await wizardNext(page);
+    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('User-Agent');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(initialUA);
+
+    await wizardNext(page);
+    const createPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('create-site-submit').click();
+    const createResp = await createPromise;
+    expect(createResp.status()).toBe(201);
+    const siteId: string = (await createResp.json()).site.id;
+
+    // 2. Reopen Edit Site modal: Transport tab has full UA, Script & Keys -> Advanced Connector hydrates "lLAqLK"
+    await page.getByTestId(`site-actions-menu-${siteId}`).click();
+    const getSitePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
+    );
+    await page.getByTestId(`edit-site-${siteId}`).click();
+    expect((await getSitePromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+
+    await switchEditSiteTab(page, 'transport');
+    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('User-Agent');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(initialUA);
+
+    await switchEditSiteTab(page, 'script');
+    await page.getByTestId('javagen-mode-advanced').click();
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
+    await expect(page.getByTestId('javagen-traffic-value')).toHaveValue('lLAqLK');
+
+    // 3. Regenerating with the same token keeps the original User-Agent unchanged and leaves modal clean
+    const regenSamePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/script`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const regenSameResp = await regenSamePromise;
+    expect(regenSameResp.ok()).toBeTruthy();
+    const regenSameData = await regenSameResp.json();
+    expect(regenSameData.connection_patch?.suggested_headers?.['User-Agent']).toBe(initialUA);
+
+    await switchEditSiteTab(page, 'transport');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(initialUA);
+
+    // 4. Editing gate token to a new value updates Transport User-Agent and persists across reopen
+    await switchEditSiteTab(page, 'script');
+    await ensureTrafficGateExpanded(page);
+    await page.getByTestId('javagen-traffic-value').fill('AbCdEf');
+    const regenChangedPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/script`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const regenChangedResp = await regenChangedPromise;
+    expect(regenChangedResp.ok()).toBeTruthy();
+    const updatedUA: string =
+      (await regenChangedResp.json()).connection_patch?.suggested_headers?.['User-Agent'] || '';
+    expect(updatedUA).toContain('AbCdEf');
+    expect(updatedUA).not.toContain('lLAqLK');
+
+    await switchEditSiteTab(page, 'transport');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(updatedUA);
+
+    const patchPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'PATCH'
+    );
+    await page.getByTestId('create-site-submit').click();
+    expect((await patchPromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
+
+    await page.getByTestId(`site-actions-menu-${siteId}`).click();
+    const getUpdatedPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
+    );
+    await page.getByTestId(`edit-site-${siteId}`).click();
+    expect((await getUpdatedPromise).ok()).toBeTruthy();
+    await switchEditSiteTab(page, 'script');
+    await page.getByTestId('javagen-mode-advanced').click();
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
+    await expect(page.getByTestId('javagen-traffic-value')).toHaveValue('AbCdEf');
+
+    expect(consoleErrors).toEqual([]);
+  });
+
   test('4. 文本产物与二进制产物渲染/下载 E2E：packer=jsp/base64 预览/复制/下载；packer=class manifest/禁用Copy/CAFEBABE 下载', async ({
     page,
     context,

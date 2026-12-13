@@ -2,9 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, formatErrorHint } from '@/api';
 import { defaultJavaOptions } from '@/components/site-config/JavaGenAdvancedForm';
+import {
+  keyValueRowsToRecord,
+  type KeyValueRow,
+} from '@/components/site-config/KeyValueListEditor';
 import { pushToast } from '@/components/ui/toast';
 import { copySensitiveText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import {
+  deriveJavaTrafficMatchFromConnection,
+  isSameJavaTrafficMatch,
+} from '@/lib/javaTrafficGate';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { DEFAULT_RUNTIME, getDefaultBuiltinProfileId } from '@/lib/runtimeMeta';
 import { serializeTrafficProfile } from '@/lib/trafficProfile';
@@ -28,6 +36,8 @@ interface UseSiteScriptPreviewParams {
   runtime: RuntimeType;
   setRuntime: (rt: RuntimeType) => void;
   defaultRuntime?: RuntimeType;
+  headerRows: KeyValueRow[];
+  queryParamRows: KeyValueRow[];
   trafficProfileJSON: string;
   trafficJsonError: string;
   parsedTrafficProfile: TrafficProfile | undefined;
@@ -49,6 +59,8 @@ export function useSiteScriptPreview({
   runtime,
   setRuntime,
   defaultRuntime,
+  headerRows,
+  queryParamRows,
   trafficProfileJSON,
   parsedTrafficProfile,
   selectedTrafficProfileID,
@@ -82,11 +94,26 @@ export function useSiteScriptPreview({
 
   const scriptSeqRef = useRef(0);
   const downloadingRef = useRef(false);
+  const trafficMatchTouchedRef = useRef(false);
+
+  const updateJavaOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>> = useCallback(
+    (updater) => {
+      setJavaOpts((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (!isSameJavaTrafficMatch(prev.traffic_match, next.traffic_match)) {
+          trafficMatchTouchedRef.current = true;
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   // Initialize / reset script preview on modal open/close
   useEffect(() => {
     if (!open) {
       scriptSeqRef.current++;
+      trafficMatchTouchedRef.current = false;
       setScriptCompiledProfileJSON('');
       setJavaGenMode('builtin');
       setJavaGenPackers([]);
@@ -104,6 +131,8 @@ export function useSiteScriptPreview({
       return;
     }
 
+    trafficMatchTouchedRef.current = false;
+    setJavaOpts(defaultJavaOptions());
     setScriptExported(false);
     setGuideTab('script');
     setJavaGenMode('builtin');
@@ -150,6 +179,21 @@ export function useSiteScriptPreview({
       setScriptLoading(false);
     }
   }, [open, site?.id, site?.runtime, initialRuntime]);
+
+  // Hydrate advanced connector traffic gate from existing site headers/query params until manually edited.
+  useEffect(() => {
+    if (!open || !isEdit || trafficMatchTouchedRef.current) return;
+    const derived = deriveJavaTrafficMatchFromConnection(
+      keyValueRowsToRecord(headerRows),
+      keyValueRowsToRecord(queryParamRows)
+    );
+    if (!derived) return;
+    setJavaOpts((prev) =>
+      isSameJavaTrafficMatch(prev.traffic_match, derived)
+        ? prev
+        : { ...prev, traffic_match: derived }
+    );
+  }, [open, isEdit, headerRows, queryParamRows]);
 
   const effectiveBuiltinProfile = useMemo(() => {
     if (scriptProfile && !scriptProfile.startsWith('javagen:')) {
@@ -458,7 +502,7 @@ export function useSiteScriptPreview({
     javaGenMode,
     setJavaGenMode,
     javaOpts,
-    setJavaOpts,
+    setJavaOpts: updateJavaOpts,
     isJavaOptsDirty,
     generatedJavaOptsKey,
     setGeneratedJavaOptsKey,
