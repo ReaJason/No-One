@@ -119,7 +119,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache shared Gradle wrapper and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-
+
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
 
       - name: Cache Temurin cross-platform jmods
         uses: actions/cache@v4

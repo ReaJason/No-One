@@ -113,20 +113,32 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache shared Gradle wrapper and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-
+
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
 
       - name: Stage pending javagen payload and host JRE
         timeout-minutes: 20
         run: |
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4; do
             if ./scripts/build-javagen.sh build/javagen pending; then
               break
             fi
-            if [ "$attempt" -eq 3 ]; then
+            if [ "$attempt" -eq 4 ]; then
               exit 1
             fi
-            echo "build-javagen failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
+            echo "build-javagen failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 20))s..."
+            sleep $((attempt * 20))
           done
           ./scripts/build-jre.sh
           tar -cf "$RUNNER_TEMP/javagen-stage.tar" build/javagen javagen-cli/build/javagen-dist

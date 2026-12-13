@@ -255,10 +255,18 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 
 	var mu sync.Mutex
 	var events []*mcp.ProgressNotificationParams
+	notifyCh := make(chan struct{}, 64)
 	resetEvents := func() {
 		mu.Lock()
 		events = nil
 		mu.Unlock()
+		for {
+			select {
+			case <-notifyCh:
+			default:
+				return
+			}
+		}
 	}
 	snapshotEvents := func() []*mcp.ProgressNotificationParams {
 		mu.Lock()
@@ -267,11 +275,30 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 		copy(cp, events)
 		return cp
 	}
+	waitForEvents := func(minCount int) []*mcp.ProgressNotificationParams {
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for {
+			got := snapshotEvents()
+			if len(got) >= minCount {
+				return got
+			}
+			select {
+			case <-notifyCh:
+			case <-deadline.C:
+				return snapshotEvents()
+			}
+		}
+	}
 
 	sess := connectMCPWithProgress(t, st.URL, issued.Token, func(p *mcp.ProgressNotificationParams) {
 		mu.Lock()
 		events = append(events, p)
 		mu.Unlock()
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+		}
 	})
 
 	// 1. collect_snapshot emits monotonic progress notifications over SSE.
@@ -284,7 +311,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("collect_snapshot failed: err=%v text=%s", err, extractText(res))
 	}
-	got := snapshotEvents()
+	got := waitForEvents(3)
 	if len(got) < 3 {
 		t.Fatalf("expected >= 3 progress notifications for collect_snapshot, got %d", len(got))
 	}
@@ -313,7 +340,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("file_upload failed: err=%v text=%s", err, extractText(res))
 	}
-	got = snapshotEvents()
+	got = waitForEvents(3)
 	if len(got) != 3 {
 		t.Fatalf("expected 3 chunk progress notifications for 600 KiB upload, got %d", len(got))
 	}
@@ -336,7 +363,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("file_download failed: err=%v text=%s", err, extractText(res))
 	}
-	got = snapshotEvents()
+	got = waitForEvents(3)
 	if len(got) != 3 {
 		t.Fatalf("expected 3 chunk progress notifications for 600 KiB download, got %d", len(got))
 	}
