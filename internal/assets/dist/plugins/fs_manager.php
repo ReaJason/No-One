@@ -472,6 +472,14 @@ return function ($action, $args) {
             return $errOut('already_exists', 'file already exists');
         }
 
+        $targetMode = null;
+        if (@file_exists($resolved) && !@is_link($resolved)) {
+            $perms = @fileperms($resolved);
+            if ($perms !== false) {
+                $targetMode = $perms & 0777;
+            }
+        }
+
         $parent = dirname($resolved);
         if (!@is_dir($parent)) {
             if (!$createParents) {
@@ -493,6 +501,8 @@ return function ($action, $args) {
             }
             @unlink($tmpPath);
         }
+        // Staging temp file uses 0600 in shared tmpdir; restore target or umask-default mode on commit.
+        @chmod($resolved, $targetMode !== null ? $targetMode : (0666 & ~umask()));
         $real = @realpath($resolved) ?: $resolved;
         $resp = array(
             'ok' => '1',

@@ -567,6 +567,14 @@ public final class FsManagerPlugin {
         } catch (Throwable ignored) {}
     }
 
+    // Staging temp file uses 0600 in shared tmpdir; restore standard read permission (0644) on commit.
+    private static void restoreCommittedFileMode(File f) {
+        try {
+            Method mRead = File.class.getMethod("setReadable", new Class[]{Boolean.TYPE, Boolean.TYPE});
+            mRead.invoke(f, new Object[]{Boolean.TRUE, Boolean.FALSE});
+        } catch (Throwable ignored) {}
+    }
+
     private static void handleUpload(Hashtable args, String allowedRoots, Hashtable out) {
         String rawPath = argStr(args, "path", "");
         String uploadId = argStr(args, "upload_id", "");
@@ -763,6 +771,7 @@ public final class FsManagerPlugin {
                     return;
                 }
             }
+            restoreCommittedFileMode(target);
             String real = resolveRealOrParent(target.getPath());
             putStr(out, "ok", "1");
             putStr(out, "resolved_path", real);
@@ -1006,6 +1015,7 @@ public final class FsManagerPlugin {
         }
         try {
             nioCreateDir(target, createParents);
+            restoreCommittedFileMode(target);
             String real = resolveRealOrParent(target.getPath());
             putStr(out, "ok", "1");
             putStr(out, "resolved_path", real);

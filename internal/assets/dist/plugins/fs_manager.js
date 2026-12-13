@@ -631,6 +631,7 @@ function handleUpload(args, allowedRoots) {
       }
     }
 
+    let targetMode = null;
     try {
       const targetStat = fs.lstatSync(resolved);
       if (targetStat.isDirectory()) {
@@ -640,6 +641,9 @@ function handleUpload(args, allowedRoots) {
       if (!overwrite) {
         try { fs.unlinkSync(tmpPath); } catch (_) {}
         return errOut('already_exists', 'file already exists');
+      }
+      if (!targetStat.isSymbolicLink()) {
+        targetMode = targetStat.mode & 0o777;
       }
     } catch (e) {
       if (e && e.code !== 'ENOENT') {
@@ -669,6 +673,10 @@ function handleUpload(args, allowedRoots) {
         throw e;
       }
     }
+    // Staging temp file uses 0o600 in shared tmpdir; restore target or default readable mode on commit.
+    try {
+      fs.chmodSync(resolved, targetMode !== null ? targetMode : 0o644);
+    } catch (_) {}
 
     const out = {
       ok: '1',
