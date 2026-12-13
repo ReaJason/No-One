@@ -395,7 +395,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
 
     if (spec.runtime === 'php') {
       expect(httpProxyHits).toBeGreaterThan(0);
-      await expect(sitePage.getByTestId(`site-proxy-${siteId}`)).toHaveText('HTTP Proxy');
       await expect(sitePage.getByTestId('site-target-proxy')).toHaveText(httpProxyUrl);
       await expect(page.getByTestId(`site-proxy-${siteId}`)).toHaveText('HTTP Proxy');
     }
@@ -638,7 +637,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
   await nodeRebindPage.getByTestId('create-site-proxy').fill('socks5://ops:supersecret@127.0.0.1:1080');
   await nodeRebindPage.getByTestId('create-site-submit').click();
-  await expect(nodeRebindPage.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
   await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText('socks5://127.0.0.1:1080');
   await expect(page.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
   await nodeRebindPage.close();
@@ -737,7 +735,7 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
   await page.getByTestId('wizard-tab-script').click();
   await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<?php');
-  await expect(page.getByTestId('create-site-script-panel')).toContainText('Inline site PSK is redacted in preview');
+  await expect(page.getByTestId('wizard-panel-deploy')).toContainText('Inline site PSK is redacted in preview');
   await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
   // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!

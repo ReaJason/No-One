@@ -275,12 +275,12 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 		copy(cp, events)
 		return cp
 	}
-	waitForEvents := func(minCount int) []*mcp.ProgressNotificationParams {
+	waitForProgress := func(ready func([]*mcp.ProgressNotificationParams) bool) []*mcp.ProgressNotificationParams {
 		deadline := time.NewTimer(2 * time.Second)
 		defer deadline.Stop()
 		for {
 			got := snapshotEvents()
-			if len(got) >= minCount {
+			if ready(got) {
 				return got
 			}
 			select {
@@ -301,7 +301,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 		}
 	})
 
-	// 1. collect_snapshot emits monotonic progress notifications over SSE.
+	// 1. collect_snapshot emits monotonic progress notifications over SSE (0/3..3/3).
 	collectParams := &mcp.CallToolParams{
 		Name:      "collect_snapshot",
 		Arguments: map[string]any{"site_id": site.ID},
@@ -311,7 +311,9 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("collect_snapshot failed: err=%v text=%s", err, extractText(res))
 	}
-	got := waitForEvents(3)
+	got := waitForProgress(func(ev []*mcp.ProgressNotificationParams) bool {
+		return len(ev) >= 4 && ev[len(ev)-1].Progress == 3 && ev[len(ev)-1].Total == 3
+	})
 	if len(got) < 3 {
 		t.Fatalf("expected >= 3 progress notifications for collect_snapshot, got %d", len(got))
 	}
@@ -340,7 +342,9 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("file_upload failed: err=%v text=%s", err, extractText(res))
 	}
-	got = waitForEvents(3)
+	got = waitForProgress(func(ev []*mcp.ProgressNotificationParams) bool {
+		return len(ev) >= 3 && ev[len(ev)-1].Progress == float64(len(uploadPayload))
+	})
 	if len(got) != 3 {
 		t.Fatalf("expected 3 chunk progress notifications for 600 KiB upload, got %d", len(got))
 	}
@@ -363,7 +367,9 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("file_download failed: err=%v text=%s", err, extractText(res))
 	}
-	got = waitForEvents(3)
+	got = waitForProgress(func(ev []*mcp.ProgressNotificationParams) bool {
+		return len(ev) >= 3 && ev[len(ev)-1].Progress == float64(len(downloadData))
+	})
 	if len(got) != 3 {
 		t.Fatalf("expected 3 chunk progress notifications for 600 KiB download, got %d", len(got))
 	}
