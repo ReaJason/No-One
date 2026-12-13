@@ -25,6 +25,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
 	"noone/internal/fsmanager"
+	"noone/internal/javaclass"
 	"noone/internal/javagen"
 	"noone/internal/nnep"
 	"noone/internal/scriptgen"
@@ -217,10 +218,72 @@ func (s *Service) deleteDraftPSK(draftID string) {
 }
 
 type cachedPluginClient struct {
-	keyHash string
-	ep      string
-	mode    string
-	staged  map[string]string
+	keyHash      string
+	ep           string
+	mode         string
+	staged       map[string]string
+	javaPayloads map[string][]byte
+}
+
+func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys nnep.DerivedKeys, pluginID string) (payload []byte, entry string, pluginVer string, err error) {
+	switch pluginID {
+	case nnep.DiagPluginID:
+		payload, entry, err = assets.DiagPluginArtifact(site.Runtime)
+		pluginVer = nnep.DiagPluginVersion
+	case fsmanager.PluginID:
+		payload, entry, err = assets.FsManagerPluginArtifact(site.Runtime)
+		pluginVer = fsmanager.PluginVer
+	case cmdexec.PluginID:
+		payload, entry, err = assets.CmdExecPluginArtifact(site.Runtime)
+		pluginVer = cmdexec.PluginVer
+	default:
+		return nil, "", "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
+	}
+	if err != nil {
+		return nil, "", "", err
+	}
+	if !strings.EqualFold(site.Runtime, "java") {
+		return payload, entry, pluginVer, nil
+	}
+
+	kh := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	if cur := s.pluginClients[site.ID]; cur != nil && cur.keyHash == kh && cur.ep == site.Endpoint {
+		if cached, ok := cur.javaPayloads[pluginID]; ok && len(cached) > 0 {
+			out := append([]byte(nil), cached...)
+			s.mu.Unlock()
+			return out, entry, pluginVer, nil
+		}
+	}
+	s.mu.Unlock()
+
+	renamed, _, err := javaclass.RandomizeClassName(payload, "Plugin")
+	if err != nil {
+		return nil, "", "", fmt.Errorf("randomize java plugin class for %s: %w", pluginID, err)
+	}
+
+	s.mu.Lock()
+	cur := s.pluginClients[site.ID]
+	if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
+		cur = &cachedPluginClient{
+			keyHash:      kh,
+			ep:           site.Endpoint,
+			staged:       make(map[string]string),
+			javaPayloads: make(map[string][]byte),
+		}
+		s.pluginClients[site.ID] = cur
+	}
+	if cur.javaPayloads == nil {
+		cur.javaPayloads = make(map[string][]byte)
+	}
+	if existing, ok := cur.javaPayloads[pluginID]; ok && len(existing) > 0 {
+		out := append([]byte(nil), existing...)
+		s.mu.Unlock()
+		return out, entry, pluginVer, nil
+	}
+	cur.javaPayloads[pluginID] = append([]byte(nil), renamed...)
+	s.mu.Unlock()
+	return renamed, entry, pluginVer, nil
 }
 
 func (s *Service) newPluginClient(site *store.Site, keys nnep.DerivedKeys, tr nnep.FrameTransport) (*nnep.PluginClient, func()) {
@@ -257,6 +320,11 @@ func (s *Service) newPluginClient(site *store.Site, keys nnep.DerivedKeys, tr nn
 				next[k] = v
 			}
 			cur.staged = next
+			for k := range cur.javaPayloads {
+				if _, stillStaged := next[k]; !stillStaged {
+					delete(cur.javaPayloads, k)
+				}
+			}
 			return
 		}
 		if cur.staged == nil {
@@ -264,6 +332,7 @@ func (s *Service) newPluginClient(site *store.Site, keys nnep.DerivedKeys, tr nn
 		}
 		for k := range delta.StagedDel {
 			delete(cur.staged, k)
+			delete(cur.javaPayloads, k)
 		}
 		for k, v := range delta.StagedSet {
 			cur.staged[k] = v
@@ -2158,7 +2227,7 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 		return nil, startedRun, err
 	}
 
-	payload, entry, err := assets.DiagPluginArtifact(site.Runtime)
+	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, resolved.Keys, nnep.DiagPluginID)
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
 		return nil, startedRun, err
@@ -2330,7 +2399,7 @@ func (s *Service) newFSClient(ctx context.Context, siteID string) (*store.Site, 
 		return nil, nil, nil, err
 	}
 	site := resolved.Site
-	payload, entry, err := assets.FsManagerPluginArtifact(site.Runtime)
+	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, resolved.Keys, fsmanager.PluginID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -2864,10 +2933,10 @@ func (s *Service) FileRename(ctx context.Context, actor Actor, siteID string, re
 
 // ==================== Command Execution & Remote Plugin Manager ====================
 
-func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, timeout time.Duration) (*store.Site, *nnep.PluginClient, func(), error) {
+func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, timeout time.Duration) (*store.Site, nnep.DerivedKeys, *nnep.PluginClient, func(), error) {
 	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nnep.DerivedKeys{}, nil, nil, err
 	}
 	if timeout <= 0 {
 		timeout = s.fileTimeout
@@ -2876,7 +2945,7 @@ func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, time
 	tr, err := s.acquireSiteTransport(pctx, resolved, timeout)
 	if err != nil {
 		cancel()
-		return nil, nil, nil, err
+		return nil, nnep.DerivedKeys{}, nil, nil, err
 	}
 	site := resolved.Site
 	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
@@ -2884,7 +2953,7 @@ func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, time
 		savePC()
 		cancel()
 	}
-	return site, pc, cleanup, nil
+	return site, resolved.Keys, pc, cleanup, nil
 }
 
 func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, req cmdexec.ExecRequest) (*cmdexec.ExecResponse, error) {
@@ -2906,7 +2975,7 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 			timeout = reqDur
 		}
 	}
-	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	site, keys, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, timeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "cmd.exec", siteID, reqCwd, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Command execution denied or failed",
@@ -2920,7 +2989,7 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 	}
 	defer cleanup()
 
-	payload, entry, err := assets.CmdExecPluginArtifact(site.Runtime)
+	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, keys, cmdexec.PluginID)
 	if err != nil {
 		cErr := &cmdexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("cmd.exec plugin is not available for runtime %q", site.Runtime)}
 		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "deny", cErr.Code, &store.ActivityDetails{
@@ -3022,7 +3091,7 @@ type ExecSitePluginResponse struct {
 }
 
 func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID string) (*SitePluginsResponse, error) {
-	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
+	site, _, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.list", siteID, "", "deny", errorCodeOf(err))
 		return nil, err
@@ -3082,7 +3151,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 }
 
 func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string, in LoadSitePluginInput) (*nnep.PluginLoadResponse, error) {
-	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
+	site, keys, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.load", siteID, "", "deny", errorCodeOf(err))
 		return nil, err
@@ -3093,20 +3162,12 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	var payload []byte
 
 	if bid := strings.TrimSpace(in.BuiltinID); bid != "" {
-		switch bid {
-		case nnep.DiagPluginID:
-			payload, entry, err = assets.DiagPluginArtifact(site.Runtime)
-			pluginID, pluginVer = nnep.DiagPluginID, nnep.DiagPluginVersion
-		case fsmanager.PluginID:
-			payload, entry, err = assets.FsManagerPluginArtifact(site.Runtime)
-			pluginID, pluginVer = fsmanager.PluginID, fsmanager.PluginVer
-		case cmdexec.PluginID:
-			payload, entry, err = assets.CmdExecPluginArtifact(site.Runtime)
-			pluginID, pluginVer = cmdexec.PluginID, cmdexec.PluginVer
-		default:
-			return nil, fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, bid)
-		}
+		pluginID = bid
+		payload, entry, pluginVer, err = s.resolveBuiltinPluginArtifact(site, keys, bid)
 		if err != nil {
+			if errors.Is(err, ErrInvalidInput) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
 		}
 	} else {
@@ -3168,7 +3229,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	if pid == "" {
 		return nil, fmt.Errorf("%w: plugin_id is required (or '*' to unload all)", ErrInvalidInput)
 	}
-	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
+	site, _, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin unload denied or failed",
@@ -3225,7 +3286,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		"cache":         in.Cache,
 		"timeout_ms":    in.TimeoutMS,
 	}
-	site, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
+	site, _, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution denied or failed",

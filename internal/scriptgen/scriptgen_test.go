@@ -2,13 +2,64 @@ package scriptgen
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
+	"noone/internal/javaclass"
 	"noone/internal/javagen"
 	"noone/internal/nnep"
 )
+
+func TestGenerateJavaJSPRandomizesCoreConnectorClassName(t *testing.T) {
+	psk := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	g1, err := GenerateWithProfile("java", "jsp", psk)
+	if err != nil {
+		t.Fatalf("GenerateWithProfile #1: %v", err)
+	}
+	g2, err := GenerateWithProfile("java", "jsp", psk)
+	if err != nil {
+		t.Fatalf("GenerateWithProfile #2: %v", err)
+	}
+	reClass := regexp.MustCompile(`NN_CONNECTOR_CLASS\s*=\s*"([^"]+)"`)
+	m1 := reClass.FindStringSubmatch(g1.Content)
+	m2 := reClass.FindStringSubmatch(g2.Content)
+	if len(m1) != 2 || len(m2) != 2 {
+		t.Fatalf("missing NN_CONNECTOR_CLASS in generated JSP")
+	}
+	if strings.Contains(g1.Content, `"NoOneConnector"`) {
+		t.Fatalf("generated JSP still hardcodes NoOneConnector class name")
+	}
+	if !strings.HasSuffix(m1[1], "Connector") || !strings.Contains(m1[1], ".") {
+		t.Fatalf("unexpected JSP connector class %q", m1[1])
+	}
+	if m1[1] == m2[1] {
+		t.Fatalf("consecutive JSP generations reused identical connector class %q", m1[1])
+	}
+	reB64 := regexp.MustCompile(`(?s)NN_CONNECTOR_B64\s*=\s*(.*?);`)
+	bm := reB64.FindStringSubmatch(g1.Content)
+	if len(bm) != 2 {
+		t.Fatalf("missing NN_CONNECTOR_B64 in generated JSP")
+	}
+	reLit := regexp.MustCompile(`"([^"]+)"`)
+	var b64 strings.Builder
+	for _, seg := range reLit.FindAllStringSubmatch(bm[1], -1) {
+		b64.WriteString(seg[1])
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64.String())
+	if err != nil {
+		t.Fatalf("decode embedded connector base64: %v", err)
+	}
+	gotClass, err := javaclass.ReadClassName(raw)
+	if err != nil {
+		t.Fatalf("ReadClassName: %v", err)
+	}
+	if gotClass != m1[1] {
+		t.Fatalf("embedded connector class = %q, JSP NN_CONNECTOR_CLASS = %q", gotClass, m1[1])
+	}
+}
 
 func TestGenerateAllRuntimeProfiles(t *testing.T) {
 	psk := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

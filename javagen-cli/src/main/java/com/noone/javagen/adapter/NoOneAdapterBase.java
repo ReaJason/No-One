@@ -123,6 +123,10 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         return new String[0];
     }
 
+    protected static String cfgConnectorClassName() {
+        return "NoOneConnector";
+    }
+
     private static int b64Val(char c) {
         if (c >= 'A' && c <= 'Z') {
             return c - 'A';
@@ -316,10 +320,11 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             if (cls == null) {
                 cls = this.connectorClass;
                 if (cls == null) {
-                    cls = findLoadedClass("NoOneConnector");
+                    String connClassName = cfgConnectorClassName();
+                    cls = findLoadedClass(connClassName);
                     if (cls == null) {
                         byte[] clsBytes = loadConnectorBytes();
-                        cls = defineClass("NoOneConnector", clsBytes, 0, clsBytes.length);
+                        cls = defineClass(connClassName, clsBytes, 0, clsBytes.length);
                     }
                     this.connectorClass = cls;
                 }

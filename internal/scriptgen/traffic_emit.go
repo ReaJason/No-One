@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"noone/internal/javaclass"
 	"noone/internal/nnep"
 )
 
@@ -1411,8 +1412,12 @@ private static byte[] nnEncodeBytes(byte[] raw, String encoding) {
 }`
 }
 
-func generateJavaJSPWithTrafficProfile(pskHex, keyTag string, classBytes []byte, tp nnep.TrafficProfile) *GeneratedScript {
-	b64Expr := wrapBase64String(classBytes, "        ", "+")
+func generateJavaJSPWithTrafficProfile(pskHex, keyTag string, classBytes []byte, tp nnep.TrafficProfile) (*GeneratedScript, error) {
+	renamedBytes, connectorClass, err := javaclass.RandomizeClassName(classBytes, "Connector")
+	if err != nil {
+		return nil, fmt.Errorf("randomize java connector class: %w", err)
+	}
+	b64Expr := wrapBase64String(renamedBytes, "        ", "+")
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
 	reqCT := canonicalMediaType(tp.Request.ContentType)
 
@@ -1420,6 +1425,7 @@ func generateJavaJSPWithTrafficProfile(pskHex, keyTag string, classBytes []byte,
 // NoOne Official Management Script for Java (Tomcat 9 javax.servlet & Tomcat 10 jakarta.servlet) with compiled TrafficProfile.
 private static final String NN_PSK_HEX = %s;
 private static final String NN_ATTR_KEY = "noone.connector.%s";
+private static final String NN_CONNECTOR_CLASS = %s;
 private static final int NN_MIN_FRAME_SIZE = 31;
 private static final int NN_MAX_WIRE_FRAME = %d;
 private static final int NN_MAX_NON_BODY = %d;
@@ -1466,13 +1472,13 @@ private static Object nnLoadConnector(final byte[] classBytes, byte[] psk) throw
     ClassLoader loader = new ClassLoader(Thread.currentThread().getContextClassLoader()) {
         @Override
         protected Class<?> findClass(String name) throws ClassNotFoundException {
-            if ("NoOneConnector".equals(name)) {
+            if (NN_CONNECTOR_CLASS.equals(name)) {
                 return defineClass(name, classBytes, 0, classBytes.length);
             }
             throw new ClassNotFoundException(name);
         }
     };
-    Class<?> cls = loader.loadClass("NoOneConnector");
+    Class<?> cls = loader.loadClass(NN_CONNECTOR_CLASS);
     return cls.getConstructor(byte[].class).newInstance(psk);
 }
 
@@ -1646,6 +1652,7 @@ out.print(NN_FB_BODY);
 `,
 		quoteScriptBlockDoubleString(pskHex),
 		keyTag,
+		quoteScriptBlockDoubleString(connectorClass),
 		nnep.MaxWireFrameBytes,
 		nnep.MaxNonBodyCarrierBytes,
 		tp.MaxEncodedRequestBytes(),
@@ -1673,17 +1680,17 @@ out.print(NN_FB_BODY);
 		javaTrafficHelperMethods(),
 	)
 
-	base := generateJava(pskHex, keyTag, classBytes)
+	deployGuide, rollbackGuide := javaJSPGuides()
 	return &GeneratedScript{
 		Runtime:       "java",
 		Profile:       "jsp",
 		Filename:      "noone.jsp",
 		ContentType:   "text/plain; charset=utf-8",
 		Content:       content,
-		DeployGuide:   base.DeployGuide,
-		RollbackGuide: base.RollbackGuide,
+		DeployGuide:   deployGuide,
+		RollbackGuide: rollbackGuide,
 		SHA256:        sha256HexString(content),
-	}
+	}, nil
 }
 
 // ==================== .NET (ASP.NET Core 8+ & IIS .ashx) ====================

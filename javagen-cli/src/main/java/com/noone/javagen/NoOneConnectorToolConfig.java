@@ -9,6 +9,7 @@ public class NoOneConnectorToolConfig extends ShellToolConfig {
     private String trafficName;
     private String trafficValue;
     private String connectorBase64;
+    private String connectorClassName;
 
     private String requestMethod = "POST";
     private String requestContentType = "";
@@ -64,6 +65,9 @@ public class NoOneConnectorToolConfig extends ShellToolConfig {
 
     public String getConnectorBase64() { return connectorBase64; }
     public void setConnectorBase64(String connectorBase64) { this.connectorBase64 = connectorBase64; }
+
+    public String getConnectorClassName() { return connectorClassName; }
+    public void setConnectorClassName(String connectorClassName) { this.connectorClassName = connectorClassName; }
 
     public String getRequestMethod() { return requestMethod; }
     public void setRequestMethod(String requestMethod) { this.requestMethod = requestMethod; }

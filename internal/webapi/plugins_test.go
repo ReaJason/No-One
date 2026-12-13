@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"noone/internal/app"
+	"noone/internal/javaclass"
 	"noone/internal/nnep"
 	"noone/internal/secrets"
 )
@@ -244,5 +245,134 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 		if rec.Code != http.StatusConflict {
 			t.Errorf("%s %s on archived site = %d, want 409 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	var mu sync.Mutex
+	var receivedClasses []string
+	var receivedSHAs []string
+
+	psk, err := secrets.GeneratePSK()
+	if err != nil {
+		t.Fatalf("GeneratePSK: %v", err)
+	}
+	keys, err := nnep.DeriveKeys(psk)
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		now := uint32(time.Now().Unix())
+		hdr, reqKV, err := nnep.UnpackFrame(keys, false, body, now)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var respKV map[string][]byte
+		switch string(reqKV["op"]) {
+		case nnep.OpPluginLoad:
+			payload := reqKV["payload"]
+			clsName, err := javaclass.ReadClassName(payload)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			sum := sha256.Sum256(payload)
+			mu.Lock()
+			receivedClasses = append(receivedClasses, clsName)
+			receivedSHAs = append(receivedSHAs, hex.EncodeToString(sum[:]))
+			mu.Unlock()
+			respKV = map[string][]byte{
+				"status":         []byte("ok"),
+				"runtime":        []byte("java 17"),
+				"plugin_id":      reqKV["plugin_id"],
+				"plugin_ver":     reqKV["plugin_ver"],
+				"already_loaded": []byte("0"),
+			}
+		case nnep.OpPluginUnload:
+			respKV = map[string][]byte{
+				"status":   []byte("ok"),
+				"runtime":  []byte("java 17"),
+				"unloaded": []byte("1"),
+			}
+		default:
+			respKV = map[string][]byte{"status": []byte("error"), "error": []byte("unknown_op")}
+		}
+		wire, _ := nnep.PackFrame(keys, true, respKV, now, &hdr.Nonce)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wire)
+	}))
+	t.Cleanup(ts.Close)
+
+	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:     "Java-Plugin-Random-Site",
+		Runtime:  "java",
+		Endpoint: ts.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(b))
+		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Load fs.manager twice before unload -> same randomized plugin class reused for session idempotency
+	for i := range 2 {
+		rec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/load", map[string]any{"builtin_id": "fs.manager"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("load #%d = %d body=%s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Unload fs.manager, then load again -> fresh randomized plugin class sampled
+	unloadRec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/unload", map[string]any{"plugin_id": "fs.manager"})
+	if unloadRec.Code != http.StatusOK {
+		t.Fatalf("unload = %d body=%s", unloadRec.Code, unloadRec.Body.String())
+	}
+	reloadRec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/load", map[string]any{"builtin_id": "fs.manager"})
+	if reloadRec.Code != http.StatusOK {
+		t.Fatalf("reload = %d body=%s", reloadRec.Code, reloadRec.Body.String())
+	}
+
+	// 3. Load diag.sys_info and cmd.exec -> also randomized *Plugin FQCNs
+	for _, bid := range []string{"diag.sys_info", "cmd.exec"} {
+		rec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/load", map[string]any{"builtin_id": bid})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("load %s = %d body=%s", bid, rec.Code, rec.Body.String())
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(receivedClasses) != 5 {
+		t.Fatalf("received %d plugin loads, want 5", len(receivedClasses))
+	}
+	for i, cls := range receivedClasses {
+		if !strings.HasSuffix(cls, "Plugin") || !strings.Contains(cls, ".") {
+			t.Fatalf("load[%d] class = %q, want randomized *Plugin FQCN", i, cls)
+		}
+		if cls == "FsManagerPlugin" || cls == "DiagSysInfoPlugin" || cls == "CmdExecPlugin" {
+			t.Fatalf("load[%d] retained fixed class name %q", i, cls)
+		}
+	}
+	if receivedClasses[0] != receivedClasses[1] || receivedSHAs[0] != receivedSHAs[1] {
+		t.Fatalf("expected session reuse before unload: got %q/%q vs %q/%q", receivedClasses[0], receivedSHAs[0], receivedClasses[1], receivedSHAs[1])
+	}
+	if receivedClasses[2] == receivedClasses[0] {
+		t.Fatalf("expected fresh random plugin class after unload, got duplicate %q", receivedClasses[2])
 	}
 }

@@ -9,6 +9,7 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与三个�
 | 连接器源码 | 五语言 NNEP/1.0 帧处理、插件加载/卸载/执行分发与内存缓存管理 | [`NoOneConnector.java`](../../connectors/java/NoOneConnector.java)、[`NoOneConnector.php`](../../connectors/php/NoOneConnector.php)、[`NoOneConnector.cs`](../../connectors/dotnet/NoOneConnector.cs)、[`NoOneConnector.ashx`](../../connectors/dotnet/NoOneConnector.ashx)、[`NoOneConnector.js`](../../connectors/node/NoOneConnector.js)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp) |
 | 内置插件源码 | `diag.sys_info`（5 语言）、`fs.manager`（4 语言）、`cmd.exec`（4 语言）服务端实现 | [`plugins/diag_sys_info`](../../plugins/diag_sys_info)、[`plugins/fs_manager`](../../plugins/fs_manager)、[`plugins/cmd_exec`](../../plugins/cmd_exec) |
 | 嵌入式产物访问层 | `//go:embed dist/* dist/plugins/*` 只读缓存访问，提供 `ConnectorArtifact`、`DiagPluginArtifact`、`FsManagerPluginArtifact`、`CmdExecPluginArtifact` | [`assets.go`](../../internal/assets/assets.go) |
+| Java 类名随机化与字节码重写 | 同源 `NameSampler` 词表采样与 Java 1.5 ClassFile 常量池类名重写，提供 `Sample`、`SampleClassName`、`RenameClass`、`RandomizeClassName` | [`sampler.go`](../../internal/javaclass/sampler.go)、[`rename.go`](../../internal/javaclass/rename.go) |
 | 控制面插件客户端 | 封装 `fs.manager` 分块读写/目录分页/路径边界校验与 `cmd.exec` 命令超时控制 | [`fsmanager.go`](../../internal/fsmanager/fsmanager.go)、[`cmdexec.go`](../../internal/cmdexec/cmdexec.go) |
 | 产物构建与清单同步 | 编译 Java 1.5 `.class` 与 .NET `.dll`、同步脚本文本、生成 `internal/assets/dist/sources.sha256` | [`build-assets.sh`](../../scripts/build-assets.sh) |
 
@@ -30,6 +31,7 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与三个�
 2. 脚本使用 JDK 8 `javac -g:none -source 1.5 -target 1.5` 编译 Java 连接器与全部 Java 插件，并断言每个源文件仅产出单个顶层 `.class`；使用 .NET SDK 编译 `.dll` 产物；将 PHP、Node.js、Classic ASP 与 `.ashx` 文本同步至 `internal/assets/dist/`。
 3. 脚本对 `connectors/` 与 `plugins/` 全部源码文件计算 SHA-256 写入 `internal/assets/dist/sources.sha256`。
 4. 控制面通过 `internal/assets` 的 `embed.FS` 读取并缓存只读字节切片，运行期无需外部文件目录。
+5. 对 `java` 目标，嵌入式 `.class` 作为只读同源基底保留原始编译产物与哈希；实际生成内置 JSP 或向站点下发内置 Java 插件时，分别通过 `internal/javaclass` 的 `RandomizeClassName` 按 `NameSampler` 规则采样随机 FQCN（后缀 `"Connector"` / `"Plugin"`）并重写字节码类名（保留 Java 1.5 / major 49.0）。内置 Java 插件的随机化字节码按站点会话缓存在控制面 `app.Service` 中，卸载插件或切换密钥/端点后重新采样。
 
 ### 3. 插件控制面客户端边界
 

@@ -60,7 +60,11 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         String mode = shellToolConfig.getTrafficMode() == null ? "header" : shellToolConfig.getTrafficMode();
         String name = shellToolConfig.getTrafficName() == null ? "" : shellToolConfig.getTrafficName();
         String value = shellToolConfig.getTrafficValue() == null ? "" : shellToolConfig.getTrafficValue();
-        String[] chunks = encodeConnectorChunks(shellToolConfig.getConnectorBase64());
+        String connectorClassName = shellToolConfig.getConnectorClassName();
+        String resolvedConnectorClassName = (connectorClassName == null || connectorClassName.trim().isEmpty())
+                ? "NoOneConnector"
+                : connectorClassName.trim();
+        String[] chunks = encodeConnectorChunks(shellToolConfig.getConnectorBase64(), connectorClassName);
         String[] reqMatchRules = shellToolConfig.getReqMatchRules() == null ? new String[0] : shellToolConfig.getReqMatchRules();
         String[] reqHeaders = shellToolConfig.getReqHeaders() == null ? new String[0] : shellToolConfig.getReqHeaders();
         String[] reqQueryParams = shellToolConfig.getReqQueryParams() == null ? new String[0] : shellToolConfig.getReqQueryParams();
@@ -134,6 +138,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                         shellToolConfig.getFallbackContentType() == null ? "application/json" : shellToolConfig.getFallbackContentType()))
                 .method(ElementMatchers.named("cfgFallbackBody")).intercept(FixedValue.value(
                         shellToolConfig.getFallbackBody() == null ? "{\"status\":\"ok\"}" : shellToolConfig.getFallbackBody()))
+                .method(ElementMatchers.named("cfgConnectorClassName")).intercept(FixedValue.value(resolvedConnectorClassName))
                 .method(ElementMatchers.named("cfgConnectorChunks")).intercept(new StringArrayImplementation(chunks));
     }
 
@@ -604,7 +609,14 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
     }
 
     static String[] encodeConnectorChunks(String rawBase64) {
+        return encodeConnectorChunks(rawBase64, null);
+    }
+
+    static String[] encodeConnectorChunks(String rawBase64, String targetConnectorClassName) {
         byte[] raw = Base64.getDecoder().decode(rawBase64);
+        if (targetConnectorClassName != null && !targetConnectorClassName.trim().isEmpty()) {
+            raw = ClassNameRandomizer.renameClass(raw, targetConnectorClassName.trim());
+        }
         byte[] gzipped = gzip(raw);
         String encoded = Base64.getEncoder().encodeToString(gzipped);
         int len = encoded.length();

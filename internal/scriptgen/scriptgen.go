@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"noone/internal/assets"
+	"noone/internal/javaclass"
 	"noone/internal/nnep"
 )
 
@@ -107,7 +108,10 @@ func GenerateWithTrafficProfile(runtime, profile, pskHex string, trafficProfile 
 	case "java":
 		switch prof {
 		case "", "jsp":
-			generated = generateJavaJSPWithTrafficProfile(pskHex, keyTag, connBytes, withHash)
+			generated, err = generateJavaJSPWithTrafficProfile(pskHex, keyTag, connBytes, withHash)
+			if err != nil {
+				return nil, err
+			}
 		default:
 			return nil, fmt.Errorf("%w: unsupported java script profile: %s (builtin supports jsp only; use java_options for advanced Java components)", ErrInvalidInput, profile)
 		}
@@ -180,13 +184,31 @@ func sha256HexString(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func generateJava(pskHex, keyTag string, classBytes []byte) *GeneratedScript {
-	b64Expr := wrapBase64String(classBytes, "        ", "+")
+func javaJSPGuides() (deployGuide, rollbackGuide string) {
+	deployGuide = `### Java (Tomcat 9 / Tomcat 10) Deployment Guide
+1. Copy the generated ` + "`noone.jsp`" + ` into the target web application root (e.g., ` + "`$CATALINA_BASE/webapps/ROOT/noone.jsp`" + `).
+2. No host environment variables are required (the site PSK is safely inlined), and no Tomcat restart is needed.
+3. Enter the endpoint URL in NoOne Control (e.g., ` + "`http://<host>:8080/noone.jsp`" + ` or ` + "`https://<host>/noone.jsp`" + `) and click "Test Connection" or "Save & Enter Site".
+4. When rotating keys, overwrite the old file with the newly generated ` + "`noone.jsp`" + ` to take effect immediately.`
+
+	rollbackGuide = `### Java Rollback Guide
+1. Delete the deployed ` + "`noone.jsp`" + ` file (e.g., ` + "`rm -f $CATALINA_BASE/webapps/ROOT/noone.jsp`" + `).
+2. Tomcat will immediately stop serving the endpoint while existing application pages (such as ` + "`index.jsp`" + `) remain completely unaffected.`
+	return deployGuide, rollbackGuide
+}
+
+func generateJava(pskHex, keyTag string, classBytes []byte) (*GeneratedScript, error) {
+	renamedBytes, connectorClass, err := javaclass.RandomizeClassName(classBytes, "Connector")
+	if err != nil {
+		return nil, fmt.Errorf("randomize java connector class: %w", err)
+	}
+	b64Expr := wrapBase64String(renamedBytes, "        ", "+")
 	content := fmt.Sprintf(`<%%@ page trimDirectiveWhitespaces="true" import="java.io.*,java.util.*" %%><%%!
 // NoOne Official Management Script for Java (Tomcat 9 javax.servlet & Tomcat 10 jakarta.servlet).
 // Inline PSK mode: zero host environment variables required. Unauthenticated requests pass through untouched.
 private static final String NN_PSK_HEX = "%s";
 private static final String NN_ATTR_KEY = "noone.connector.%s";
+private static final String NN_CONNECTOR_CLASS = %s;
 private static final int NN_MIN_FRAME_SIZE = 31;
 private static final int NN_MAX_FRAME_SIZE = 5 * 1024 * 1024;
 private static final Object NN_LOCK = new Object();
@@ -211,13 +233,13 @@ private static Object nnLoadConnector(final byte[] classBytes, byte[] psk) throw
     ClassLoader loader = new ClassLoader(Thread.currentThread().getContextClassLoader()) {
         @Override
         protected Class<?> findClass(String name) throws ClassNotFoundException {
-            if ("NoOneConnector".equals(name)) {
+            if (NN_CONNECTOR_CLASS.equals(name)) {
                 return defineClass(name, classBytes, 0, classBytes.length);
             }
             throw new ClassNotFoundException(name);
         }
     };
-    Class<?> cls = loader.loadClass("NoOneConnector");
+    Class<?> cls = loader.loadClass(NN_CONNECTOR_CLASS);
     return cls.getConstructor(byte[].class).newInstance(psk);
 }
 
@@ -289,17 +311,9 @@ if (nnBinaryOut != null) {
 response.setContentType("application/json; charset=UTF-8");
 out.print("{\"status\":\"ok\"}");
 %%>
-`, pskHex, keyTag, b64Expr)
+`, pskHex, keyTag, quoteScriptBlockDoubleString(connectorClass), b64Expr)
 
-	deployGuide := `### Java (Tomcat 9 / Tomcat 10) Deployment Guide
-1. Copy the generated ` + "`noone.jsp`" + ` into the target web application root (e.g., ` + "`$CATALINA_BASE/webapps/ROOT/noone.jsp`" + `).
-2. No host environment variables are required (the site PSK is safely inlined), and no Tomcat restart is needed.
-3. Enter the endpoint URL in NoOne Control (e.g., ` + "`http://<host>:8080/noone.jsp`" + ` or ` + "`https://<host>/noone.jsp`" + `) and click "Test Connection" or "Save & Enter Site".
-4. When rotating keys, overwrite the old file with the newly generated ` + "`noone.jsp`" + ` to take effect immediately.`
-
-	rollbackGuide := `### Java Rollback Guide
-1. Delete the deployed ` + "`noone.jsp`" + ` file (e.g., ` + "`rm -f $CATALINA_BASE/webapps/ROOT/noone.jsp`" + `).
-2. Tomcat will immediately stop serving the endpoint while existing application pages (such as ` + "`index.jsp`" + `) remain completely unaffected.`
+	deployGuide, rollbackGuide := javaJSPGuides()
 
 	return &GeneratedScript{
 		Runtime:       "java",
@@ -310,7 +324,7 @@ out.print("{\"status\":\"ok\"}");
 		DeployGuide:   deployGuide,
 		RollbackGuide: rollbackGuide,
 		SHA256:        sha256HexString(content),
-	}
+	}, nil
 }
 
 func generatePHP(pskHex string, phpBytes []byte, prependMode bool) *GeneratedScript {

@@ -10,7 +10,7 @@
 | 多语言流量模板注入 | 将 `TrafficProfile` 编解码、门控、载体与 Fallback 注入 PHP、Node.js、Java JSP、.NET 与 Classic ASP 脚本 | [`traffic_emit.go`](../../internal/scriptgen/traffic_emit.go) |
 | JavaGen Runner | 运行时目录发现、manifest 与依赖闭包完整性校验、前置能力矩阵校验（`ValidateOptions`）、进程组隔离与超时清理、响应与产物哈希复核 | [`runner.go`](../../internal/javagen/runner.go)、[`types.go`](../../internal/javagen/types.go)、[`proc_unix.go`](../../internal/javagen/proc_unix.go)、[`proc_windows.go`](../../internal/javagen/proc_windows.go) |
 | 动态目录查询 | 通过 `--list-servers` 与 `--list-packers` 查询并缓存运行时容器目录与 Packer 分组目录 | [`servers.go`](../../internal/javagen/servers.go)、[`packers.go`](../../internal/javagen/packers.go) |
-| Java CLI 与适配器 | 一次性 stdin/stdout JSON 协议、矩阵与 `TrafficProfile` 复核、内置 `NoOneConnector.class` 哈希核对、自包含 NNEP 适配器字节码生成 | [`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java)、[`NoOneConnectorToolProvider.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorToolProvider.java)、[`NoOneConnectorGenerator.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorGenerator.java)、[`NoOneAdapterBase.java`](../../javagen-cli/src/main/java/com/noone/javagen/adapter/NoOneAdapterBase.java) |
+| Java CLI 与适配器 | 一次性 stdin/stdout JSON 协议、矩阵与 `TrafficProfile` 复核、内置 `NoOneConnector.class` 哈希核对与随机类名重映射、自包含 NNEP 适配器字节码生成 | [`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java)、[`ClassNameRandomizer.java`](../../javagen-cli/src/main/java/com/noone/javagen/ClassNameRandomizer.java)、[`NoOneConnectorToolProvider.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorToolProvider.java)、[`NoOneConnectorGenerator.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorGenerator.java)、[`NoOneAdapterBase.java`](../../javagen-cli/src/main/java/com/noone/javagen/adapter/NoOneAdapterBase.java) |
 | 打包与离线 JRE | 构建并校验 `javagen-cli.jar`、`lib/*.jar`、`manifest.json`、`sbom.json`、`licenses/` 与交叉 `jlink` 精简 JRE | [`build-assets.sh`](../../scripts/build-assets.sh)、[`build-javagen.sh`](../../scripts/build-javagen.sh)、[`javagen_distribution.py`](../../scripts/javagen_distribution.py)、[`build-jre.sh`](../../scripts/build-jre.sh) |
 
 ## 主运行路径与状态流转
@@ -50,6 +50,7 @@ Go `supportedContainerComponents` 与 `Main.java` 共同维护允许生成的容
 | 目标 JDK | `6`、`8`、`11`、`17`、`21`；省略时 Jakarta 组件默认 `17`，其余默认 `8` |
 | Packer | 由 `PackerRegistry` 动态提供，支持合法标识符与 `class`（原始注入器字节码）；缺省或 `base64` 归一化为 `DefaultBase64`，`jsp` 归一化为 `ClassLoaderJSP` |
 | 门控与流量契约 | 完整支持 `TrafficProfile`（规则、载体、编码、响应头、Fallback 见 [HTTP 流量模板](traffic-profile.md)）；独立入口组件（`servlet`、`jakarta_servlet`、`spring_controller`、`spring_jakarta_controller`）要求非空 `url_pattern`；非独立入口组件要求提供 `TrafficMatch` 或包含非 Body 规则的 `TrafficProfile` |
+| 类名生成策略 | 省略 `class_name` 时容器适配器类与注册类均走上游 `MemShellGenerator` 默认随机类名生成（SpEL 约束 Packer 自动生成 `org.springframework.expression.*` 注册类）；传入 `class_name` 时精确覆盖适配器类名；内嵌核心 Connector 类在生成期由 `ClassNameRandomizer` 调用 `NameSampler.sample("Connector")` 随机命名并通过 ASM `ClassRemapper` 重写后打入适配器（内置 JSP 路径由 Go `internal/javaclass` 执行同源采样与重写） |
 
 ### 4. 生成事务、密钥轮换与回滚
 

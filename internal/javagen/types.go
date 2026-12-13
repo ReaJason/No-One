@@ -53,7 +53,7 @@ type JavaOptions struct {
 	ObfuscationScope        string               `json:"obfuscation_scope,omitempty"`
 	Packer                  string               `json:"packer"`                  // registry name, or "class" for raw injector bytes
 	URLPattern              string               `json:"url_pattern,omitempty"`   // e.g. "/*" or "/api/noone"
-	ClassName               string               `json:"class_name,omitempty"`    // optional deterministic override
+	ClassName               string               `json:"class_name,omitempty"`    // optional custom adapter FQCN override
 	TrafficMatch            *TrafficMatch        `json:"traffic_match,omitempty"` // traffic gate configuration
 	TrafficProfile          *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
 }
