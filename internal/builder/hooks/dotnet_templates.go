@@ -59,18 +59,6 @@ data[offset + 1] = (byte)(value >> 16);
 data[offset + 2] = (byte)(value >> 8);
 data[offset + 3] = (byte)value;
 }
-static void PutLE(byte[] data, int offset, uint value) {
-data[offset] = (byte)value;
-data[offset + 1] = (byte)(value >> 8);
-data[offset + 2] = (byte)(value >> 16);
-data[offset + 3] = (byte)(value >> 24);
-}
-static byte[] Join(byte[] left, byte[] right) {
-byte[] result = new byte[left.Length + right.Length];
-Copy(left, 0, result, 0, left.Length);
-Copy(right, 0, result, left.Length, right.Length);
-return result;
-}
 static uint Rotate(uint value, int count) { return (value << count) | (value >> (32 - count)); }
 static void Round(uint[] state, int first, int second, int third, int fourth) {
 unchecked {
@@ -90,7 +78,7 @@ for (int index = 0; index < 8; index++) state[index + 4] = (uint)ReadLE(key, ind
 state[13] = (uint)ReadLE(nonce, 0);
 state[14] = (uint)ReadLE(nonce, 4);
 state[15] = (uint)ReadLE(nonce, 8);
-byte[] block = new byte[64], output = new byte[length];
+byte[] output = new byte[length];
 for (int position = 0; position < length; position += 64) {
 state[12] = counter++;
 uint[] working = (uint[])state.Clone();
@@ -100,11 +88,10 @@ Round(working, 2, 6, 10, 14); Round(working, 3, 7, 11, 15);
 Round(working, 0, 5, 10, 15); Round(working, 1, 6, 11, 12);
 Round(working, 2, 7, 8, 13); Round(working, 3, 4, 9, 14);
 }
-unchecked {
-for (int index = 0; index < 16; index++) PutLE(block, index * 4, working[index] + state[index]);
-}
 int count = Math.Min(64, length - position);
-for (int index = 0; index < count; index++) output[position + index] = (byte)(source[offset + position + index] ^ block[index]);
+unchecked {
+for (int index = 0; index < count; index++) output[position + index] = (byte)(source[offset + position + index] ^ ((working[index >> 2] + state[index >> 2]) >> ((index & 3) << 3)));
+}
 }
 return output;
 }
@@ -112,15 +99,15 @@ static void Init() {
 if (Root != null) return;
 lock (Sync) {
 if (Root != null) return;
-Psk = DecodeCarrier(Bytes(Secret), "hex");
-Site = DecodeCarrier(Bytes(SiteID), "hex");
+Psk = DecodeHex(Secret);
+Site = DecodeHex(SiteID);
 if (Psk == null || Psk.Length != 32 || Site == null || Site.Length != 12) throw new InvalidOperationException("invalid bootstrap identity");
 Root = Mac(Site, Psk);
-Magic = Slice(Mac(Root, ASCII("nnep2/magic\u0001")), 0, 2);
-CipherIn = Mac(Root, ASCII("nnep2/c2e/enc\u0001"));
-MacIn = Mac(Root, ASCII("nnep2/c2e/mac\u0001"));
-CipherOut = Mac(Root, ASCII("nnep2/e2c/enc\u0001"));
-MacOut = Mac(Root, ASCII("nnep2/e2c/mac\u0001"));
+Magic = Slice(Mac(Root, Bytes("nnep2/magic\u0001")), 0, 2);
+CipherIn = Mac(Root, Bytes("nnep2/c2e/enc\u0001"));
+MacIn = Mac(Root, Bytes("nnep2/c2e/mac\u0001"));
+CipherOut = Mac(Root, Bytes("nnep2/e2c/enc\u0001"));
+MacOut = Mac(Root, Bytes("nnep2/e2c/mac\u0001"));
 BootID = new byte[8];
 using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(BootID);
 }
@@ -154,28 +141,36 @@ Text = ChaCha20Xor(CipherIn, 1, nonce, wire, 56, length)
 };
 }
 static byte[] Seal(Frame request, int mode, int flags, byte[] plain) {
-byte[] nonce = new byte[12];
+byte[] nonce = new byte[12], output = new byte[72 + plain.Length];
 using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(nonce);
 PutBE(nonce, 0, Now());
-byte[] header = new byte[56];
-Copy(Magic, 0, header, 0, 2);
-header[2] = (byte)(0x20 | mode);
-header[3] = (byte)flags;
-Copy(Site, 0, header, 4, 12);
-Copy(request.Worker, 0, header, 16, 4);
-Copy(nonce, 0, header, 20, 12);
-Copy(request.Trace, 0, header, 32, 16);
-PutBE(header, 52, plain.Length);
-byte[] body = Join(header, ChaCha20Xor(CipherOut, 1, nonce, plain, 0, plain.Length));
-return Join(body, Slice(Mac(MacOut, body), 0, 16));
+output[0] = Magic[0];
+output[1] = Magic[1];
+output[2] = (byte)(0x20 | mode);
+output[3] = (byte)flags;
+Copy(Site, 0, output, 4, 12);
+Copy(request.Worker, 0, output, 16, 4);
+Copy(nonce, 0, output, 20, 12);
+Copy(request.Trace, 0, output, 32, 16);
+PutBE(output, 52, plain.Length);
+byte[] enc = ChaCha20Xor(CipherOut, 1, nonce, plain, 0, plain.Length);
+Copy(enc, 0, output, 56, enc.Length);
+Copy(Mac(MacOut, output, 0, output.Length - 16), 0, output, output.Length - 16, 16);
+return output;
 }
 static byte[] Error(Frame request, string code) {
-return Seal(request, 0, 0x31, Join(new byte[]{78, 78, 66, 83, 1, 255}, Bytes(code)));
+byte[] msg = Bytes(code), plain = new byte[6 + msg.Length];
+PutBE(plain, 0, 0x4e4e4253);
+plain[4] = 1;
+plain[5] = 255;
+Copy(msg, 0, plain, 6, msg.Length);
+return Seal(request, 0, 0x31, plain);
 }
 static byte[] Ack(Frame request, byte[] plain) { return Seal(request, 0, 0x21, plain); }
 static byte[] Challenge(Frame request) {
 byte[] plain = new byte[24];
-Copy(ASCII("NNBS\u0001"), 0, plain, 0, 5);
+PutBE(plain, 0, 0x4e4e4253);
+plain[4] = 1;
 plain[5] = 2;
 plain[6] = 5;
 PutBE(plain, 8, RuntimeFlags);
@@ -286,7 +281,7 @@ if (request == null) return null;
 if ((request.Flags & 0x20) == 0) return Challenge(request);
 if ((request.Flags & 0x21) != 0x20 || request.Mode != 0) return null;
 byte[] plain = request.Text;
-if (plain.Length <= StageHead || !Match(plain, 0, ASCII("NNBS\u0001"))) return Error(request, "chunk_invalid");
+if (plain.Length <= StageHead || ReadBE(plain, 0) != 0x4e4e4253 || plain[4] != 1) return Error(request, "chunk_invalid");
 int operation = plain[5], gzip = plain[6], metadata = plain[7];
 int index = (plain[16] << 8) | plain[17], count = (plain[18] << 8) | plain[19], size = ReadBE(plain, 20);
 if ((operation != 1 && operation != 2) || gzip > 1 || metadata != 0 || index >= count || (operation == 2 && index != 0) || count < 1 || count > PartMax || size < 1 || size > RawMax) {
@@ -354,27 +349,13 @@ static bool HandleDuplex(byte[]wire,byte[][]ack){
 object bridge=_streamBridge;object adapter=Adapter(HttpContext.Current);
 return bridge!=null&&adapter!=null&&bridge.Equals(new object[]{"handle_duplex",wire,adapter,DuplexFormat(),ack});
 }
-static object[] DuplexFormat(){return new object[]{Output,Encode,Prefix,Suffix,Headers,Status};}
+static object[] DuplexFormat(){return %DUPLEX_FORMAT%;}
 static void WriteResponse(HttpContext context,byte[]outWire)
 {
-byte[]enc=EncodeCarrier(outWire,Encode);
-context.Response.Clear();
-if (enc==null||((Output=="header"||Output=="cookie")&&enc.Length>CarrierMax)){context.Response.StatusCode=500;return;}
-context.Response.StatusCode=Status;
-if (!HasCache)context.Response.AppendHeader("Cache-Control","no-store");
-for (int i=0;i+1<Headers.Length;i+=2)context.Response.AppendHeader(Headers[i],Headers[i+1]);
-if (ResponseType.Length>0)context.Response.ContentType=ResponseType;
-if (Output=="header")context.Response.AppendHeader(OutputField,Encoding.UTF8.GetString(enc));
-else if (Output=="cookie")context.Response.AppendHeader("Set-Cookie",OutputField+"="+Encoding.UTF8.GetString(enc)+"; Path=/; HttpOnly");
-else
-{
-byte[]body=Respond(enc);
-context.Response.AddHeader("Content-Length",body.Length.ToString());
-if (body.Length>0)context.Response.OutputStream.Write(body,0,body.Length);
-}
+%ASHX_WRITE_RESPONSE%
 }
 static void WriteFallback(HttpContext context){
-context.Response.Clear();context.Response.StatusCode=FallbackStatus;if (FallbackType.Length>0)context.Response.ContentType=FallbackType;context.Response.Write(FallbackBody);
+context.Response.Clear();context.Response.StatusCode=%FB_STATUS%;%FB_TYPE%context.Response.Write(%FB_BODY%);
 }
 internal sealed class HostHook{
 public override bool Equals(object value){

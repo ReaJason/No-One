@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -153,5 +154,97 @@ func TestNNEP2SiteBaseIDUniquenessAndStatusConstraints(t *testing.T) {
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE sites SET status = 'bogus' WHERE id = 's-id-1'`); err == nil {
 		t.Fatal("expected direct SQL UPDATE with invalid sites.status to be rejected by DB constraint")
+	}
+}
+
+func TestSitePreferredStreamModePersistenceAndMigration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "stream_pref.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if err := s.CreateSite(ctx, Site{
+		ID:            "s-pref",
+		Name:          "Stream Pref Site",
+		Runtime:       "java",
+		Endpoint:      "http://127.0.0.1:8080/agent",
+		CredentialRef: "noone:site:s-pref",
+		CreatedAt:     "2026-12-16T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	if err := s.SetSitePreferredStreamMode(ctx, "s-pref", "invalid_mode"); err == nil {
+		t.Fatal("expected SetSitePreferredStreamMode to reject invalid mode")
+	}
+	if err := s.SetSitePreferredStreamMode(ctx, "missing", "auto"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetSitePreferredStreamMode(missing) = %v, want ErrNotFound", err)
+	}
+	if err := s.SetSitePreferredStreamMode(ctx, "s-pref", "auto"); err != nil {
+		t.Fatalf("SetSitePreferredStreamMode(auto): %v", err)
+	}
+
+	got, err := s.GetSite(ctx, "s-pref")
+	if err != nil || got.PreferredStreamMode != "auto" {
+		t.Fatalf("GetSite after set auto: site=%+v err=%v", got, err)
+	}
+
+	// Updating regular site config must preserve preferred_stream_mode.
+	got.Name = "Renamed Site"
+	if err := s.UpdateSiteConfig(ctx, *got); err != nil {
+		t.Fatalf("UpdateSiteConfig: %v", err)
+	}
+	got, err = s.GetSite(ctx, "s-pref")
+	if err != nil || got.PreferredStreamMode != "auto" || got.Name != "Renamed Site" {
+		t.Fatalf("GetSite after UpdateSiteConfig: site=%+v err=%v", got, err)
+	}
+
+	sites, err := s.ListSites(ctx, true)
+	if err != nil || len(sites) != 1 || sites[0].PreferredStreamMode != "auto" {
+		t.Fatalf("ListSites: sites=%+v err=%v", sites, err)
+	}
+
+	if err := s.SetSitePreferredStreamMode(ctx, "s-pref", string(handshake.TransportHTTPDuplex)); err != nil {
+		t.Fatalf("SetSitePreferredStreamMode(http_duplex): %v", err)
+	}
+	got, err = s.GetSite(ctx, "s-pref")
+	if err != nil || got.PreferredStreamMode != string(handshake.TransportHTTPDuplex) {
+		t.Fatalf("GetSite after set http_duplex: site=%+v err=%v", got, err)
+	}
+
+	if err := s.SetSitePreferredStreamMode(ctx, "s-pref", ""); err != nil {
+		t.Fatalf("SetSitePreferredStreamMode(clear): %v", err)
+	}
+	got, err = s.GetSite(ctx, "s-pref")
+	if err != nil || got.PreferredStreamMode != "" {
+		t.Fatalf("GetSite after clear: site=%+v err=%v", got, err)
+	}
+
+	// Simulate an existing v8 DB that predates preferred_stream_mode column.
+	if _, err := s.db.Exec(`ALTER TABLE sites DROP COLUMN preferred_stream_mode`); err != nil {
+		t.Fatalf("drop preferred_stream_mode: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen Open: %v", err)
+	}
+	defer reopened.Close()
+
+	got, err = reopened.GetSite(ctx, "s-pref")
+	if err != nil || got.PreferredStreamMode != "" {
+		t.Fatalf("GetSite after additive migration: site=%+v err=%v", got, err)
+	}
+	if err := reopened.SetSitePreferredStreamMode(ctx, "s-pref", string(handshake.TransportWebSocket)); err != nil {
+		t.Fatalf("SetSitePreferredStreamMode after reopen: %v", err)
+	}
+	got, err = reopened.GetSite(ctx, "s-pref")
+	if err != nil || got.PreferredStreamMode != string(handshake.TransportWebSocket) {
+		t.Fatalf("GetSite after reopen set: site=%+v err=%v", got, err)
 	}
 }

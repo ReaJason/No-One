@@ -35,18 +35,66 @@ func CsharpTrafficHelpers() string {
 	}, true)
 }
 
+func csharpNeedsPairs(tp traffic.TrafficProfile) bool {
+	if tp.Request.Carrier.Type == traffic.CarrierFormField ||
+		tp.Request.Carrier.Type == traffic.CarrierCookie ||
+		tp.Request.Carrier.Type == traffic.CarrierQuery {
+		return true
+	}
+	for _, r := range tp.Request.Match {
+		loc := strings.ToLower(strings.TrimSpace(r.Location))
+		if loc == "cookie" || loc == "query" {
+			return true
+		}
+	}
+	return false
+}
+
+func csharpQuote(s string, scriptBlock bool) string {
+	if scriptBlock {
+		return QuoteScriptBlockDoubleString(s)
+	}
+	return QuoteDoubleString(s)
+}
+
 func CsharpTrafficHelpersFor(tp traffic.TrafficProfile, includeAll bool) string {
 	needAnchored := includeAll || tp.Request.Carrier.Type == traffic.CarrierTemplate
 	needMultipart := includeAll || tp.Request.Carrier.Type == traffic.CarrierMultipartField
+	needPairs := includeAll || csharpNeedsPairs(tp)
+	needMatch := includeAll || len(tp.Request.Match) > 0
 	var b strings.Builder
 	b.WriteString(`static byte[] Bytes(string text) { return Encoding.UTF8.GetBytes(text); }
-static byte[] ASCII(string text) { return Encoding.ASCII.GetBytes(text); }
 static void Copy(byte[] source, int offset, byte[] target, int start, int count) { Buffer.BlockCopy(source, offset, target, start, count); }
-static bool Matches(string actual, string op, string expected) {
+static byte[] Slice(byte[] data, int start, int count) {
+byte[] result = new byte[count];
+Copy(data, start, result, 0, count);
+return result;
+}
+static int Hex(char value) {
+if (value >= '0' && value <= '9') return value - '0';
+if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+return value >= 'A' && value <= 'F' ? value - 'A' + 10 : -1;
+}
+static byte[] DecodeHex(string text) {
+if (text == null || text.Length % 2 != 0) return null;
+byte[] bytes = new byte[text.Length / 2];
+for (int i = 0; i < bytes.Length; i++) {
+int high = Hex(text[i * 2]), low = Hex(text[i * 2 + 1]);
+if (high < 0 || low < 0) return null;
+bytes[i] = (byte)(high << 4 | low);
+}
+return bytes;
+}
+`)
+	if needMatch {
+		b.WriteString(`static bool Matches(string actual, string op, string expected) {
 if (op == "exists") return !string.IsNullOrEmpty(actual);
 return actual != null && (op == "exact" && actual == expected || op == "prefix" && actual.StartsWith(expected, StringComparison.Ordinal) || op == "contains" && actual.IndexOf(expected, StringComparison.Ordinal) >= 0);
 }
-static Dictionary<string, List<string>> Fields(string raw, char separator, bool encoded) {
+`)
+	}
+	if needPairs {
+		b.WriteString(`static Dictionary<string, List<string>> Fields(string raw, char separator, bool encoded) {
 var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 if (string.IsNullOrEmpty(raw)) return map;
 if (raw[0] == '?') raw = raw.Substring(1);
@@ -68,12 +116,8 @@ return map;
 }
 static Dictionary<string, List<string>> Cookies(string raw) { return Fields(raw, ';', false); }
 static Dictionary<string, List<string>> Query(string raw) { return Fields(raw, '&', true); }
-static byte[] Slice(byte[] data, int start, int count) {
-byte[] result = new byte[count];
-Copy(data, start, result, 0, count);
-return result;
-}
 `)
+	}
 	if needAnchored || needMultipart {
 		b.WriteString(`static int FindBytes(byte[] data, byte[] target, int from) {
 for (int i = from; i <= data.Length - target.Length; i++) {
@@ -140,34 +184,18 @@ return null;
 }
 `)
 	}
-	b.WriteString(`static byte[] Select(byte[] body, Dictionary<string, List<string>> cookies, Dictionary<string, List<string>> query, string header, string contentType) {
+	if includeAll {
+		b.WriteString(`static byte[] Select(byte[] body, Dictionary<string, List<string>> cookies, Dictionary<string, List<string>> query, string header, string contentType) {
 if (Carrier == "raw_body") return body;
-`)
-	if needAnchored {
-		b.WriteString(`if (Carrier == "template") return ExtractAnchored(body, Left, Right);
-`)
-	}
-	if needMultipart {
-		b.WriteString(`if (Carrier == "multipart_field") return ExtractMultipart(body, contentType, Field);
-`)
-	}
-	b.WriteString(`List<string> values = null;
+if (Carrier == "template") return ExtractAnchored(body, Left, Right);
+if (Carrier == "multipart_field") return ExtractMultipart(body, contentType, Field);
+List<string> values = null;
 if (Carrier == "form_field" && body != null) query = Query(Encoding.UTF8.GetString(body));
 if (Carrier == "cookie") query = cookies;
 if (Carrier == "header") return string.IsNullOrEmpty(header) ? null : Bytes(header);
 if (Carrier != "query" && Carrier != "form_field" && Carrier != "cookie") return null;
 if (query != null) query.TryGetValue(Field, out values);
 return values != null && values.Count > 0 ? Bytes(values[0]) : null;
-}
-static bool Gate(string location, string name, string op, string expected, string contentType, string path, string header, Dictionary<string, List<string>> cookies, Dictionary<string, List<string>> query) {
-if (location == "content_type") return Matches(contentType, op, expected);
-if (location == "path") return Matches(path, op, expected);
-Dictionary<string, List<string>> source = location == "cookie" ? cookies : query;
-List<string> values = null;
-if (location == "header") return Matches(header, op, expected);
-if (source == null || !source.TryGetValue(name, out values)) return false;
-for (int i = 0; i < values.Count; i++) if (Matches(values[i], op, expected)) return true;
-return false;
 }
 static byte[] DecodeCarrier(byte[] raw, string encoding) {
 if (raw == null || encoding == "raw") return raw;
@@ -180,22 +208,9 @@ if (text.IndexOf('+') >= 0 || text.IndexOf('/') >= 0) return null;
 text = text.Replace('-', '+').Replace('_', '/').TrimEnd('=');
 return Convert.FromBase64String(text + new string('=', (4 - text.Length % 4) % 4));
 }
-if (encoding == "hex" && text.Length % 2 == 0) {
-byte[] bytes = new byte[text.Length / 2];
-for (int i = 0; i < bytes.Length; i++) {
-int high = Hex(text[i * 2]), low = Hex(text[i * 2 + 1]);
-if (high < 0 || low < 0) return null;
-bytes[i] = (byte)(high << 4 | low);
-}
-return bytes;
-}
+if (encoding == "hex") return DecodeHex(text);
 } catch { return null; }
 return null;
-}
-static int Hex(char value) {
-if (value >= '0' && value <= '9') return value - '0';
-if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-return value >= 'A' && value <= 'F' ? value - 'A' + 10 : -1;
 }
 static byte[] EncodeCarrier(byte[] raw, string encoding) {
 if (raw == null || encoding == "raw") return raw;
@@ -218,7 +233,146 @@ Copy(prefix, 0, body, 0, prefix.Length);
 Copy(encoded, 0, body, prefix.Length, encoded.Length);
 Copy(suffix, 0, body, prefix.Length + encoded.Length, suffix.Length);
 return body;
-}`)
+}
+`)
+	} else {
+		if tp.Request.Encoding != traffic.EncodingRaw {
+			b.WriteString("static byte[] DecodeCarrier(byte[] raw) {\nif (raw == null) return null;\nstring text = Encoding.UTF8.GetString(raw).Trim();\nif (text.Length == 0) return null;\ntry {\n")
+			switch tp.Request.Encoding {
+			case traffic.EncodingBase64:
+				b.WriteString("return Convert.FromBase64String(text);\n")
+			case traffic.EncodingBase64URL:
+				b.WriteString("if (text.IndexOf('+') >= 0 || text.IndexOf('/') >= 0) return null;\ntext = text.Replace('-', '+').Replace('_', '/').TrimEnd('=');\nreturn Convert.FromBase64String(text + new string('=', (4 - text.Length % 4) % 4));\n")
+			case traffic.EncodingHex:
+				b.WriteString("return DecodeHex(text);\n")
+			}
+			b.WriteString("} catch { return null; }\n}\n")
+		}
+		if tp.Response.Encoding != traffic.EncodingRaw {
+			b.WriteString("static byte[] EncodeCarrier(byte[] raw) {\n")
+			switch tp.Response.Encoding {
+			case traffic.EncodingBase64:
+				b.WriteString("return Bytes(Convert.ToBase64String(raw));\n")
+			case traffic.EncodingBase64URL:
+				b.WriteString("return Bytes(Convert.ToBase64String(raw).Replace('+', '-').Replace('/', '_').TrimEnd('='));\n")
+			case traffic.EncodingHex:
+				b.WriteString("byte[] bytes = new byte[raw.Length * 2];\nfor (int i = 0; i < raw.Length; i++) {\nbytes[i * 2] = (byte)\"0123456789abcdef\"[raw[i] >> 4];\nbytes[i * 2 + 1] = (byte)\"0123456789abcdef\"[raw[i] & 15];\n}\nreturn bytes;\n")
+			}
+			b.WriteString("}\n")
+		}
+	}
+	if needMatch {
+		b.WriteString(`static bool Gate(string location, string name, string op, string expected, string contentType, string path, string header, Dictionary<string, List<string>> cookies, Dictionary<string, List<string>> query) {
+if (location == "content_type") return Matches(contentType, op, expected);
+if (location == "path") return Matches(path, op, expected);
+if (location == "header") return Matches(header, op, expected);
+Dictionary<string, List<string>> source = location == "cookie" ? cookies : query;
+List<string> values = null;
+if (source == null || !source.TryGetValue(name, out values)) return false;
+for (int i = 0; i < values.Count; i++) if (Matches(values[i], op, expected)) return true;
+return false;
+}
+`)
+	}
+	return b.String()
+}
+
+func csharpSelectExpr(tp traffic.TrafficProfile, scriptBlock bool) string {
+	field := csharpQuote(tp.Request.Carrier.FieldName, scriptBlock)
+	switch tp.Request.Carrier.Type {
+	case traffic.CarrierRawBody:
+		return "byte[] carrier = body;"
+	case traffic.CarrierTemplate:
+		return fmt.Sprintf("byte[] carrier = ExtractAnchored(body, %s, %s);",
+			csharpQuote(tp.Request.Carrier.LeftAnchor, scriptBlock),
+			csharpQuote(tp.Request.Carrier.RightAnchor, scriptBlock))
+	case traffic.CarrierMultipartField:
+		return fmt.Sprintf("byte[] carrier = ExtractMultipart(body, context.Request.ContentType ?? \"\", %s);", field)
+	case traffic.CarrierHeader:
+		return fmt.Sprintf("string hval = context.Request.Headers[%s];\nbyte[] carrier = string.IsNullOrEmpty(hval) ? null : Bytes(hval);", field)
+	case traffic.CarrierFormField:
+		return fmt.Sprintf("List<string> fvals = null;\nif (body != null) Query(Encoding.UTF8.GetString(body)).TryGetValue(%s, out fvals);\nbyte[] carrier = fvals != null && fvals.Count > 0 ? Bytes(fvals[0]) : null;", field)
+	case traffic.CarrierCookie:
+		return fmt.Sprintf("List<string> cvals = null;\ncookies.TryGetValue(%s, out cvals);\nbyte[] carrier = cvals != null && cvals.Count > 0 ? Bytes(cvals[0]) : null;", field)
+	case traffic.CarrierQuery:
+		return fmt.Sprintf("List<string> qvals = null;\nquery.TryGetValue(%s, out qvals);\nbyte[] carrier = qvals != null && qvals.Count > 0 ? Bytes(qvals[0]) : null;", field)
+	default:
+		return "byte[] carrier = null;"
+	}
+}
+
+func csharpDuplexFormat(tp traffic.TrafficProfile, respPrefix, respSuffix string, scriptBlock bool) string {
+	return fmt.Sprintf("new object[]{%s,%s,%s,%s,%s,%d}",
+		csharpQuote(tp.Response.Carrier.Type, scriptBlock),
+		csharpQuote(tp.Response.Encoding, scriptBlock),
+		csharpQuote(respPrefix, scriptBlock),
+		csharpQuote(respSuffix, scriptBlock),
+		formatCSharpStringArray(flattenHeaderPairs(tp.Response.Headers), scriptBlock),
+		tp.Response.StatusCode)
+}
+
+func csharpWriteResponseBody(tp traffic.TrafficProfile, respPrefix, respSuffix string, isCore bool) string {
+	scriptBlock := !isCore
+	var b strings.Builder
+	if tp.Response.Encoding == traffic.EncodingRaw {
+		b.WriteString("byte[] enc = outWire;\n")
+	} else {
+		b.WriteString("byte[] enc = EncodeCarrier(outWire);\n")
+	}
+	if !isCore {
+		b.WriteString("context.Response.Clear();\n")
+	}
+	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
+		fmt.Fprintf(&b, "if (enc == null || enc.Length > %d) { context.Response.StatusCode = 500; return; }\n", traffic.MaxNonBodyCarrierBytes)
+	} else if tp.Response.Encoding != traffic.EncodingRaw {
+		b.WriteString("if (enc == null) { context.Response.StatusCode = 500; return; }\n")
+	}
+	fmt.Fprintf(&b, "context.Response.StatusCode = %d;\n", tp.Response.StatusCode)
+	if !hasCacheControlHeader(tp.Response.Headers) {
+		if isCore {
+			b.WriteString("context.Response.Headers[\"Cache-Control\"] = \"no-store\";\n")
+		} else {
+			b.WriteString("context.Response.AppendHeader(\"Cache-Control\", \"no-store\");\n")
+		}
+	}
+	for _, kv := range sortedHeaderPairs(tp.Response.Headers) {
+		if isCore {
+			fmt.Fprintf(&b, "context.Response.Headers[%s] = %s;\n", csharpQuote(kv[0], false), csharpQuote(kv[1], false))
+		} else {
+			fmt.Fprintf(&b, "context.Response.AppendHeader(%s, %s);\n", csharpQuote(kv[0], true), csharpQuote(kv[1], true))
+		}
+	}
+	if tp.Response.ContentType != "" {
+		fmt.Fprintf(&b, "context.Response.ContentType = %s;\n", csharpQuote(tp.Response.ContentType, scriptBlock))
+	}
+	switch tp.Response.Carrier.Type {
+	case traffic.CarrierHeader:
+		if isCore {
+			fmt.Fprintf(&b, "context.Response.Headers[%s] = Encoding.UTF8.GetString(enc);\n", csharpQuote(tp.Response.Carrier.FieldName, false))
+		} else {
+			fmt.Fprintf(&b, "context.Response.AppendHeader(%s, Encoding.UTF8.GetString(enc));\n", csharpQuote(tp.Response.Carrier.FieldName, true))
+		}
+	case traffic.CarrierCookie:
+		if isCore {
+			fmt.Fprintf(&b, "context.Response.Headers.Append(\"Set-Cookie\", %s + \"=\" + Encoding.UTF8.GetString(enc) + \"; Path=/; HttpOnly\");\n", csharpQuote(tp.Response.Carrier.FieldName, false))
+		} else {
+			fmt.Fprintf(&b, "context.Response.AppendHeader(\"Set-Cookie\", %s + \"=\" + Encoding.UTF8.GetString(enc) + \"; Path=/; HttpOnly\");\n", csharpQuote(tp.Response.Carrier.FieldName, true))
+		}
+	case traffic.CarrierTemplate:
+		fmt.Fprintf(&b, "byte[] pre = Bytes(%s), suf = Bytes(%s), body = new byte[pre.Length + enc.Length + suf.Length];\nCopy(pre, 0, body, 0, pre.Length); Copy(enc, 0, body, pre.Length, enc.Length); Copy(suf, 0, body, pre.Length + enc.Length, suf.Length);\n",
+			csharpQuote(respPrefix, scriptBlock), csharpQuote(respSuffix, scriptBlock))
+		if isCore {
+			b.WriteString("context.Response.ContentLength = body.Length;\nif (body.Length > 0) await context.Response.Body.WriteAsync(body, context.RequestAborted);\n")
+		} else {
+			b.WriteString("context.Response.AddHeader(\"Content-Length\", body.Length.ToString());\nif (body.Length > 0) context.Response.OutputStream.Write(body, 0, body.Length);\n")
+		}
+	default:
+		if isCore {
+			b.WriteString("context.Response.ContentLength = enc.Length;\nif (enc.Length > 0) await context.Response.Body.WriteAsync(enc, context.RequestAborted);\n")
+		} else {
+			b.WriteString("context.Response.AddHeader(\"Content-Length\", enc.Length.ToString());\nif (enc.Length > 0) context.Response.OutputStream.Write(enc, 0, enc.Length);\n")
+		}
+	}
 	return b.String()
 }
 func GenerateDotNetWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
@@ -233,6 +387,59 @@ return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags
 }`, `StreamHost.Uninstall();`, `StreamHost.Uninstall();
 if(LoadContext!=null)LoadContext.Unload();
 LoadContext=null;`)
+
+	needPairs := csharpNeedsPairs(tp)
+	needMatch := len(tp.Request.Match) > 0
+	isBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+
+	rulesDecl := ""
+	if needMatch {
+		rulesDecl = "static readonly string[]Rules=" + formatCSharpStringArray(flattenMatchRules(tp.Request.Match), false) + ";\n"
+	}
+	pairVars := ""
+	gateArgs := "context,isStream"
+	gateSig := "HttpContext context,bool isStream"
+	if needPairs {
+		pairVars = "var cookies=Cookies(context.Request.Headers[\"Cookie\"].ToString());\nvar query=Query(context.Request.QueryString.Value??\"\");\n"
+		gateArgs = "context,cookies,query,isStream"
+		gateSig = "HttpContext context,Dictionary<string,List<string>>cookies,Dictionary<string,List<string>>query,bool isStream"
+	}
+	bodyBlock := ""
+	rewindBlock := ""
+	if isBody {
+		bodyBlock = fmt.Sprintf(`byte[]body=null;
+var declaredLen=context.Request.ContentLength;
+if (declaredLen.HasValue&&declaredLen.Value>%d){await next();return;}
+context.Request.EnableBuffering(bufferThreshold:%d);
+using (var input=new MemoryStream()){
+var buffer=new byte[8192];
+int total=0,read;
+while ((read=await context.Request.Body.ReadAsync(buffer.AsMemory(0,buffer.Length),context.RequestAborted))>0){
+total+=read;
+if (total>%d){body=null;break;}
+input.Write(buffer,0,read);
+}
+if (total<=%d)body=input.ToArray();
+}
+`, tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes())
+		rewindBlock = "context.Request.Body.Position=0;\n"
+	}
+	decodeLine := "byte[]wire=carrier;"
+	if tp.Request.Encoding != traffic.EncodingRaw {
+		decodeLine = "byte[]wire=DecodeCarrier(carrier);"
+	}
+	matchLoop := ""
+	if needMatch {
+		cookieArg, queryArg := "null", "null"
+		if needPairs {
+			cookieArg, queryArg = "cookies", "query"
+		}
+		matchLoop = fmt.Sprintf(`for (int i=0;i+3<Rules.Length;i+=4){
+if (isStream&&Rules[i]=="content_type")continue;
+if (!Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path.Value??"",context.Request.Headers[Rules[i+1]],%s,%s))return false;
+}
+`, cookieArg, queryArg)
+	}
 
 	content := fmt.Sprintf(`using System;
 using System.Collections.Generic;
@@ -249,135 +456,64 @@ namespace NoOne.Management
 {
 public static class NoOneManagementExtensions
 {
-
 const string Secret=%s;
 const string SiteID=%s;
 const string Tag=%s;
 const int FrameMin=72;
 const int WireMax=%d;
-const int CarrierMax=%d;
-const int RequestMax=%d;
 const string CfgReqMethod=%s;
-const string RequestType=%s;
-static readonly string[]Rules=%s;
-const string Carrier=%s;
-const string Field=%s;
-const string Left=%s;
-const string Right=%s;
-const string Decode=%s;
-const int Status=%d;
-const string ResponseType=%s;
-static readonly string[]Headers=%s;
-static readonly byte[]Empty=new byte[0];
-const bool HasCache=%t;
-const string Output=%s;
-const string OutputField=%s;
-const string Prefix=%s;
-const string Suffix=%s;
-const string Encode=%s;
-public static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app){return app.Use(HandleAsync);}
+%spublic static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app){return app.Use(HandleAsync);}
 public static async Task HandleAsync(HttpContext context,Func<Task>next)
 {
 bool isStream=StreamHost.IsStream(context);
-var cookies=Cookies(context.Request.Headers["Cookie"].ToString());
-var query=Query(context.Request.QueryString.Value??"");
-if (!CheckGate(context,cookies,query,isStream)){await next();return;}
+%sif (!CheckGate(%s)){await next();return;}
 if (isStream&&await StreamHost.HandleStream(context,next))return;
-byte[]body=null;
-bool bufferedBody=false;
-bool isBody=Carrier=="raw_body"||Carrier=="template"||Carrier=="form_field"||Carrier=="multipart_field";
-if (isBody)
-{
-var declaredLen=context.Request.ContentLength;
-if (declaredLen.HasValue&&declaredLen.Value>RequestMax){await next();return;}
-context.Request.EnableBuffering(bufferThreshold:RequestMax);
-bufferedBody=true;
-using var input=new MemoryStream();
-var buffer=new byte[8192];
-int total=0,read;
-while ((read=await context.Request.Body.ReadAsync(buffer.AsMemory(0,buffer.Length),context.RequestAborted))>0)
-{
-total+=read;
-if (total>RequestMax){body=null;break;}
-input.Write(buffer,0,read);
-}
-if (total<=RequestMax)body=input.ToArray();
-}
-byte[]carrier=Select(body,cookies,query,context.Request.Headers[Field],context.Request.ContentType??"");
-byte[]wire=DecodeCarrier(carrier,Decode);
+%s%s
+%s
 if (wire!=null&&wire.Length>=FrameMin&&wire.Length<=WireMax)
 {
 byte[]outWire=null;
 byte[][]ack=new byte[1][];
 if((wire[3]&0x40)!=0){if(await StreamHost.HandleDuplex(context,wire,ack)){if(ack[0]==null)return;outWire=ack[0];}}
-else if((wire[3]&0x40)==0)try {outWire=ProcessFrame(wire);}catch {outWire=null;}
+else try {outWire=ProcessFrame(wire);}catch {outWire=null;}
 if (outWire!=null)
 {
 await WriteResponse(context,outWire);
 return;
 }
 }
-if (bufferedBody)context.Request.Body.Position=0;
-await next();
+%sawait next();
 }
-static object[] DuplexFormat(){return new object[]{Output,Encode,Prefix,Suffix,Headers,Status};}
+static object[] DuplexFormat(){return %s;}
 static async Task WriteResponse(HttpContext context,byte[]outWire)
 {
-byte[]enc=EncodeCarrier(outWire,Encode);
-if (enc==null||((Output=="header"||Output=="cookie")&&enc.Length>CarrierMax)){context.Response.StatusCode=500;return;}
-context.Response.StatusCode=Status;
-if (!HasCache)context.Response.Headers["Cache-Control"]="no-store";
-for (int i=0;i+1<Headers.Length;i+=2)context.Response.Headers[Headers[i]]=Headers[i+1];
-if (ResponseType.Length>0)context.Response.ContentType=ResponseType;
-if (Output=="header")context.Response.Headers[OutputField]=Encoding.UTF8.GetString(enc);
-else if (Output=="cookie")context.Response.Headers.Append("Set-Cookie",OutputField+"="+Encoding.UTF8.GetString(enc)+"; Path=/; HttpOnly");
-else
-{
-byte[]response=Respond(enc);
-context.Response.ContentLength=response.Length;
-if (response.Length>0)await context.Response.Body.WriteAsync(response,context.RequestAborted);
-}
-}
-static bool CheckGate(HttpContext context,Dictionary<string,List<string>>cookies,Dictionary<string,List<string>>query,bool isStream)
+%s}
+static bool CheckGate(%s)
 {
 string rawCT=context.Request.ContentType??"";
-if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringComparison.OrdinalIgnoreCase)||!Matches(rawCT.Split(';')[0].Trim(),"exact",RequestType)))return false;
-for (int i=0;i+3<Rules.Length;i+=4)
-{
-if (isStream&&Rules[i]=="content_type")continue;
-if (!Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path.Value??"",context.Request.Headers[Rules[i+1]],cookies,query))return false;
+if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringComparison.OrdinalIgnoreCase)||rawCT.Split(';')[0].Trim()!=%s))return false;
+%sreturn true;
 }
-return true;
-}
-%s
-%s
-%s
-}
+%s%s%s}
 }
 `,
 		QuoteDoubleString(pskHex),
 		QuoteDoubleString(siteBaseIDHex),
 		QuoteDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
-		traffic.MaxNonBodyCarrierBytes,
-		tp.MaxEncodedRequestBytes(),
 		QuoteDoubleString(tp.Request.Method),
+		rulesDecl,
+		pairVars,
+		gateArgs,
+		bodyBlock,
+		csharpSelectExpr(tp, false),
+		decodeLine,
+		rewindBlock,
+		csharpDuplexFormat(tp, respPrefix, respSuffix, false),
+		csharpWriteResponseBody(tp, respPrefix, respSuffix, true),
+		gateSig,
 		QuoteDoubleString(reqCT),
-		formatCSharpStringArray(flattenMatchRules(tp.Request.Match), false),
-		QuoteDoubleString(tp.Request.Carrier.Type),
-		QuoteDoubleString(tp.Request.Carrier.FieldName),
-		QuoteDoubleString(tp.Request.Carrier.LeftAnchor),
-		QuoteDoubleString(tp.Request.Carrier.RightAnchor),
-		QuoteDoubleString(tp.Request.Encoding),
-		tp.Response.StatusCode,
-		QuoteDoubleString(tp.Response.ContentType),
-		formatCSharpStringArray(flattenHeaderPairs(tp.Response.Headers), false),
-		hasCacheControlHeader(tp.Response.Headers),
-		QuoteDoubleString(tp.Response.Carrier.Type),
-		QuoteDoubleString(tp.Response.Carrier.FieldName),
-		QuoteDoubleString(respPrefix),
-		QuoteDoubleString(respSuffix),
-		QuoteDoubleString(tp.Response.Encoding),
+		matchLoop,
 		CsharpTrafficHelpersFor(tp, false),
 		dotnetCoreHostTemplate,
 		bootstrap,
@@ -406,6 +542,59 @@ func GenerateDotNetAshxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, 
 Type connectorType=assembly.GetType("NoOneConnector",true);
 return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new HostHook()});`, "", "")
 
+	needPairs := csharpNeedsPairs(tp)
+	needMatch := len(tp.Request.Match) > 0
+	isBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+
+	rulesDecl := ""
+	if needMatch {
+		rulesDecl = "static readonly string[]Rules=" + formatCSharpStringArray(flattenMatchRules(tp.Request.Match), true) + ";\n"
+	}
+	pairVars := ""
+	if needPairs {
+		pairVars = "var cookies=Cookies(context.Request.Headers[\"Cookie\"]??\"\");\nvar query=Query(context.Request.Url!=null?context.Request.Url.Query:\"\");\n"
+	}
+	matchLoop := ""
+	if needMatch {
+		cookieArg, queryArg := "null", "null"
+		if needPairs {
+			cookieArg, queryArg = "cookies", "query"
+		}
+		matchLoop = fmt.Sprintf("for (int i=0;gateOk&&i+3<Rules.Length;i+=4)gateOk=Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path??\"\",context.Request.Headers[Rules[i+1]],%s,%s);\n", cookieArg, queryArg)
+	}
+	bodyBlock := ""
+	if isBody {
+		bodyBlock = fmt.Sprintf(`byte[]body=null;
+if (context.Request.ContentLength<=%d){
+using (MemoryStream input=new MemoryStream()){
+byte[]buffer=new byte[8192];
+int total=0,read;
+while ((read=context.Request.InputStream.Read(buffer,0,buffer.Length))>0){
+total+=read;
+if (total>%d)break;
+input.Write(buffer,0,read);
+}
+if (total<=%d)body=input.ToArray();
+}
+}
+`, tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes())
+	}
+	decodeLine := "byte[]wire=carrier;"
+	if tp.Request.Encoding != traffic.EncodingRaw {
+		decodeLine = "byte[]wire=DecodeCarrier(carrier);"
+	}
+	fbType := ""
+	if tp.Response.FallbackContentType != "" {
+		fbType = "context.Response.ContentType=" + QuoteScriptBlockDoubleString(tp.Response.FallbackContentType) + ";"
+	}
+	ashxHost := strings.NewReplacer(
+		"%DUPLEX_FORMAT%", csharpDuplexFormat(tp, respPrefix, respSuffix, true),
+		"%ASHX_WRITE_RESPONSE%", csharpWriteResponseBody(tp, respPrefix, respSuffix, false),
+		"%FB_STATUS%", fmt.Sprintf("%d", tp.Response.FallbackStatus),
+		"%FB_TYPE%", fbType,
+		"%FB_BODY%", QuoteScriptBlockDoubleString(tp.Response.FallbackBody),
+	).Replace(dotnetAshxHostTemplate)
+
 	content := fmt.Sprintf(`<%%@ WebHandler Language="C#" Class="NoOneAspNetHandler" %%>
 using System;
 using System.Collections.Generic;
@@ -418,72 +607,27 @@ using System.Threading;
 using System.Web;
 public sealed class NoOneAspNetHandler:IHttpHandler
 {
-
 const string Secret=%s;
 const string SiteID=%s;
 const string Tag=%s;
 const int FrameMin=72;
 const int WireMax=%d;
-const int CarrierMax=%d;
-const int RequestMax=%d;
 const string CfgReqMethod=%s;
-const string RequestType=%s;
-static readonly string[]Rules=%s;
-const string Carrier=%s;
-const string Field=%s;
-const string Left=%s;
-const string Right=%s;
-const string Decode=%s;
-const int Status=%d;
-const string ResponseType=%s;
-static readonly string[]Headers=%s;
-static readonly byte[]Empty=new byte[0];
-const bool HasCache=%t;
-const string Output=%s;
-const string OutputField=%s;
-const string Prefix=%s;
-const string Suffix=%s;
-const string Encode=%s;
-const int FallbackStatus=%d;
-const string FallbackType=%s;
-const string FallbackBody=%s;
-public bool IsReusable{get{return true;}}
+%spublic bool IsReusable{get{return true;}}
 public void ProcessRequest(HttpContext context)
 {
 byte[]outWire=null;
 string rawCT=context.Request.ContentType??"";
-var cookies=Cookies(context.Request.Headers["Cookie"]??"");
-var query=Query(context.Request.Url!=null?context.Request.Url.Query:"");
-bool gateOk=string.Equals(context.Request.HttpMethod,CfgReqMethod,StringComparison.OrdinalIgnoreCase)&&Matches(rawCT.Split(';')[0].Trim(),"exact",RequestType);
-for (int i=0;gateOk&&i+3<Rules.Length;i+=4)gateOk=Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path??"",context.Request.Headers[Rules[i+1]],cookies,query);
-if (gateOk)
+%sbool gateOk=string.Equals(context.Request.HttpMethod,CfgReqMethod,StringComparison.OrdinalIgnoreCase)&&rawCT.Split(';')[0].Trim()==%s;
+%sif (gateOk)
 {
-byte[]body=null;
-if (Carrier=="raw_body"||Carrier=="template"||Carrier=="form_field"||Carrier=="multipart_field")
-{
-if (context.Request.ContentLength<=RequestMax)
-{
-using (MemoryStream input=new MemoryStream())
-{
-byte[]buffer=new byte[8192];
-int total=0,read;
-while ((read=context.Request.InputStream.Read(buffer,0,buffer.Length))>0)
-{
-total+=read;
-if (total>RequestMax)break;
-input.Write(buffer,0,read);
-}
-if (total<=RequestMax)body=input.ToArray();
-}
-}
-}
-byte[]carrier=Select(body,cookies,query,context.Request.Headers[Field],context.Request.ContentType??"");
-byte[]wire=DecodeCarrier(carrier,Decode);
+%s%s
+%s
 if (wire!=null&&wire.Length>=FrameMin&&wire.Length<=WireMax)
 {
 byte[][]ack=new byte[1][];
 if((wire[3]&0x40)!=0){if(HandleDuplex(wire,ack)){if(ack[0]==null)return;outWire=ack[0];}else{WriteFallback(context);return;}}
-else if((wire[3]&0x40)==0)try {outWire=ProcessFrame(wire);}catch {outWire=null;}
+else try {outWire=ProcessFrame(wire);}catch {outWire=null;}
 }
 }
 if (outWire!=null)
@@ -494,39 +638,22 @@ return;
 if(context.Request.InputStream.CanSeek)context.Request.InputStream.Position=0;
 WriteFallback(context);
 }
-%s
-%s
-%s
-}
+%s%s%s}
 `,
 		QuoteScriptBlockDoubleString(pskHex),
 		QuoteScriptBlockDoubleString(siteBaseIDHex),
 		QuoteScriptBlockDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
-		traffic.MaxNonBodyCarrierBytes,
-		tp.MaxEncodedRequestBytes(),
 		QuoteScriptBlockDoubleString(tp.Request.Method),
+		rulesDecl,
+		pairVars,
 		QuoteScriptBlockDoubleString(reqCT),
-		formatCSharpStringArray(flattenMatchRules(tp.Request.Match), true),
-		QuoteScriptBlockDoubleString(tp.Request.Carrier.Type),
-		QuoteScriptBlockDoubleString(tp.Request.Carrier.FieldName),
-		QuoteScriptBlockDoubleString(tp.Request.Carrier.LeftAnchor),
-		QuoteScriptBlockDoubleString(tp.Request.Carrier.RightAnchor),
-		QuoteScriptBlockDoubleString(tp.Request.Encoding),
-		tp.Response.StatusCode,
-		QuoteScriptBlockDoubleString(tp.Response.ContentType),
-		formatCSharpStringArray(flattenHeaderPairs(tp.Response.Headers), true),
-		hasCacheControlHeader(tp.Response.Headers),
-		QuoteScriptBlockDoubleString(tp.Response.Carrier.Type),
-		QuoteScriptBlockDoubleString(tp.Response.Carrier.FieldName),
-		QuoteScriptBlockDoubleString(respPrefix),
-		QuoteScriptBlockDoubleString(respSuffix),
-		QuoteScriptBlockDoubleString(tp.Response.Encoding),
-		tp.Response.FallbackStatus,
-		QuoteScriptBlockDoubleString(tp.Response.FallbackContentType),
-		QuoteScriptBlockDoubleString(tp.Response.FallbackBody),
+		matchLoop,
+		bodyBlock,
+		csharpSelectExpr(tp, true),
+		decodeLine,
 		CsharpTrafficHelpersFor(tp, false),
-		dotnetAshxHostTemplate,
+		ashxHost,
 		bootstrap,
 	)
 

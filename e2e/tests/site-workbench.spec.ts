@@ -231,4 +231,117 @@ server.listen(${wsPort}, '127.0.0.1');
       fs.rmSync(wsTmpDir, { recursive: true, force: true });
     }
   });
+
+  test('remembered stream upgrade automatically resumes after server restart and clears on downgrade', async ({
+    page,
+  }) => {
+    const persistWsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-stream-pref-'));
+    const targetTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-stream-node-'));
+    let persistServer: HeadlessServerHandle | null = null;
+    let targetProc: ChildProcess | null = null;
+    try {
+      persistServer = await startHeadlessServer('noone-stream-pref-', {
+        workspaceDir: persistWsDir,
+        keepWorkspaceOnStop: true,
+      });
+
+      await page.goto(persistServer.baseURL);
+      await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+
+      await page.getByTestId('open-create-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await selectWizardRuntime(page, 'nodejs');
+      await page.getByTestId('create-site-name').fill('Persisted Stream Node');
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+      const previewPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('builtin-generate-btn').click();
+      const previewRes = await previewPromise;
+      expect(previewRes.ok()).toBeTruthy();
+      const previewBody = (await previewRes.json()) as { script: { content: string } };
+
+      const mwPath = path.join(targetTmpDir, 'noone-middleware.js');
+      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
+
+      const nodePort = await allocateFreePort();
+      const endpoint = `http://127.0.0.1:${nodePort}/`;
+      const srvPath = path.join(targetTmpDir, 'server.js');
+      fs.writeFileSync(
+        srvPath,
+        `const http = require('node:http');
+const mw = require(${JSON.stringify(mwPath)});
+http.createServer((req, res) => mw(req, res, () => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+})).listen(${nodePort}, '127.0.0.1');
+`,
+        'utf8'
+      );
+      targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
+      await waitForHTTPReady(endpoint);
+
+      await wizardNext(page);
+      await page.getByTestId('create-site-endpoint').fill(endpoint);
+      await page.getByTestId('create-site-test-btn').click();
+      await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
+
+      await wizardNext(page);
+      const createPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('create-site-submit').click();
+      const createRes = await createPromise;
+      expect(createRes.status()).toBe(201);
+      const siteId = ((await createRes.json()) as { site: { id: string } }).site.id;
+
+      // 1. Initial entry stays on HTTP; manually upgrade to stream.
+      await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
+      await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
+      await page.getByTestId('site-upgrade-transport-btn').click();
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket', {
+        timeout: 15_000,
+      });
+      await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
+
+      // 2. Restart control-plane server on the same workspace and re-enter the site:
+      //    stream transport should automatically resume without manual upgrade.
+      await persistServer.stop();
+      persistServer = await startHeadlessServer('noone-stream-pref-', {
+        workspaceDir: persistWsDir,
+        keepWorkspaceOnStop: true,
+      });
+
+      await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
+      await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket');
+      await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
+
+      // 3. Downgrade back to HTTP and restart again: site must stay on HTTP on re-entry.
+      await page.getByTestId('site-downgrade-transport-btn').click();
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP', {
+        timeout: 15_000,
+      });
+      await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
+
+      await persistServer.stop();
+      persistServer = await startHeadlessServer('noone-stream-pref-', {
+        workspaceDir: persistWsDir,
+        keepWorkspaceOnStop: true,
+      });
+
+      await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
+      await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
+      await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
+    } finally {
+      if (persistServer) await persistServer.stop();
+      await stopChildProcess(targetProc);
+      fs.rmSync(persistWsDir, { recursive: true, force: true });
+      fs.rmSync(targetTmpDir, { recursive: true, force: true });
+    }
+  });
 });

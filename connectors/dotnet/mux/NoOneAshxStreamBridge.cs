@@ -125,13 +125,21 @@ public sealed class NoOneAshxStreamBridge
 
         private static void WriteEvent(Stream target, byte[] wire, DuplexFormat format)
         {
-            string[] lines = EventPayload(wire, format).Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-            for (int i = 0; i < lines.Length; i++)
+            string payload = EventPayload(wire, format);
+            byte[] record;
+            if (payload.IndexOf('\n') < 0 && payload.IndexOf('\r') < 0)
             {
-                byte[] line = Encoding.UTF8.GetBytes("data: " + lines[i] + "\n");
-                target.Write(line, 0, line.Length);
+                record = Encoding.UTF8.GetBytes("data: " + payload + "\n\n");
             }
-            target.WriteByte(10);
+            else
+            {
+                string[] lines = payload.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                StringBuilder builder = new StringBuilder(payload.Length + lines.Length * 7 + 2);
+                for (int i = 0; i < lines.Length; i++) builder.Append("data: ").Append(lines[i]).Append('\n');
+                builder.Append('\n');
+                record = Encoding.UTF8.GetBytes(builder.ToString());
+            }
+            target.Write(record, 0, record.Length);
         }
 
         public bool Write(byte[] wire)

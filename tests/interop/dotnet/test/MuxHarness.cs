@@ -219,14 +219,25 @@ public static class MuxHarness
             MuxSink windowSink = new MuxSink();
             if (!connector.Equals(new object[] { "mux_open", "http", windowId, windowSink })) return 24;
             if (!connector.Equals(new object[] { "mux_feed", windowId[0], Frame(connector, 2, (byte[])loaded.GetType("NoOneConnector").GetMethod("EncodeMap").Invoke(null, new object[] { uploadOpen }), 3, 1), (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() })) return 25;
+            if (windowSink.Frames.Count != 1) return 25;
+            byte[] grantPayload = TestWire.Unpack(connector, windowSink.Frames[0], 4, 3, 1);
+            uint granted = ((uint)grantPayload[0] << 24) | ((uint)grantPayload[1] << 16) | ((uint)grantPayload[2] << 8) | grantPayload[3];
+            if (granted != 2097152 - 262144) return 25;
             byte[] fullWindow = new byte[262144];
             windowSink.RejectWindow = true;
-            if (connector.Equals(new object[] { "mux_feed", windowId[0], Frame(connector, 3, fullWindow, 3, 2), (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() })) return 26;
+            // Fill the expanded 2 MiB upload window while SendWindow is rejected; the 2nd chunk hits the 512 KiB threshold and fails SendWindow,
+            // leaving unacked bytes counted until the 2 MiB receive window is exceeded on the 9th chunk.
+            for (ulong seq = 2; seq <= 9; seq++)
+            {
+                bool ok = connector.Equals(new object[] { "mux_feed", windowId[0], Frame(connector, 3, fullWindow, 3, seq), (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+                if (seq == 2 && !ok) return 26;
+                if (seq >= 3 && ok) return 26;
+            }
             windowSink.RejectWindow = false;
-            if (!connector.Equals(new object[] { "mux_feed", windowId[0], Frame(connector, 3, new byte[1], 3, 3), (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() })) return 27;
+            if (!connector.Equals(new object[] { "mux_feed", windowId[0], Frame(connector, 3, new byte[1], 3, 10), (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() })) return 27;
             byte[] resetFrame = windowSink.Frames[windowSink.Frames.Count - 1];
             if ((resetFrame[3] & 0x10) == 0) return 29;
-            byte[] resetPayload = TestWire.Unpack(connector, resetFrame, 6, 3, 2);
+            byte[] resetPayload = TestWire.Unpack(connector, resetFrame, 6, 3, 9);
             var resetMap = (Dictionary<string, object>)loaded.GetType("NoOneConnector").GetMethod("DecodeMap").Invoke(null, new object[] { resetPayload });
             if ((string)resetMap["code"] != "window_violation") return 30;
             if (Directory.GetFiles(uploadDirectory).Length != 0) return 28;

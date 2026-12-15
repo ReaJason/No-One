@@ -44,7 +44,7 @@
   - Unary HTTP 拒绝 3xx 重定向并返回 `redirect_blocked`，保留原始 HTTP 状态。完成响应载体解码后，载荷长度不足 `envelope.MinFrameSize` 或 Magic 不匹配时返回认证/协议错误，Fallback 文本不进入帧解码。
 - **HTTPDuplex 表示**：建连与上行请求均使用 `HTTPFrameCodec.EncodeRequest` 封装认证 `FlagDuplex` 控制帧，并复用站点自定义 Header、Query、Cookie 与 `TrafficProfile.Request` 的合并规则。控制载荷为 NTLV Map：`duplex_down` 包含 `op` 与 32 位小写十六进制 `channel`；`duplex_up` 额外包含 `frames` List，每项为完整内层加密帧的 Bytes。上下行请求均不发送 `X-NNEP-*` 协议头。上行 ACK 由宿主按 `TrafficProfile.Response` 输出，控制面解码后验证加密帧的方向、模式、标志与 `TraceID`，并要求 `status=ok`。
   - 下行响应使用配置的 `Response.StatusCode`、`Content-Type: text/event-stream`、`Cache-Control: no-store, no-transform` 与 `X-Accel-Buffering: no`；`Response.Headers` 中的非保留头照常透传，不输出 Channel ID 响应头。每条内层帧对应一个 SSE 事件，事件行与事件分隔符支持 LF、CRLF 与 CR；`template` 事件负载为模板前缀、按 `Response.Encoding` 编码的帧与模板后缀，`raw_body` 的非 `raw` 编码事件负载为编码帧，其余响应载体统一使用 `base64url` 帧。模板中的 LF、CRLF 与 CR 换行拆分为多条 `data:` 行，事件以空行结束。控制面限制单个编码事件大小并拒绝非法事件负载、非 SSE 成功响应及定长缓冲响应。
-  - 上行仅在已有请求在途时合批；`raw_body`、`template`、`form_field`、`multipart_field` 的合批上限为 512 KiB，`header`、`cookie`、`query` 的合批上限为 2048 字节，每个内层帧按帧长加 5 字节 NTLV Bytes 列表项开销计入该额度。超出当前批容量的后续帧按原顺序保留到下一次请求；单帧超过合批额度时独立成批。外层 NTLV 与信封开销不计入合批额度，最终请求仍受共享 4 KiB 非 Body 载体上限校验，单帧同时受外层 1 MiB 明文上限约束。
+  - 上行仅在已有请求在途时合批；`raw_body`、`template`、`form_field`、`multipart_field` 的合批上限为 800 KiB，`header`、`cookie`、`query` 的合批上限为 2048 字节，每个内层帧按帧长加 5 字节 NTLV Bytes 列表项开销计入该额度。超出当前批容量的后续帧按原顺序保留到下一次请求；单帧超过合批额度时独立成批。外层 NTLV 与信封开销不计入合批额度，最终请求仍受共享 4 KiB 非 Body 载体上限校验，单帧同时受外层 1 MiB 明文上限约束。
 
 ### 3. 站点三态 Hash 生命周期与接口映射
 

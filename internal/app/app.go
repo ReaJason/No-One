@@ -2119,21 +2119,34 @@ func (s *Service) CheckConnection(ctx context.Context, actor Actor, siteID strin
 		s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
 		return "", err
 	}
-	if isNativeWebSocketSite(resolved.Site.Endpoint, capabilities) &&
+	if isNativeWebSocketSite(resolved.Site.Endpoint, capabilities) {
+		if capabilities != nil &&
+			capabilities.Capabilities.MemoryResident &&
+			capabilities.Capabilities.WebSocketUpgrade &&
+			sess.ActiveTransport() != handshake.TransportWebSocket {
+			if _, err := sess.UpgradeTransport(pctx, handshake.TransportWebSocket); err != nil {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return "", ctx.Err()
+				}
+				code := errorCodeOf(err)
+				_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, nil, code)
+				s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
+				return "", err
+			}
+			if refreshed, capsErr := sess.Capabilities(pctx); capsErr == nil && refreshed != nil {
+				capabilities = refreshed
+			}
+		}
+	} else if preferred := strings.TrimSpace(resolved.Site.PreferredStreamMode); preferred != "" &&
 		capabilities != nil &&
 		capabilities.Capabilities.MemoryResident &&
-		capabilities.Capabilities.WebSocketUpgrade &&
-		sess.ActiveTransport() != handshake.TransportWebSocket {
-		if _, err := sess.UpgradeTransport(pctx, handshake.TransportWebSocket); err != nil {
+		len(handshake.EffectiveStreamTransports(capabilities.Capabilities, nil, time.Now())) > 0 {
+		if _, upErr := sess.UpgradeTransport(pctx, handshake.TransportMode(preferred)); upErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return "", ctx.Err()
 			}
-			code := errorCodeOf(err)
-			_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, nil, code)
-			s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
-			return "", err
-		}
-		if refreshed, capsErr := sess.Capabilities(pctx); capsErr == nil && refreshed != nil {
+			// Fall back to unary HTTP on stream dial failure so the online site stays reachable.
+		} else if refreshed, capsErr := sess.Capabilities(pctx); capsErr == nil && refreshed != nil {
 			capabilities = refreshed
 		}
 	}

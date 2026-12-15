@@ -1138,6 +1138,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         try {
                           const result = await api.upgradeSiteTransport(site.id);
                           setSite(result.site);
+                          postSyncMessage({ type: 'sites-changed', siteId: site.id });
                           pushToast(
                             t('ws.toast_transport_upgraded', { mode: result.active_transport }),
                             'success'
@@ -1174,6 +1175,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         try {
                           const result = await api.downgradeSiteTransport(site.id);
                           setSite(result.site);
+                          postSyncMessage({ type: 'sites-changed', siteId: site.id });
                           pushToast(t('ws.toast_transport_downgraded'), 'success');
                         } catch (err) {
                           pushNotification({

@@ -32,7 +32,7 @@ function nnCore(raw,ephemeral){
 const record={exports:{}},factory=new vm.Script('(function(module,exports,require){'+raw.toString('utf8')+'\n})',{filename:'noone:connector'}).runInThisContext({timeout:2000});
 factory(record,record.exports,require);
 const created=new record.exports.NoOneConnector(identity,siteID);
-if(!ephemeral&&hostServer){created.attachServer(hostServer);created.setUpgradeGate((req)=>nnGate(req,new URL(req.url||'/','http://localhost'),nnCookies(req.headers.cookie),true));}
+if(!ephemeral&&hostServer){created.attachServer(hostServer);created.setUpgradeGate((req)=>nnGate(req,true));}
 return created;
 }
 function nnHash(raw,compressed,digest){

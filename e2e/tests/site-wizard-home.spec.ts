@@ -147,6 +147,23 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
     'true'
   );
 
+  // Hovering an already-selected RadioOption card must preserve its checked primary border & tint
+  const waitTransitions = async (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate(async (el) => {
+      await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+      const s = getComputedStyle(el);
+      return { border: s.borderTopColor, bg: s.backgroundColor };
+    });
+
+  await page.mouse.move(0, 0);
+  const checkedCardBase = await waitTransitions(page.getByTestId('wizard-runtime-card-nodejs'));
+  const uncheckedCardBase = await waitTransitions(page.getByTestId('wizard-runtime-card-php'));
+  expect(checkedCardBase.border).not.toBe(uncheckedCardBase.border);
+  await page.getByTestId('wizard-runtime-card-nodejs').hover();
+  expect(await waitTransitions(page.getByTestId('wizard-runtime-card-nodejs'))).toEqual(
+    checkedCardBase
+  );
+
   // Step 1 validates site name on Continue (clicking runtime cards does not show premature errors)
   await page.getByTestId('wizard-runtime-card-php').click();
   await expect(page.getByTestId('create-site-name-error')).toHaveCount(0);
@@ -168,6 +185,81 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
 
   await page.getByTestId('script-profile-option-esm').click();
+  await expect(page.getByTestId('script-profile-option-esm')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(
+    page
+      .getByTestId('script-profile-option-esm')
+      .locator('[data-slot="radio-group-indicator"] > span')
+  ).toBeVisible();
+
+  // Hovering an already-selected default RadioOption must preserve its checked border & tint
+  const checkedOptionLabel = page
+    .locator('[data-slot="radio-option"]')
+    .filter({ has: page.getByTestId('script-profile-option-esm') });
+  const uncheckedOptionLabel = page
+    .locator('[data-slot="radio-option"]')
+    .filter({ has: page.getByTestId('script-profile-option-cjs') });
+  await page.mouse.move(0, 0);
+  const checkedOptionBase = await waitTransitions(checkedOptionLabel);
+  const uncheckedOptionBase = await waitTransitions(uncheckedOptionLabel);
+  expect(checkedOptionBase.border).not.toBe(uncheckedOptionBase.border);
+  await checkedOptionLabel.hover();
+  expect(await waitTransitions(checkedOptionLabel)).toEqual(checkedOptionBase);
+
+  const wasDark = await page.evaluate(() => {
+    const prev = document.documentElement.classList.contains('dark');
+    document.documentElement.classList.add('dark');
+    return prev;
+  });
+  try {
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const checked = document.querySelector('[data-testid="script-profile-option-esm"]');
+          const unchecked = document.querySelector('[data-testid="script-profile-option-cjs"]');
+          if (!checked || !unchecked) return null;
+          const checkedStyle = getComputedStyle(checked);
+          const uncheckedStyle = getComputedStyle(unchecked);
+          const dot = checked.querySelector('[data-slot="radio-group-indicator"] > span');
+          const dotRect = dot?.getBoundingClientRect();
+          return {
+            filledPrimary: checkedStyle.backgroundColor === checkedStyle.borderTopColor,
+            distinctFromUnchecked: checkedStyle.backgroundColor !== uncheckedStyle.backgroundColor,
+            dotVisible: Boolean(dotRect && dotRect.width > 0 && dotRect.height > 0),
+          };
+        })
+      )
+      .toEqual({ filledPrimary: true, distinctFromUnchecked: true, dotVisible: true });
+
+    // Outline Button in dark mode must apply aria-expanded background and focus-visible ring border
+    const prevBtn = page.getByTestId('wizard-prev-btn');
+    await page.mouse.move(0, 0);
+    const prevBase = await waitTransitions(prevBtn);
+    await prevBtn.evaluate((el) => el.setAttribute('aria-expanded', 'true'));
+    try {
+      const expandedStyle = await waitTransitions(prevBtn);
+      expect(expandedStyle.bg).not.toBe(prevBase.bg);
+    } finally {
+      await prevBtn.evaluate((el) => el.removeAttribute('aria-expanded'));
+    }
+
+    await page.keyboard.press('Shift');
+    await prevBtn.focus();
+    const isFocusVisible = await prevBtn.evaluate((el) => el.matches(':focus-visible'));
+    if (isFocusVisible) {
+      const focusedStyle = await waitTransitions(prevBtn);
+      expect(focusedStyle.border).not.toBe(prevBase.border);
+    }
+    await prevBtn.evaluate((el) => (el as HTMLElement).blur());
+  } finally {
+    if (!wasDark) {
+      await page.evaluate(() => document.documentElement.classList.remove('dark'));
+    }
+  }
+
   const genPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );

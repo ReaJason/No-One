@@ -23,6 +23,7 @@ type EndpointRegistry interface {
 	GetSite(ctx context.Context, id string) (*Site, error)
 	ListSites(ctx context.Context, includeArchived bool) ([]Site, error)
 	UpdateSiteCapabilities(ctx context.Context, siteID string, caps *handshake.EndpointCapabilities) error
+	SetSitePreferredStreamMode(ctx context.Context, siteID, mode string) error
 	SetSiteLifecycleStatus(ctx context.Context, siteID, status string) error
 }
 
@@ -141,6 +142,7 @@ func (s *Store) migrateNNEP2Tables() error {
 		{"site_base_id_hex", `TEXT NOT NULL DEFAULT ''`},
 		{"mount_type", `TEXT NOT NULL DEFAULT ''`},
 		{"capabilities_json", `TEXT NOT NULL DEFAULT '{}'`},
+		{"preferred_stream_mode", `TEXT NOT NULL DEFAULT ''`},
 		{"env_tags_json", `TEXT NOT NULL DEFAULT '[]'`},
 		{"status", `TEXT NOT NULL DEFAULT 'active'`},
 	}
@@ -287,6 +289,31 @@ func (s *Store) UpdateSiteCapabilities(ctx context.Context, siteID string, caps 
 		raw = string(b)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE sites SET capabilities_json = ? WHERE id = ?`, raw, siteID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func ValidatePreferredStreamMode(mode string) error {
+	switch mode {
+	case "", "auto", string(handshake.TransportWebSocket), string(handshake.TransportGRPC), string(handshake.TransportHTTPDuplex):
+		return nil
+	default:
+		return fmt.Errorf("store: invalid preferred stream mode %q", mode)
+	}
+}
+
+func (s *Store) SetSitePreferredStreamMode(ctx context.Context, siteID, mode string) error {
+	mode = strings.TrimSpace(mode)
+	if err := ValidatePreferredStreamMode(mode); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE sites SET preferred_stream_mode = ? WHERE id = ?`, mode, siteID)
 	if err != nil {
 		return err
 	}

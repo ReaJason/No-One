@@ -583,6 +583,7 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 		"plugin_permissions":       permInfo,
 		"active_transport":         s.app.ActiveTransportForSite(st.ID),
 		"candidate_transports":     app.CandidateTransportsForSite(&st),
+		"preferred_stream_mode":    st.PreferredStreamMode,
 		"supported_tools":          projectedToolsForSite(st, s.app.ActiveTransportForSite(st.ID)),
 	}
 	if st.Capabilities != nil {

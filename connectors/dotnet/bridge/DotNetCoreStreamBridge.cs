@@ -361,13 +361,21 @@ public sealed class NoOneDotNetCoreStreamBridge
             await writeLock.WaitAsync(cancellation);
             try
             {
-                string[] lines = EncodeEvent(wire, format).Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-                foreach (string line in lines)
+                string payload = EncodeEvent(wire, format);
+                byte[] record;
+                if (payload.IndexOf('\n') < 0 && payload.IndexOf('\r') < 0)
                 {
-                    byte[] eventLine = Encoding.UTF8.GetBytes("data: " + line + "\n");
-                    await output.WriteAsync(eventLine, cancellation);
+                    record = Encoding.UTF8.GetBytes("data: " + payload + "\n\n");
                 }
-                await output.WriteAsync(new byte[] { 10 }, cancellation);
+                else
+                {
+                    string[] lines = payload.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                    var builder = new StringBuilder(payload.Length + lines.Length * 7 + 2);
+                    foreach (string line in lines) builder.Append("data: ").Append(line).Append('\n');
+                    builder.Append('\n');
+                    record = Encoding.UTF8.GetBytes(builder.ToString());
+                }
+                await output.WriteAsync(record, cancellation);
                 await output.FlushAsync(cancellation);
                 return true;
             }

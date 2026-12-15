@@ -16,11 +16,14 @@ import (
 
 	"github.com/coder/websocket"
 
+	"noone/internal/app"
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
+	"noone/internal/secrets"
+	"noone/internal/webapi"
 )
 
 type webapiWSFrameTransport struct {
@@ -356,5 +359,260 @@ func TestWebAPISupportsWSAndWSSEndpointsEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(strictRec.Body.String(), `"protocol":"wss"`) || !strings.Contains(strictRec.Body.String(), `"tls_mode":"wss_strict"`) {
 		t.Fatalf("expected protocol=wss tls_mode=wss_strict, got body=%s", strictRec.Body.String())
+	}
+}
+
+func startHTTPStreamProtocolEndpoint(t *testing.T, psk []byte) (*httptest.Server, string) {
+	t.Helper()
+	baseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epID := envelope.MakeEndpointID(baseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 7})
+	var staged atomic.Bool
+
+	makeCaps := func() *handshake.EndpointCapabilities {
+		return &handshake.EndpointCapabilities{
+			Status:         "ok",
+			BootInstanceID: "boot-http-webapi",
+			Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.1", WorkerModel: "resident"},
+			Capabilities: handshake.Capabilities{
+				MemoryResident:   true,
+				LocalCacheStore:  handshake.CacheCollectibleLoader,
+				WebSocketUpgrade: true,
+				StreamStaged:     staged.Load(),
+				HostTrack:        "java_jakarta_servlet",
+			},
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+			srvMux, err := mux.NewSession(&webapiWSFrameTransport{conn: conn}, mux.Config{
+				Role:       mux.RoleServer,
+				Keys:       keys,
+				EndpointID: epID,
+				UnaryHandler: func(ctx context.Context, hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8, error) {
+					if hdr.Mode == envelope.ModeHandshake {
+						raw, encErr := handshake.EncodeResponse(makeCaps())
+						if encErr != nil {
+							return nil, 0, encErr
+						}
+						m, decErr := ntlv.DecodeMap(raw)
+						return m, 0, decErr
+					}
+					return map[string]any{"status": "ok", "boot_instance_id": "boot-http-webapi"}, 0, nil
+				},
+			})
+			if err != nil {
+				return
+			}
+			defer srvMux.Close()
+			srvMux.Wait()
+			return
+		}
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hdr, plain, err := envelope.UnpackFrame(keys, body, envelope.UnpackOptions{
+			ExpectResponse: false,
+			NowUnix:        uint32(time.Now().Unix()),
+		})
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
+		var respPlain []byte
+		switch hdr.Mode {
+		case envelope.ModeHandshake:
+			respPlain, err = handshake.EncodeResponse(makeCaps())
+		case envelope.ModeUnaryRPC:
+			reqMap, decErr := ntlv.DecodeMap(plain)
+			if decErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			op, _ := ntlv.GetString(reqMap, "op")
+			switch op {
+			case "transport_stage":
+				staged.Store(true)
+				respPlain, err = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"stream_staged":    true,
+					"boot_instance_id": "boot-http-webapi",
+					"capabilities": map[string]any{
+						"websocket_upgrade": true,
+						"http2_trailers":    false,
+						"chunked_streaming": false,
+						"host_track":        "java_jakarta_servlet",
+					},
+				})
+			case "transport_unstage":
+				staged.Store(false)
+				respPlain, err = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"stream_staged":    false,
+					"boot_instance_id": "boot-http-webapi",
+				})
+			default:
+				respPlain, err = ntlv.EncodeMap(map[string]any{"status": "ok", "boot_instance_id": "boot-http-webapi"})
+			}
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, err := envelope.PackFrame(keys, envelope.Header{
+			Mode:       hdr.Mode,
+			Flags:      envelope.FlagResponse,
+			EndpointID: epID,
+			Nonce:      respNonce,
+			TraceID:    hdr.TraceID,
+			StreamID:   hdr.StreamID,
+		}, respPlain)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respWire)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, srv.URL + "/agent"
+}
+
+func TestHTTPStreamPreferencePersistsAcrossServerRestart(t *testing.T) {
+	ws := t.TempDir()
+	sec, err := secrets.NewFileStore(ws)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	token := "test-token-stream-persist"
+
+	openAPI := func() (*app.Service, http.Handler) {
+		t.Helper()
+		svc, err := app.Open(app.Options{
+			WorkspaceDir: ws,
+			SecretStore:  sec,
+			SkipLock:     true,
+		})
+		if err != nil {
+			t.Fatalf("app.Open: %v", err)
+		}
+		srv := webapi.NewWithToken(svc, nil, nil, "", token)
+		return svc, srv.Handler()
+	}
+
+	doReq := func(handler http.Handler, method, path string, payload any) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		if payload != nil {
+			if err := json.NewEncoder(&body).Encode(payload); err != nil {
+				t.Fatalf("encode payload: %v", err)
+			}
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, &body)
+		req.Host = "127.0.0.1:18760"
+		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	psk := bytes.Repeat([]byte{0x55}, envelope.KeySize)
+	_, ep := startHTTPStreamProtocolEndpoint(t, psk)
+
+	svc1, h1 := openAPI()
+	createRec := doReq(h1, http.MethodPost, "/api/sites", map[string]any{
+		"name":     "Persisted HTTP Stream",
+		"runtime":  "java",
+		"endpoint": ep,
+		"psk_hex":  hex.EncodeToString(psk),
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create site status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		Site struct {
+			ID string `json:"id"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	siteID := created.Site.ID
+
+	// 1. Initial check stays on unary_http.
+	checkRec1 := doReq(h1, http.MethodPost, "/api/sites/"+siteID+"/check", nil)
+	if checkRec1.Code != http.StatusOK {
+		t.Fatalf("initial check status=%d body=%s", checkRec1.Code, checkRec1.Body.String())
+	}
+	if !strings.Contains(checkRec1.Body.String(), `"active_transport":"unary_http"`) {
+		t.Fatalf("expected unary_http before upgrade, got %s", checkRec1.Body.String())
+	}
+
+	// 2. Manual upgrade remembers preferred_stream_mode = "auto".
+	upRec := doReq(h1, http.MethodPost, "/api/sites/"+siteID+"/transport/upgrade", map[string]any{})
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upgrade status=%d body=%s", upRec.Code, upRec.Body.String())
+	}
+	if !strings.Contains(upRec.Body.String(), `"active_transport":"websocket"`) || !strings.Contains(upRec.Body.String(), `"preferred_stream_mode":"auto"`) {
+		t.Fatalf("expected websocket + preferred_stream_mode=auto, got %s", upRec.Body.String())
+	}
+	if err := svc1.Close(); err != nil {
+		t.Fatalf("close svc1: %v", err)
+	}
+
+	// 3. Reopen server on same workspace; re-entering via /check auto-upgrades to websocket.
+	svc2, h2 := openAPI()
+	checkRec2 := doReq(h2, http.MethodPost, "/api/sites/"+siteID+"/check", nil)
+	if checkRec2.Code != http.StatusOK {
+		t.Fatalf("reentry check status=%d body=%s", checkRec2.Code, checkRec2.Body.String())
+	}
+	if !strings.Contains(checkRec2.Body.String(), `"active_transport":"websocket"`) || !strings.Contains(checkRec2.Body.String(), `"preferred_stream_mode":"auto"`) {
+		t.Fatalf("expected auto-upgraded websocket after restart, got %s", checkRec2.Body.String())
+	}
+
+	// 4. Downgrade clears preferred_stream_mode; next restart check stays unary_http.
+	downRec := doReq(h2, http.MethodPost, "/api/sites/"+siteID+"/transport/downgrade", nil)
+	if downRec.Code != http.StatusOK {
+		t.Fatalf("downgrade status=%d body=%s", downRec.Code, downRec.Body.String())
+	}
+	if strings.Contains(downRec.Body.String(), `"preferred_stream_mode"`) {
+		t.Fatalf("expected preferred_stream_mode to be cleared on downgrade, got %s", downRec.Body.String())
+	}
+	if err := svc2.Close(); err != nil {
+		t.Fatalf("close svc2: %v", err)
+	}
+
+	svc3, h3 := openAPI()
+	defer func() { _ = svc3.Close() }()
+	checkRec3 := doReq(h3, http.MethodPost, "/api/sites/"+siteID+"/check", nil)
+	if checkRec3.Code != http.StatusOK {
+		t.Fatalf("post-downgrade check status=%d body=%s", checkRec3.Code, checkRec3.Body.String())
+	}
+	if !strings.Contains(checkRec3.Body.String(), `"active_transport":"unary_http"`) {
+		t.Fatalf("expected unary_http after downgrade + restart, got %s", checkRec3.Body.String())
 	}
 }

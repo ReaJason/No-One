@@ -24,9 +24,13 @@ import (
 )
 
 const (
-	duplexBatchMaxBytes    = 512 * 1024
+	// 800 KiB fits three full 256 KiB encrypted data frames plus control frames while staying
+	// well under the 1 MiB outer NNEP plaintext frame limit.
+	duplexBatchMaxBytes    = 800 * 1024
 	duplexNonBodyBatchMax  = 2048
 	duplexMaxSSEEventBytes = 8 * 1024 * 1024
+	duplexReadBufferBytes  = 64 * 1024
+	duplexReusableBufMax   = 512 * 1024
 )
 
 // HTTPDuplexCarrier uses authenticated in-band control frames and profile-shaped HTTP requests.
@@ -168,7 +172,7 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 	upCtx, upCancel := context.WithCancel(context.Background())
 	transport := &httpDuplexTransport{
 		cfg: c.cfg, profile: c.profile, customHeaders: c.customHeaders, customQuery: c.customQuery,
-		channelID: channelID, resp: resp, reader: bufio.NewReader(resp.Body),
+		channelID: channelID, resp: resp, reader: bufio.NewReaderSize(resp.Body, duplexReadBufferBytes),
 		downClient: downClient, upClient: upClient,
 		downCancel: downCancel, upCtx: upCtx, upCancel: upCancel,
 		upCh: make(chan uplinkItem, 128), doneCh: make(chan struct{}),
@@ -192,6 +196,8 @@ type httpDuplexTransport struct {
 	channelID     string
 	resp          *http.Response
 	reader        *bufio.Reader
+	lineBuf       bytes.Buffer
+	eventBuf      bytes.Buffer
 	downClient    *http.Client
 	upClient      *http.Client
 	downCancel    context.CancelFunc
@@ -206,8 +212,15 @@ type httpDuplexTransport struct {
 
 func (t *httpDuplexTransport) ChannelID() string { return t.channelID }
 
+var sseDataField = []byte("data")
+
 func readSSEDataLine(reader *bufio.Reader, data *bytes.Buffer) (bool, error) {
 	var line bytes.Buffer
+	return readSSEDataLineInto(reader, &line, data)
+}
+
+func readSSEDataLineInto(reader *bufio.Reader, line, data *bytes.Buffer) (bool, error) {
+	line.Reset()
 	for {
 		if reader.Buffered() == 0 {
 			if _, err := reader.Peek(1); err != nil {
@@ -236,39 +249,50 @@ func readSSEDataLine(reader *bufio.Reader, data *bytes.Buffer) (bool, error) {
 		}
 		break
 	}
-	text := line.String()
-	if text == "" {
+	raw := line.Bytes()
+	if len(raw) == 0 {
 		return data.Len() > 0, nil
 	}
-	if strings.HasPrefix(text, ":") {
+	if raw[0] == ':' {
 		return false, nil
 	}
-	field, value, found := strings.Cut(text, ":")
-	if !found || field != "data" {
+	field, value, found := bytes.Cut(raw, []byte{':'})
+	if !found || !bytes.Equal(field, sseDataField) {
 		return false, nil
 	}
-	value = strings.TrimPrefix(value, " ")
+	if len(value) > 0 && value[0] == ' ' {
+		value = value[1:]
+	}
 	if data.Len() > 0 {
 		data.WriteByte('\n')
 	}
-	data.WriteString(value)
+	data.Write(value)
 	return false, nil
 }
 
 func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
-	var data bytes.Buffer
+	t.eventBuf.Reset()
 	for {
-		complete, err := readSSEDataLine(t.reader, &data)
+		complete, err := readSSEDataLineInto(t.reader, &t.lineBuf, &t.eventBuf)
 		if err != nil {
 			return nil, err
 		}
 		if !complete {
 			continue
 		}
-		return t.decodeSSEFrame(data.Bytes())
+		wire, decErr := t.decodeSSEFrame(t.eventBuf.Bytes())
+		if t.lineBuf.Cap() > duplexReusableBufMax {
+			t.lineBuf = bytes.Buffer{}
+		}
+		if t.eventBuf.Cap() > duplexReusableBufMax {
+			t.eventBuf = bytes.Buffer{}
+		}
+		return wire, decErr
 	}
 }
 
@@ -280,29 +304,47 @@ func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
 		}
 		return wire, nil
 	}
-	wire, err := base64.RawURLEncoding.DecodeString(string(data))
+	dst := make([]byte, base64.RawURLEncoding.DecodedLen(len(data)))
+	n, err := base64.RawURLEncoding.Decode(dst, data)
 	if err != nil {
 		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "invalid HTTPDuplex SSE base64url payload", Err: err}
 	}
-	return wire, nil
+	return dst[:n], nil
 }
 
-func (t *httpDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+func (t *httpDuplexTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case <-t.doneCh:
+		return nil, io.ErrClosedPipe
+	default:
 	}
 	item := uplinkItem{ctx: ctx, wire: append([]byte(nil), wire...), errCh: make(chan error, 1)}
 	select {
 	case <-t.doneCh:
-		return io.ErrClosedPipe
+		return nil, io.ErrClosedPipe
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	case t.upCh <- item:
+		return item.errCh, nil
+	}
+}
+
+func (t *httpDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	errCh, err := t.EnqueueFrame(ctx, wire)
+	if err != nil {
+		return err
 	}
 	select {
-	case err := <-item.errCh:
+	case err := <-errCh:
 		return err
 	case <-t.doneCh:
 		return io.ErrClosedPipe
@@ -362,7 +404,23 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			item.errCh <- err
 		}
 		if err != nil {
+			t.failQueued(err)
 			go func() { _ = t.Close() }()
+			return
+		}
+	}
+}
+
+func (t *httpDuplexTransport) failQueued(err error) {
+	if t.pending != nil {
+		t.pending.errCh <- err
+		t.pending = nil
+	}
+	for {
+		select {
+		case item := <-t.upCh:
+			item.errCh <- err
+		default:
 			return
 		}
 	}

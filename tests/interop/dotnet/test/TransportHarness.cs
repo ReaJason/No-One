@@ -165,6 +165,11 @@ public static class TransportHarness
         Require(downloaded.ToArray().SequenceEqual(file), "WebSocket downloaded content");
         byte[] uploadOpen = Map(new Dictionary<string, object> { { "target", "fs.upload" }, { "args", new Dictionary<string, object> { { "path", uploadPath }, { "allowed_roots", Path.GetDirectoryName(uploadPath) }, { "overwrite", true } } } });
         await socket.SendAsync(TestWire.Pack(connector, 2, uploadOpen, 3, sendSequence++), WebSocketMessageType.Binary, true, cancellation);
+        byte[] expandWindow = await ReceiveWebSocketFrame(socket, cancellation);
+        byte[] expandCredit = TestWire.Unpack(connector, expandWindow, 4, 3, receiveSequence++);
+        Require(expandCredit.Length == 4, "WebSocket upload expand credit length");
+        uint expanded = ((uint)expandCredit[0] << 24) | ((uint)expandCredit[1] << 16) | ((uint)expandCredit[2] << 8) | expandCredit[3];
+        Require(expanded == 2097152 - 262144, "WebSocket upload expand credit amount");
         for (int offset = 0; offset < file.Length; offset += 65536)
         {
             int length = Math.Min(65536, file.Length - offset);
@@ -172,17 +177,29 @@ public static class TransportHarness
             Buffer.BlockCopy(file, offset, chunk, 0, length);
             bool final = offset + length == file.Length;
             await socket.SendAsync(TestWire.Pack(connector, 3, chunk, 3, sendSequence++, final ? 2 : 0), WebSocketMessageType.Binary, true, cancellation);
-            if (!final)
+        }
+        bool uploadClosed = false;
+        while (!uploadClosed)
+        {
+            byte[] frame = await ReceiveWebSocketFrame(socket, cancellation);
+            Require(frame != null, "WebSocket closed before upload completed");
+            int mode = frame[2] & 15;
+            byte[] plain = TestWire.Unpack(connector, frame, mode, 3, receiveSequence++);
+            if (mode == 4)
             {
-                byte[] window = await ReceiveWebSocketFrame(socket, cancellation);
-                byte[] credit = TestWire.Unpack(connector, window, 4, 3, receiveSequence++);
-                Require(credit.Length == 4, "WebSocket upload receive credit length");
-                uint granted = ((uint)credit[0] << 24) | ((uint)credit[1] << 16) | ((uint)credit[2] << 8) | credit[3];
-                Require(granted == (uint)length, "WebSocket upload receive credit amount");
+                Require(plain.Length == 4, "WebSocket upload receive credit length");
+                uint granted = ((uint)plain[0] << 24) | ((uint)plain[1] << 16) | ((uint)plain[2] << 8) | plain[3];
+                Require(granted >= 524288, "WebSocket upload receive credit threshold");
+            }
+            else if (mode == 5)
+            {
+                uploadClosed = true;
+            }
+            else
+            {
+                Require(false, "unexpected WebSocket upload response mode " + mode);
             }
         }
-        byte[] uploadClose = await ReceiveWebSocketFrame(socket, cancellation);
-        TestWire.Unpack(connector, uploadClose, 5, 3, receiveSequence++);
         Require(File.ReadAllBytes(uploadPath).SequenceEqual(file), "WebSocket uploaded content");
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "download and upload complete", cancellation);
     }

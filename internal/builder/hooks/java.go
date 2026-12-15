@@ -2,16 +2,22 @@ package hooks
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"noone/internal/comm/traffic"
 )
 
-var javaTemplateIndentation = regexp.MustCompile(`(?m)^[\t ]+`)
-
 func compactJavaSource(source string) string {
-	return javaTemplateIndentation.ReplaceAllString(source, "")
+	var out strings.Builder
+	for _, line := range strings.Split(source, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		out.WriteString(trimmed)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
 func formatJavaStringArray(items []string, scriptBlock bool) string {
@@ -161,7 +167,7 @@ const javaMultipartMethods = `private static byte[] nnMultipart(byte[] body, Str
 }
 `
 
-const javaCodecMethods = `private static byte[] nnUTF8Bytes(String value) {
+const javaBaseCodecMethods = `private static byte[] nnUTF8Bytes(String value) {
 try { return value.getBytes("UTF-8"); } catch (Exception failure) { throw new RuntimeException(failure); }
 }
 
@@ -176,7 +182,19 @@ private static byte[] nnSlice(byte[] source, int from, int to) {
     return out;
 }
 
-private static int nnB64Value(char c, boolean url) {
+private static byte[] nnHexDecode(String text) {
+if (text == null || (text.length() & 1) != 0) return null;
+byte[] out = new byte[text.length() / 2];
+for (int i = 0; i < out.length; i++) {
+int hi = Character.digit(text.charAt(i * 2), 16), lo = Character.digit(text.charAt(i * 2 + 1), 16);
+if (hi < 0 || lo < 0) return null;
+out[i] = (byte) ((hi << 4) | lo);
+}
+return out;
+}
+`
+
+const javaB64DecodeMethods = `private static int nnB64Value(char c, boolean url) {
 if (c >= 'A' && c <= 'Z') return c - 'A';
 if (c >= 'a' && c <= 'z') return c - 'a' + 26;
 if (c >= '0' && c <= '9') return c - '0' + 52;
@@ -209,9 +227,10 @@ private static byte[] nnB64Decode(String value, boolean url) {
     if (accumulator != 0) return null;
     return out.toByteArray();
 }
+`
 
-private static byte[] nnB64Encode(byte[] raw, boolean url) {
-    String alphabet = url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const javaB64EncodeMethod = `private static byte[] nnB64Encode(byte[] raw, boolean url) {
+    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + (url ? "-_" : "+/");
     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream((raw.length + 2) / 3 * 4);
     for (int i = 0; i < raw.length; i += 3) {
         int remaining = raw.length - i;
@@ -227,8 +246,21 @@ private static byte[] nnB64Encode(byte[] raw, boolean url) {
     }
     return out.toByteArray();
 }
+`
 
-private static byte[] nnDecode(byte[] raw, int encoding) {
+const javaHexEncodeMethod = `private static byte[] nnHexEncode(byte[] raw) {
+String hex = "0123456789abcdef";
+byte[] out = new byte[raw.length * 2];
+for (int i = 0; i < raw.length; i++) {
+int v = raw[i] & 255;
+out[i * 2] = (byte) hex.charAt(v >>> 4);
+out[i * 2 + 1] = (byte) hex.charAt(v & 15);
+}
+return out;
+}
+`
+
+const javaCodecDispatchMethods = `private static byte[] nnDecode(byte[] raw, int encoding) {
 if (raw == null) return null;
 if (encoding == 0) return raw;
 String text = nnUTF8String(raw, 0, raw.length).trim();
@@ -237,37 +269,34 @@ if (encoding == 1 || encoding == 2) {
 if (encoding == 2 && (text.indexOf('+') >= 0 || text.indexOf('/') >= 0)) return null;
 return nnB64Decode(text, encoding == 2);
 }
-if ((text.length() & 1) != 0) return null;
-byte[] out = new byte[text.length() / 2];
-for (int index = 0; index < out.length; index++) {
-int high = Character.digit(text.charAt(index * 2), 16), low = Character.digit(text.charAt(index * 2 + 1), 16);
-if (high < 0 || low < 0) return null;
-out[index] = (byte) ((high << 4) | low);
-}
-return out;
+return nnHexDecode(text);
 }
 
 private static byte[] nnEncode(byte[] raw, int encoding) {
 if (raw == null) return null;
 if (encoding == 0) return raw;
 if (encoding == 1 || encoding == 2) return nnB64Encode(raw, encoding == 2);
-char[] hex = "0123456789abcdef".toCharArray();
-byte[] out = new byte[raw.length * 2];
-for (int index = 0; index < raw.length; index++) {
-int value = raw[index] & 255;
-out[index * 2] = (byte) hex[value >>> 4];
-out[index * 2 + 1] = (byte) hex[value & 15];
+return nnHexEncode(raw);
 }
-return out;
-}`
+`
 
 func JavaTrafficHelperMethods() string {
-	return javaMatchMethods + javaPairMethods + javaAnchorMethods + javaMultipartMethods + javaCodecMethods
+	return javaMatchMethods + javaPairMethods + javaAnchorMethods + javaMultipartMethods +
+		javaBaseCodecMethods + javaB64DecodeMethods + javaB64EncodeMethod + javaHexEncodeMethod + javaCodecDispatchMethods
 }
 
 func JavaTrafficHelperMethodsFor(tp traffic.TrafficProfile) string {
 	var methods strings.Builder
-	methods.WriteString(javaCodecMethods)
+	methods.WriteString(javaBaseCodecMethods)
+	if tp.Request.Encoding == traffic.EncodingBase64 || tp.Request.Encoding == traffic.EncodingBase64URL {
+		methods.WriteString(javaB64DecodeMethods)
+	}
+	if tp.Response.Encoding == traffic.EncodingBase64 || tp.Response.Encoding == traffic.EncodingBase64URL {
+		methods.WriteString(javaB64EncodeMethod)
+	}
+	if tp.Response.Encoding == traffic.EncodingHex {
+		methods.WriteString(javaHexEncodeMethod)
+	}
 	if len(tp.Request.Match) > 0 {
 		methods.WriteString(javaMatchMethods)
 	}
@@ -344,12 +373,54 @@ if (values != null && values.size() > 0 && values.get(0).length() <= NN_MAX_NON_
 if (values != null && values.size() > 0 && values.get(0).length() <= NN_MAX_NON_BODY) nnCarrier = nnUTF8Bytes(values.get(0));`
 	}
 	responseOutput := `nnBody = nnEnc;`
+	templateConcatMethod := ""
 	if tp.Response.Carrier.Type == traffic.CarrierTemplate {
-		responseOutput = `nnBody = nnConcat(nnUTF8Bytes(NN_S_PREFIX), nnEnc, nnUTF8Bytes(NN_S_SUFFIX));`
+		responseOutput = `nnBody = nnConcat3(nnUTF8Bytes(NN_S_PREFIX), nnEnc, nnUTF8Bytes(NN_S_SUFFIX));`
+		templateConcatMethod = `private static byte[] nnConcat3(byte[] a, byte[] b, byte[] c) {
+byte[] r = new byte[a.length + b.length + c.length];
+System.arraycopy(a, 0, r, 0, a.length);
+System.arraycopy(b, 0, r, a.length, b.length);
+System.arraycopy(c, 0, r, a.length + b.length, c.length);
+return r;
+}`
 	} else if tp.Response.Carrier.Type == traffic.CarrierHeader {
 		responseOutput = `response.setHeader(NN_S_FIELD, nnUTF8String(nnEnc, 0, nnEnc.length));`
 	} else if tp.Response.Carrier.Type == traffic.CarrierCookie {
 		responseOutput = `response.addHeader("Set-Cookie", NN_S_FIELD + "=" + nnUTF8String(nnEnc, 0, nnEnc.length) + "; Path=/; HttpOnly");`
+	}
+	requestDecodeExpr := `nnCarrier`
+	switch tp.Request.Encoding {
+	case traffic.EncodingBase64:
+		requestDecodeExpr = `nnCarrier == null ? null : nnB64Decode(nnUTF8String(nnCarrier, 0, nnCarrier.length).trim(), false)`
+	case traffic.EncodingBase64URL:
+		requestDecodeExpr = `nnCarrier == null ? null : nnB64Decode(nnUTF8String(nnCarrier, 0, nnCarrier.length).trim(), true)`
+	case traffic.EncodingHex:
+		requestDecodeExpr = `nnCarrier == null ? null : nnHexDecode(nnUTF8String(nnCarrier, 0, nnCarrier.length).trim())`
+	}
+	responseEncodeExpr := `nnBinaryOut`
+	switch tp.Response.Encoding {
+	case traffic.EncodingBase64:
+		responseEncodeExpr = `nnB64Encode(nnBinaryOut, false)`
+	case traffic.EncodingBase64URL:
+		responseEncodeExpr = `nnB64Encode(nnBinaryOut, true)`
+	case traffic.EncodingHex:
+		responseEncodeExpr = `nnHexEncode(nnBinaryOut)`
+	}
+	responseHeadersLoop := ""
+	if len(tp.Response.Headers) > 0 {
+		responseHeadersLoop = "for (int i = 0; i + 1 < NN_S_HEADERS.length; i += 2) response.setHeader(NN_S_HEADERS[i], NN_S_HEADERS[i + 1]);"
+	}
+	cacheControlLine := ""
+	if !hasCacheControlHeader(tp.Response.Headers) {
+		cacheControlLine = `response.setHeader("Cache-Control", "no-store");`
+	}
+	respCTLine := ""
+	if tp.Response.ContentType != "" {
+		respCTLine = "response.setContentType(" + QuoteScriptBlockDoubleString(tp.Response.ContentType) + ");"
+	}
+	fbCTLine := ""
+	if tp.Response.FallbackContentType != "" {
+		fbCTLine = "response.setContentType(" + QuoteScriptBlockDoubleString(tp.Response.FallbackContentType) + ");"
 	}
 	needsBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
 	bodyMethod := ""
@@ -403,12 +474,12 @@ return output.toByteArray();
 	if traffic.IsBodyCarrier(tp.Request.Carrier.Type) {
 		requestLimits = ""
 	}
-	responseField := "private static final String NN_S_FIELD = " + QuoteScriptBlockDoubleString(tp.Response.Carrier.FieldName) + ";"
-	responseTemplate := "private static final String NN_S_PREFIX = " + QuoteScriptBlockDoubleString(respPrefix) + ";\nprivate static final String NN_S_SUFFIX = " + QuoteScriptBlockDoubleString(respSuffix) + ";"
-	if tp.Response.Carrier.Type == traffic.CarrierTemplate {
-		responseField = ""
-	} else {
-		responseTemplate = ""
+	responseField := ""
+	responseTemplate := ""
+	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
+		responseField = "private static final String NN_S_FIELD = " + QuoteScriptBlockDoubleString(tp.Response.Carrier.FieldName) + ";\n"
+	} else if tp.Response.Carrier.Type == traffic.CarrierTemplate {
+		responseTemplate = "private static final String NN_S_PREFIX = " + QuoteScriptBlockDoubleString(respPrefix) + ";\nprivate static final String NN_S_SUFFIX = " + QuoteScriptBlockDoubleString(respSuffix) + ";\n"
 	}
 
 	formatArguments := []interface{}{
@@ -422,28 +493,25 @@ return output.toByteArray();
 		requestField,
 		encodingCodes[tp.Request.Encoding],
 		tp.Response.StatusCode,
-		QuoteScriptBlockDoubleString(tp.Response.ContentType),
 		formatJavaStringArray(flattenHeaderPairs(tp.Response.Headers), true),
-		hasCacheControlHeader(tp.Response.Headers),
 		responseField,
 		responseTemplate,
-		encodingCodes[tp.Response.Encoding],
 		QuoteScriptBlockDoubleString(tp.Response.Carrier.Type),
 		QuoteScriptBlockDoubleString(tp.Response.Encoding),
 		QuoteScriptBlockDoubleString(respPrefix),
 		QuoteScriptBlockDoubleString(respSuffix),
 		tp.Response.StatusCode,
 		tp.Response.FallbackStatus,
-		QuoteScriptBlockDoubleString(tp.Response.FallbackContentType),
 		QuoteScriptBlockDoubleString(tp.Response.FallbackBody),
 		compactJavaSource(matchMethods),
 		compactJavaSource(javaBootstrapTemplate),
 		compactJavaSource(JavaTrafficHelperMethodsFor(tp)),
+		templateConcatMethod,
 		bodyMethod,
 		cookieCode, queryCode,
 		QuoteScriptBlockDoubleString(tp.Request.Method),
 	}
-	formatArguments = append(formatArguments, requestContentTypeCheck, requestRuleCheck, requestExtract, responseSizeCheck, responseOutput)
+	formatArguments = append(formatArguments, requestContentTypeCheck, requestRuleCheck, requestExtract, requestDecodeExpr, responseEncodeExpr, responseSizeCheck, cacheControlLine, responseHeadersLoop, respCTLine, responseOutput, fbCTLine)
 	content := fmt.Sprintf(`<%%@ page trimDirectiveWhitespaces="true" import="java.io.*,java.util.*" %%><%%!
 // NoOne Official Management Script for Java (Tomcat 9 javax.servlet & Tomcat 10 jakarta.servlet) with compiled TrafficProfile.
 private static final String NN_PSK_HEX = %s;
@@ -459,21 +527,13 @@ private static final int NN_MAX_WIRE_FRAME = %d;
 %s
 private static final int NN_Q_ENC = %d;
 private static final int NN_S_STATUS = %d;
-private static final String NN_S_CT = %s;
 private static final String[] NN_S_HEADERS = %s;
-private static final boolean NN_S_HAS_CC = %t;
-%s
-%s
-private static final int NN_S_ENC = %d;
-private static final Object[] NN_DUPLEX_FMT = new Object[]{%s, %s, %s, %s, NN_S_HEADERS, Integer.valueOf(%d)};
+%s%sprivate static final Object[] NN_DUPLEX_FMT = new Object[]{%s, %s, %s, %s, NN_S_HEADERS, Integer.valueOf(%d)};
 private static final int NN_FB_STATUS = %d;
-private static final String NN_FB_CT = %s;
 private static final String NN_FB_BODY = %s;
 private static final Object NN_LOCK = new Object();
 
-private static byte[] nnHexToBytes(String hex) {
-return nnDecode(nnUTF8Bytes(hex), 3);
-}
+private static byte[] nnHexToBytes(String hex) { return nnHexDecode(hex); }
 
 private static boolean nnJakartaRequest(Class<?> type) {
     if (type == null) return false;
@@ -541,8 +601,7 @@ return hostHook;
 %s
 %s
 %s
-
-
+%s
 %%><%%
 byte[] nnBinaryOut = null;
 String nnRawCT = request.getContentType();
@@ -563,7 +622,7 @@ if (nnIsStream && nnGateOk) {
 if (!nnIsStream && nnGateOk) {
     byte[] nnCarrier = null;
     %s
-    byte[] nnWire = nnDecode(nnCarrier, NN_Q_ENC);
+    byte[] nnWire = %s;
     if (nnWire != null && nnWire.length >= 72 && nnWire.length <= NN_MAX_WIRE_FRAME) {
         try {
             byte[][] nnAck = new byte[1][];
@@ -582,7 +641,7 @@ if (!nnIsStream && nnGateOk) {
     }
 }
 if (nnBinaryOut != null) {
-    byte[] nnEnc = nnEncode(nnBinaryOut, NN_S_ENC);
+    byte[] nnEnc = %s;
     out.clearBuffer();
     response.resetBuffer();
     if (nnEnc == null || %s) {
@@ -590,11 +649,9 @@ if (nnBinaryOut != null) {
         return;
     }
     response.setStatus(NN_S_STATUS);
-    if (!NN_S_HAS_CC) response.setHeader("Cache-Control", "no-store");
-    for (int i = 0; i + 1 < NN_S_HEADERS.length; i += 2) {
-        response.setHeader(NN_S_HEADERS[i], NN_S_HEADERS[i + 1]);
-    }
-    if (NN_S_CT.length() > 0) response.setContentType(NN_S_CT);
+    %s
+    %s
+    %s
     byte[] nnBody = new byte[0];
     %s
     response.setContentLength(nnBody.length);
@@ -605,11 +662,12 @@ if (nnBinaryOut != null) {
 }
 out.clearBuffer();
 response.setStatus(NN_FB_STATUS);
-if (NN_FB_CT.length() > 0) response.setContentType(NN_FB_CT);
+%s
 out.print(NN_FB_BODY);
 %%>
 `, formatArguments...)
 
+	content = compactJavaSource(content)
 	deployGuide, rollbackGuide := javaJSPGuides()
 	return &BuildResult{
 		Runtime:       "java",

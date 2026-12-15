@@ -16,6 +16,9 @@ public sealed class NoOneMuxEngine
     private const int FlagResponse = 1;
     private const int FlagFIN = 2;
     private const int FlagError = 16;
+    private const long InitialWindow = 262144;
+    private const long UploadReceiveWindow = 2097152;
+    private const long UploadWindowThreshold = 524288;
     private const int MaxBufferedStreamBytes = 1048576;
     private const long MaxSendWindow = 16777216;
     private const int MaxStreamChunk = 262144;
@@ -35,8 +38,10 @@ public sealed class NoOneMuxEngine
         public Dictionary<string, object> Args;
         public string Path;
         public long Offset;
-        public long SendWindow = 262144;
+        public long SendWindow = InitialWindow;
+        public long ReceiveWindow = InitialWindow;
         public long ReceiveBytes;
+        public long ConsumedUnacked;
         public bool RemoteClosed;
         public bool LocalClosed;
         public bool ReadEnd;
@@ -292,10 +297,11 @@ public sealed class NoOneMuxEngine
 
     private bool ReceiveUpload(MuxSession entry, LogicalStream stream, byte[] data, bool final)
     {
-        if (stream.RemoteClosed || stream.ReceiveBytes + (data == null ? 0 : data.Length) > 262144) return ResetStream(entry, stream.Id, stream.Trace, "window_violation", "stream receive window exceeded");
+        if (stream.RemoteClosed || stream.ReceiveBytes + (data == null ? 0 : data.Length) > stream.ReceiveWindow) return ResetStream(entry, stream.Id, stream.Trace, "window_violation", "stream receive window exceeded");
         stream.ReceiveBytes += data == null ? 0 : data.Length;
         try
         {
+            bool expanded = false;
             if (stream.Upload == null)
             {
                 string path = GetString(stream.Args, "path");
@@ -308,7 +314,13 @@ public sealed class NoOneMuxEngine
                 stream.TemporaryPath = Path.Combine(parent, ".noone-upload-" + Guid.NewGuid().ToString("N") + ".tmp");
                 stream.Upload = new FileStream(stream.TemporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 stream.Path = path;
+                if (!final && stream.ReceiveWindow < UploadReceiveWindow)
+                {
+                    stream.ReceiveWindow = UploadReceiveWindow;
+                    expanded = true;
+                }
             }
+            if (expanded && !SendWindow(entry, stream, (uint)(UploadReceiveWindow - InitialWindow))) return false;
             if (data != null && data.Length > 0) stream.Upload.Write(data, 0, data.Length);
             if (final)
             {
@@ -321,9 +333,17 @@ public sealed class NoOneMuxEngine
                 if (!CloseStream(entry, stream)) return false;
             }
             if (final) return true;
-            uint consumed = (uint)(data == null ? 0 : data.Length);
-            bool sent = SendWindow(entry, stream, consumed);
-            if (sent) stream.ReceiveBytes -= consumed;
+            long consumed = data == null ? 0 : data.Length;
+            if (consumed == 0) return true;
+            stream.ConsumedUnacked += consumed;
+            if (stream.ConsumedUnacked < UploadWindowThreshold) return true;
+            uint credit = (uint)stream.ConsumedUnacked;
+            bool sent = SendWindow(entry, stream, credit);
+            if (sent)
+            {
+                stream.ReceiveBytes -= credit;
+                stream.ConsumedUnacked = 0;
+            }
             return sent;
         }
         catch (Exception ex)

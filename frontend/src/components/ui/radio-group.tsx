@@ -18,7 +18,7 @@ function RadioGroupItem<Value = string>({ className, ...props }: RadioPrimitive.
     <RadioPrimitive.Root
       data-slot="radio-group-item"
       className={cn(
-        'peer relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-input bg-transparent transition-colors outline-none after:absolute after:-inset-3 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 dark:bg-input/30 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground',
+        'peer relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-input bg-transparent transition-colors outline-none after:absolute after:-inset-3 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 dark:bg-input/30 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground dark:data-checked:bg-primary',
         className
       )}
       {...props}
@@ -63,7 +63,7 @@ function RadioOption<Value = string>({
         value={value}
         disabled={disabled}
         className={cn(
-          'group/radio-card flex cursor-pointer flex-col gap-1.5 rounded-md border border-border bg-card p-3 text-left transition-colors outline-none hover:border-foreground/25 hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/5 data-checked:ring-1 data-checked:ring-primary/30',
+          'group/radio-card flex cursor-pointer flex-col gap-1.5 rounded-md border border-border bg-card p-3 text-left transition-colors outline-none data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/5 data-checked:ring-1 data-checked:ring-primary/30',
           className
         )}
         {...props}
@@ -94,7 +94,7 @@ function RadioOption<Value = string>({
       data-slot="radio-option"
       data-disabled={disabled ? '' : undefined}
       className={cn(
-        'group/radio-option flex cursor-pointer items-start gap-2.5 rounded-md border border-border/80 bg-background px-3 py-2 text-left transition-colors hover:border-foreground/25 hover:bg-muted/20 has-data-checked:border-primary/60 has-data-checked:bg-primary/5 data-disabled:cursor-not-allowed data-disabled:opacity-50',
+        'group/radio-option flex cursor-pointer items-start gap-2.5 rounded-md border border-border/80 bg-background px-3 py-2 text-left transition-colors has-data-unchecked:hover:border-foreground/25 has-data-unchecked:hover:bg-muted/20 has-data-checked:border-primary/60 has-data-checked:bg-primary/5 data-disabled:cursor-not-allowed data-disabled:opacity-50',
         className
       )}
     >

@@ -225,73 +225,106 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
                 || "connection".equals(normalized);
     }
 
-    private static String ssePayload(byte[] frame, Object[] format) throws Exception {
+    private static byte[] encodeHex(byte[] value) {
+        byte[] digits = new byte[]{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+        byte[] output = new byte[value.length * 2];
+        for (int i = 0; i < value.length; i++) {
+            output[i * 2] = digits[(value[i] >>> 4) & 15];
+            output[i * 2 + 1] = digits[value[i] & 15];
+        }
+        return output;
+    }
+
+    private static byte[] encodeBase64Bytes(byte[] value, boolean url) {
+        byte[] alphabet = (url
+                ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/").getBytes();
+        int fullGroups = value.length / 3;
+        int rem = value.length - fullGroups * 3;
+        int outLen = fullGroups * 4 + (rem == 0 ? 0 : (url ? rem + 1 : 4));
+        byte[] output = new byte[outLen];
+        int in = 0;
+        int out = 0;
+        for (int g = 0; g < fullGroups; g++) {
+            int first = value[in++] & 255;
+            int second = value[in++] & 255;
+            int third = value[in++] & 255;
+            output[out++] = alphabet[first >>> 2];
+            output[out++] = alphabet[((first & 3) << 4) | (second >>> 4)];
+            output[out++] = alphabet[((second & 15) << 2) | (third >>> 6)];
+            output[out++] = alphabet[third & 63];
+        }
+        if (rem > 0) {
+            int first = value[in++] & 255;
+            int second = rem > 1 ? value[in] & 255 : 0;
+            output[out++] = alphabet[first >>> 2];
+            output[out++] = alphabet[((first & 3) << 4) | (second >>> 4)];
+            if (rem > 1) output[out++] = alphabet[(second & 15) << 2];
+            else if (!url) output[out++] = '=';
+            if (!url) output[out++] = '=';
+        }
+        return output;
+    }
+
+    private static boolean hasLineBreak(byte[] bytes) {
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] == '\n' || bytes[i] == '\r') return true;
+        }
+        return false;
+    }
+
+    private static byte[] buildSseRecord(byte[] frame, Object[] format) throws Exception {
         String encoding = encoding(format);
         String carrier = carrier(format);
-        String encoded;
-        if ("base64".equalsIgnoreCase(encoding)) {
-            encoded = new String(encodeBase64(frame), "UTF-8");
-        } else if ("hex".equalsIgnoreCase(encoding)) {
-            char[] digits = "0123456789abcdef".toCharArray();
-            char[] output = new char[frame.length * 2];
-            for (int i = 0; i < frame.length; i++) {
-                output[i * 2] = digits[(frame[i] >>> 4) & 15];
-                output[i * 2 + 1] = digits[frame[i] & 15];
-            }
-            encoded = new String(output);
-        } else {
-            encoded = encodeBase64Url(frame);
+        boolean isTemplate = "template".equalsIgnoreCase(carrier);
+        boolean encodedCarrier = isTemplate || ("raw_body".equalsIgnoreCase(carrier) && !"raw".equalsIgnoreCase(encoding));
+        byte[] encoded;
+        if (encodedCarrier && "base64".equalsIgnoreCase(encoding)) encoded = encodeBase64Bytes(frame, false);
+        else if (encodedCarrier && "hex".equalsIgnoreCase(encoding)) encoded = encodeHex(frame);
+        else encoded = encodeBase64Bytes(frame, true);
+        if (!isTemplate) {
+            byte[] record = new byte[6 + encoded.length + 2];
+            record[0] = 'd'; record[1] = 'a'; record[2] = 't'; record[3] = 'a'; record[4] = ':'; record[5] = ' ';
+            System.arraycopy(encoded, 0, record, 6, encoded.length);
+            record[6 + encoded.length] = '\n';
+            record[7 + encoded.length] = '\n';
+            return record;
         }
-        if (!"template".equalsIgnoreCase(carrier)
-                && !("raw_body".equalsIgnoreCase(carrier) && !"raw".equalsIgnoreCase(encoding))) {
-            encoded = encodeBase64Url(frame);
+        byte[] prefix = prefix(format).getBytes("UTF-8");
+        byte[] suffix = suffix(format).getBytes("UTF-8");
+        if (!hasLineBreak(prefix) && !hasLineBreak(suffix)) {
+            int total = prefix.length + encoded.length + suffix.length;
+            byte[] record = new byte[6 + total + 2];
+            record[0] = 'd'; record[1] = 'a'; record[2] = 't'; record[3] = 'a'; record[4] = ':'; record[5] = ' ';
+            System.arraycopy(prefix, 0, record, 6, prefix.length);
+            System.arraycopy(encoded, 0, record, 6 + prefix.length, encoded.length);
+            System.arraycopy(suffix, 0, record, 6 + prefix.length + encoded.length, suffix.length);
+            record[6 + total] = '\n';
+            record[7 + total] = '\n';
+            return record;
         }
-        if ("template".equalsIgnoreCase(carrier)) return prefix(format) + encoded + suffix(format);
-        return encoded;
-    }
-
-    private static byte[] encodeBase64(byte[] value) {
-        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        StringBuilder output = new StringBuilder((value.length + 2) / 3 * 4);
-        for (int i = 0; i < value.length; i += 3) {
-            int remaining = value.length - i;
-            int first = value[i] & 255;
-            int second = remaining > 1 ? value[i + 1] & 255 : 0;
-            int third = remaining > 2 ? value[i + 2] & 255 : 0;
-            output.append(alphabet.charAt(first >>> 2)).append(alphabet.charAt(((first & 3) << 4) | (second >>> 4)));
-            output.append(remaining > 1 ? alphabet.charAt(((second & 15) << 2) | (third >>> 6)) : '=');
-            output.append(remaining > 2 ? alphabet.charAt(third & 63) : '=');
+        byte[] payload = new byte[prefix.length + encoded.length + suffix.length];
+        System.arraycopy(prefix, 0, payload, 0, prefix.length);
+        System.arraycopy(encoded, 0, payload, prefix.length, encoded.length);
+        System.arraycopy(suffix, 0, payload, prefix.length + encoded.length, suffix.length);
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream(payload.length + 16);
+        int start = 0;
+        while (start <= payload.length) {
+            int end = start;
+            while (end < payload.length && payload[end] != '\r' && payload[end] != '\n') end++;
+            output.write('d'); output.write('a'); output.write('t'); output.write('a'); output.write(':'); output.write(' ');
+            output.write(payload, start, end - start);
+            output.write('\n');
+            if (end == payload.length) break;
+            if (payload[end] == '\r' && end + 1 < payload.length && payload[end + 1] == '\n') end++;
+            start = end + 1;
         }
-        return output.toString().getBytes(java.nio.charset.Charset.forName("UTF-8"));
-    }
-
-    private static String encodeBase64Url(byte[] value) {
-        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        StringBuilder output = new StringBuilder((value.length + 2) / 3 * 4);
-        for (int i = 0; i < value.length; i += 3) {
-            int remaining = value.length - i;
-            int first = value[i] & 255;
-            int second = remaining > 1 ? value[i + 1] & 255 : 0;
-            int third = remaining > 2 ? value[i + 2] & 255 : 0;
-            output.append(alphabet.charAt(first >>> 2)).append(alphabet.charAt(((first & 3) << 4) | (second >>> 4)));
-            if (remaining > 1) output.append(alphabet.charAt(((second & 15) << 2) | (third >>> 6)));
-            if (remaining > 2) output.append(alphabet.charAt(third & 63));
-        }
-        return output.toString();
+        output.write('\n');
+        return output.toByteArray();
     }
 
     private static void writeSse(OutputStream out, byte[] frame, Object[] format) throws Exception {
-        String payload = ssePayload(frame, format);
-        int start = 0;
-        while (true) {
-            int end = payload.indexOf('\n', start);
-            String line = end < 0 ? payload.substring(start) : payload.substring(start, end);
-            if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
-            out.write(("data: " + line + "\n").getBytes("UTF-8"));
-            if (end < 0) break;
-            start = end + 1;
-        }
-        out.write('\n');
+        out.write(buildSseRecord(frame, format));
     }
 
     private void handleGrpc(HttpServletRequest req, HttpServletResponse resp, boolean grpcWeb) throws Exception {

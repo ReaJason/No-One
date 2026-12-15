@@ -24,16 +24,18 @@ import (
 )
 
 type profileDuplexTestBackend struct {
-	profile      traffic.TrafficProfile
-	channels     sync.Map
-	upStatus     int
-	rejectAuth   bool
-	jsonBody     bool
-	upStatusHook func(map[string]any) int
-	payload      []byte
-	upDelay      time.Duration
-	downlinkHold chan struct{}
-	requestHook  func(*http.Request)
+	profile          traffic.TrafficProfile
+	channels         sync.Map
+	upStatus         int
+	rejectAuth       bool
+	jsonBody         bool
+	upStatusHook     func(map[string]any) int
+	payload          []byte
+	upDelay          time.Duration
+	downlinkHold     chan struct{}
+	requestHook      func(*http.Request)
+	onUplinkBatch    func(int)
+	expandRecvWindow int
 }
 
 func decodeProfileTestRequest(r *http.Request, profile traffic.TrafficProfile) ([]byte, error) {
@@ -149,6 +151,9 @@ func (b *profileDuplexTestBackend) handleUplink(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if b.onUplinkBatch != nil {
+		b.onUplinkBatch(len(frames))
+	}
 	for _, value := range frames {
 		frame, valid := value.([]byte)
 		if !valid {
@@ -194,11 +199,18 @@ func (b *profileDuplexTestBackend) handleDownlink(w http.ResponseWriter, r *http
 	}
 	stream, err := session.AcceptStream(r.Context())
 	if err == nil {
+		if b.expandRecvWindow > 0 {
+			stream.ExpandReceiveWindow(b.expandRecvWindow)
+		}
 		if b.payload != nil {
 			_, _ = stream.Write(b.payload)
 		} else {
 			data, _ := io.ReadAll(stream)
-			_, _ = stream.Write(append([]byte("duplex-echo:"), data...))
+			if stream.Target() == "test.sink" {
+				_, _ = fmt.Fprintf(stream, "received:%d", len(data))
+			} else {
+				_, _ = stream.Write(append([]byte("duplex-echo:"), data...))
+			}
 		}
 		_ = stream.Close()
 		if b.downlinkHold != nil {
@@ -780,5 +792,131 @@ func TestHTTPDuplexCloseInterruptsStalledAck(t *testing.T) {
 	}
 	if err := <-writeErrCh; err == nil {
 		t.Fatal("expected WriteFrame to fail when transport closes")
+	}
+}
+
+func TestHTTPDuplexMuxSessionCoalescesUplinkBatches(t *testing.T) {
+	keys, endpointID := testCarrierKeys(t)
+	profile := traffic.DefaultTrafficProfile()
+	var batchMu sync.Mutex
+	var batchSizes []int
+	downlinkHold := make(chan struct{})
+
+	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
+		b.upDelay = 25 * time.Millisecond
+		b.expandRecvWindow = mux.DefaultReceiveWindow
+		b.downlinkHold = downlinkHold
+		b.onUplinkBatch = func(n int) {
+			batchMu.Lock()
+			batchSizes = append(batchSizes, n)
+			batchMu.Unlock()
+		}
+	})
+	defer backend.Close()
+	defer close(downlinkHold)
+
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:       backend.URL,
+		TrafficProfile: &profile,
+		Keys:           keys,
+		EndpointID:     endpointID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := c.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	sess, err := mux.NewSession(tr, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sess.OpenStream(ctx, "test.sink", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	// Send 2 MiB (8 x 256 KiB frames). With writeMu decoupled and 800 KiB batching,
+	// multiple full 256 KiB frames must coalesce into single duplex_up HTTP POSTs.
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 128*1024)
+	if _, err := st.Write(payload); err != nil {
+		t.Fatalf("Write 2MiB: %v", err)
+	}
+	if err := st.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	ack, err := io.ReadAll(st)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(ack) != fmt.Sprintf("received:%d", len(payload)) {
+		t.Fatalf("unexpected sink ack %q", ack)
+	}
+
+	batchMu.Lock()
+	defer batchMu.Unlock()
+	maxBatch := 0
+	totalFrames := 0
+	for _, n := range batchSizes {
+		totalFrames += n
+		if n > maxBatch {
+			maxBatch = n
+		}
+	}
+	if maxBatch < 2 {
+		t.Fatalf("expected uplink batch coalescing (>=2 frames/POST), got batches=%v", batchSizes)
+	}
+	if len(batchSizes) >= totalFrames {
+		t.Fatalf("expected fewer POSTs than frames, posts=%d frames=%d batches=%v", len(batchSizes), totalFrames, batchSizes)
+	}
+}
+
+func TestHTTPDuplexMuxKeepaliveAndCloseWaitForAck(t *testing.T) {
+	keys, endpointID := testCarrierKeys(t)
+	profile := traffic.DefaultTrafficProfile()
+	var failUplink atomic.Bool
+	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
+		b.upStatusHook = func(control map[string]any) int {
+			op, _ := ntlv.GetString(control, "op")
+			if op == "duplex_up" && failUplink.Load() {
+				return http.StatusInternalServerError
+			}
+			return 0
+		}
+	})
+	defer backend.Close()
+
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:       backend.URL,
+		TrafficProfile: &profile,
+		Keys:           keys,
+		EndpointID:     endpointID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := c.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	sess, err := mux.NewSession(tr, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	failUplink.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sess.SendKeepalive(ctx); err == nil {
+		t.Fatal("expected SendKeepalive to synchronously fail when duplex_up returns HTTP 500")
 	}
 }

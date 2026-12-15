@@ -65,19 +65,19 @@ func (s *Service) UpgradeSiteTransport(ctx context.Context, actor Actor, siteID,
 	if preferred == "" {
 		preferred = "auto"
 	}
-	return s.changeSiteTransport(ctx, actor, siteID, "site.transport.upgrade", func(sess session.EndpointSession) error {
+	return s.changeSiteTransport(ctx, actor, siteID, "site.transport.upgrade", preferred, func(sess session.EndpointSession) error {
 		_, err := sess.UpgradeTransport(ctx, handshake.TransportMode(preferred))
 		return err
 	})
 }
 
 func (s *Service) DowngradeSiteTransport(ctx context.Context, actor Actor, siteID string) (TransportStatusResult, error) {
-	return s.changeSiteTransport(ctx, actor, siteID, "site.transport.downgrade", func(sess session.EndpointSession) error {
+	return s.changeSiteTransport(ctx, actor, siteID, "site.transport.downgrade", "", func(sess session.EndpointSession) error {
 		return sess.DowngradeTransport(ctx)
 	})
 }
 
-func (s *Service) changeSiteTransport(ctx context.Context, actor Actor, siteID, action string, mutate func(session.EndpointSession) error) (TransportStatusResult, error) {
+func (s *Service) changeSiteTransport(ctx context.Context, actor Actor, siteID, action, preferredStreamMode string, mutate func(session.EndpointSession) error) (TransportStatusResult, error) {
 	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
 	if err != nil {
 		s.logActivity(ctx, actor, action, siteID, "", "deny", errorCodeOf(err))
@@ -99,10 +99,10 @@ func (s *Service) changeSiteTransport(ctx context.Context, actor Actor, siteID, 
 		s.logActivity(ctx, actor, action, siteID, "", "allow", errorCodeOf(err))
 		return TransportStatusResult{}, err
 	}
-	return s.completeTransportChange(ctx, actor, siteID, action)
+	return s.completeTransportChange(ctx, actor, siteID, action, preferredStreamMode)
 }
 
-func (s *Service) completeTransportChange(ctx context.Context, actor Actor, siteID, action string) (TransportStatusResult, error) {
+func (s *Service) completeTransportChange(ctx context.Context, actor Actor, siteID, action, preferredStreamMode string) (TransportStatusResult, error) {
 	sess, ok := s.sessions.GetSession(siteID)
 	if !ok {
 		err := store.ErrNotFound
@@ -115,6 +115,10 @@ func (s *Service) completeTransportChange(ctx context.Context, actor Actor, site
 		return TransportStatusResult{}, err
 	}
 	if err := s.store.UpdateSiteCapabilities(ctx, siteID, caps); err != nil {
+		s.logActivity(ctx, actor, action, siteID, "", "allow", errorCodeOf(err))
+		return TransportStatusResult{}, err
+	}
+	if err := s.store.SetSitePreferredStreamMode(ctx, siteID, preferredStreamMode); err != nil {
 		s.logActivity(ctx, actor, action, siteID, "", "allow", errorCodeOf(err))
 		return TransportStatusResult{}, err
 	}

@@ -18,7 +18,9 @@ const FLAG_FIN = 2;
 const FLAG_ERROR = 16;
 const FLAG_DUPLEX = 64;
 const INITIAL_WINDOW = 256 * 1024;
+const UPLOAD_RECEIVE_WINDOW = 2 * 1024 * 1024;
 const WINDOW_INCREMENT = 64 * 1024;
+const UPLOAD_WINDOW_THRESHOLD = 512 * 1024;
 const MAX_STREAM_DATA = 256 * 1024;
 const MAX_STREAMS = 16;
 const MAX_ERROR_DETAIL = 512;
@@ -204,6 +206,8 @@ class MuxStream {
     this.queue = [];
     this.readOffset = 0;
     this.readBytes = 0;
+    this.receiveWindow = INITIAL_WINDOW;
+    this.windowThreshold = WINDOW_INCREMENT;
     this.consumed = 0;
     this.remoteEnded = false;
     this.closed = false;
@@ -293,7 +297,7 @@ class MuxStream {
   }
 
   receive(data, fin) {
-    if (this.remoteEnded || this.closed || data.length > MAX_STREAM_DATA || data.length > INITIAL_WINDOW - this.readBytes) {
+    if (this.remoteEnded || this.closed || data.length > MAX_STREAM_DATA || data.length > this.receiveWindow - (this.readBytes + this.consumed)) {
       return false;
     }
     if (data.length) {
@@ -326,7 +330,7 @@ class MuxStream {
       }
     }
     this.consumed += limit - remaining;
-    if (this.consumed >= WINDOW_INCREMENT) {
+    if (this.consumed >= this.windowThreshold) {
       const creditBuf = Buffer.alloc(4);
       creditBuf.writeUInt32BE(this.consumed, 0);
       this.session.send(MODE_WINDOW, 0, this.id, this.traceID, creditBuf);
@@ -360,6 +364,13 @@ class MuxStream {
     if (!entry || !entry.exported || typeof entry.exported.stream !== 'function') {
       this.reset('stream_unsupported');
       return;
+    }
+    if (this.target === 'fs.upload') {
+      this.receiveWindow = UPLOAD_RECEIVE_WINDOW;
+      this.windowThreshold = UPLOAD_WINDOW_THRESHOLD;
+      const grantBuf = Buffer.alloc(4);
+      grantBuf.writeUInt32BE(UPLOAD_RECEIVE_WINDOW - INITIAL_WINDOW, 0);
+      this.session.send(MODE_WINDOW, 0, this.id, this.traceID, grantBuf);
     }
     Promise.resolve()
       .then(() => owner.context.run({ connector: owner, stream: this, args: this.args }, () => entry.exported.stream(this.target, this.args, this)))
@@ -624,11 +635,10 @@ class SSEMuxTransport {
     if (this.format.carrier === 'template') encoding = this.format.encoding;
     let encoded;
     if (encoding === 'hex') encoded = wire.toString('hex');
-    else {
-      encoded = wire.toString('base64');
-      if (encoding === 'base64url') encoded = encoded.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    }
-    return (this.format.carrier === 'template' ? text(this.format.prefix) + encoded + text(this.format.suffix) : encoded).replace(/\r\n?|\n/g, '\ndata: ');
+    else if (encoding === 'base64') encoded = wire.toString('base64');
+    else encoded = wire.toString('base64url');
+    const payload = this.format.carrier === 'template' ? text(this.format.prefix) + encoded + text(this.format.suffix) : encoded;
+    return payload.includes('\n') || payload.includes('\r') ? payload.replace(/\r\n?|\n/g, '\ndata: ') : payload;
   }
 
   write(wire) {

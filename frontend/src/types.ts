@@ -71,6 +71,7 @@ export interface Site {
   site_base_id_hex?: string;
   mount_type?: string;
   capabilities?: EndpointCapabilities;
+  preferred_stream_mode?: string;
   active_transport?: string;
   candidate_transports?: string[];
   lifecycle_status?: string;

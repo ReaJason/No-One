@@ -71,8 +71,17 @@ export interface HeadlessServerHandle {
   stop: () => Promise<void>;
 }
 
-export async function startHeadlessServer(prefix = 'noone-e2e-'): Promise<HeadlessServerHandle> {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+export interface StartHeadlessServerOptions {
+  workspaceDir?: string;
+  keepWorkspaceOnStop?: boolean;
+}
+
+export async function startHeadlessServer(
+  prefix = 'noone-e2e-',
+  options: StartHeadlessServerOptions = {}
+): Promise<HeadlessServerHandle> {
+  const ownsWorkspace = !options.workspaceDir;
+  const workspaceDir = options.workspaceDir ?? fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const httpPort = await allocateFreePort();
   const mcpPort = await allocateFreePort();
   const baseURL = `http://127.0.0.1:${httpPort}`;
@@ -102,7 +111,9 @@ export async function startHeadlessServer(prefix = 'noone-e2e-'): Promise<Headle
     await waitForHTTPReady(`${baseURL}/api/workspace`);
   } catch (err) {
     await stopChildProcess(proc);
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    if (ownsWorkspace && !options.keepWorkspaceOnStop) {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
     throw new Error(`${String(err)}\nstderr:\n${stderrChunks.join('')}`);
   }
 
@@ -113,7 +124,9 @@ export async function startHeadlessServer(prefix = 'noone-e2e-'): Promise<Headle
     proc,
     stop: async () => {
       await stopChildProcess(proc);
-      fs.rmSync(workspaceDir, { recursive: true, force: true });
+      if (ownsWorkspace && !options.keepWorkspaceOnStop) {
+        fs.rmSync(workspaceDir, { recursive: true, force: true });
+      }
     },
   };
 }

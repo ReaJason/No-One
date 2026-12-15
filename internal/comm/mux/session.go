@@ -39,6 +39,13 @@ type FrameTransport interface {
 	Close() error
 }
 
+// QueuedFrameTransport is optionally implemented by transports backed by an ordered
+// outbound queue so Session only holds writeMu across nonce assignment, packing,
+// and enqueue rather than across network round-trips.
+type QueuedFrameTransport interface {
+	EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error)
+}
+
 type UnaryHandler func(ctx context.Context, hdr envelope.Header, req map[string]any) (map[string]any, uint8, error)
 
 type Config struct {
@@ -352,6 +359,12 @@ func (s *Session) sendFrame(mode, flags uint8, streamID uint32, traceID [envelop
 }
 
 func (s *Session) sendFrameCtx(ctx context.Context, mode, flags uint8, streamID uint32, traceID [envelope.TraceIDSize]byte, payload []byte) error {
+	if ctx == nil {
+		ctx = s.ctx
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.cfg.CheckRevoked != nil && s.cfg.CheckRevoked() {
 		_ = s.closeWithErr(ErrSessionRevoked)
 		return ErrSessionRevoked
@@ -364,17 +377,25 @@ func (s *Session) sendFrameCtx(ctx context.Context, mode, flags uint8, streamID 
 		flags |= envelope.FlagResponse
 	}
 
-	// Hold writeMu across NextSendNonce + PackFrame + WriteFrame so stream sequence
-	// numbers arrive on the wire in strict ascending order.
+	qt, isQueued := s.transport.(QueuedFrameTransport)
+	waitAck := mode == envelope.ModeKeepalive || mode == envelope.ModeStreamClose
+
+	// Hold writeMu across NextSendNonce + PackFrame + ordered send/enqueue so stream
+	// sequence numbers arrive on the wire in strict ascending order.
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 
 	if s.cfg.CheckRevoked != nil && s.cfg.CheckRevoked() {
+		s.writeMu.Unlock()
 		_ = s.closeWithErr(ErrSessionRevoked)
 		return ErrSessionRevoked
 	}
 	if s.IsClosed() {
+		s.writeMu.Unlock()
 		return ErrSessionClosed
+	}
+	if err := ctx.Err(); err != nil {
+		s.writeMu.Unlock()
+		return err
 	}
 
 	var nonce [envelope.NonceSize]byte
@@ -382,6 +403,7 @@ func (s *Session) sendFrameCtx(ctx context.Context, mode, flags uint8, streamID 
 		var err error
 		nonce, err = envelope.MakeStatelessNonce(uint32(s.cfg.NowFunc().Unix()))
 		if err != nil {
+			s.writeMu.Unlock()
 			return err
 		}
 	} else {
@@ -398,9 +420,48 @@ func (s *Session) sendFrameCtx(ctx context.Context, mode, flags uint8, streamID 
 	}
 	wire, err := envelope.PackFrame(s.cfg.Keys, hdr, payload)
 	if err != nil {
+		s.writeMu.Unlock()
 		return err
 	}
-	if err := s.transport.WriteFrame(ctx, wire); err != nil {
+
+	if isQueued {
+		// Only synchronous stateless probes (ModeKeepalive) bind their uplink HTTP request to
+		// the caller context; sequenced stream frames and async unary frames bind to s.ctx so a
+		// caller defer-canceling its context after receiving an SSE response cannot abort an
+		// in-flight duplex_up ACK and tear down the shared session.
+		enqueueCtx := s.ctx
+		if waitAck && streamID == 0 {
+			enqueueCtx = ctx
+		}
+		doneCh, enqErr := qt.EnqueueFrame(enqueueCtx, wire)
+		s.writeMu.Unlock()
+		if enqErr != nil {
+			_ = s.closeWithErr(enqErr)
+			return enqErr
+		}
+		if !waitAck {
+			return nil
+		}
+		select {
+		case err := <-doneCh:
+			if err != nil {
+				_ = s.closeWithErr(err)
+				return err
+			}
+			return nil
+		case <-s.closedCh:
+			if s.closeErr != nil {
+				return s.closeErr
+			}
+			return ErrSessionClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	err = s.transport.WriteFrame(ctx, wire)
+	s.writeMu.Unlock()
+	if err != nil {
 		_ = s.closeWithErr(err)
 		return err
 	}

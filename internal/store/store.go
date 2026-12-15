@@ -56,6 +56,7 @@ type Site struct {
 	SiteBaseIDHex         string                          `json:"site_base_id_hex,omitempty"`
 	MountType             string                          `json:"mount_type,omitempty"`
 	Capabilities          *handshake.EndpointCapabilities `json:"capabilities,omitempty"`
+	PreferredStreamMode   string                          `json:"preferred_stream_mode,omitempty"`
 	EnvTags               []string                        `json:"env_tags,omitempty"`
 	LifecycleStatus       string                          `json:"lifecycle_status,omitempty"`
 	LastConnectedAt       *string                         `json:"last_connected_at,omitempty"`
@@ -342,6 +343,7 @@ func (s *Store) migrate() error {
 			site_base_id_hex TEXT NOT NULL DEFAULT '',
 			mount_type TEXT NOT NULL DEFAULT '',
 			capabilities_json TEXT NOT NULL DEFAULT '{}',
+			preferred_stream_mode TEXT NOT NULL DEFAULT '',
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived'))
 		);`,
@@ -628,6 +630,7 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			site_base_id_hex TEXT NOT NULL DEFAULT '',
 			mount_type TEXT NOT NULL DEFAULT '',
 			capabilities_json TEXT NOT NULL DEFAULT '{}',
+			preferred_stream_mode TEXT NOT NULL DEFAULT '',
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived'))
 		);`,
@@ -980,6 +983,10 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 		return err
 	}
 	siteBaseIDHex := strings.ToLower(strings.TrimSpace(site.SiteBaseIDHex))
+	preferredStreamMode := strings.TrimSpace(site.PreferredStreamMode)
+	if err := ValidatePreferredStreamMode(preferredStreamMode); err != nil {
+		return err
+	}
 	capsJSON := "{}"
 	if site.Capabilities != nil {
 		if raw, marshalErr := json.Marshal(site.Capabilities); marshalErr == nil {
@@ -987,12 +994,12 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, env_tags_json, status)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		site.ID, groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), boolToInt(site.TLSVerify), site.CACertPEM,
 		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
 		site.CredentialRef, boolToInt(site.CredentialBound), site.LastConnectedAt, site.LastError, site.CreatedAt, site.ArchivedAt, site.TrafficProfileID, profileJSON, site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash,
-		siteBaseIDHex, site.MountType, capsJSON, encodeStringSliceJSON(site.EnvTags), lifecycleStatus,
+		siteBaseIDHex, site.MountType, capsJSON, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), lifecycleStatus,
 	)
 	return err
 }
@@ -1164,13 +1171,13 @@ func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]Collection
 
 func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, env_tags_json, status
+		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
 		 FROM sites WHERE id = ?`, id)
 	return scanSite(row)
 }
 
 func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, error) {
-	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, env_tags_json, status FROM sites`
+	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
 	if !includeArchived {
 		q += ` WHERE archived_at IS NULL`
 	}
@@ -1205,7 +1212,7 @@ func scanSite(sc rowScanner) (*Site, error) {
 	err := sc.Scan(
 		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &tlsV, &st.CACertPEM,
 		&customHeadersJSON, &customQueryParamsJSON, &st.CredentialRef, &credB, &lastConn, &st.LastError, &st.CreatedAt, &archived, &st.TrafficProfileID, &trafficProfileJSONRaw, &st.TrafficProfileHash, &st.PendingTrafficHash, &st.DeployedTrafficHash,
-		&st.SiteBaseIDHex, &st.MountType, &capabilitiesJSONRaw, &envTagsJSONRaw, &st.LifecycleStatus,
+		&st.SiteBaseIDHex, &st.MountType, &capabilitiesJSONRaw, &st.PreferredStreamMode, &envTagsJSONRaw, &st.LifecycleStatus,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

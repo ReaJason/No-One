@@ -117,16 +117,6 @@ var a = "0123456789abcdef", out = "", i;
 for (i = 0; i < b.length; i++) out += a.charAt(b[i] >> 4) + a.charAt(b[i] & 15);
 return out;
 }
-function nnCat(l, r) {
-var out = l.slice(0), i;
-for (i = 0; i < r.length; i++) out.push(r[i]);
-return out;
-}
-function nnSlice(b, off, n) {
-var out = [], i;
-for (i = 0; i < n; i++) out.push(b[off + i] & 255);
-return out;
-}
 function nnU32(b, o) { return b[o] * 16777216 + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3]; }
 function nnPutU32(b, o, v) { b[o] = v >>> 24 & 255; b[o + 1] = v >>> 16 & 255; b[o + 2] = v >>> 8 & 255; b[o + 3] = v & 255; }
 function nnRotR(v, n) { return v >>> n | v << 32 - n; }
@@ -140,9 +130,8 @@ var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
 for (o = 0; o < plen; o += 64) {
 for (i = 0; i < 16; i++) w[i] = nnU32(p, o + i * 4) | 0;
 for (i = 16; i < 64; i++) {
-var s0 = nnRotR(w[i - 15], 7) ^ nnRotR(w[i - 15], 18) ^ w[i - 15] >>> 3;
-var s1 = nnRotR(w[i - 2], 17) ^ nnRotR(w[i - 2], 19) ^ w[i - 2] >>> 10;
-w[i] = w[i - 16] + s0 + w[i - 7] + s1 | 0;
+var x = w[i - 15], y = w[i - 2];
+w[i] = w[i - 16] + (nnRotR(x, 7) ^ nnRotR(x, 18) ^ x >>> 3) + w[i - 7] + (nnRotR(y, 17) ^ nnRotR(y, 19) ^ y >>> 10) | 0;
 }
 var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
 for (i = 0; i < 64; i++) {
@@ -160,13 +149,13 @@ function nnHmac(key, data) {
 if (key.length > 64) key = nnSha256(key);
 var ip = [], op = [], i;
 for (i = 0; i < 64; i++) { ip[i] = (i < key.length ? key[i] : 0) ^ 54; op[i] = (i < key.length ? key[i] : 0) ^ 92; }
-return nnSha256(nnCat(op, nnSha256(nnCat(ip, data))));
+return nnSha256(op.concat(nnSha256(ip.concat(data))));
 }
 function nnQR(w, a, b, c, d) {
-w[a] += w[b]; w[d] = w[d] ^ w[a]; w[d] = w[d] << 16 | w[d] >>> 16;
-w[c] += w[d]; w[b] = w[b] ^ w[c]; w[b] = w[b] << 12 | w[b] >>> 20;
-w[a] += w[b]; w[d] = w[d] ^ w[a]; w[d] = w[d] << 8 | w[d] >>> 24;
-w[c] += w[d]; w[b] = w[b] ^ w[c]; w[b] = w[b] << 7 | w[b] >>> 25;
+w[a] += w[b]; w[d] ^= w[a]; w[d] = w[d] << 16 | w[d] >>> 16;
+w[c] += w[d]; w[b] ^= w[c]; w[b] = w[b] << 12 | w[b] >>> 20;
+w[a] += w[b]; w[d] ^= w[a]; w[d] = w[d] << 8 | w[d] >>> 24;
+w[c] += w[d]; w[b] ^= w[c]; w[b] = w[b] << 7 | w[b] >>> 25;
 }
 function nnChaCha20(key, ctr, nonce, src) {
 var st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], out = [], o, i, r;
@@ -174,16 +163,12 @@ for (i = 0; i < 8; i++) st[i + 4] = key[i * 4] | key[i * 4 + 1] << 8 | key[i * 4
 for (i = 0; i < 3; i++) st[i + 13] = nonce[i * 4] | nonce[i * 4 + 1] << 8 | nonce[i * 4 + 2] << 16 | nonce[i * 4 + 3] << 24;
 for (o = 0; o < src.length; o += 64) {
 st[12] = ctr++;
-var w = st.slice(0), blk = [];
+var w = st.slice(0);
 for (r = 0; r < 10; r++) {
 nnQR(w, 0, 4, 8, 12); nnQR(w, 1, 5, 9, 13); nnQR(w, 2, 6, 10, 14); nnQR(w, 3, 7, 11, 15);
 nnQR(w, 0, 5, 10, 15); nnQR(w, 1, 6, 11, 12); nnQR(w, 2, 7, 8, 13); nnQR(w, 3, 4, 9, 14);
 }
-for (i = 0; i < 16; i++) {
-var v = w[i] + st[i];
-blk[i * 4] = v & 255; blk[i * 4 + 1] = v >>> 8 & 255; blk[i * 4 + 2] = v >>> 16 & 255; blk[i * 4 + 3] = v >>> 24 & 255;
-}
-for (i = 0; i < 64 && o + i < src.length; i++) out[o + i] = src[o + i] ^ blk[i];
+for (i = 0; i < 64 && o + i < src.length; i++) out[o + i] = src[o + i] ^ ((w[i >>> 2] + st[i >>> 2]) >>> ((i & 3) << 3) & 255);
 }
 return out;
 }
@@ -221,7 +206,7 @@ if (s.charAt(i + 3) !== "=") out.push((c & 3) << 6 | d);
 return out;
 }
 function nnB64Text(b, url) {
-var al = url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", out = "", i;
+var al = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + (url ? "-_" : "+/"), out = "", i;
 for (i = 0; i < b.length; i += 3) {
 var a = b[i], x = i + 1 < b.length ? b[i + 1] : 0, c = i + 2 < b.length ? b[i + 2] : 0;
 out += al.charAt(a >> 2) + al.charAt((a & 3) << 4 | x >> 4);
@@ -242,11 +227,10 @@ func aspPrimitives(tp traffic.TrafficProfile) string {
 const aspBootstrapRuntimePrefix = `
 (function () {
 if (typeof Request === "undefined" || typeof Response === "undefined") return;
-var psk = nnHexBytes(NN_PSK_HEX), siteID = nnHexBytes(NN_SITE_BASE_ID_HEX);
-var prk = nnHmac(siteID, psk), magic = nnSlice(nnHmac(prk, nnUtf8Bytes("nnep2/magic\x01")), 0, 2);
-var decKey = nnHmac(prk, nnUtf8Bytes("nnep2/c2e/enc\x01")), verKey = nnHmac(prk, nnUtf8Bytes("nnep2/c2e/mac\x01"));
-var encKey = nnHmac(prk, nnUtf8Bytes("nnep2/e2c/enc\x01")), sigKey = nnHmac(prk, nnUtf8Bytes("nnep2/e2c/mac\x01"));
-var slot = nnHexText(nnSlice(nnHmac(prk, nnUtf8Bytes("asp-slot")), 0, 8));
+var psk = nnHexBytes(NN_PSK_HEX), siteID = nnHexBytes(NN_SITE_BASE_ID_HEX), prk = nnHmac(siteID, psk);
+function derive(l) { return nnHmac(prk, nnUtf8Bytes("nnep2/" + l + "\x01")); }
+var magic = derive("magic").slice(0, 2), decKey = derive("c2e/enc"), verKey = derive("c2e/mac"), encKey = derive("e2c/enc"), sigKey = derive("e2c/mac");
+var slot = nnHexText(nnHmac(prk, nnUtf8Bytes("asp-slot")).slice(0, 8));
 var appOk = false, tmpDir = "", fso = null;
 try {
 if (typeof Application !== "undefined") {
@@ -270,15 +254,15 @@ function nowSec() { return typeof NNEP_NOW_OVERRIDE === "number" ? NNEP_NOW_OVER
 function randBytes(n) {
 respCtr++;
 var seed = String(new Date().getTime()) + ":" + String(respCtr) + ":" + String(Math.random()) + ":" + String(Math.random());
-return nnSlice(nnHmac(sigKey, nnUtf8Bytes(seed)), 0, n);
+return nnHmac(sigKey, nnUtf8Bytes(seed)).slice(0, n);
 }
 function respNonce(reqNonce) {
 respCtr++;
 var nonce = [0, 0, 0, 0], ctr = [0, 0, 0, 0];
 nnPutU32(nonce, 0, nowSec());
 nnPutU32(ctr, 0, respCtr);
-var h = nnHmac(sigKey, nnCat(nnCat(reqNonce, nnUtf8Bytes(String(new Date().getTime()))), ctr));
-return nnCat(nonce, nnSlice(h, 0, 8));
+var h = nnHmac(sigKey, reqNonce.concat(nnUtf8Bytes(String(new Date().getTime())), ctr));
+return nonce.concat(h.slice(0, 8));
 }
 function eqBytes(l, r) {
 if (!l || !r || l.length !== r.length) return false;
@@ -288,12 +272,10 @@ return d === 0;
 }
 function packFrame(mode, flags, req, plain) {
 var nonce = respNonce(req.nonce);
-var hdr = nnCat(magic, [32 | mode, flags | 1]);
-hdr = nnCat(hdr, nnCat(siteID, req.worker));
-hdr = nnCat(hdr, nnCat(nonce, nnCat(req.trace, [0, 0, 0, 0, 0, 0, 0, 0])));
+var hdr = magic.concat([32 | mode, flags | 1], siteID, req.worker, nonce, req.trace, [0, 0, 0, 0, 0, 0, 0, 0]);
 nnPutU32(hdr, 52, plain.length);
-var body = nnCat(hdr, nnChaCha20(encKey, 1, nonce, plain));
-return nnCat(body, nnSlice(nnHmac(sigKey, body), 0, 16));
+var body = hdr.concat(nnChaCha20(encKey, 1, nonce, plain));
+return body.concat(nnHmac(sigKey, body).slice(0, 16));
 }
 function appRead(name) {
 if (!appOk) return null;
@@ -316,17 +298,17 @@ var s = Server.CreateObject("ADODB.Stream");
 s.Type = 2; s.Charset = "iso-8859-1"; s.Open(); s.LoadFromFile(statePath(name));
 var raw = nnRawBytes(s.ReadText()); s.Close();
 if (raw.length < 28) return null;
-var body = nnSlice(raw, 0, raw.length - 16);
-if (!eqBytes(nnSlice(nnHmac(sigKey, body), 0, 16), nnSlice(raw, raw.length - 16, 16))) return null;
-return nnChaCha20(encKey, 1, nnSlice(body, 0, 12), nnSlice(body, 12, body.length - 12));
+var body = raw.slice(0, raw.length - 16);
+if (!eqBytes(nnHmac(sigKey, body).slice(0, 16), raw.slice(raw.length - 16))) return null;
+return nnChaCha20(encKey, 1, body.slice(0, 12), body.slice(12));
 } catch (e) { return null; }
 }
 function writeState(name, v) {
 if (appWrite(name, nnHexText(v))) return true;
 if (!fso) return false;
 try {
-var nonce = randBytes(12), body = nnCat(nonce, nnChaCha20(encKey, 1, nonce, v));
-var raw = nnCat(body, nnSlice(nnHmac(sigKey, body), 0, 16));
+var nonce = randBytes(12), body = nonce.concat(nnChaCha20(encKey, 1, nonce, v));
+var raw = body.concat(nnHmac(sigKey, body).slice(0, 16));
 var p = statePath(name), tmp = p + ".tmp", s = Server.CreateObject("ADODB.Stream");
 s.Type = 2; s.Charset = "iso-8859-1"; s.Open(); s.WriteText(nnRawText(raw)); s.SaveToFile(tmp, 2); s.Close();
 if (fso.FileExists(p)) fso.DeleteFile(p, true);
@@ -364,9 +346,9 @@ if (!wire || wire.length < 72 || wire.length > 1048648 || wire[0] !== magic[0] |
 var len = nnU32(wire, 52), i;
 if (len !== wire.length - 72 || Math.abs(nowSec() - nnU32(wire, 20)) > 120) return null;
 for (i = 0; i < 12; i++) if (wire[i + 4] !== siteID[i]) return null;
-var body = nnSlice(wire, 0, wire.length - 16);
-if (!eqBytes(nnSlice(nnHmac(verKey, body), 0, 16), nnSlice(wire, wire.length - 16, 16))) return null;
-return { mode: wire[2] & 15, flags: wire[3], worker: nnSlice(wire, 16, 4), nonce: nnSlice(wire, 20, 12), trace: nnSlice(wire, 32, 16), len: len };
+var body = wire.slice(0, wire.length - 16);
+if (!eqBytes(nnHmac(verKey, body).slice(0, 16), wire.slice(wire.length - 16))) return null;
+return { mode: wire[2] & 15, flags: wire[3], worker: wire.slice(16, 20), nonce: wire.slice(20, 32), trace: wire.slice(32, 48), len: len };
 }
 function createConn(src) {
 var h = "var nnepStrToBytes=arguments[1][0],nnepBytesToStr=arguments[1][1],nnepAspBinToBytes=arguments[1][2],nnepAspBytesToBin=arguments[1][3];";
@@ -374,16 +356,16 @@ h += "function nnepBin(v){v._bin=true;return v;}function nnepIsBin(v){return v&&
 var C = new Function("source", h + src + "\nNoOneConnector.prototype.installedOnly=true;return NoOneConnector;")(src, [nnUtf8Bytes, nnUtf8Text, nnReqBin, nnRespBin]);
 return new C(psk, siteID, 0);
 }
-function errFrame(req, code) { return packFrame(0, 0x31, req, nnCat([78, 78, 66, 83, 1, 255], nnUtf8Bytes(code))); }
+function errFrame(req, code) { return packFrame(0, 0x31, req, [78, 78, 66, 83, 1, 255].concat(nnUtf8Bytes(code))); }
 function loadSrc(plain, data) {
-if (plain[6] !== 0 || !data || data.length > 262144 || !eqBytes(nnSha256(data), nnSlice(plain, 24, 32))) return null;
+if (plain[6] !== 0 || !data || data.length > 262144 || !eqBytes(nnSha256(data), plain.slice(24, 56))) return null;
 return nnUtf8Text(data, 0, data.length);
 }
 function stageChunk(req, plain) {
 if (!caps || plain.length < 57 || plain[7] !== 0) return errFrame(req, "chunk_invalid");
 if (readState("source")) return packFrame(0, 0x21, req, [78, 78, 66, 83, 1, 1, 0, 0]);
 var idx = plain[16] * 256 + plain[17], total = plain[18] * 256 + plain[19];
-var len = nnU32(plain, 20), tid = nnHexText(nnSlice(plain, 8, 8));
+var len = nnU32(plain, 20), tid = nnHexText(plain.slice(8, 16)), digHex = nnHexText(plain.slice(24, 56));
 if (!total || total > 64 || idx >= total || len < 1 || len > 262144) return errFrame(req, "chunk_invalid");
 var active = readState("transfers"), ids = active && active.length ? nnUtf8Text(active, 0, active.length).split(",") : [];
 if (idx === 0) {
@@ -397,21 +379,21 @@ if (!seen && upd.length >= 4) return errFrame(req, "too_many_transfers");
 if (!seen) upd.push(tid);
 if (!writeState("transfers", nnUtf8Bytes(upd.join(",")))) return errFrame(req, "storage_failed");
 }
-var st = idx === 0 ? { next: 0, total: total, len: len, touched: nowSec(), dig: nnHexText(nnSlice(plain, 24, 32)), data: [] } : readState("transfer_" + tid);
-if (idx > 0 && st && st.length >= 80) st = { next: nnU32(st, 0), total: nnU32(st, 4), len: nnU32(st, 8), touched: nnU32(st, 12), dig: nnUtf8Text(st, 16, 64), data: nnSlice(st, 80, st.length - 80) };
+var st = idx === 0 ? { next: 0, total: total, len: len, touched: nowSec(), dig: digHex, data: [] } : readState("transfer_" + tid);
+if (idx > 0 && st && st.length >= 80) st = { next: nnU32(st, 0), total: nnU32(st, 4), len: nnU32(st, 8), touched: nnU32(st, 12), dig: nnUtf8Text(st, 16, 64), data: st.slice(80) };
 else if (idx > 0) st = null;
-if (!st || st.next !== idx || st.total !== total || st.len !== len || st.dig !== nnHexText(nnSlice(plain, 24, 32)) || nowSec() - st.touched > 60) {
+if (!st || st.next !== idx || st.total !== total || st.len !== len || st.dig !== digHex || nowSec() - st.touched > 60) {
 delState("transfer_" + tid);
 return errFrame(req, "chunk_invalid");
 }
-st.data = nnCat(st.data, nnSlice(plain, 56, plain.length - 56));
+st.data = st.data.concat(plain.slice(56));
 st.next++;
 st.touched = nowSec();
 if (st.data.length > len) { delState("transfer_" + tid); return errFrame(req, "chunk_invalid"); }
 if (idx + 1 < total) {
 var h = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 nnPutU32(h, 0, st.next); nnPutU32(h, 4, total); nnPutU32(h, 8, len); nnPutU32(h, 12, st.touched);
-if (!writeState("transfer_" + tid, nnCat(nnCat(h, nnUtf8Bytes(st.dig)), st.data))) return errFrame(req, "storage_failed");
+if (!writeState("transfer_" + tid, h.concat(nnUtf8Bytes(st.dig), st.data))) return errFrame(req, "storage_failed");
 return packFrame(0, 0x21, req, [78, 78, 66, 83, 1, 0, st.next >> 8 & 255, st.next & 255]);
 }
 delState("transfer_" + tid);
@@ -426,9 +408,9 @@ function stageInline(req, plain, isBody) {
 if (caps !== 0 || !inlineOnly || !isBody || plain.length < 76 || plain[7] || plain[16] || plain[17] || plain[18] || plain[19] !== 1) return errFrame(req, "inline_unavailable");
 var slen = nnU32(plain, 56);
 if (slen > plain.length - 60 || slen > 262144 || nnU32(plain, 20) !== slen) return errFrame(req, "chunk_invalid");
-var src = loadSrc(plain, nnSlice(plain, 60, slen));
+var src = loadSrc(plain, plain.slice(60, 60 + slen));
 if (src === null) return errFrame(req, "digest_mismatch");
-try { return createConn(src).handleInboundFrame(nnSlice(plain, 60 + slen, plain.length - 60 - slen), nowSec()); } catch (e) { return errFrame(req, "load_failed"); }
+try { return createConn(src).handleInboundFrame(plain.slice(60 + slen), nowSec()); } catch (e) { return errFrame(req, "load_failed"); }
 }
 function processFrame(wire, isBody) {
 var req = verifyFrame(wire);
@@ -445,10 +427,10 @@ var ch = [78, 78, 66, 83, 1, 5, caps, 0, 0, 0, 0, 0, 0, 1, 0, 0];
 var sbID = readState("boot"), bid = procBoot;
 if (sbID && sbID.length === 8) bid = nnHexText(sbID);
 else if (caps) { bid = nnHexText(randBytes(8)); writeState("boot", nnHexBytes(bid)); }
-return packFrame(req.mode, 0x31, req, nnCat(ch, nnHexBytes(bid)));
+return packFrame(req.mode, 0x31, req, ch.concat(nnHexBytes(bid)));
 }
 if (!acceptNonce(req.nonce)) return null;
-var plain = nnChaCha20(decKey, 1, req.nonce, nnSlice(wire, 56, req.len));
+var plain = nnChaCha20(decKey, 1, req.nonce, wire.slice(56, 56 + req.len));
 if (plain.length < 56 || nnUtf8Text(plain, 0, 5) !== "NNBS\x01") return errFrame(req, "chunk_invalid");
 if (plain[5] === 1) return stageChunk(req, plain);
 if (plain[5] === 2) return stageInline(req, plain, isBody);
@@ -528,36 +510,57 @@ if (!ok) { gate = false; break; }
 }
 `
 	}
-	return `
-` + helpers.String() + `function decodeCarrier(bytes) {
-` + aspDecodeCarrier(tp) + `
-}
-function encodeCarrier(bytes) {
-` + aspEncodeCarrier(tp) + `
-}
-function fallback() {
-try { Response.Clear(); } catch (e) {}
-Response.Status = String(NN_FB_STATUS) + " Status";
-if (NN_FB_CT) Response.ContentType = NN_FB_CT;
-if (NN_FB_BODY) Response.Write(NN_FB_BODY);
-}
-var method = srvVar("REQUEST_METHOD") || "GET", rawCT = srvVar("CONTENT_TYPE"), i, j;
+	decodeFn, decodeCall := "", "carrier"
+	if tp.Request.Encoding != traffic.EncodingRaw {
+		decodeFn = "function decodeCarrier(bytes) {\n" + aspDecodeCarrier(tp) + "\n}\n"
+		decodeCall = "decodeCarrier(carrier)"
+	}
+	encodeFn, encodeCall := "", "out"
+	if tp.Response.Encoding != traffic.EncodingRaw {
+		encodeFn = "function encodeCarrier(bytes) {\n" + aspEncodeCarrier(tp) + "\n}\n"
+		encodeCall = "encodeCarrier(out)"
+	}
+	reqCTCheck := ""
+	if canonicalMediaType(tp.Request.ContentType) != "" {
+		reqCTCheck = `if (gate) gate = nnTrim(rawCT.split(";")[0]).toLowerCase() === NN_REQ_CT;` + "\n"
+	}
+	nonBodyLimit := "!enc"
+	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
+		nonBodyLimit = "!enc || enc.length > 4096"
+	}
+	ccLine := ""
+	if !hasCacheControlHeader(tp.Response.Headers) {
+		ccLine = `Response.AddHeader("Cache-Control", "no-store");` + "\n"
+	}
+	respHeadersLine := ""
+	if len(tp.Response.Headers) > 0 {
+		respHeadersLine = "for (i = 0; i + 1 < NN_RESP_HEADERS.length; i += 2) Response.AddHeader(NN_RESP_HEADERS[i], NN_RESP_HEADERS[i + 1]);\n"
+	}
+	respCTLine := ""
+	if tp.Response.ContentType != "" {
+		respCTLine = "Response.ContentType = NN_RESP_CT;\n"
+	}
+	fbCTLine := ""
+	if tp.Response.FallbackContentType != "" {
+		fbCTLine = "Response.ContentType = NN_FB_CT;\n"
+	}
+	fbBodyLine := ""
+	if tp.Response.FallbackBody != "" {
+		fbBodyLine = "Response.Write(NN_FB_BODY);\n"
+	}
+	return "\n" + helpers.String() + decodeFn + encodeFn +
+		`var method = srvVar("REQUEST_METHOD") || "GET", rawCT = srvVar("CONTENT_TYPE"), i, j;
 ` + aspPairInitialization(tp) + `
 var gate = method.toUpperCase() === NN_REQ_METHOD.toUpperCase();
-if (gate && NN_REQ_CT) gate = nnTrim(rawCT.split(";")[0]).toLowerCase() === NN_REQ_CT;
-` + matchLoop + `var carrier = null, isBody = NN_REQ_CARRIER === "raw_body" || NN_REQ_CARRIER === "template" || NN_REQ_CARRIER === "form_field" || NN_REQ_CARRIER === "multipart_field";
-` + aspRequestCarrier(tp) + `
-var out = null, wire = decodeCarrier(carrier);
-if (wire && wire.length >= 72 && wire.length <= 1048648) try { out = processFrame(wire, isBody); } catch (e) { out = null; }
-if (!out) { fallback(); return; }
-var enc = encodeCarrier(out);
+` + reqCTCheck + matchLoop + "var carrier = null;\n" + aspRequestCarrier(tp) + `
+var out = null, wire = ` + decodeCall + `;
+if (wire && wire.length >= 72 && wire.length <= 1048648) try { out = processFrame(wire, ` + boolLiteral(traffic.IsBodyCarrier(tp.Request.Carrier.Type)) + `); } catch (e) { out = null; }
+if (!out) { try { Response.Clear(); } catch (e) {} Response.Status = String(NN_FB_STATUS) + " Status"; ` + fbCTLine + fbBodyLine + `return; }
+var enc = ` + encodeCall + `;
 try { Response.Clear(); } catch (e) {}
-if (!enc || ((NN_RESP_CARRIER === "header" || NN_RESP_CARRIER === "cookie") && enc.length > 4096)) { Response.Status = "500 Internal Server Error"; return; }
+if (` + nonBodyLimit + `) { Response.Status = "500 Internal Server Error"; return; }
 Response.Status = String(NN_RESP_STATUS) + " Status";
-if (!NN_RESP_HAS_CC) Response.AddHeader("Cache-Control", "no-store");
-for (i = 0; i + 1 < NN_RESP_HEADERS.length; i += 2) Response.AddHeader(NN_RESP_HEADERS[i], NN_RESP_HEADERS[i + 1]);
-if (NN_RESP_CT) Response.ContentType = NN_RESP_CT;
-var rbody = [];
+` + ccLine + respHeadersLine + respCTLine + `var rbody = [];
 ` + aspResponseCarrier(tp) + `
 Response.AddHeader("Content-Length", String(rbody.length));
 if (rbody.length) Response.BinaryWrite(nnRespBin(rbody));
@@ -652,7 +655,7 @@ var body = nnReqBin(Request.BinaryRead(Request.TotalBytes));
 			body += `var st = 0, ed = body.length;
 if (NN_REQ_LEFT) { st = findBytes(body, nnUtf8Bytes(NN_REQ_LEFT), 0); if (st >= 0) st += nnUtf8Bytes(NN_REQ_LEFT).length; }
 if (NN_REQ_RIGHT) ed = findBytes(body, nnUtf8Bytes(NN_REQ_RIGHT), st);
-if (st >= 0 && ed >= st) carrier = nnSlice(body, st, ed - st);`
+if (st >= 0 && ed >= st) carrier = body.slice(st, ed);`
 		case traffic.CarrierFormField:
 			body += `var form = parsePairs(nnUtf8Text(body, 0, body.length), "&", true);
 if (form[NN_REQ_FIELD]) carrier = nnUtf8Bytes(form[NN_REQ_FIELD][0]);`
@@ -661,7 +664,7 @@ if (form[NN_REQ_FIELD]) carrier = nnUtf8Bytes(form[NN_REQ_FIELD][0]);`
 if (bd) { var dl = nnUtf8Bytes("--" + (bd[1] || bd[2])), pos = findBytes(body, dl, 0);
 while (pos >= 0) { var ps = pos + dl.length + 2, nx = findBytes(body, dl, ps); if (nx < 0) break;
 var he = findBytes(body, [13, 10, 13, 10], ps);
-if (he >= 0 && he < nx && nnUtf8Text(body, ps, he - ps).toLowerCase().indexOf("name=\"" + NN_REQ_FIELD.toLowerCase() + "\"") >= 0) { carrier = nnSlice(body, he + 4, nx - he - 6); break; }
+if (he >= 0 && he < nx && nnUtf8Text(body, ps, he - ps).toLowerCase().indexOf("name=\"" + NN_REQ_FIELD.toLowerCase() + "\"") >= 0) { carrier = body.slice(he + 4, nx - 2); break; }
 pos = nx; } }`
 		}
 		return body + "\n}"
@@ -682,7 +685,7 @@ func aspResponseCarrier(tp traffic.TrafficProfile) string {
 	case traffic.CarrierRawBody:
 		return "rbody = enc;"
 	case traffic.CarrierTemplate:
-		return "rbody = nnCat(nnCat(nnUtf8Bytes(NN_RESP_PREFIX), enc), nnUtf8Bytes(NN_RESP_SUFFIX));"
+		return "rbody = nnUtf8Bytes(NN_RESP_PREFIX).concat(enc, nnUtf8Bytes(NN_RESP_SUFFIX));"
 	case traffic.CarrierHeader:
 		return "Response.AddHeader(NN_RESP_FIELD, nnUtf8Text(enc, 0, enc.length));"
 	case traffic.CarrierCookie:

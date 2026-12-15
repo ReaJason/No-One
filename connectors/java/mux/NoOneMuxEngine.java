@@ -25,6 +25,8 @@ public final class NoOneMuxEngine implements Runnable {
     private static final int MODE_RESET = 6;
     private static final int MODE_KEEPALIVE = 7;
     private static final int INITIAL_WINDOW = 262144;
+    private static final int UPLOAD_RECEIVE_WINDOW = 2097152;
+    private static final int UPLOAD_WINDOW_THRESHOLD = 524288;
     private static final long MAX_SEND_WINDOW = 16777216L;
     private static final int MAX_STREAM_CHUNK = 262144;
     private static final int MAX_ERROR_DETAIL = 512;
@@ -163,7 +165,8 @@ public final class NoOneMuxEngine implements Runnable {
                 byte[] data = (byte[]) frame[2];
                 synchronized (stream) {
                     long pending = ((Long) stream[4]).longValue() + data.length;
-                    if (pending > INITIAL_WINDOW) return streamReset(session, stream, "window_violation", "receive window exceeded");
+                    long maxWin = ((Long) stream[23]).longValue();
+                    if (pending > maxWin) return streamReset(session, stream, "window_violation", "receive window exceeded");
                     stream[4] = new Long(pending);
                     stream[21] = new Long(((Long) stream[21]).longValue() + data.length);
                     if (stream[18] != null) {
@@ -253,7 +256,7 @@ public final class NoOneMuxEngine implements Runnable {
                 new Long(id), traceId, new Object[0], new Long(INITIAL_WINDOW), new Long(0), null,
                 Boolean.FALSE, Boolean.FALSE, req.get("target"), mapValue(req.get("args")),
                 new Long(-1), null, null, new Integer(0), Boolean.FALSE, null, null, Boolean.FALSE,
-                null, null, null, new Long(0), new Integer(0)
+                null, null, null, new Long(0), new Integer(0), new Long(INITIAL_WINDOW), new Long(0)
             };
             streams.put(new Long(id), stream);
         }
@@ -261,13 +264,16 @@ public final class NoOneMuxEngine implements Runnable {
         String target = stringValue(stream[8]);
         if ("echo".equals(target)) return true;
         Object pluginInstance = coreStreamPlugin(target);
-        if (pluginInstance != null) return startPluginStream(session, stream, pluginInstance);
+        if (pluginInstance != null) {
+            if ("fs.upload".equals(target) && !expandUploadWindow(session, stream)) return false;
+            return startPluginStream(session, stream, pluginInstance);
+        }
         if ("cmd.exec".equals(target)) return streamReset(session, stream, "plugin_not_staged", "cmd.exec is not staged");
         if ("fs.download".equals(target) || "log.tail".equals(target)) return streamDownload(session, stream);
         if ("fs.upload".equals(target)) {
             Object[] validation = validateUpload(stream);
             if (validation != null) return streamReset(session, stream, (String) validation[0], (String) validation[1]);
-            return streamUpload(session, stream);
+            return expandUploadWindow(session, stream);
         }
         return streamReset(session, stream, "unsupported_stream", "unsupported target: " + target);
     }
@@ -368,8 +374,21 @@ public final class NoOneMuxEngine implements Runnable {
         }
         holder[0] = result;
         if (result.length == 0) return true;
+        int credit = 0;
+        synchronized (bridgeStream) {
+            long unacked = ((Long) bridgeStream[24]).longValue() + result.length;
+            long maxWin = ((Long) bridgeStream[23]).longValue();
+            long threshold = maxWin > INITIAL_WINDOW ? UPLOAD_WINDOW_THRESHOLD : 1L;
+            if (unacked >= threshold) {
+                credit = (int) unacked;
+                bridgeStream[24] = new Long(0);
+            } else {
+                bridgeStream[24] = new Long(unacked);
+            }
+        }
+        if (credit == 0) return true;
         byte[] update = new byte[4];
-        writeBE32(update, 0, result.length);
+        writeBE32(update, 0, credit);
         byte[] winWire = bridgeOwner.corePack(MODE_WINDOW, FLAG_RESPONSE, ((Long) bridgeStream[0]).longValue(),
                 (byte[]) bridgeStream[1], bridgeOwner.nextNonce(bridgeSession), update);
         return winWire != null && bridgeOwner.muxWrite(bridgeSession, winWire);
@@ -458,18 +477,41 @@ public final class NoOneMuxEngine implements Runnable {
         }
     }
 
+    private boolean expandUploadWindow(Object[] session, Object[] stream) {
+        synchronized (stream) {
+            stream[23] = new Long(UPLOAD_RECEIVE_WINDOW);
+        }
+        byte[] ack = new byte[4];
+        writeBE32(ack, 0, UPLOAD_RECEIVE_WINDOW - INITIAL_WINDOW);
+        byte[] winWire = corePack(MODE_WINDOW, FLAG_RESPONSE, ((Long) stream[0]).longValue(),
+                (byte[]) stream[1], nextNonce(session), ack);
+        return winWire != null && muxWrite(session, winWire);
+    }
+
     private boolean streamUpload(Object[] session, Object[] stream) {
         Map args = (Map) stream[9];
         File file = new File(stringValue(args.get("path"))).getAbsoluteFile();
-        long consumed = ((Long) stream[4]).longValue();
         try {
             if (!((Boolean) stream[6]).booleanValue()) {
-                stream[4] = new Long(0);
+                int credit = 0;
+                synchronized (stream) {
+                    long unacked = ((Long) stream[4]).longValue();
+                    long maxWin = ((Long) stream[23]).longValue();
+                    long threshold = maxWin > INITIAL_WINDOW ? UPLOAD_WINDOW_THRESHOLD : 1L;
+                    if (unacked >= threshold) {
+                        credit = (int) unacked;
+                    }
+                }
+                if (credit == 0) return true;
                 byte[] ack = new byte[4];
-                writeBE32(ack, 0, (int) consumed);
+                writeBE32(ack, 0, credit);
                 byte[] winWire = corePack(MODE_WINDOW, FLAG_RESPONSE, ((Long) stream[0]).longValue(),
                         (byte[]) stream[1], nextNonce(session), ack);
-                return winWire != null && muxWrite(session, winWire);
+                if (winWire == null || !muxWrite(session, winWire)) return false;
+                synchronized (stream) {
+                    stream[4] = new Long(Math.max(0L, ((Long) stream[4]).longValue() - credit));
+                }
+                return true;
             }
             FileOutputStream output = (FileOutputStream) stream[16];
             if (output != null) {
