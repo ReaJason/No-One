@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import { parseSync } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -110,8 +110,68 @@ function relPath(absPath) {
   return path.relative(FRONTEND_DIR, absPath).split(path.sep).join('/');
 }
 
-function getLine(sf, node) {
-  return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+function computeLineStarts(code) {
+  const starts = [0];
+  for (let i = 0; i < code.length; i++) {
+    if (code.charCodeAt(i) === 10) {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function getLine(lineStarts, node) {
+  const pos = node.start ?? 0;
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lineStarts[mid] <= pos) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return hi + 1;
+}
+
+function getText(code, node) {
+  return code.slice(node.start, node.end);
+}
+
+function parseSource(filePath, code) {
+  const result = parseSync(filePath, code);
+  if (result.errors.length > 0) {
+    throw new Error(`Failed to parse ${relPath(filePath)}: ${result.errors[0].message}`);
+  }
+  return result.program;
+}
+
+function forEachChild(node, cb) {
+  if (!node || typeof node !== 'object') return;
+  for (const value of Object.values(node)) {
+    if (!value || typeof value !== 'object') continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object' && typeof item.type === 'string') {
+          cb(item);
+        }
+      }
+    } else if (typeof value.type === 'string') {
+      cb(value);
+    }
+  }
+}
+
+function getStaticStringValue(node) {
+  if (!node) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string') {
+    return node.value;
+  }
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+    return node.quasis[0]?.value?.cooked ?? '';
+  }
+  return null;
 }
 
 function extractPlaceholders(str) {
@@ -154,32 +214,31 @@ function isTechnicalLiteral(raw) {
 
 function parseCatalog(errors) {
   const code = fs.readFileSync(I18N_FILE, 'utf8');
-  const sf = ts.createSourceFile(I18N_FILE, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const lineStarts = computeLineStarts(code);
+  const program = parseSource(I18N_FILE, code);
 
   const catalogs = { EN_MESSAGES: null, ZH_MESSAGES: null };
 
   function extractObjectEntries(objNode, name) {
     const map = new Map();
     for (const prop of objNode.properties) {
-      if (!ts.isPropertyAssignment(prop)) continue;
-      let key;
-      if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
-        key = prop.name.text;
-      } else {
-        errors.push(`src/lib/i18n.tsx:${getLine(sf, prop)} ${name} uses non-literal key`);
+      if (prop.type !== 'Property') continue;
+      const key = prop.computed ? null : getStaticStringValue(prop.key);
+      if (key === null) {
+        errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} ${name} uses non-literal key`);
         continue;
       }
       if (map.has(key)) {
-        errors.push(`src/lib/i18n.tsx:${getLine(sf, prop)} duplicate key "${key}" in ${name}`);
+        errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} duplicate key "${key}" in ${name}`);
       }
-      if (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)) {
-        const val = prop.initializer.text;
+      const val = getStaticStringValue(prop.value);
+      if (val !== null) {
         if (!val.trim()) {
-          errors.push(`src/lib/i18n.tsx:${getLine(sf, prop)} empty translation for "${key}" in ${name}`);
+          errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} empty translation for "${key}" in ${name}`);
         }
-        map.set(key, { value: val, line: getLine(sf, prop) });
+        map.set(key, { value: val, line: getLine(lineStarts, prop) });
       } else {
-        errors.push(`src/lib/i18n.tsx:${getLine(sf, prop)} non-string value for "${key}" in ${name}`);
+        errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} non-string value for "${key}" in ${name}`);
       }
     }
     return map;
@@ -187,25 +246,29 @@ function parseCatalog(errors) {
 
   function unwrapObject(expr) {
     if (!expr) return null;
-    if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr)) {
+    if (
+      expr.type === 'TSAsExpression' ||
+      expr.type === 'TSSatisfiesExpression' ||
+      expr.type === 'ParenthesizedExpression'
+    ) {
       return unwrapObject(expr.expression);
     }
-    return ts.isObjectLiteralExpression(expr) ? expr : null;
+    return expr.type === 'ObjectExpression' ? expr : null;
   }
 
   function visit(node) {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const name = node.name.text;
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
+      const name = node.id.name;
       if (name === 'EN_MESSAGES' || name === 'ZH_MESSAGES') {
-        const obj = unwrapObject(node.initializer);
+        const obj = unwrapObject(node.init);
         if (obj) {
           catalogs[name] = extractObjectEntries(obj, name);
         }
       }
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   }
-  visit(sf);
+  visit(program);
 
   if (!catalogs.EN_MESSAGES || !catalogs.ZH_MESSAGES) {
     errors.push('src/lib/i18n.tsx: failed to locate EN_MESSAGES and ZH_MESSAGES object literals');
@@ -244,108 +307,114 @@ function parseCatalog(errors) {
   return { en, zh };
 }
 
-function checkExpressionForHardcodedText(expr, sf, rel, contextLabel, errors) {
+function checkExpressionForHardcodedText(expr, code, lineStarts, rel, contextLabel, errors) {
   if (!expr) return;
-  if (ts.isCallExpression(expr)) {
-    const callee = expr.expression.getText(sf);
+  if (expr.type === 'CallExpression') {
+    const callee = getText(code, expr.callee);
     if (callee === 't' || callee.endsWith('.t') || callee === 'formatErrorHint') {
       return;
     }
   }
-  if (ts.isBinaryExpression(expr)) {
+  if (expr.type === 'BinaryExpression') {
     // Only inspect the value side of logical expressions (cond && "text") or comparison branches not inside condition
-    if (
-      expr.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken
-    ) {
+    if (expr.operator === '===' || expr.operator === '!==' || expr.operator === '==' || expr.operator === '!=') {
       return;
     }
   }
-  if (ts.isConditionalExpression(expr)) {
+  if (expr.type === 'ConditionalExpression') {
     // Skip condition, inspect both rendered branches.
-    checkExpressionForHardcodedText(expr.whenTrue, sf, rel, contextLabel, errors);
-    checkExpressionForHardcodedText(expr.whenFalse, sf, rel, contextLabel, errors);
+    checkExpressionForHardcodedText(expr.consequent, code, lineStarts, rel, contextLabel, errors);
+    checkExpressionForHardcodedText(expr.alternate, code, lineStarts, rel, contextLabel, errors);
     return;
   }
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    if (!isTechnicalLiteral(expr.text)) {
-      errors.push(`${rel}:${getLine(sf, expr)} hardcoded visible text in ${contextLabel}: ${JSON.stringify(expr.text)}`);
+  const staticStr = getStaticStringValue(expr);
+  if (staticStr !== null) {
+    if (!isTechnicalLiteral(staticStr)) {
+      errors.push(
+        `${rel}:${getLine(lineStarts, expr)} hardcoded visible text in ${contextLabel}: ${JSON.stringify(staticStr)}`
+      );
     }
     return;
   }
-  if (ts.isTemplateExpression(expr)) {
-    const staticText = [expr.head.text, ...expr.templateSpans.map((s) => s.literal.text)].join(' ');
-    const preview = expr.head.text + expr.templateSpans.map((s) => '${...}' + s.literal.text).join('');
+  if (expr.type === 'TemplateLiteral') {
+    const staticText = expr.quasis.map((q) => q.value.cooked ?? '').join(' ');
+    const preview = expr.quasis.map((q, i) => (i > 0 ? '${...}' : '') + (q.value.cooked ?? '')).join('');
     if (/[A-Za-z]{2,}/.test(staticText) && !isTechnicalLiteral(preview)) {
-      errors.push(`${rel}:${getLine(sf, expr)} hardcoded visible template in ${contextLabel}: ${JSON.stringify(preview)}`);
+      errors.push(
+        `${rel}:${getLine(lineStarts, expr)} hardcoded visible template in ${contextLabel}: ${JSON.stringify(preview)}`
+      );
     }
     return;
   }
-  ts.forEachChild(expr, (child) => checkExpressionForHardcodedText(child, sf, rel, contextLabel, errors));
+  forEachChild(expr, (child) => checkExpressionForHardcodedText(child, code, lineStarts, rel, contextLabel, errors));
 }
 
 function checkFile(filePath, catalogKeys, errors) {
   const rel = relPath(filePath);
   const code = fs.readFileSync(filePath, 'utf8');
-  const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
+  const lineStarts = computeLineStarts(code);
+  const program = parseSource(filePath, code);
   const isUiPrimitive = rel.startsWith('src/components/ui/') && rel !== 'src/components/ui/sidebar.tsx' && rel !== 'src/components/ui/spinner.tsx';
 
   function visit(node) {
     // 1. Validate t('...') keys exist in catalog
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression.getText(sf);
+    if (node.type === 'CallExpression') {
+      const callee = getText(code, node.callee);
       if ((callee === 't' || callee.endsWith('.t')) && node.arguments.length >= 1) {
         const arg0 = node.arguments[0];
-        if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
-          if (!catalogKeys.has(arg0.text)) {
-            errors.push(`${rel}:${getLine(sf, arg0)} unknown i18n key "${arg0.text}"`);
+        const key = getStaticStringValue(arg0);
+        if (key !== null) {
+          if (!catalogKeys.has(key)) {
+            errors.push(`${rel}:${getLine(lineStarts, arg0)} unknown i18n key "${key}"`);
           }
         }
       }
 
       // 2. Disallow hardcoded visible strings in pushToast(...)
       if (callee === 'pushToast' && node.arguments.length >= 1) {
-        checkExpressionForHardcodedText(node.arguments[0], sf, rel, 'pushToast()', errors);
+        checkExpressionForHardcodedText(node.arguments[0], code, lineStarts, rel, 'pushToast()', errors);
       }
     }
 
     // 3. Disallow inline locale === 'zh' / isZh copy branching outside allowlist
     if (!LOCALE_BRANCH_ALLOWLIST.has(filePath)) {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'isZh') {
-        errors.push(`${rel}:${getLine(sf, node)} inline "isZh" branching is forbidden; move localized copy into src/lib/i18n.tsx`);
+      if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === 'isZh') {
+        errors.push(`${rel}:${getLine(lineStarts, node)} inline "isZh" branching is forbidden; move localized copy into src/lib/i18n.tsx`);
       }
-      if (ts.isConditionalExpression(node)) {
-        const condText = node.condition.getText(sf);
+      if (node.type === 'ConditionalExpression') {
+        const condText = getText(code, node.test);
         if (/\blocale\s*===?\s*['"](?:zh|en)['"]/.test(condText) || /\bisZh\b/.test(condText)) {
-          errors.push(`${rel}:${getLine(sf, node)} inline locale ternary is forbidden; use t(...) from src/lib/i18n.tsx`);
+          errors.push(`${rel}:${getLine(lineStarts, node)} inline locale ternary is forbidden; use t(...) from src/lib/i18n.tsx`);
         }
       }
     }
 
     if (filePath !== I18N_FILE && !isUiPrimitive) {
       // 4. Disallow hardcoded visible text in JSX text nodes
-      if (ts.isJsxText(node)) {
-        const txt = node.getText(sf).replace(/\s+/g, ' ').trim();
+      if (node.type === 'JSXText') {
+        const txt = getText(code, node).replace(/\s+/g, ' ').trim();
         if (txt && !isTechnicalLiteral(txt)) {
-          errors.push(`${rel}:${getLine(sf, node)} hardcoded JSX text: ${JSON.stringify(txt)}`);
+          errors.push(`${rel}:${getLine(lineStarts, node)} hardcoded JSX text: ${JSON.stringify(txt)}`);
         }
       }
 
       // 5. Disallow hardcoded visible text in title / aria-label / placeholder / alt attributes
-      if (ts.isJsxAttribute(node)) {
-        const attrName = node.name.getText(sf);
-        if (CHECK_ATTRS.has(attrName) && node.initializer) {
-          if (ts.isStringLiteral(node.initializer)) {
-            if (!isTechnicalLiteral(node.initializer.text)) {
-              errors.push(`${rel}:${getLine(sf, node)} hardcoded attribute ${attrName}=${JSON.stringify(node.initializer.text)}`);
+      if (node.type === 'JSXAttribute') {
+        const attrName = getText(code, node.name);
+        if (CHECK_ATTRS.has(attrName) && node.value) {
+          if (node.value.type === 'Literal' && typeof node.value.value === 'string') {
+            if (!isTechnicalLiteral(node.value.value)) {
+              errors.push(`${rel}:${getLine(lineStarts, node)} hardcoded attribute ${attrName}=${JSON.stringify(node.value.value)}`);
             }
-          } else if (ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+          } else if (
+            node.value.type === 'JSXExpressionContainer' &&
+            node.value.expression &&
+            node.value.expression.type !== 'JSXEmptyExpression'
+          ) {
             checkExpressionForHardcodedText(
-              node.initializer.expression,
-              sf,
+              node.value.expression,
+              code,
+              lineStarts,
               rel,
               `attribute ${attrName}`,
               errors
@@ -355,10 +424,10 @@ function checkFile(filePath, catalogKeys, errors) {
       }
     }
 
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   }
 
-  visit(sf);
+  visit(program);
 }
 
 const errors = [];
