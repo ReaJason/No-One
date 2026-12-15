@@ -197,7 +197,7 @@ public sealed class MonoAshxHost
 
     public static int Main(string[] args)
     {
-        string appRoot = args.Length > 0 ? args[0] : Environment.CurrentDirectory;
+        string appRoot = Path.GetFullPath(args.Length > 0 ? args[0] : Environment.CurrentDirectory);
         string sep = Path.DirectorySeparatorChar.ToString();
         string appPath = appRoot.EndsWith(sep) ? appRoot : (appRoot + sep);
         AppDomain.CurrentDomain.SetData(".appDomain", "*");
@@ -644,6 +644,9 @@ func startMonoAshxHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchai
 	}
 	if appRoot == "" {
 		appRoot = tmpDir
+	}
+	if resolved, err := filepath.EvalSymlinks(appRoot); err == nil && resolved != "" {
+		appRoot = resolved
 	}
 	if muxPath := os.Getenv("NOONE_DOTNET_MUX_DLL"); muxPath != "" {
 		muxDLL, err := os.ReadFile(muxPath)

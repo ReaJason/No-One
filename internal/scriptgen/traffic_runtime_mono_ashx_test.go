@@ -169,7 +169,7 @@ public sealed class MonoAshxRouterHost
 
     public static int Main(string[] args)
     {
-        string appRoot = args.Length > 0 ? args[0] : Environment.CurrentDirectory;
+        string appRoot = Path.GetFullPath(args.Length > 0 ? args[0] : Environment.CurrentDirectory);
         string sep = Path.DirectorySeparatorChar.ToString();
         string appPath = appRoot.EndsWith(sep) ? appRoot : (appRoot + sep);
         AppDomain.CurrentDomain.SetData(".appDomain", "*");
@@ -594,7 +594,11 @@ public sealed class MonoAshxRouterHost
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := tc.runCommand(ctx, exePath, tmpDir)
+	appRoot := tmpDir
+	if resolved, err := filepath.EvalSymlinks(appRoot); err == nil && resolved != "" {
+		appRoot = resolved
+	}
+	cmd := tc.runCommand(ctx, exePath, appRoot)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
