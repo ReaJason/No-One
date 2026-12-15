@@ -113,6 +113,30 @@ http.createServer((req, res) => mw(req, res, () => {
     });
     await expect(page.getByTestId('terminal-entry')).toHaveCount(2);
 
+    // Overflowing terminal output must scroll inside terminal-transcript without scrolling the document
+    for (let i = 1; i <= 3; i++) {
+      await page.getByTestId('terminal-cmd-input').fill(`node -e "for(let i=0;i<40;i++)console.log('burst-${i}-'+i)"`);
+      await page.getByTestId('terminal-run-btn').click();
+      await expect(page.getByTestId('terminal-entry')).toHaveCount(2 + i, { timeout: 15_000 });
+    }
+    const scrollMetrics = await page.evaluate(() => {
+      const doc = document.documentElement;
+      const transcript = document.querySelector('[data-testid="terminal-transcript"]');
+      const prompt = document.querySelector('[data-testid="terminal-cmd-input"]');
+      if (!transcript || !prompt) throw new Error('terminal elements not found');
+      const promptRect = prompt.getBoundingClientRect();
+      return {
+        docScrollHeight: doc.scrollHeight,
+        viewportHeight: window.innerHeight,
+        transcriptScrollHeight: transcript.scrollHeight,
+        transcriptClientHeight: transcript.clientHeight,
+        promptBottom: promptRect.bottom,
+      };
+    });
+    expect(scrollMetrics.docScrollHeight).toBeLessThanOrEqual(scrollMetrics.viewportHeight);
+    expect(scrollMetrics.transcriptScrollHeight).toBeGreaterThan(scrollMetrics.transcriptClientHeight);
+    expect(scrollMetrics.promptBottom).toBeLessThanOrEqual(scrollMetrics.viewportHeight);
+
     // 3. Switch to Plugins and back to Terminal -> transcript entries are preserved (P0-3)
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible();
@@ -120,7 +144,7 @@ http.createServer((req, res) => mw(req, res, () => {
 
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();
-    await expect(page.getByTestId('terminal-entry')).toHaveCount(2);
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(5);
 
     // 4. Control Hub navigation returns to Home
     await page.getByTestId('focus-main-window-btn').click();

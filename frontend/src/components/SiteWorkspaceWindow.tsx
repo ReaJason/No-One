@@ -774,6 +774,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     );
   }, [locale, reportedRuntime, site]);
 
+  const isViewportLocked = (tab === 'files' || tab === 'terminal') && !gateActive;
+
   return (
     <SidebarProvider>
       <Sidebar collapsible="offcanvas">
@@ -1036,7 +1038,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       <SidebarInset
         className={cn(
           'min-w-0 overflow-x-clip',
-          tab === 'files' && !gateActive && 'h-svh overflow-hidden'
+          isViewportLocked && 'h-svh overflow-hidden'
         )}
         data-testid="site-workspace-window"
       >
@@ -1225,7 +1227,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         <div
           className={cn(
             'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-            tab === 'files' && !gateActive && 'min-h-0 overflow-hidden'
+            isViewportLocked && 'min-h-0 overflow-hidden'
           )}
         >
           {loading ? (

@@ -464,7 +464,7 @@ export const TerminalView: React.FC<Props> = ({
 
   return (
     <div
-      className="flex min-h-[460px] flex-1 flex-col gap-3"
+      className="flex min-h-0 flex-1 flex-col gap-3"
       data-testid="terminal-view"
     >
       {/* Top Control Strip */}
@@ -671,7 +671,7 @@ export const TerminalView: React.FC<Props> = ({
             return (
               <div
                 key={entry.id}
-                className="flex flex-col gap-2 rounded-md border border-border/60 bg-background/80 p-3"
+                className="flex shrink-0 flex-col gap-2 rounded-md border border-border/60 bg-background/80 p-3"
                 data-testid="terminal-entry"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2">
@@ -767,7 +767,7 @@ export const TerminalView: React.FC<Props> = ({
         )}
 
         {running && (
-          <div className="flex items-center gap-2 px-1 font-sans text-xs text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-2 px-1 font-sans text-xs text-muted-foreground">
             <Spinner className="size-3.5" />
             <span>{t('term.running')}</span>
           </div>
