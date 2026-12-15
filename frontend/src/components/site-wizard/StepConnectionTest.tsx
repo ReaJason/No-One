@@ -20,18 +20,15 @@ interface Props {
   endpointInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
-export const StepConnectionTest: React.FC<Props> = ({
-  controller: c,
-  endpointInputRef,
-}) => {
+export const StepConnectionTest: React.FC<Props> = ({ controller: c, endpointInputRef }) => {
   const { t } = useI18n();
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
 
   const patch = c.script?.connection_patch;
   const hasConnectionPatch = Boolean(
     patch &&
-      (Object.keys(patch.suggested_headers || {}).length > 0 ||
-        Object.keys(patch.suggested_query_params || {}).length > 0)
+    (Object.keys(patch.suggested_headers || {}).length > 0 ||
+      Object.keys(patch.suggested_query_params || {}).length > 0)
   );
 
   const isGateSynced = useMemo(() => {
@@ -73,7 +70,11 @@ export const StepConnectionTest: React.FC<Props> = ({
           className="flex items-center gap-2 rounded-md border border-status-ok/30 bg-status-ok/5 px-3 py-2 text-xs text-status-ok"
           data-testid="wizard-gate-synced-banner"
         >
-          <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
+          <HugeiconsIcon
+            icon={CheckmarkCircle02Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0"
+          />
           <span>{t('wizard.gate_synced_ok')}</span>
         </div>
       )}
@@ -133,8 +134,8 @@ export const StepConnectionTest: React.FC<Props> = ({
             c.testState.status === 'ok'
               ? 'rounded-xl border border-status-ok/30 bg-status-ok/5 p-3'
               : c.testState.status === 'testing'
-              ? 'rounded-xl border border-border bg-card p-3'
-              : undefined
+                ? 'rounded-xl border border-border bg-card p-3'
+                : undefined
           }
         >
           <ConnectionTestFeedback state={c.testState} runtimeLabel={runtimeMeta.label} />

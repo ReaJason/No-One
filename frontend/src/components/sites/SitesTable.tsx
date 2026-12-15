@@ -15,11 +15,7 @@ import { cn } from 'cn';
 
 import { classifyError } from '@/api';
 import { SITE_DRAG_MIME } from '@/components/SiteGroupTree';
-import {
-  renderProxyBadge,
-  renderStatusBadge,
-  renderTLSBadge,
-} from '@/components/sites/siteBadges';
+import { renderProxyBadge, renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -108,361 +104,370 @@ export const SitesTable: React.FC<Props> = ({
   return (
     <TooltipGroup side="top" sideOffset={4}>
       <Table data-testid="sites-table">
-      <TableHeader>
-        <TableRow className="hover:bg-transparent">
-          <TableHead className="w-9 pl-2 pr-1">
-            <Checkbox
-              aria-label={t('sites.select_all_aria')}
-              data-testid="sites-select-all"
-              checked={allVisibleSelected}
-              indeterminate={someVisibleSelected}
-              onCheckedChange={(checked) => onToggleVisibleSelection(Boolean(checked))}
-            />
-          </TableHead>
-          <TableHead>{t('sites.col_site')}</TableHead>
-          <TableHead>{t('sites.col_runtime')}</TableHead>
-          <TableHead>{t('sites.col_transport')}</TableHead>
-          <TableHead>{t('sites.col_status')}</TableHead>
-          <TableHead>{t('sites.col_activity')}</TableHead>
-          <TableHead className="pr-2 text-right max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]">
-            {t('sites.col_actions')}
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {sites.map((st) => {
-          const isOpen = openSiteIds.has(st.id);
-          const isInspected = inspectedSiteId === st.id;
-          const isPinging = pingingIds.has(st.id);
-          const isRowBusy = busySiteId === st.id || deleting;
-          const canPing = !st.archived_at && Boolean(st.endpoint) && st.credential_bound;
-          const rtt = siteRttMs[st.id];
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-9 pl-2 pr-1">
+              <Checkbox
+                aria-label={t('sites.select_all_aria')}
+                data-testid="sites-select-all"
+                checked={allVisibleSelected}
+                indeterminate={someVisibleSelected}
+                onCheckedChange={(checked) => onToggleVisibleSelection(Boolean(checked))}
+              />
+            </TableHead>
+            <TableHead>{t('sites.col_site')}</TableHead>
+            <TableHead>{t('sites.col_runtime')}</TableHead>
+            <TableHead>{t('sites.col_transport')}</TableHead>
+            <TableHead>{t('sites.col_status')}</TableHead>
+            <TableHead>{t('sites.col_activity')}</TableHead>
+            <TableHead className="pr-2 text-right max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]">
+              {t('sites.col_actions')}
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {sites.map((st) => {
+            const isOpen = openSiteIds.has(st.id);
+            const isInspected = inspectedSiteId === st.id;
+            const isPinging = pingingIds.has(st.id);
+            const isRowBusy = busySiteId === st.id || deleting;
+            const canPing = !st.archived_at && Boolean(st.endpoint) && st.credential_bound;
+            const rtt = siteRttMs[st.id];
 
-          const groupId = st.group_id || DEFAULT_GROUP_ID;
-          const groupPath =
-            groupPathById.get(groupId) ||
-            (groupId === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name) ||
-            defaultGroupLabel;
+            const groupId = st.group_id || DEFAULT_GROUP_ID;
+            const groupPath =
+              groupPathById.get(groupId) ||
+              (groupId === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name) ||
+              defaultGroupLabel;
 
-          let snapshotLabel = `${st.snapshot_count} ${t('sites.snapshot_many')}`;
-          if (st.snapshot_count === 0) snapshotLabel = t('sites.snapshot_zero');
-          else if (st.snapshot_count === 1) snapshotLabel = t('sites.snapshot_one');
+            let snapshotLabel = `${st.snapshot_count} ${t('sites.snapshot_many')}`;
+            if (st.snapshot_count === 0) snapshotLabel = t('sites.snapshot_zero');
+            else if (st.snapshot_count === 1) snapshotLabel = t('sites.snapshot_one');
 
-          return (
-            <TableRow
-              key={st.id}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData(SITE_DRAG_MIME, st.id);
-                e.dataTransfer.setData('text/plain', st.id);
-                e.dataTransfer.effectAllowed = 'move';
-              }}
-              data-testid={`site-row-${st.id}`}
-              data-state={isOpen || isInspected ? 'selected' : undefined}
-              className={cn(
-                'cursor-pointer transition-colors',
-                isOpen && 'bg-sidebar-primary/[0.03]',
-                isInspected && 'bg-muted/50'
-              )}
-              onClick={() => onInspectSite(st)}
-              onDoubleClick={() => onEnterSite(st)}
-            >
-              <TableCell
-                className="pl-2 pr-1"
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                <Checkbox
-                  aria-label={t('sites.select_site_aria', { name: st.name })}
-                  data-testid={`site-select-${st.id}`}
-                  checked={selectedSiteIds.has(st.id)}
-                  onCheckedChange={(checked) => onToggleSiteSelection(st.id, Boolean(checked))}
-                />
-              </TableCell>
-              <TableCell className="pl-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <TruncatedTooltip
-                    className="max-w-56 font-medium text-foreground"
-                    content={st.name}
-                  >
-                    {st.name}
-                  </TruncatedTooltip>
-                  {isOpen && (
-                    <span
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-sidebar-primary"
-                      data-testid={`site-window-open-${st.id}`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 rounded-full bg-sidebar-primary"
-                      />
-                      {t('common.open')}
-                    </span>
-                  )}
-                  {showGroupBadgeInRows && (
-                    <TooltipLabel content={t('sites.filter_group_tooltip', { group: groupPath })}>
-                      <button
-                        type="button"
-                        data-testid={`site-group-badge-${st.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectGroup(groupId);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <HugeiconsIcon
-                          icon={groupId === DEFAULT_GROUP_ID ? InboxIcon : Folder01Icon}
-                          strokeWidth={2}
-                          className="size-3 shrink-0"
-                        />
-                        <span className="max-w-40 truncate">{groupPath}</span>
-                      </button>
-                    </TooltipLabel>
-                  )}
-                </div>
-                {st.endpoint && (
-                  <div className="mt-0.5 flex items-center gap-1">
-                    <TruncatedTooltip
-                      className="max-w-xs font-mono text-[11px] text-muted-foreground"
-                      content={st.endpoint}
-                    >
-                      {st.endpoint}
-                    </TruncatedTooltip>
-                    <TooltipLabel content={t('sites.copy_endpoint')}>
-                      <button
-                        type="button"
-                        aria-label={t('sites.copy_endpoint')}
-                        className="text-muted-foreground/70 hover:text-foreground"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCopyEndpoint(st.endpoint);
-                        }}
-                      >
-                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
-                      </button>
-                    </TooltipLabel>
-                  </div>
+            return (
+              <TableRow
+                key={st.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(SITE_DRAG_MIME, st.id);
+                  e.dataTransfer.setData('text/plain', st.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                data-testid={`site-row-${st.id}`}
+                data-state={isOpen || isInspected ? 'selected' : undefined}
+                className={cn(
+                  'cursor-pointer transition-colors',
+                  isOpen && 'bg-sidebar-primary/[0.03]',
+                  isInspected && 'bg-muted/50'
                 )}
-              </TableCell>
-              <TableCell>
-                <span className="text-xs text-foreground" data-testid={`site-runtime-${st.id}`}>
-                  {getRuntimeMeta(st.runtime, t).fullLabel}
-                </span>
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {renderTLSBadge(st, t)}
-                    {st.traffic_profile?.name && (
-                      <TooltipLabel
-                        content={`${st.traffic_profile.name}${st.traffic_profile_hash ? ` · #${shortContractHash(st.traffic_profile_hash)}` : ''}`}
-                        touchBehavior="tap"
-                      >
-                        <span
-                          tabIndex={0}
-                          className="max-w-36 truncate rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                          data-testid={`site-traffic-profile-${st.id}`}
-                        >
-                          · {st.traffic_profile.name}
-                        </span>
-                      </TooltipLabel>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {hasTrafficProfileDrift(st) && (
-                      <TooltipLabel
-                        content={t('sites.profile_drift_tooltip', {
-                          active: shortContractHash(st.traffic_profile_hash),
-                          deployed: shortContractHash(st.deployed_traffic_hash),
-                        })}
-                        touchBehavior="tap"
-                      >
-                        <span
-                          tabIndex={0}
-                          className="inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                          data-testid={`site-profile-drift-${st.id}`}
-                        >
-                          {t('sites.profile_drift')}
-                        </span>
-                      </TooltipLabel>
-                    )}
-                    {renderProxyBadge(st, t)}
-                    {st.custom_header_names && st.custom_header_names.length > 0 && (
-                      <TooltipLabel
-                        content={t('sites.custom_headers_tooltip', {
-                          headers: st.custom_header_names.join(', '),
-                        })}
-                        touchBehavior="tap"
-                      >
-                        <span
-                          tabIndex={0}
-                          className="rounded-sm font-mono text-[11px] tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                          data-testid={`site-headers-${st.id}`}
-                        >
-                          +{st.custom_header_names.length}{' '}
-                          {st.custom_header_names.length === 1
-                            ? t('sites.header_one')
-                            : t('sites.header_many')}
-                        </span>
-                      </TooltipLabel>
-                    )}
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {renderStatusBadge(st, t)}
-                    {rtt !== undefined && st.status === 'connected' && (
+                onClick={() => onInspectSite(st)}
+                onDoubleClick={() => onEnterSite(st)}
+              >
+                <TableCell
+                  className="pl-2 pr-1"
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <Checkbox
+                    aria-label={t('sites.select_site_aria', { name: st.name })}
+                    data-testid={`site-select-${st.id}`}
+                    checked={selectedSiteIds.has(st.id)}
+                    onCheckedChange={(checked) => onToggleSiteSelection(st.id, Boolean(checked))}
+                  />
+                </TableCell>
+                <TableCell className="pl-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <TruncatedTooltip
+                      className="max-w-56 font-medium text-foreground"
+                      content={st.name}
+                    >
+                      {st.name}
+                    </TruncatedTooltip>
+                    {isOpen && (
                       <span
-                        className="font-mono text-[11px] tabular-nums text-status-ok"
-                        data-testid={`site-rtt-${st.id}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sidebar-primary"
+                        data-testid={`site-window-open-${st.id}`}
                       >
-                        {rtt}{'\u00A0'}ms
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 rounded-full bg-sidebar-primary"
+                        />
+                        {t('common.open')}
                       </span>
                     )}
-                  </div>
-                  {st.last_error && (() => {
-                    const errInfo = classifyError(st.last_error, locale);
-                    return (
-                      <TooltipLabel content={formatErrorMessage(errInfo, locale)} touchBehavior="tap">
-                        <span
-                          tabIndex={0}
-                          className="max-w-44 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    {showGroupBadgeInRows && (
+                      <TooltipLabel content={t('sites.filter_group_tooltip', { group: groupPath })}>
+                        <button
+                          type="button"
+                          data-testid={`site-group-badge-${st.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectGroup(groupId);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
                         >
-                          {errInfo.title}
-                        </span>
-                      </TooltipLabel>
-                    );
-                  })()}
-                </div>
-              </TableCell>
-              <TableCell>
-                <TooltipLabel
-                  content={st.last_connected_at ? formatLocalDateTime(st.last_connected_at) : undefined}
-                  touchBehavior="tap"
-                >
-                  <div
-                    tabIndex={st.last_connected_at ? 0 : undefined}
-                    className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                  >
-                    {formatRelativeTime(st.last_connected_at, locale)}
-                  </div>
-                </TooltipLabel>
-                <TooltipLabel
-                  content={st.latest_snapshot_at ? formatLocalDateTime(st.latest_snapshot_at) : undefined}
-                  touchBehavior="tap"
-                >
-                  <div
-                    tabIndex={st.latest_snapshot_at ? 0 : undefined}
-                    className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                  >
-                    {snapshotLabel}
-                  </div>
-                </TooltipLabel>
-              </TableCell>
-              <TableCell
-                className="pr-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-end gap-1">
-                  <Button
-                    size="xs"
-                    variant={isOpen ? 'outline' : 'default'}
-                    data-testid={`enter-site-${st.id}`}
-                    onClick={() => onEnterSite(st)}
-                  >
-                    {isOpen ? t('sites.focus') : t('sites.enter_site')}
-                    <HugeiconsIcon
-                      icon={ArrowUpRight01Icon}
-                      strokeWidth={2}
-                      data-icon="inline-end"
-                    />
-                  </Button>
-                  <DropdownMenu>
-                    {isRowBusy ? (
-                      <DisabledTooltipWrapper reason={t('sites.row_busy_hint')}>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={`${t('sites.more_actions')}: ${st.name}`}
-                          data-testid={`site-actions-menu-${st.id}`}
-                          disabled
-                        >
-                          {isPinging && showPingingSpinner ? (
-                            <Spinner className="size-3" />
-                          ) : (
-                            <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-                          )}
-                        </Button>
-                      </DisabledTooltipWrapper>
-                    ) : (
-                      <TooltipLabel content={t('sites.more_actions')}>
-                        <DropdownMenuTrigger
-                          render={
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={`${t('sites.more_actions')}: ${st.name}`}
-                              data-testid={`site-actions-menu-${st.id}`}
-                            />
-                          }
-                        >
-                          {isPinging && showPingingSpinner ? (
-                            <Spinner className="size-3" />
-                          ) : (
-                            <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-                          )}
-                        </DropdownMenuTrigger>
+                          <HugeiconsIcon
+                            icon={groupId === DEFAULT_GROUP_ID ? InboxIcon : Folder01Icon}
+                            strokeWidth={2}
+                            className="size-3 shrink-0"
+                          />
+                          <span className="max-w-40 truncate">{groupPath}</span>
+                        </button>
                       </TooltipLabel>
                     )}
-                    <DropdownMenuContent align="end" className="w-40">
-                      {canPing && (
-                        <DropdownMenuItem
-                          data-testid={`ping-site-${st.id}`}
-                          disabled={isPinging}
-                          onClick={() => onPingSite(st)}
+                  </div>
+                  {st.endpoint && (
+                    <div className="mt-0.5 flex items-center gap-1">
+                      <TruncatedTooltip
+                        className="max-w-xs font-mono text-[11px] text-muted-foreground"
+                        content={st.endpoint}
+                      >
+                        {st.endpoint}
+                      </TruncatedTooltip>
+                      <TooltipLabel content={t('sites.copy_endpoint')}>
+                        <button
+                          type="button"
+                          aria-label={t('sites.copy_endpoint')}
+                          className="text-muted-foreground/70 hover:text-foreground"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCopyEndpoint(st.endpoint);
+                          }}
                         >
-                          <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} />
-                          {t('sites.ping')}
-                        </DropdownMenuItem>
+                          <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
+                        </button>
+                      </TooltipLabel>
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell>
+                  <span className="text-xs text-foreground" data-testid={`site-runtime-${st.id}`}>
+                    {getRuntimeMeta(st.runtime, t).fullLabel}
+                  </span>
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {renderTLSBadge(st, t)}
+                      {st.traffic_profile?.name && (
+                        <TooltipLabel
+                          content={`${st.traffic_profile.name}${st.traffic_profile_hash ? ` · #${shortContractHash(st.traffic_profile_hash)}` : ''}`}
+                          touchBehavior="tap"
+                        >
+                          <span
+                            tabIndex={0}
+                            className="max-w-36 truncate rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            data-testid={`site-traffic-profile-${st.id}`}
+                          >
+                            · {st.traffic_profile.name}
+                          </span>
+                        </TooltipLabel>
                       )}
-                      <DropdownMenuItem
-                        data-testid={`edit-site-${st.id}`}
-                        disabled={isRowBusy}
-                        onClick={() => onEditSite(st)}
-                      >
-                        <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} />
-                        {t('sites.settings')}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        data-testid={`archive-site-${st.id}`}
-                        disabled={isRowBusy}
-                        onClick={() => onArchiveToggle(st)}
-                      >
-                        <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} />
-                        {st.archived_at ? t('sites.unarchive') : t('sites.archive')}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        variant="destructive"
-                        data-testid={`delete-site-${st.id}`}
-                        disabled={isRowBusy}
-                        onClick={() => onRequestDelete(st)}
-                      >
-                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                        {t('sites.delete')}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {hasTrafficProfileDrift(st) && (
+                        <TooltipLabel
+                          content={t('sites.profile_drift_tooltip', {
+                            active: shortContractHash(st.traffic_profile_hash),
+                            deployed: shortContractHash(st.deployed_traffic_hash),
+                          })}
+                          touchBehavior="tap"
+                        >
+                          <span
+                            tabIndex={0}
+                            className="inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            data-testid={`site-profile-drift-${st.id}`}
+                          >
+                            {t('sites.profile_drift')}
+                          </span>
+                        </TooltipLabel>
+                      )}
+                      {renderProxyBadge(st, t)}
+                      {st.custom_header_names && st.custom_header_names.length > 0 && (
+                        <TooltipLabel
+                          content={t('sites.custom_headers_tooltip', {
+                            headers: st.custom_header_names.join(', '),
+                          })}
+                          touchBehavior="tap"
+                        >
+                          <span
+                            tabIndex={0}
+                            className="rounded-sm font-mono text-[11px] tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            data-testid={`site-headers-${st.id}`}
+                          >
+                            +{st.custom_header_names.length}{' '}
+                            {st.custom_header_names.length === 1
+                              ? t('sites.header_one')
+                              : t('sites.header_many')}
+                          </span>
+                        </TooltipLabel>
+                      )}
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {renderStatusBadge(st, t)}
+                      {rtt !== undefined && st.status === 'connected' && (
+                        <span
+                          className="font-mono text-[11px] tabular-nums text-status-ok"
+                          data-testid={`site-rtt-${st.id}`}
+                        >
+                          {rtt}
+                          {'\u00A0'}ms
+                        </span>
+                      )}
+                    </div>
+                    {st.last_error &&
+                      (() => {
+                        const errInfo = classifyError(st.last_error, locale);
+                        return (
+                          <TooltipLabel
+                            content={formatErrorMessage(errInfo, locale)}
+                            touchBehavior="tap"
+                          >
+                            <span
+                              tabIndex={0}
+                              className="max-w-44 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            >
+                              {errInfo.title}
+                            </span>
+                          </TooltipLabel>
+                        );
+                      })()}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <TooltipLabel
+                    content={
+                      st.last_connected_at ? formatLocalDateTime(st.last_connected_at) : undefined
+                    }
+                    touchBehavior="tap"
+                  >
+                    <div
+                      tabIndex={st.last_connected_at ? 0 : undefined}
+                      className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    >
+                      {formatRelativeTime(st.last_connected_at, locale)}
+                    </div>
+                  </TooltipLabel>
+                  <TooltipLabel
+                    content={
+                      st.latest_snapshot_at ? formatLocalDateTime(st.latest_snapshot_at) : undefined
+                    }
+                    touchBehavior="tap"
+                  >
+                    <div
+                      tabIndex={st.latest_snapshot_at ? 0 : undefined}
+                      className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    >
+                      {snapshotLabel}
+                    </div>
+                  </TooltipLabel>
+                </TableCell>
+                <TableCell
+                  className="pr-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-end gap-1">
+                    <Button
+                      size="xs"
+                      variant={isOpen ? 'outline' : 'default'}
+                      data-testid={`enter-site-${st.id}`}
+                      onClick={() => onEnterSite(st)}
+                    >
+                      {isOpen ? t('sites.focus') : t('sites.enter_site')}
+                      <HugeiconsIcon
+                        icon={ArrowUpRight01Icon}
+                        strokeWidth={2}
+                        data-icon="inline-end"
+                      />
+                    </Button>
+                    <DropdownMenu>
+                      {isRowBusy ? (
+                        <DisabledTooltipWrapper reason={t('sites.row_busy_hint')}>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={`${t('sites.more_actions')}: ${st.name}`}
+                            data-testid={`site-actions-menu-${st.id}`}
+                            disabled
+                          >
+                            {isPinging && showPingingSpinner ? (
+                              <Spinner className="size-3" />
+                            ) : (
+                              <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+                            )}
+                          </Button>
+                        </DisabledTooltipWrapper>
+                      ) : (
+                        <TooltipLabel content={t('sites.more_actions')}>
+                          <DropdownMenuTrigger
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={`${t('sites.more_actions')}: ${st.name}`}
+                                data-testid={`site-actions-menu-${st.id}`}
+                              />
+                            }
+                          >
+                            {isPinging && showPingingSpinner ? (
+                              <Spinner className="size-3" />
+                            ) : (
+                              <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+                            )}
+                          </DropdownMenuTrigger>
+                        </TooltipLabel>
+                      )}
+                      <DropdownMenuContent align="end" className="w-40">
+                        {canPing && (
+                          <DropdownMenuItem
+                            data-testid={`ping-site-${st.id}`}
+                            disabled={isPinging}
+                            onClick={() => onPingSite(st)}
+                          >
+                            <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} />
+                            {t('sites.ping')}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                          data-testid={`edit-site-${st.id}`}
+                          disabled={isRowBusy}
+                          onClick={() => onEditSite(st)}
+                        >
+                          <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} />
+                          {t('sites.settings')}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          data-testid={`archive-site-${st.id}`}
+                          disabled={isRowBusy}
+                          onClick={() => onArchiveToggle(st)}
+                        >
+                          <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} />
+                          {st.archived_at ? t('sites.unarchive') : t('sites.archive')}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          variant="destructive"
+                          data-testid={`delete-site-${st.id}`}
+                          disabled={isRowBusy}
+                          onClick={() => onRequestDelete(st)}
+                        >
+                          <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                          {t('sites.delete')}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
     </TooltipGroup>
   );
 };

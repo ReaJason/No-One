@@ -34,7 +34,10 @@ export const OVERLAY_TIMING = {
 } as const;
 
 export function createPointerVelocityTracker(
-  config: Pick<HoverIntentConfig, 'velocityWindowMs' | 'fastSpeedPxPerMs'> = DEFAULT_HOVER_INTENT_CONFIG
+  config: Pick<
+    HoverIntentConfig,
+    'velocityWindowMs' | 'fastSpeedPxPerMs'
+  > = DEFAULT_HOVER_INTENT_CONFIG
 ) {
   const samples: PointerSample[] = [];
 

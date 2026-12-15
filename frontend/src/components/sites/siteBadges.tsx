@@ -31,7 +31,10 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
           className="inline-flex items-center gap-2 text-xs text-muted-foreground"
           data-testid={`site-status-${site.id}`}
         >
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
+          />
           {t('sites.status_archived')}
         </span>
       );
@@ -62,13 +65,19 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
   switch (site.tls_mode) {
     case 'http':
       return (
-        <span className="font-mono text-xs text-muted-foreground" data-testid={`site-tls-${site.id}`}>
+        <span
+          className="font-mono text-xs text-muted-foreground"
+          data-testid={`site-tls-${site.id}`}
+        >
           {t('sites.tls_http')}
         </span>
       );
     case 'ws':
       return (
-        <span className="font-mono text-xs text-muted-foreground" data-testid={`site-tls-${site.id}`}>
+        <span
+          className="font-mono text-xs text-muted-foreground"
+          data-testid={`site-tls-${site.id}`}
+        >
           {t('sites.tls_ws')}
         </span>
       );
@@ -110,7 +119,10 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
       );
     default:
       return (
-        <span className="font-mono text-xs text-muted-foreground" data-testid={`site-tls-${site.id}`}>
+        <span
+          className="font-mono text-xs text-muted-foreground"
+          data-testid={`site-tls-${site.id}`}
+        >
           {t('sites.tls_none')}
         </span>
       );
@@ -141,7 +153,8 @@ export function renderCapabilityBadges(site: Site, t: TranslateFn) {
   const resident = cap.capabilities.memory_resident;
   const cacheStore = cap.capabilities.local_cache_store;
   const reactive = Boolean(cap.runtime.reactive);
-  const transport = site.active_transport || (isNativeWebSocketSite(site) ? 'websocket' : 'unary_http');
+  const transport =
+    site.active_transport || (isNativeWebSocketSite(site) ? 'websocket' : 'unary_http');
 
   return (
     <span className="inline-flex items-center gap-1" data-testid={`site-capabilities-${site.id}`}>
@@ -152,18 +165,20 @@ export function renderCapabilityBadges(site: Site, t: TranslateFn) {
         {resident ? t('sites.cap_resident') : t('sites.cap_stateless')}
       </span>
       <span
-        className={transport === 'unary_http'
-          ? 'rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground'
-          : 'rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary'}
+        className={
+          transport === 'unary_http'
+            ? 'rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground'
+            : 'rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary'
+        }
         data-testid={`site-cap-transport-${site.id}`}
       >
         {transport === 'websocket'
           ? t('sites.transport_websocket')
           : transport === 'grpc_stream'
-          ? t('sites.transport_grpc_stream')
-          : transport === 'http_duplex'
-          ? t('sites.transport_http_duplex')
-          : t('sites.transport_unary_http')}
+            ? t('sites.transport_grpc_stream')
+            : transport === 'http_duplex'
+              ? t('sites.transport_http_duplex')
+              : t('sites.transport_unary_http')}
       </span>
       {cacheStore && cacheStore !== 'none' && (
         <span

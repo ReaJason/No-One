@@ -17,7 +17,11 @@ test('classifies all required connection and runtime error categories with actio
   }> = [
     {
       name: 'structured connection_refused',
-      input: new ApiError('connection_refused', 'dial tcp 127.0.0.1:19999: connect: connection refused', 502),
+      input: new ApiError(
+        'connection_refused',
+        'dial tcp 127.0.0.1:19999: connect: connection refused',
+        502
+      ),
       wantCategory: 'connection_refused',
     },
     {
@@ -36,7 +40,11 @@ test('classifies all required connection and runtime error categories with actio
     },
     {
       name: 'legacy network_error with Go DNS error',
-      input: new ApiError('network_error', 'Post "http://bad.invalid": dial tcp: lookup bad.invalid: no such host', 502),
+      input: new ApiError(
+        'network_error',
+        'Post "http://bad.invalid": dial tcp: lookup bad.invalid: no such host',
+        502
+      ),
       wantCategory: 'dns_failed',
     },
     {
@@ -46,7 +54,11 @@ test('classifies all required connection and runtime error categories with actio
     },
     {
       name: 'tls_verify_failed',
-      input: new ApiError('tls_verify_failed', 'x509: certificate signed by unknown authority', 502),
+      input: new ApiError(
+        'tls_verify_failed',
+        'x509: certificate signed by unknown authority',
+        502
+      ),
       wantCategory: 'tls_failed',
     },
     {
@@ -80,7 +92,11 @@ test('classifies all required connection and runtime error categories with actio
     },
     {
       name: 'proxy_failed structured',
-      input: new ApiError('proxy_failed', 'proxyconnect tcp: dial tcp 127.0.0.1:8080: connect: connection refused', 502),
+      input: new ApiError(
+        'proxy_failed',
+        'proxyconnect tcp: dial tcp 127.0.0.1:8080: connect: connection refused',
+        502
+      ),
       wantCategory: 'proxy_failed',
     },
     {
@@ -103,7 +119,11 @@ test('classifies all required connection and runtime error categories with actio
     },
     {
       name: 'proxy_failed from invalid_proxy',
-      input: new ApiError('invalid_proxy', 'proxy scheme must be http://, https://, socks5://, or socks5h://', 400),
+      input: new ApiError(
+        'invalid_proxy',
+        'proxy scheme must be http://, https://, socks5://, or socks5h://',
+        400
+      ),
       wantCategory: 'proxy_failed',
     },
   ];
@@ -117,9 +137,18 @@ test('classifies all required connection and runtime error categories with actio
       assert.ok(info.nextSteps.length > 0, `${tc.name} (${locale}) missing nextSteps`);
       assert.equal(info.nextStep, info.nextSteps[0]);
       const formatted = formatErrorMessage(info, locale);
-      assert.ok(!formatted.includes('dial tcp'), `${tc.name} (${locale}) leaked Go dial error: ${formatted}`);
-      assert.ok(!formatted.includes('network_error'), `${tc.name} (${locale}) leaked raw error code: ${formatted}`);
-      assert.ok(!formatted.startsWith('['), `${tc.name} (${locale}) used [code] prefix: ${formatted}`);
+      assert.ok(
+        !formatted.includes('dial tcp'),
+        `${tc.name} (${locale}) leaked Go dial error: ${formatted}`
+      );
+      assert.ok(
+        !formatted.includes('network_error'),
+        `${tc.name} (${locale}) leaked raw error code: ${formatted}`
+      );
+      assert.ok(
+        !formatted.startsWith('['),
+        `${tc.name} (${locale}) used [code] prefix: ${formatted}`
+      );
     }
   }
 });

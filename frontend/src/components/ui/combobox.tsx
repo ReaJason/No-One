@@ -16,11 +16,7 @@ const Combobox = ComboboxPrimitive.Root;
 
 function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Trigger.Props) {
   return (
-    <ComboboxPrimitive.Trigger
-      data-slot="combobox-trigger"
-      className={cn(className)}
-      {...props}
-    >
+    <ComboboxPrimitive.Trigger data-slot="combobox-trigger" className={cn(className)} {...props}>
       {children}
       <HugeiconsIcon
         icon={ArrowDown01Icon}

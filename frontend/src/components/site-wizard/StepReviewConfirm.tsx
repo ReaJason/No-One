@@ -38,11 +38,7 @@ interface Props {
   headingRef?: React.RefObject<HTMLHeadingElement | null>;
 }
 
-export const StepReviewConfirm: React.FC<Props> = ({
-  controller: c,
-  onJumpToStep,
-  headingRef,
-}) => {
+export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep, headingRef }) => {
   const { t } = useI18n();
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
   const selectedGroup = c.groupOptions.find((g) => g.id === c.groupId);
@@ -158,7 +154,9 @@ export const StepReviewConfirm: React.FC<Props> = ({
         </div>
         <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
           <dt className="text-muted-foreground">{t('modal.connector_script')}</dt>
-          <dd className="font-mono text-foreground">{c.script?.filename || runtimeMeta.scriptFilename}</dd>
+          <dd className="font-mono text-foreground">
+            {c.script?.filename || runtimeMeta.scriptFilename}
+          </dd>
           {generatorModeSummary && (
             <>
               <dt className="text-muted-foreground">{t('wizard.review_script_mode')}</dt>

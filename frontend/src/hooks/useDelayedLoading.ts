@@ -3,10 +3,7 @@ import { useEffect, useState } from 'react';
 export const DEFAULT_LOADING_DELAY_MS = 150;
 
 // Delays visual loading indicators so fast local actions do not flash icons for a single frame.
-export function useDelayedLoading(
-  active: boolean,
-  delayMs = DEFAULT_LOADING_DELAY_MS
-): boolean {
+export function useDelayedLoading(active: boolean, delayMs = DEFAULT_LOADING_DELAY_MS): boolean {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {

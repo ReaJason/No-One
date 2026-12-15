@@ -174,7 +174,11 @@ export function isDesktopSession(): boolean {
 
 function getSessionToken(): string {
   const meta = document.querySelector('meta[name="noone-token"]');
-  return meta?.getAttribute('content')?.trim() || window.__NOONE__?.token?.trim() || readDevBrowserSessionToken();
+  return (
+    meta?.getAttribute('content')?.trim() ||
+    window.__NOONE__?.token?.trim() ||
+    readDevBrowserSessionToken()
+  );
 }
 
 export function hasSessionToken(): boolean {
@@ -268,11 +272,28 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-	listTrafficProfiles: () => req<{ traffic_profiles: TrafficProfile[] }>('/api/traffic-profiles'),
-	createTrafficProfile: (trafficProfile: TrafficProfile) => req<{ traffic_profile: TrafficProfile }>('/api/traffic-profiles', { method: 'POST', body: JSON.stringify(trafficProfile) }),
-	updateTrafficProfile: (id: string, trafficProfile: TrafficProfile) => req<{ traffic_profile: TrafficProfile }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(trafficProfile) }),
-	deleteTrafficProfile: (id: string) => req<{ ok: boolean }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-	previewTrafficProfile: (body: { traffic_profile?: TrafficProfile; traffic_profile_id?: string; sample?: string }) => req<TrafficProfilePreview>('/api/traffic-profiles/preview', { method: 'POST', body: JSON.stringify(body) }),
+  listTrafficProfiles: () => req<{ traffic_profiles: TrafficProfile[] }>('/api/traffic-profiles'),
+  createTrafficProfile: (trafficProfile: TrafficProfile) =>
+    req<{ traffic_profile: TrafficProfile }>('/api/traffic-profiles', {
+      method: 'POST',
+      body: JSON.stringify(trafficProfile),
+    }),
+  updateTrafficProfile: (id: string, trafficProfile: TrafficProfile) =>
+    req<{ traffic_profile: TrafficProfile }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(trafficProfile),
+    }),
+  deleteTrafficProfile: (id: string) =>
+    req<{ ok: boolean }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  previewTrafficProfile: (body: {
+    traffic_profile?: TrafficProfile;
+    traffic_profile_id?: string;
+    sample?: string;
+  }) =>
+    req<TrafficProfilePreview>('/api/traffic-profiles/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getWorkspace: () => req<WorkspaceInfo>('/api/workspace'),
   createDevBrowserSession: () =>
     req<DevBrowserSessionResult>('/api/dev/session', {
@@ -285,7 +306,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(tab ? { tab } : {}),
     }),
-  focusMainWindow: () => req<{ ok: boolean; mode: 'desktop' | 'browser' }>('/api/windows/main', { method: 'POST' }),
+  focusMainWindow: () =>
+    req<{ ok: boolean; mode: 'desktop' | 'browser' }>('/api/windows/main', { method: 'POST' }),
   setTheme: (mode: 'system' | 'light' | 'dark') =>
     req<{ ok: boolean; mode: string }>('/api/theme', {
       method: 'POST',
@@ -424,12 +446,20 @@ export const api = {
     }
   ) => req<{ site: Site }>(sitePath(id), { method: 'PATCH', body: JSON.stringify(body) }),
   archiveSite: (id: string) => req<{ site: Site }>(sitePath(id, '/archive'), { method: 'POST' }),
-  unarchiveSite: (id: string) => req<{ site: Site }>(sitePath(id, '/unarchive'), { method: 'POST' }),
+  unarchiveSite: (id: string) =>
+    req<{ site: Site }>(sitePath(id, '/unarchive'), { method: 'POST' }),
   deleteSite: (id: string) =>
     req<{ ok: boolean; deleted_site_id: string }>(sitePath(id), { method: 'DELETE' }),
   confirmCredential: (id: string) =>
     req<{ site: Site }>(sitePath(id, '/confirm-credential'), { method: 'POST' }),
-  generateScript: (id: string, runtime?: RuntimeType, profile?: string, javaOptions?: JavaGenOptions, trafficProfile?: TrafficProfile, trafficProfileId?: string) =>
+  generateScript: (
+    id: string,
+    runtime?: RuntimeType,
+    profile?: string,
+    javaOptions?: JavaGenOptions,
+    trafficProfile?: TrafficProfile,
+    trafficProfileId?: string
+  ) =>
     req<GeneratedScript>(sitePath(id, '/script'), {
       method: 'POST',
       body: JSON.stringify({
@@ -440,7 +470,14 @@ export const api = {
         ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
       }),
     }),
-  rotateKey: (id: string, runtime?: RuntimeType, profile?: string, javaOptions?: JavaGenOptions, trafficProfile?: TrafficProfile, trafficProfileId?: string) =>
+  rotateKey: (
+    id: string,
+    runtime?: RuntimeType,
+    profile?: string,
+    javaOptions?: JavaGenOptions,
+    trafficProfile?: TrafficProfile,
+    trafficProfileId?: string
+  ) =>
     req<GeneratedScript>(sitePath(id, '/rotate-key'), {
       method: 'POST',
       body: JSON.stringify({
@@ -493,7 +530,13 @@ export const api = {
   },
   fileRead: (
     siteId: string,
-    params: { path: string; mode?: 'bytes' | 'lines'; offset?: number; start_line?: number; limit?: number }
+    params: {
+      path: string;
+      mode?: 'bytes' | 'lines';
+      offset?: number;
+      start_line?: number;
+      limit?: number;
+    }
   ) => {
     const q = new URLSearchParams();
     q.set('path', params.path);
@@ -554,7 +597,13 @@ export const api = {
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(data as FsUploadResponse);
         } else {
-          reject(new ApiError(data.error_code || 'http_error', data.error_message || `HTTP ${xhr.status}`, xhr.status));
+          reject(
+            new ApiError(
+              data.error_code || 'http_error',
+              data.error_message || `HTTP ${xhr.status}`,
+              xhr.status
+            )
+          );
         }
       };
       xhr.onerror = () => {
@@ -580,7 +629,9 @@ export const api = {
     }),
   fileDownloadBrowser: async (siteId: string, remotePath: string): Promise<void> => {
     const q = new URLSearchParams({ path: remotePath });
-    const { blob, headers } = await reqBlobResponse(sitePath(siteId, `/files/download?${q.toString()}`));
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(siteId, `/files/download?${q.toString()}`)
+    );
     const filename = getRemoteBaseName(remotePath);
     await saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
   },
@@ -709,9 +760,14 @@ export const api = {
     const { blob, headers } = await reqBlobResponse(
       sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/artifact`)
     );
-    return saveBlobWithPicker(getRemoteBaseName(filename), blob, headers.get('content-type') || undefined, {
-      preferAnchorFallback: Boolean(options?.autoTrigger),
-    });
+    return saveBlobWithPicker(
+      getRemoteBaseName(filename),
+      blob,
+      headers.get('content-type') || undefined,
+      {
+        preferAnchorFallback: Boolean(options?.autoTrigger),
+      }
+    );
   },
 
   cmdExec: (siteId: string, body: CmdExecRequest, signal?: AbortSignal) =>
@@ -721,8 +777,7 @@ export const api = {
       signal,
     }),
 
-  listSitePlugins: (siteId: string) =>
-    req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
+  listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
   loadSitePlugin: (
     siteId: string,
     body: {
@@ -788,8 +843,13 @@ export const api = {
       body: JSON.stringify(body),
     }),
   revokeMCPSitePermission: (siteId: string) =>
-    req<{ ok: boolean }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, { method: 'DELETE' }),
-  logTailUrl: (siteId: string, params: { path: string; offset?: number; limit?: number; follow?: boolean }) => {
+    req<{ ok: boolean }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, {
+      method: 'DELETE',
+    }),
+  logTailUrl: (
+    siteId: string,
+    params: { path: string; offset?: number; limit?: number; follow?: boolean }
+  ) => {
     const q = new URLSearchParams({ path: params.path });
     if (params.offset !== undefined) q.set('offset', String(params.offset));
     if (params.limit !== undefined) q.set('limit', String(params.limit));

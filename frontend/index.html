@@ -8,10 +8,13 @@
       (() => {
         try {
           const saved = localStorage.getItem('noone-theme');
-          const mode = saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+          const mode =
+            saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
           const isDark =
             mode === 'dark' ||
-            (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            (mode === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
           document.documentElement.classList.toggle('dark', isDark);
           document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
           const savedLocale = localStorage.getItem('noone-locale');

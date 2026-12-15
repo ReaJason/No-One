@@ -1,7 +1,14 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { ApiError, type AppError, MAX_ASYNC_UPLOAD_BYTES, api, classifyError, formatErrorHint } from '@/api';
+import {
+  ApiError,
+  type AppError,
+  MAX_ASYNC_UPLOAD_BYTES,
+  api,
+  classifyError,
+  formatErrorHint,
+} from '@/api';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
 import {
   joinRemotePath,
@@ -138,7 +145,10 @@ export function useFileManagerController(
 
   const archived = Boolean(site.archived_at);
   const readyForFiles =
-    !archived && Boolean(site.endpoint) && site.credential_bound && site.status !== 'pending_deploy';
+    !archived &&
+    Boolean(site.endpoint) &&
+    site.credential_bound &&
+    site.status !== 'pending_deploy';
 
   const isEditorDirty =
     editing && activeFile !== null && editorText !== (activeFile.content_text || '');
@@ -399,11 +409,7 @@ export function useFileManagerController(
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editing, editorText, activeFile]);
 
-  async function readFileChunk(
-    filePath: string,
-    cursor: ReadCursor,
-    nextAnchors: number[]
-  ) {
+  async function readFileChunk(filePath: string, cursor: ReadCursor, nextAnchors: number[]) {
     if (offlineCachedMode) return;
     const seq = ++fileReadSeqRef.current;
     setBusy(true);

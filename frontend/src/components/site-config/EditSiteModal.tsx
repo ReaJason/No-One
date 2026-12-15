@@ -90,8 +90,8 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
   const contractChanged = Boolean(
     c.localSite &&
-      (c.runtime !== c.localSite.runtime ||
-        c.trafficProfileJSON !== serializeTrafficProfile(c.localSite.traffic_profile))
+    (c.runtime !== c.localSite.runtime ||
+      c.trafficProfileJSON !== serializeTrafficProfile(c.localSite.traffic_profile))
   );
 
   async function handleConfirmDeployment() {
@@ -374,9 +374,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       prev.map((r) => (r.id === id ? { ...r, [field]: val } : r))
                     )
                   }
-                  onRemoveRow={(id) =>
-                    c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))
-                  }
+                  onRemoveRow={(id) => c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))}
                   emptyTitle={t('empty.kv_headers')}
                   helperNote={t('modal.headers_secret_hint')}
                   namePlaceholder={t('modal.header_name_placeholder')}
@@ -586,7 +584,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           )}
 
           <DialogFooter className="shrink-0 border-t border-border bg-muted/20 p-4">
-            <Button type="button" variant="outline" onClick={() => c.requestClose()} disabled={c.isBusy}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => c.requestClose()}
+              disabled={c.isBusy}
+            >
               {t('common.cancel')}
             </Button>
             <DisabledTooltipWrapper reason={submitDisabledReason}>

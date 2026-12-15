@@ -23,5 +23,8 @@ test('segmentChineseHeading returns BudouX phrase chunks for Chinese headings an
 
   const mixed = segmentChineseHeading('已暴露的MCP工具');
   assert.equal(mixed.join(''), '已暴露的MCP工具');
-  assert.ok(mixed.some((chunk) => chunk.includes('MCP')), 'must not split ASCII acronym MCP');
+  assert.ok(
+    mixed.some((chunk) => chunk.includes('MCP')),
+    'must not split ASCII acronym MCP'
+  );
 });

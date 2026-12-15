@@ -103,12 +103,12 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
 
   const hasFilters = Boolean(
     filters.actor ||
-      filters.siteId ||
-      filters.decision ||
-      filters.action ||
-      filters.requestId.trim() ||
-      filters.highRiskOnly ||
-      filters.timeRange !== 'all'
+    filters.siteId ||
+    filters.decision ||
+    filters.action ||
+    filters.requestId.trim() ||
+    filters.highRiskOnly ||
+    filters.timeRange !== 'all'
   );
 
   const siteNameById = useMemo(() => {
@@ -117,15 +117,14 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     return map;
   }, [sites]);
 
-  const specificActions = useMemo(
-    () => mergeAuditActions(observedActions),
-    [observedActions]
-  );
+  const specificActions = useMemo(() => mergeAuditActions(observedActions), [observedActions]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const timeRangeInvalid =
     filters.timeRange === 'custom' &&
-    Boolean(resolveTimeRangeBounds(filters.timeRange, filters.customFrom, filters.customTo).invalid);
+    Boolean(
+      resolveTimeRangeBounds(filters.timeRange, filters.customFrom, filters.customTo).invalid
+    );
 
   async function loadWorkspace() {
     const seq = ++wsReqSeqRef.current;
@@ -302,12 +301,10 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
         to: bounds.to,
       });
       pushToast(
-        t(
-          res.truncated
-            ? 'local.toast_audit_exported_truncated'
-            : 'local.toast_audit_exported',
-          { count: res.count, filename: res.filename }
-        ),
+        t(res.truncated ? 'local.toast_audit_exported_truncated' : 'local.toast_audit_exported', {
+          count: res.count,
+          filename: res.filename,
+        }),
         'success'
       );
       void loadActivity();
@@ -339,12 +336,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
             </h2>
             <p className="text-[11px] text-muted-foreground">{t('local.restore_hint')}</p>
           </div>
-          <Button
-            size="sm"
-            data-testid="export-db-btn"
-            onClick={handleExport}
-            disabled={busy}
-          >
+          <Button size="sm" data-testid="export-db-btn" onClick={handleExport} disabled={busy}>
             {showExportSpinner ? (
               <Spinner data-icon="inline-start" />
             ) : (
@@ -661,9 +653,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         <div className="flex flex-col gap-1 font-mono text-xs">
                           <span className="text-foreground">{a.actor_type}</span>
                           {a.client_id && (
-                            <span className="text-[11px] text-muted-foreground">
-                              {a.client_id}
-                            </span>
+                            <span className="text-[11px] text-muted-foreground">{a.client_id}</span>
                           )}
                         </div>
                       </TableCell>
@@ -797,11 +787,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                     }}
                   >
                     {t('common.next')}
-                    <HugeiconsIcon
-                      icon={ArrowRight01Icon}
-                      strokeWidth={2}
-                      data-icon="inline-end"
-                    />
+                    <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
                   </Button>
                 </div>
               </div>
@@ -813,9 +799,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
       <ActivityDetailSheet
         entry={selectedEntry}
         siteName={
-          selectedEntry?.target_site_id
-            ? siteNameById[selectedEntry.target_site_id]
-            : undefined
+          selectedEntry?.target_site_id ? siteNameById[selectedEntry.target_site_id] : undefined
         }
         onClose={() => setSelectedEntry(null)}
         onFilterRequestId={commitRequestIdFilter}

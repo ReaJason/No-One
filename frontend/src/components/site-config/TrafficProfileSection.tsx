@@ -297,11 +297,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
       </button>
 
       {expanded && (
-        <Field
-          className={
-            wizardMode ? 'gap-3 border-t border-border/70 p-3' : undefined
-          }
-        >
+        <Field className={wizardMode ? 'gap-3 border-t border-border/70 p-3' : undefined}>
           <FieldDescription>{t('tp.description')}</FieldDescription>
           <div
             className={
@@ -311,10 +307,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
             }
           >
             <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="traffic-profile-select-input"
-                className="sr-only"
-              >
+              <label htmlFor="traffic-profile-select-input" className="sr-only">
                 {t('tp.select_profile_aria')}
               </label>
               <NativeSelect
@@ -472,7 +465,9 @@ export const TrafficProfileSection: React.FC<Props> = ({
                   {currentProfile.response.encoding})
                 </span>
                 {currentProfile.description && (
-                  <span className="truncate font-sans text-[11px]">{currentProfile.description}</span>
+                  <span className="truncate font-sans text-[11px]">
+                    {currentProfile.description}
+                  </span>
                 )}
               </div>
             )}

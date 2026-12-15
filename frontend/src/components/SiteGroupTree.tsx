@@ -126,7 +126,9 @@ function resolveHorizontalKeyAction(
   if (key === 'ArrowRight') {
     if (!current.hasSubgroups) return { type: 'noop' };
     if (!isExpanded) return { type: 'toggle', groupId: current.id };
-    return current.firstChildId ? { type: 'focus', groupId: current.firstChildId } : { type: 'noop' };
+    return current.firstChildId
+      ? { type: 'focus', groupId: current.firstChildId }
+      : { type: 'noop' };
   }
   if (current.hasSubgroups && isExpanded) return { type: 'toggle', groupId: current.id };
   return current.parentId ? { type: 'focus', groupId: current.parentId } : { type: 'noop' };
@@ -160,7 +162,10 @@ function resolveTreeKeyAction(
   }
   if (event.key === '*') {
     const expandableIds = visibleNodes
-      .filter((node) => node.parentId === current.parentId && node.hasSubgroups && !expandedIds.has(node.id))
+      .filter(
+        (node) =>
+          node.parentId === current.parentId && node.hasSubgroups && !expandedIds.has(node.id)
+      )
       .map((node) => node.id);
     return { type: 'expand', groupIds: expandableIds };
   }
@@ -252,7 +257,10 @@ export const SiteGroupTree: React.FC<Props> = ({
   }
 
   function handleDragOver(e: React.DragEvent, groupId: string) {
-    if (!e.dataTransfer.types.includes(SITE_DRAG_MIME) && !e.dataTransfer.types.includes('text/plain')) {
+    if (
+      !e.dataTransfer.types.includes(SITE_DRAG_MIME) &&
+      !e.dataTransfer.types.includes('text/plain')
+    ) {
       return;
     }
     e.preventDefault();
@@ -265,18 +273,13 @@ export const SiteGroupTree: React.FC<Props> = ({
   function handleDrop(e: React.DragEvent, groupId: string) {
     e.preventDefault();
     setDragOverGroupId(null);
-    const siteId =
-      e.dataTransfer.getData(SITE_DRAG_MIME) || e.dataTransfer.getData('text/plain');
+    const siteId = e.dataTransfer.getData(SITE_DRAG_MIME) || e.dataTransfer.getData('text/plain');
     if (siteId) {
       onDropSiteToGroup(siteId, groupId);
     }
   }
 
-  function renderNode(
-    node: SiteGroupTreeNode,
-    siblingIndex: number,
-    siblingCount: number
-  ) {
+  function renderNode(node: SiteGroupTreeNode, siblingIndex: number, siblingCount: number) {
     const { group, children, totalSiteCount, depth } = node;
     const displayName = getGroupDisplayName(group, defaultGroupLabel);
     const isSelected = isSitesTab && selectedGroupId === group.id;
@@ -297,7 +300,8 @@ export const SiteGroupTree: React.FC<Props> = ({
             'group/tree-row relative z-[1] flex h-7 w-full items-center gap-1 rounded-md pr-1 text-xs text-(--sidebar-muted) transition-colors duration-150 ease-(--nav-ease)',
             'hover:bg-sidebar-accent hover:text-sidebar-foreground',
             'has-[[role=treeitem]:focus-visible]:ring-1 has-[[role=treeitem]:focus-visible]:ring-sidebar-ring',
-            isSelected && 'bg-(--sidebar-hl-bg) font-medium text-sidebar-foreground shadow-(--sidebar-hl-shadow)',
+            isSelected &&
+              'bg-(--sidebar-hl-bg) font-medium text-sidebar-foreground shadow-(--sidebar-hl-shadow)',
             isDropTarget &&
               'bg-sidebar-primary/15 text-sidebar-primary ring-1 ring-inset ring-sidebar-primary'
           )}
@@ -373,9 +377,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 data-sidebar-lamp-icon="true"
                 className={cn(
                   'pointer-events-none inline-flex shrink-0 items-center justify-center transition-colors duration-150 ease-(--nav-ease)',
-                  isSelected
-                    ? 'text-sidebar-foreground'
-                    : 'text-muted-foreground'
+                  isSelected ? 'text-sidebar-foreground' : 'text-muted-foreground'
                 )}
               >
                 <HugeiconsIcon
@@ -383,8 +385,8 @@ export const SiteGroupTree: React.FC<Props> = ({
                     group.is_default
                       ? InboxIcon
                       : isExpanded && hasSubgroups
-                      ? FolderOpenIcon
-                      : Folder01Icon
+                        ? FolderOpenIcon
+                        : Folder01Icon
                   }
                   strokeWidth={2}
                   className="size-3.5 shrink-0"
@@ -496,9 +498,7 @@ export const SiteGroupTree: React.FC<Props> = ({
               style={{ left: `${(depth - 1) * 14 + 11}px` }}
             />
 
-            {children.map((child, index) =>
-              renderNode(child, index, children.length)
-            )}
+            {children.map((child, index) => renderNode(child, index, children.length))}
           </ul>
         )}
       </li>
@@ -558,9 +558,7 @@ export const SiteGroupTree: React.FC<Props> = ({
               aria-label={t('groups.tree_aria')}
               data-testid="site-group-tree"
             >
-              {treeNodes.map((node, index) =>
-                renderNode(node, index, treeNodes.length)
-              )}
+              {treeNodes.map((node, index) => renderNode(node, index, treeNodes.length))}
             </ul>
           )}
         </div>

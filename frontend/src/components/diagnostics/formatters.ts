@@ -321,19 +321,36 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
       put('php.ini_loaded_file', p.ini_loaded_file);
       put('php.ini_scanned_count', p.ini_scanned_count);
       put('php.error_log_path', p.error_log_path);
-      put('php.post_max_size', p.post_max_size_bytes !== undefined ? formatBytes(p.post_max_size_bytes) : undefined);
-      put('php.upload_max_filesize', p.upload_max_filesize_bytes !== undefined ? formatBytes(p.upload_max_filesize_bytes) : undefined);
+      put(
+        'php.post_max_size',
+        p.post_max_size_bytes !== undefined ? formatBytes(p.post_max_size_bytes) : undefined
+      );
+      put(
+        'php.upload_max_filesize',
+        p.upload_max_filesize_bytes !== undefined
+          ? formatBytes(p.upload_max_filesize_bytes)
+          : undefined
+      );
       put('php.allow_url_fopen', p.allow_url_fopen);
       if (p.opcache) {
         put('php.opcache.enabled', p.opcache.enabled);
         put('php.opcache.jit_enabled', p.opcache.jit_enabled);
-        put('php.opcache.hit_rate_pct', p.opcache.hit_rate_pct !== undefined ? `${p.opcache.hit_rate_pct}%` : undefined);
+        put(
+          'php.opcache.hit_rate_pct',
+          p.opcache.hit_rate_pct !== undefined ? `${p.opcache.hit_rate_pct}%` : undefined
+        );
         put('php.opcache.entry_count', p.opcache.entry_count);
-        put('php.opcache.mem_used', p.opcache.mem_used_bytes !== undefined ? formatBytes(p.opcache.mem_used_bytes) : undefined);
+        put(
+          'php.opcache.mem_used',
+          p.opcache.mem_used_bytes !== undefined ? formatBytes(p.opcache.mem_used_bytes) : undefined
+        );
       }
       if (p.apcu) {
         put('php.apcu.enabled', p.apcu.enabled);
-        put('php.apcu.mem_total', p.apcu.mem_total_bytes !== undefined ? formatBytes(p.apcu.mem_total_bytes) : undefined);
+        put(
+          'php.apcu.mem_total',
+          p.apcu.mem_total_bytes !== undefined ? formatBytes(p.apcu.mem_total_bytes) : undefined
+        );
       }
     }
     if (det?.dotnet) {
@@ -345,7 +362,10 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
       put('dotnet.is_iis_hosted', d.is_iis_hosted);
       put('dotnet.is_aspnet_core', d.is_aspnet_core);
       if (d.threadpool_worker_avail !== undefined && d.threadpool_worker_max !== undefined) {
-        put('dotnet.threadpool.worker', `${d.threadpool_worker_avail} / ${d.threadpool_worker_max}`);
+        put(
+          'dotnet.threadpool.worker',
+          `${d.threadpool_worker_avail} / ${d.threadpool_worker_max}`
+        );
       }
       if (d.threadpool_io_avail !== undefined && d.threadpool_io_max !== undefined) {
         put('dotnet.threadpool.io', `${d.threadpool_io_avail} / ${d.threadpool_io_max}`);
@@ -361,8 +381,14 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
       put('node.modules_abi', n.modules_abi);
       put('node.worker_threads_available', n.worker_threads_available);
       put('node.vm_available', n.vm_available);
-      put('node.external', n.external_bytes !== undefined ? formatBytes(n.external_bytes) : undefined);
-      put('node.array_buffers', n.array_buffers_bytes !== undefined ? formatBytes(n.array_buffers_bytes) : undefined);
+      put(
+        'node.external',
+        n.external_bytes !== undefined ? formatBytes(n.external_bytes) : undefined
+      );
+      put(
+        'node.array_buffers',
+        n.array_buffers_bytes !== undefined ? formatBytes(n.array_buffers_bytes) : undefined
+      );
       put('node.active_handles_count', n.active_handles_count);
       put('node.active_requests_count', n.active_requests_count);
     }
@@ -377,8 +403,14 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
     put('container.k8s_namespace', c.k8s_namespace);
     put('container.k8s_pod_name', c.k8s_pod_name);
     put('container.cgroup_version', c.cgroup_version ? `v${c.cgroup_version}` : undefined);
-    put('container.cgroup_mem_usage', c.cgroup_mem_usage_bytes !== undefined ? formatBytes(c.cgroup_mem_usage_bytes) : undefined);
-    put('container.cgroup_mem_limit', c.cgroup_mem_limit_bytes !== undefined ? formatBytes(c.cgroup_mem_limit_bytes) : undefined);
+    put(
+      'container.cgroup_mem_usage',
+      c.cgroup_mem_usage_bytes !== undefined ? formatBytes(c.cgroup_mem_usage_bytes) : undefined
+    );
+    put(
+      'container.cgroup_mem_limit',
+      c.cgroup_mem_limit_bytes !== undefined ? formatBytes(c.cgroup_mem_limit_bytes) : undefined
+    );
     put('container.cgroup_cpu_quota_cores', c.cgroup_cpu_quota_cores);
   }
 
@@ -403,8 +435,14 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
   if (meta) {
     put('meta.sample_id', meta.sample_id);
     put('meta.probe_scope', meta.probe_scope);
-    put('meta.probe_duration_ms', meta.probe_duration_ms !== undefined ? `${meta.probe_duration_ms}\u00A0ms` : undefined);
-    put('meta.plugin', meta.plugin_id && meta.plugin_version ? `${meta.plugin_id}@${meta.plugin_version}` : undefined);
+    put(
+      'meta.probe_duration_ms',
+      meta.probe_duration_ms !== undefined ? `${meta.probe_duration_ms}\u00A0ms` : undefined
+    );
+    put(
+      'meta.plugin',
+      meta.plugin_id && meta.plugin_version ? `${meta.plugin_id}@${meta.plugin_version}` : undefined
+    );
     put('meta.probe_warnings', meta.probe_warnings);
   }
 

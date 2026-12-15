@@ -35,7 +35,11 @@ import { FileManagerView } from '@/components/FileManagerView';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { PluginsView } from '@/components/PluginsView';
 import { SiteConfigModal } from '@/components/SiteConfigModal';
-import { renderCapabilityBadges, renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
+import {
+  renderCapabilityBadges,
+  renderStatusBadge,
+  renderTLSBadge,
+} from '@/components/sites/siteBadges';
 import {
   TerminalView,
   createInitialTerminalSession,
@@ -122,7 +126,11 @@ const CONFIG_ERROR_CATEGORIES: ReadonlySet<ErrorCategory> = new Set([
   'runtime_mismatch',
 ]);
 
-function canUseFileManager(site: Site | null, cachedMode: boolean, cachedDirCount: number): boolean {
+function canUseFileManager(
+  site: Site | null,
+  cachedMode: boolean,
+  cachedDirCount: number
+): boolean {
   if (!site) return false;
   if (site.archived_at) return false;
   if (site.runtime === 'asp') return false;
@@ -202,10 +210,7 @@ export interface QuickPathBookmark {
   path: string;
 }
 
-function extractQuickPaths(
-  snap: SysInfoSnapshotData | null,
-  t: TranslateFn
-): QuickPathBookmark[] {
+function extractQuickPaths(snap: SysInfoSnapshotData | null, t: TranslateFn): QuickPathBookmark[] {
   if (!snap?.filesystem) return [];
   const fs = snap.filesystem;
   const seen = new Set<string>();
@@ -250,7 +255,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   // Connection intermediate state & offline cached mode
   const [gateState, setGateState] = useState<GateState>('none');
   const [probeElapsedMs, setProbeElapsedMs] = useState(0);
-  const [probeError, setProbeError] = useState<{ code: string; message: string; status?: number } | null>(null);
+  const [probeError, setProbeError] = useState<{
+    code: string;
+    message: string;
+    status?: number;
+  } | null>(null);
   const [liveRttMs, setLiveRttMs] = useState<number | null>(null);
   const [reportedRuntime, setReportedRuntime] = useState<string>('');
   const [reconnecting, setReconnecting] = useState(false);
@@ -329,7 +338,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   const switchTab = useCallback(
     (next: SiteTab, fromUser = true, nextFilesView?: FileManagerSubView) => {
-      if (fromUser && tabRef.current === 'files' && next !== 'files' && fileEditorDirtyRef.current.dirty) {
+      if (
+        fromUser &&
+        tabRef.current === 'files' &&
+        next !== 'files' &&
+        fileEditorDirtyRef.current.dirty
+      ) {
         setPendingTabSwitch({ tab: next, filesView: nextFilesView });
         return;
       }
@@ -482,7 +496,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         }
 
         const isCached = gateStateRef.current === 'cached';
-        const filesOk = canUseFileManager(loaded, isCached, isCached ? listCachedDirs(loaded.id).length : 0);
+        const filesOk = canUseFileManager(
+          loaded,
+          isCached,
+          isCached ? listCachedDirs(loaded.id).length : 0
+        );
         const liveOk = canUseLiveTools(loaded, isCached);
         const curr = tabRef.current;
         if (
@@ -500,7 +518,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        const isNotFound = err instanceof ApiError && (err.status === 404 || err.code === 'not_found');
+        const isNotFound =
+          err instanceof ApiError && (err.status === 404 || err.code === 'not_found');
         if (isNotFound) {
           setSite(null);
           setLoadErrorRaw(null);
@@ -595,7 +614,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     });
 
     const onNavigateTab = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ tab?: SiteTab | 'transfers'; view?: FileManagerSubView }>).detail;
+      const detail = (ev as CustomEvent<{ tab?: SiteTab | 'transfers'; view?: FileManagerSubView }>)
+        .detail;
       if (detail?.tab === 'transfers') {
         openTransfersView();
       } else if (detail?.tab === 'files') {
@@ -665,8 +685,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     transfers.summary.active > 0
       ? transfers.summary.active
       : transfers.summary.failed > 0
-      ? transfers.summary.failed
-      : pendingBrowserExportCount;
+        ? transfers.summary.failed
+        : pendingBrowserExportCount;
   const quickPaths = useMemo(() => extractQuickPaths(latestSnapData, t), [latestSnapData, t]);
   const defaultTerminalCwd =
     latestSnapData?.filesystem?.working_dir || latestSnapData?.filesystem?.app_root || '';
@@ -870,8 +890,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         transfers.summary.failed > 0
                           ? 'bg-destructive/15 font-semibold text-destructive'
                           : transfers.summary.active > 0
-                          ? 'bg-primary/15 font-semibold text-primary'
-                          : 'bg-status-warn/15 font-semibold text-status-warn'
+                            ? 'bg-primary/15 font-semibold text-primary'
+                            : 'bg-status-warn/15 font-semibold text-status-warn'
                       )}
                     >
                       {filesNavTransferBadgeCount}
@@ -887,8 +907,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       site?.runtime === 'asp'
                         ? t('term.unsupported')
                         : terminalEnabled
-                        ? t('nav.terminal')
-                        : t('term.offline')
+                          ? t('nav.terminal')
+                          : t('term.offline')
                     }
                     data-testid="site-nav-terminal"
                     onClick={() => switchTab('terminal')}
@@ -987,7 +1007,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                             className="truncate rounded-sm font-mono text-[10px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                           >
                             {t('ws.target_hash')}{' '}
-                            {shortContractHash(site.traffic_profile_hash || site.traffic_profile.hash)}
+                            {shortContractHash(
+                              site.traffic_profile_hash || site.traffic_profile.hash
+                            )}
                           </span>
                         </TooltipLabel>
                       )}
@@ -1036,10 +1058,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       </Sidebar>
 
       <SidebarInset
-        className={cn(
-          'min-w-0 overflow-x-clip',
-          isViewportLocked && 'h-svh overflow-hidden'
-        )}
+        className={cn('min-w-0 overflow-x-clip', isViewportLocked && 'h-svh overflow-hidden')}
         data-testid="site-workspace-window"
       >
         <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
@@ -1049,10 +1068,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               {gateState === 'probing'
                 ? t('ws.connecting')
                 : gateState === 'failed'
-                ? t('ws.connection_failed')
-                : tab === 'files' && filesSubView === 'transfers'
-                ? `${sectionTitles.files} / ${t('nav.transfers')}`
-                : sectionTitles[tab]}
+                  ? t('ws.connection_failed')
+                  : tab === 'files' && filesSubView === 'transfers'
+                    ? `${sectionTitles.files} / ${t('nav.transfers')}`
+                    : sectionTitles[tab]}
               {site ? (
                 <span className="font-normal text-muted-foreground"> · {site.name}</span>
               ) : null}
@@ -1097,7 +1116,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   </span>
                 )}
                 {renderCapabilityBadges(site, t)}
-                {gateState === 'connected' && !site.archived_at &&
+                {gateState === 'connected' &&
+                  !site.archived_at &&
                   !isNativeWebSocketSite(site) &&
                   site.capabilities?.capabilities.memory_resident &&
                   (site.candidate_transports?.length ?? 0) > 0 &&
@@ -1112,7 +1132,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         try {
                           const result = await api.upgradeSiteTransport(site.id);
                           setSite(result.site);
-                          pushToast(t('ws.toast_transport_upgraded', { mode: result.active_transport }), 'success');
+                          pushToast(
+                            t('ws.toast_transport_upgraded', { mode: result.active_transport }),
+                            'success'
+                          );
                         } catch (err) {
                           pushNotification({
                             title: t('ws.notif_transport_failed_title'),
@@ -1276,7 +1299,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             )
           ) : gateState === 'probing' ? (
             /* Connection Intermediate Progress State */
-            <div className="flex flex-1 items-center justify-center py-12" data-testid="site-connect-gate">
+            <div
+              className="flex flex-1 items-center justify-center py-12"
+              data-testid="site-connect-gate"
+            >
               <div className="flex w-full max-w-lg flex-col gap-5">
                 <div className="flex items-baseline justify-between gap-3">
                   <div className="flex min-w-0 flex-col gap-1">
@@ -1304,8 +1330,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         st.done
                           ? 'text-status-ok'
                           : st.active
-                          ? 'font-medium text-foreground'
-                          : 'text-muted-foreground'
+                            ? 'font-medium text-foreground'
+                            : 'text-muted-foreground'
                       )}
                     >
                       {st.done ? (
@@ -1361,7 +1387,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       data-testid="skip-to-cache-btn"
                       onClick={() => handleEnterCachedMode(true)}
                     >
-                      <HugeiconsIcon icon={Database01Icon} strokeWidth={2} data-icon="inline-start" />
+                      <HugeiconsIcon
+                        icon={Database01Icon}
+                        strokeWidth={2}
+                        data-icon="inline-start"
+                      />
                       {t('ws.view_cached_count', { count: site.snapshot_count })}
                     </Button>
                   )}
@@ -1386,7 +1416,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     : () =>
                         void runLiveProbe(site, {
                           targetTabOnSuccess: initialRouteFromUrl.current?.tab ?? 'diagnostics',
-                          targetFilesViewOnSuccess: initialRouteFromUrl.current?.filesView ?? 'browser',
+                          targetFilesViewOnSuccess:
+                            initialRouteFromUrl.current?.filesView ?? 'browser',
                         })
                 }
                 retrying={false}
@@ -1435,7 +1466,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                     >
                       {t('ws.cached_summary', { snaps: site.snapshot_count })}
-                      {cachedDirCount > 0 ? t('ws.cached_dirs_suffix', { dirs: cachedDirCount }) : ''}
+                      {cachedDirCount > 0
+                        ? t('ws.cached_dirs_suffix', { dirs: cachedDirCount })
+                        : ''}
                       {' · '}
                       {t('ws.last_synced', {
                         time: formatRelativeTime(site.latest_snapshot_at, locale),
@@ -1453,7 +1486,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     onClick={() =>
                       void runLiveProbe(site, {
                         targetTabOnSuccess: initialRouteFromUrl.current?.tab ?? 'diagnostics',
-                        targetFilesViewOnSuccess: initialRouteFromUrl.current?.filesView ?? 'browser',
+                        targetFilesViewOnSuccess:
+                          initialRouteFromUrl.current?.filesView ?? 'browser',
                       })
                     }
                   >
@@ -1499,7 +1533,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               )}
 
               {!site.archived_at && !site.endpoint && (
-                <Alert className="border-primary/30 bg-primary/5" data-testid="pending-deploy-banner">
+                <Alert
+                  className="border-primary/30 bg-primary/5"
+                  data-testid="pending-deploy-banner"
+                >
                   <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="text-primary" />
                   <AlertTitle>{t('ws.endpoint_not_configured')}</AlertTitle>
                   <AlertAction>
@@ -1539,9 +1576,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   </AlertTitle>
                   {(probeErrorInfo || siteHasDrift) && (
                     <AlertDescription className="flex flex-col gap-1">
-                      {probeErrorInfo && (
-                        <span>{formatErrorMessage(probeErrorInfo, locale)}</span>
-                      )}
+                      {probeErrorInfo && <span>{formatErrorMessage(probeErrorInfo, locale)}</span>}
                       {siteHasDrift && (
                         <span className="text-status-warn">
                           {t('ws.drift_offline_hint', {
@@ -1563,7 +1598,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         {showReconnectSpinner ? (
                           <Spinner data-icon="inline-start" />
                         ) : (
-                          <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} data-icon="inline-start" />
+                          <HugeiconsIcon
+                            icon={Wifi01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
                         )}
                         {t('ws.reconnect')}
                       </Button>
@@ -1687,14 +1726,19 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           onUpdated={async (updated) => {
             setSite(updated);
             postSyncMessage({ type: 'sites-changed', siteId: updated.id });
-            if (updated.status === 'connected' && (gateState === 'failed' || gateState === 'cached')) {
+            if (
+              updated.status === 'connected' &&
+              (gateState === 'failed' || gateState === 'cached')
+            ) {
               setGateState('connected');
               gateStateRef.current = 'connected';
             } else if (
               !updated.archived_at &&
               Boolean(updated.endpoint) &&
               updated.credential_bound &&
-              (gateState === 'failed' || gateState === 'cached' || updated.status === 'pending_deploy')
+              (gateState === 'failed' ||
+                gateState === 'cached' ||
+                updated.status === 'pending_deploy')
             ) {
               runLiveProbe(updated, { background: false });
             }

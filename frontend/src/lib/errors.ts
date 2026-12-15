@@ -122,8 +122,8 @@ function extractError(input: ErrorInput): ExtractedError {
       typeof obj.message === 'string'
         ? obj.message
         : typeof obj.detail === 'string'
-        ? obj.detail
-        : '';
+          ? obj.detail
+          : '';
     const status = typeof obj.status === 'number' ? obj.status : 0;
     return { code: code || 'unknown', message: rawMsg.trim(), status };
   }
@@ -533,9 +533,7 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     en: {
       title: 'Invalid Configuration',
       summary: 'One or more configuration fields are invalid or conflict with current state.',
-      nextSteps: [
-        'Review the highlighted settings and fix invalid values before retrying.',
-      ],
+      nextSteps: ['Review the highlighted settings and fix invalid values before retrying.'],
     },
     zh: {
       title: '配置无效',
@@ -741,7 +739,9 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
     en: {
       title: 'Invalid Endpoint URL',
       summary: 'The configured Endpoint URL is missing or malformed.',
-      nextSteps: ['Enter a complete URL starting with http://, https://, ws://, or wss:// in Connection Settings.'],
+      nextSteps: [
+        'Enter a complete URL starting with http://, https://, ws://, or wss:// in Connection Settings.',
+      ],
     },
     zh: {
       title: '接入地址无效',
@@ -842,7 +842,8 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
   already_exists: {
     en: {
       title: 'Target Already Exists',
-      summary: 'A file or directory already exists at the destination path and overwrite is disabled.',
+      summary:
+        'A file or directory already exists at the destination path and overwrite is disabled.',
       nextSteps: ['Choose another destination path, or enable overwrite before retrying.'],
     },
     zh: {
@@ -926,7 +927,8 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
   cache_unsupported: {
     en: {
       title: 'Plugin Cache Not Supported',
-      summary: 'The target runtime runs in stateless ephemeral mode without persistent plugin caching.',
+      summary:
+        'The target runtime runs in stateless ephemeral mode without persistent plugin caching.',
       nextSteps: ['Invoke plugins directly without pre-staging them in remote memory.'],
     },
     zh: {

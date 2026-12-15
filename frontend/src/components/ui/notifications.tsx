@@ -260,10 +260,7 @@ export function useNotifications() {
   }, []);
 
   const items = storeState.items;
-  const visibleItems = useMemo(
-    () => items.filter((item) => item.visibleOnScreen),
-    [items]
-  );
+  const visibleItems = useMemo(() => items.filter((item) => item.visibleOnScreen), [items]);
   const waitingCount = useMemo(
     () => items.filter((item) => !item.read || (item.requiresDecision && !item.handled)).length,
     [items]
@@ -338,7 +335,11 @@ const NotificationAvatar: React.FC<{ item: AppNotification }> = ({ item }) => {
   );
 };
 
-function formatNotifTimestamp(createdAt: number, locale: 'en' | 'zh', justNowLabel: string): string {
+function formatNotifTimestamp(
+  createdAt: number,
+  locale: 'en' | 'zh',
+  justNowLabel: string
+): string {
   if (Date.now() - createdAt < 45_000) return justNowLabel;
   return formatRelativeTime(new Date(createdAt).toISOString(), locale);
 }
@@ -404,17 +405,19 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
   const targetHeight = expanded
     ? measuredHeight || undefined
     : index === 0
-    ? measuredHeight || undefined
-    : frontHeight || measuredHeight || undefined;
+      ? measuredHeight || undefined
+      : frontHeight || measuredHeight || undefined;
 
   const translateX = dismissing ? 48 : swipeX;
   const cardShadow = expanded
     ? 'var(--notif-shadow-list)'
     : index === 0
-    ? 'var(--notif-shadow-front)'
-    : 'var(--notif-shadow-list)';
+      ? 'var(--notif-shadow-front)'
+      : 'var(--notif-shadow-list)';
 
-  const sortedActions = [...item.actions].sort((a, b) => Number(Boolean(a.primary)) - Number(Boolean(b.primary)));
+  const sortedActions = [...item.actions].sort(
+    (a, b) => Number(Boolean(a.primary)) - Number(Boolean(b.primary))
+  );
 
   return (
     <div
@@ -762,12 +765,7 @@ export const NotificationBell: React.FC = () => {
             </div>
             <div className="flex items-center gap-1">
               {items.some((item) => !item.requiresDecision || item.handled) && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={clearHandledNotifications}
-                >
+                <Button type="button" size="xs" variant="ghost" onClick={clearHandledNotifications}>
                   {t('notif.clear_handled')}
                 </Button>
               )}

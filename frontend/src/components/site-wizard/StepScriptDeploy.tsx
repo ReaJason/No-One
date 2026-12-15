@@ -108,7 +108,9 @@ const ArtifactAndGuideSection: React.FC<{
         {!c.scriptLoading && !scriptError && awaitingGenerate && (
           <div
             className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
-            data-testid={mode === 'advanced' ? 'javagen-awaiting-artifact' : 'builtin-awaiting-artifact'}
+            data-testid={
+              mode === 'advanced' ? 'javagen-awaiting-artifact' : 'builtin-awaiting-artifact'
+            }
           >
             <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-3.5 shrink-0" />
             <span>{t('wizard.builtin_pending_artifact_title')}</span>
@@ -131,7 +133,11 @@ const ArtifactAndGuideSection: React.FC<{
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-4 shrink-0 text-primary" />
+                  <HugeiconsIcon
+                    icon={CodeIcon}
+                    strokeWidth={2}
+                    className="size-4 shrink-0 text-primary"
+                  />
                   <span className="wrap-anywhere font-mono text-xs font-semibold text-foreground">
                     {script.filename}
                   </span>
@@ -202,7 +208,9 @@ const ArtifactAndGuideSection: React.FC<{
             </div>
 
             {isStale && (
-              <p className="text-[11px] text-status-warn">{t('wizard.script_artifact_stale_desc')}</p>
+              <p className="text-[11px] text-status-warn">
+                {t('wizard.script_artifact_stale_desc')}
+              </p>
             )}
           </>
         )}
@@ -298,9 +306,13 @@ const ArtifactAndGuideSection: React.FC<{
                     ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
                     : ''}
                 </pre>
-                <p className="text-[11px] text-muted-foreground">{t('modal.preview_psk_redacted')}</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {t('modal.preview_psk_redacted')}
+                </p>
                 {previewSource.length > 4000 && (
-                  <p className="text-[11px] text-muted-foreground">{t('modal.preview_truncated')}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t('modal.preview_truncated')}
+                  </p>
                 )}
               </div>
             )}
@@ -453,8 +465,8 @@ export const StepScriptDeploy: React.FC<Props> = ({
             {!hasGeneratedBuiltin
               ? t('modal.javagen_generate')
               : c.isBuiltinDirty
-              ? t('modal.javagen_regenerate')
-              : t('modal.javagen_generated')}
+                ? t('modal.javagen_regenerate')
+                : t('modal.javagen_generated')}
           </Button>
         </div>
       </div>
@@ -525,7 +537,10 @@ export const StepScriptDeploy: React.FC<Props> = ({
       </div>
 
       {isJava && showJavaGenUnavailable && (
-        <p className="-mt-1.5 text-[11px] text-muted-foreground" data-testid="javagen-unavailable-hint">
+        <p
+          className="-mt-1.5 text-[11px] text-muted-foreground"
+          data-testid="javagen-unavailable-hint"
+        >
           {t('modal.javagen_unavailable')}
         </p>
       )}

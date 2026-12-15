@@ -55,10 +55,7 @@ export function getChunkPaginationMeta(
   linesLimit: number
 ): ChunkPaginationMeta {
   const effectiveMode = resolveEffectiveReadMode(mode, file.is_binary);
-  const chunkLimit =
-    effectiveMode === 'lines'
-      ? Math.max(1, linesLimit)
-      : Math.max(1, bytesLimit);
+  const chunkLimit = effectiveMode === 'lines' ? Math.max(1, linesLimit) : Math.max(1, bytesLimit);
 
   const hasPrev = effectiveMode === 'lines' ? file.offset > 1 : file.offset > 0;
   const hasNext = !file.eof;

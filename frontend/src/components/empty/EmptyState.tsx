@@ -169,7 +169,9 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
           </div>
         )}
         <div {...liveProps}>
-          <div className="font-heading text-sm font-medium text-balance text-foreground">{title}</div>
+          <div className="font-heading text-sm font-medium text-balance text-foreground">
+            {title}
+          </div>
           {description && (
             <div className="mt-1.5 text-xs/relaxed text-balance text-muted-foreground">
               {description}

@@ -333,9 +333,7 @@ export const FileViewerPanel: React.FC<Props> = ({
               </SegmentedControlItem>
             </DisabledTooltipWrapper>
           </SegmentedControl>
-          {!activeFile.is_binary && (
-            <span aria-hidden="true" className="h-4 w-px bg-border" />
-          )}
+          {!activeFile.is_binary && <span aria-hidden="true" className="h-4 w-px bg-border" />}
           {!activeFile.is_binary && activeFile.file_size > BYTES_CHUNK_LIMIT_DEFAULT && (
             <TooltipLabel
               content={t('fm.tail_chunk_title', { size: fmtSize(bytesChunkLimit, false) })}
@@ -385,12 +383,7 @@ export const FileViewerPanel: React.FC<Props> = ({
           )}
           {editing && (
             <>
-              <Button
-                size="xs"
-                data-testid="fs-save-edit-btn"
-                onClick={onSaveEdit}
-                disabled={busy}
-              >
+              <Button size="xs" data-testid="fs-save-edit-btn" onClick={onSaveEdit} disabled={busy}>
                 {showSaveSpinner && <Spinner data-icon="inline-start" />}
                 {t('common.save')}
               </Button>
@@ -539,7 +532,9 @@ export const FileViewerPanel: React.FC<Props> = ({
                   />
                 ) : (
                   <div className="p-3 text-muted-foreground">
-                    {emptyContentBeyondEof ? t('fm.chunk_empty_beyond_eof') : t('fm.empty_file_marker')}
+                    {emptyContentBeyondEof
+                      ? t('fm.chunk_empty_beyond_eof')
+                      : t('fm.empty_file_marker')}
                   </div>
                 )
               ) : (
@@ -638,7 +633,11 @@ export const FileViewerPanel: React.FC<Props> = ({
                 </Button>
               </div>
               {jumpError && (
-                <span role="alert" className="text-[10px] text-destructive" data-testid="fs-chunk-jump-error">
+                <span
+                  role="alert"
+                  className="text-[10px] text-destructive"
+                  data-testid="fs-chunk-jump-error"
+                >
                   {jumpError}
                 </span>
               )}

@@ -1,10 +1,6 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import {
-  AlertCircleIcon,
-  CheckmarkCircle02Icon,
-  Wifi01Icon,
-} from '@hugeicons/core-free-icons';
+import { AlertCircleIcon, CheckmarkCircle02Icon, Wifi01Icon } from '@hugeicons/core-free-icons';
 
 import { classifyError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
@@ -50,8 +46,8 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
     state.status === 'testing'
       ? Math.min(92, Math.round(18 + (state.elapsedMs / 8000) * 74))
       : state.status === 'ok'
-      ? 100
-      : 0;
+        ? 100
+        : 0;
 
   if (state.status === 'testing') {
     return (
@@ -86,7 +82,8 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
           </span>
           {state.rttMs !== undefined && (
             <span className="font-mono text-[11px] tabular-nums text-status-ok">
-              {state.rttMs}{'\u00A0'}ms
+              {state.rttMs}
+              {'\u00A0'}ms
             </span>
           )}
           {state.runtimeMatch === false && (

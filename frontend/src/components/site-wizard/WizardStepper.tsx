@@ -54,7 +54,8 @@ export const WizardStepper: React.FC<Props> = ({
               }}
               className={cn(
                 'flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors',
-                isCurrent && 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border',
+                isCurrent &&
+                  'bg-background font-medium text-foreground shadow-xs ring-1 ring-border',
                 !isCurrent &&
                   clickable &&
                   'cursor-pointer text-foreground/80 hover:bg-muted hover:text-foreground',
@@ -70,7 +71,11 @@ export const WizardStepper: React.FC<Props> = ({
                 )}
               >
                 {!isCurrent && isCompleted ? (
-                  <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-3.5" />
+                  <HugeiconsIcon
+                    icon={CheckmarkCircle02Icon}
+                    strokeWidth={2}
+                    className="size-3.5"
+                  />
                 ) : (
                   step.id
                 )}

@@ -242,29 +242,29 @@ export const HomeView: React.FC<Props> = ({
           {/* Primary Actions Bar */}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="outline" size="sm" onClick={onOpenQuickSwitcher}>
-                <HugeiconsIcon icon={Search01Icon} strokeWidth={2} data-icon="inline-start" />
-                {t('home.quick_search')}
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('home.quick_search')}
+            </Button>
+            {checkableCount > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="check-all-sites-btn"
+                disabled={checkingAll}
+                onClick={() => void handleCheckAll()}
+              >
+                {showCheckingAllSpinner ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {showCheckingAllSpinner ? t('sites.checking') : t('sites.check_all')}
               </Button>
-              {checkableCount > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-testid="check-all-sites-btn"
-                  disabled={checkingAll}
-                  onClick={() => void handleCheckAll()}
-                >
-                  {showCheckingAllSpinner ? (
-                    <Spinner data-icon="inline-start" />
-                  ) : (
-                    <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} data-icon="inline-start" />
-                  )}
-                  {showCheckingAllSpinner ? t('sites.checking') : t('sites.check_all')}
-                </Button>
-              )}
-              <Button size="sm" data-testid="open-create-site-btn" onClick={() => openCreateModal()}>
-                <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-                {t('sites.new_site')}
-              </Button>
+            )}
+            <Button size="sm" data-testid="open-create-site-btn" onClick={() => openCreateModal()}>
+              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('sites.new_site')}
+            </Button>
           </div>
 
           {/* KPI Overview Cards */}
@@ -475,19 +475,23 @@ export const HomeView: React.FC<Props> = ({
                         <TruncatedTooltip className="font-mono text-[11px] text-muted-foreground">
                           {st.endpoint || getRuntimeMeta(st.runtime, t).fullLabel}
                         </TruncatedTooltip>
-                        {st.last_error && (() => {
-                          const errInfo = classifyError(st.last_error, locale);
-                          return (
-                            <TooltipLabel content={formatErrorMessage(errInfo, locale)} touchBehavior="tap">
-                              <span
-                                tabIndex={0}
-                                className="max-w-96 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                        {st.last_error &&
+                          (() => {
+                            const errInfo = classifyError(st.last_error, locale);
+                            return (
+                              <TooltipLabel
+                                content={formatErrorMessage(errInfo, locale)}
+                                touchBehavior="tap"
                               >
-                                {errInfo.title}
-                              </span>
-                            </TooltipLabel>
-                          );
-                        })()}
+                                <span
+                                  tabIndex={0}
+                                  className="max-w-96 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                                >
+                                  {errInfo.title}
+                                </span>
+                              </TooltipLabel>
+                            );
+                          })()}
                       </div>
                       <div className="flex items-center gap-2">
                         {canPing && (

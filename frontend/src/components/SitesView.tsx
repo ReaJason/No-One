@@ -29,7 +29,13 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { pushNotification } from '@/components/ui/notifications';
-import { dismissToast, pushProgressToast, pushToast, pushUndoToast, resolveToast } from '@/components/ui/toast';
+import {
+  dismissToast,
+  pushProgressToast,
+  pushToast,
+  pushUndoToast,
+  resolveToast,
+} from '@/components/ui/toast';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { clearSiteDirCache } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
@@ -413,7 +419,9 @@ export const SitesView: React.FC<Props> = ({
   }
 
   async function handleBulkUnarchive() {
-    const targets = sites.filter((site) => selectedSiteIds.has(site.id) && Boolean(site.archived_at));
+    const targets = sites.filter(
+      (site) => selectedSiteIds.has(site.id) && Boolean(site.archived_at)
+    );
     if (targets.length === 0) return;
     setBulkBusy(true);
     setBulkFailures([]);
@@ -529,12 +537,16 @@ export const SitesView: React.FC<Props> = ({
 
   async function handleBulkMoveGroup(groupId: string) {
     if (!groupId) return;
-    const targets = sites.filter((site) => selectedSiteIds.has(site.id) && site.group_id !== groupId);
+    const targets = sites.filter(
+      (site) => selectedSiteIds.has(site.id) && site.group_id !== groupId
+    );
     if (targets.length === 0) return;
     setBulkBusy(true);
     setBulkFailures([]);
     setBulkGroupId(groupId);
-    const previousById = new Map(targets.map((site) => [site.id, site.group_id || DEFAULT_GROUP_ID]));
+    const previousById = new Map(
+      targets.map((site) => [site.id, site.group_id || DEFAULT_GROUP_ID])
+    );
     const results = await Promise.allSettled(
       targets.map((site) => api.updateSite(site.id, { group_id: groupId }))
     );

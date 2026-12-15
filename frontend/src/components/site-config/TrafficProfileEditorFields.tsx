@@ -83,7 +83,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   const { t } = useI18n();
   const [showFallback, setShowFallback] = useState(false);
 
-  const effectiveProtocol: TrafficProfileProtocol = protocolMode || effectiveTrafficProtocol(profile);
+  const effectiveProtocol: TrafficProfileProtocol =
+    protocolMode || effectiveTrafficProtocol(profile);
   const isWSMode = effectiveProtocol === 'ws';
   const availableRequestCarriers = isWSMode ? WS_REQUEST_CARRIERS : REQUEST_CARRIERS;
   const availableResponseCarriers = isWSMode ? WS_RESPONSE_CARRIERS : RESPONSE_CARRIERS;
@@ -174,7 +175,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         {profile && (
           <span className="font-mono text-[10px] text-muted-foreground">
             {isWSMode ? 'WS' : profile.request.method} · {profile.request.carrier.type} (
-            {profile.request.encoding}) → {profile.response.carrier.type} ({profile.response.encoding})
+            {profile.request.encoding}) → {profile.response.carrier.type} (
+            {profile.response.encoding})
           </span>
         )}
       </div>
@@ -675,7 +677,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       className="col-span-3 h-7 font-mono text-[11px]"
                       aria-label={t('tp.match_name')}
                       placeholder={t('tp.match_name')}
-                      disabled={readOnly || rule.location === 'path' || rule.location === 'content_type'}
+                      disabled={
+                        readOnly || rule.location === 'path' || rule.location === 'content_type'
+                      }
                       value={rule.name || ''}
                       onChange={(e) => updateMatchRule(idx, { name: e.target.value })}
                     />
@@ -854,7 +858,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         )}
         {preview && (
           <div className="flex flex-col gap-2 pt-1" data-testid="traffic-profile-preview-box">
-            <div className="text-[10px] font-semibold text-foreground">{t('tp.preview_run_result')}</div>
+            <div className="text-[10px] font-semibold text-foreground">
+              {t('tp.preview_run_result')}
+            </div>
             <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
               <span className="text-foreground">
                 {t('tp.script_hash_label')} {shortContractHash(preview.contract_hash)}
@@ -876,9 +882,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                   }
                   data-testid="traffic-preview-json-badge"
                 >
-                  {preview.json_valid
-                    ? t('tp.preview_json_valid')
-                    : t('tp.preview_json_invalid')}
+                  {preview.json_valid ? t('tp.preview_json_valid') : t('tp.preview_json_invalid')}
                 </span>
               )}
             </div>

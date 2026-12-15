@@ -356,10 +356,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
             <AlertDialogCancel onClick={onCloseOverwriteConfirm}>
               {t('common.cancel')}
             </AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => overwriteConfirm?.onConfirm()}
-            >
+            <AlertDialogAction variant="destructive" onClick={() => overwriteConfirm?.onConfirm()}>
               {t('common.overwrite')}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -401,7 +398,9 @@ export const FileManagerDialogs: React.FC<Props> = ({
             </Field>
           )}
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={onCloseDeleteTarget}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogCancel onClick={onCloseDeleteTarget}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               data-testid="fs-confirm-delete-btn"

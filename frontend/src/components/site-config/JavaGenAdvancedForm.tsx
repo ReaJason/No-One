@@ -37,10 +37,7 @@ import type {
   JavaTrafficMatchMode,
 } from '@/types';
 
-const JAVA_COMPONENTS_BY_CONTAINER: Record<
-  string,
-  { id: JavaComponent; labelKey: string }[]
-> = {
+const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey: string }[]> = {
   tomcat: [
     { id: 'filter', labelKey: 'modal.javagen_component_filter' },
     { id: 'jakarta_filter', labelKey: 'modal.javagen_component_jakarta_filter' },
@@ -122,7 +119,10 @@ const JAVA_CONTAINER_OPTIONS = Object.keys(JAVA_COMPONENTS_BY_CONTAINER).map((va
 }));
 
 function serverContainerId(name: string): JavaContainer {
-  const normalized = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
   return normalized === 'springwebmvc'
     ? 'spring_mvc'
     : normalized === 'springwebflux'
@@ -375,7 +375,11 @@ const CheckboxRow: React.FC<{
         htmlFor={id}
         className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
       >
-        <HugeiconsIcon icon={icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
+        <HugeiconsIcon
+          icon={icon}
+          strokeWidth={2}
+          className="size-4 shrink-0 text-muted-foreground"
+        />
         <span>{label}</span>
       </label>
     </div>
@@ -396,10 +400,7 @@ const CheckboxOption: React.FC<{
       checked={checked}
       onCheckedChange={(value) => onCheckedChange(Boolean(value))}
     />
-    <label
-      htmlFor={id}
-      className="cursor-pointer text-xs font-medium text-foreground select-none"
-    >
+    <label htmlFor={id} className="cursor-pointer text-xs font-medium text-foreground select-none">
       {label}
     </label>
     <InfoTooltip label={label} text={tooltip} />
@@ -497,9 +498,7 @@ const JavaGenTrafficGateSection: React.FC<{
           <FieldDescription>{t('modal.javagen_traffic_gate_desc')}</FieldDescription>
 
           <Field className="gap-2">
-            <FieldLabel id="javagen-traffic-mode-label">
-              {t('modal.javagen_gate_mode')}
-            </FieldLabel>
+            <FieldLabel id="javagen-traffic-mode-label">{t('modal.javagen_gate_mode')}</FieldLabel>
             <SegmentedControl
               size="sm"
               aria-labelledby="javagen-traffic-mode-label"
@@ -996,7 +995,9 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               className="font-mono text-xs"
               value={javaOpts.url_pattern || ''}
               onChange={(e) => onChangeOpts((prev) => ({ ...prev, url_pattern: e.target.value }))}
-              placeholder={componentUrlPattern(javaOpts.component) || (isStandalone ? '/noone' : '/*')}
+              placeholder={
+                componentUrlPattern(javaOpts.component) || (isStandalone ? '/noone' : '/*')
+              }
             />
           </Field>
         ) : (

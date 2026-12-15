@@ -99,12 +99,12 @@ export const SiteInspectorSheet: React.FC<Props> = ({
         site.runtime === 'asp'
           ? t('ws.fm_asp_unsupported')
           : site.archived_at
-          ? t('ws.fm_archived')
-          : !site.credential_bound
-          ? t('ws.fm_need_rebind')
-          : !readyForLiveTools
-          ? t('ws.fm_need_connect')
-          : undefined,
+            ? t('ws.fm_archived')
+            : !site.credential_bound
+              ? t('ws.fm_need_rebind')
+              : !readyForLiveTools
+                ? t('ws.fm_need_connect')
+                : undefined,
     },
     {
       id: 'terminal',
@@ -115,10 +115,10 @@ export const SiteInspectorSheet: React.FC<Props> = ({
         site.runtime === 'asp'
           ? t('term.unsupported')
           : site.archived_at
-          ? t('term.archived')
-          : !readyForLiveTools
-          ? t('ws.fm_need_connect')
-          : undefined,
+            ? t('term.archived')
+            : !readyForLiveTools
+              ? t('ws.fm_need_connect')
+              : undefined,
     },
     {
       id: 'plugins',
@@ -128,8 +128,8 @@ export const SiteInspectorSheet: React.FC<Props> = ({
       disabledReason: site.archived_at
         ? t('ws.fm_archived')
         : !readyForLiveTools
-        ? t('ws.fm_need_connect')
-        : undefined,
+          ? t('ws.fm_need_connect')
+          : undefined,
     },
   ];
 
@@ -164,7 +164,8 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 {renderStatusBadge(site, t)}
                 {rttMs !== undefined && site.status === 'connected' && (
                   <span className="font-mono text-[11px] tabular-nums text-status-ok">
-                    {rttMs}{'\u00A0'}ms
+                    {rttMs}
+                    {'\u00A0'}ms
                   </span>
                 )}
               </div>
@@ -298,7 +299,9 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-3">
               <dt className="text-muted-foreground">{t('sites.inspector_last_connected')}</dt>
               <TooltipLabel
-                content={site.last_connected_at ? formatLocalDateTime(site.last_connected_at) : undefined}
+                content={
+                  site.last_connected_at ? formatLocalDateTime(site.last_connected_at) : undefined
+                }
                 touchBehavior="tap"
               >
                 <dd

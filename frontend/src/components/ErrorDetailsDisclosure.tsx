@@ -29,7 +29,10 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({ error, className }) =>
   }
 
   return (
-    <div className={cn('text-[11px] text-muted-foreground', className)} data-testid="connection-error-details">
+    <div
+      className={cn('text-[11px] text-muted-foreground', className)}
+      data-testid="connection-error-details"
+    >
       <button
         type="button"
         aria-expanded={open}

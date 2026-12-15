@@ -353,22 +353,26 @@ export const PluginsView: React.FC<Props> = ({
         </Alert>
       )}
 
-      {error && data && (
-        <ErrorFeedbackPanel error={error} compact />
-      )}
+      {error && data && <ErrorFeedbackPanel error={error} compact />}
 
       {/* Top Capacity Strip & Actions */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="grid grid-cols-2 gap-x-8 gap-y-2 sm:grid-cols-4">
           <div>
             <div className="text-[11px] text-muted-foreground">{t('plugins.cache_mode')}</div>
-            <div className="font-mono text-sm font-semibold text-foreground" data-testid="plugins-cache-mode">
+            <div
+              className="font-mono text-sm font-semibold text-foreground"
+              data-testid="plugins-cache-mode"
+            >
               {loading && !data ? <Skeleton className="h-5 w-16" /> : data?.cache_mode || '-'}
             </div>
           </div>
           <div>
             <div className="text-[11px] text-muted-foreground">{t('plugins.slots')}</div>
-            <div className="font-mono text-sm font-semibold tabular-nums text-foreground" data-testid="plugins-slot-usage">
+            <div
+              className="font-mono text-sm font-semibold tabular-nums text-foreground"
+              data-testid="plugins-slot-usage"
+            >
               {loading && !data ? (
                 <Skeleton className="h-5 w-16" />
               ) : data ? (
@@ -489,15 +493,15 @@ export const PluginsView: React.FC<Props> = ({
                           !b.supported
                             ? 'bg-muted text-muted-foreground'
                             : b.loaded
-                            ? 'bg-status-ok/15 text-status-ok'
-                            : 'bg-muted text-muted-foreground'
+                              ? 'bg-status-ok/15 text-status-ok'
+                              : 'bg-muted text-muted-foreground'
                         )}
                       >
                         {!b.supported
                           ? 'N/A'
                           : b.loaded
-                          ? t('plugins.staged')
-                          : t('plugins.not_loaded')}
+                            ? t('plugins.staged')
+                            : t('plugins.not_loaded')}
                       </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-muted-foreground">
@@ -677,9 +681,7 @@ export const PluginsView: React.FC<Props> = ({
           <form onSubmit={handleLoadCustomSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="custom-plugin-file">
-                  {t('plugins.artifact_file')}
-                </FieldLabel>
+                <FieldLabel htmlFor="custom-plugin-file">{t('plugins.artifact_file')}</FieldLabel>
                 <Input
                   id="custom-plugin-file"
                   type="file"
@@ -687,10 +689,10 @@ export const PluginsView: React.FC<Props> = ({
                     site.runtime === 'java'
                       ? '.class,.jar'
                       : site.runtime === 'dotnet'
-                      ? '.dll'
-                      : site.runtime === 'php'
-                      ? '.php'
-                      : '.js,.cjs,.mjs'
+                        ? '.dll'
+                        : site.runtime === 'php'
+                          ? '.php'
+                          : '.js,.cjs,.mjs'
                   }
                   onChange={handleFileSelect}
                 />
@@ -764,7 +766,10 @@ export const PluginsView: React.FC<Props> = ({
           if (!open) setInvokeTarget(null);
         }}
       >
-        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-lg" data-testid="invoke-plugin-modal">
+        <DialogContent
+          className="max-h-[88vh] overflow-y-auto sm:max-w-lg"
+          data-testid="invoke-plugin-modal"
+        >
           <DialogHeader>
             <DialogTitle className="font-mono text-sm">
               {t('plugins.invoke_modal_title')} · {invokeTarget?.id}@{invokeTarget?.ver}
@@ -836,7 +841,9 @@ export const PluginsView: React.FC<Props> = ({
                   <span>
                     cache_hit={invokeResult.cache_hit ? '1' : '0'} · {invokeResult.duration_ms} ms
                   </span>
-                  <span>{t('plugins.result_keys', { count: Object.keys(invokeResult.result).length })}</span>
+                  <span>
+                    {t('plugins.result_keys', { count: Object.keys(invokeResult.result).length })}
+                  </span>
                 </div>
                 <pre className="max-h-60 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
                   {JSON.stringify(invokeResult.result, null, 2)}

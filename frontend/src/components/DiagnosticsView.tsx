@@ -33,7 +33,14 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { pushNotification } from '@/components/ui/notifications';
 import { dismissToast, pushProgressToast, pushToast, resolveToast } from '@/components/ui/toast';
@@ -141,7 +148,9 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="font-heading text-sm font-semibold text-foreground"><ZhHeadingText>{t('diag.os')}</ZhHeadingText></h2>
+        <h2 className="font-heading text-sm font-semibold text-foreground">
+          <ZhHeadingText>{t('diag.os')}</ZhHeadingText>
+        </h2>
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           {container?.is_container && (
             <span className="font-medium text-primary">
@@ -152,7 +161,10 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
             </span>
           )}
           {meta?.probe_duration_ms !== undefined && meta.probe_duration_ms > 0 && (
-            <span className="font-mono tabular-nums">{meta.probe_duration_ms}{'\u00A0'}ms</span>
+            <span className="font-mono tabular-nums">
+              {meta.probe_duration_ms}
+              {'\u00A0'}ms
+            </span>
           )}
         </div>
       </div>
@@ -202,10 +214,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
             <div className="text-[11px] text-muted-foreground">{item.label}</div>
             <TruncatedTooltip
               as="div"
-              className={cn(
-                'text-xs text-foreground',
-                item.mono && 'font-mono tabular-nums'
-              )}
+              className={cn('text-xs text-foreground', item.mono && 'font-mono tabular-nums')}
               content={item.value}
             >
               {item.value}
@@ -238,15 +247,15 @@ const ProcessWidget = memo(function ProcessWidget({
       ? `${proc.user} (${proc.uid})`
       : proc.user
     : proc.uid !== undefined
-    ? `uid:${proc.uid}`
-    : '-';
+      ? `uid:${proc.uid}`
+      : '-';
   const pidDisplay = proc.pid !== undefined ? String(proc.pid) : '-';
   const uptimeDisplay =
     proc.uptime_sec !== undefined
       ? formatUptimeSeconds(proc.uptime_sec)
       : proc.max_execution_time_sec !== undefined
-      ? t('diag.max_exec_sec', { sec: proc.max_execution_time_sec })
-      : '-';
+        ? t('diag.max_exec_sec', { sec: proc.max_execution_time_sec })
+        : '-';
 
   const jvmArgs = rt.details?.jvm?.input_args;
   const configPaths = rt.config_paths;
@@ -538,12 +547,12 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
   const title = isRequestScoped
     ? t('diag.mem_php_title')
     : isJava
-    ? t('diag.mem_jvm_title')
-    : isDotnet
-    ? t('diag.mem_dotnet_title')
-    : isNode
-    ? t('diag.mem_node_title')
-    : t('diag.mem_runtime_title');
+      ? t('diag.mem_jvm_title')
+      : isDotnet
+        ? t('diag.mem_dotnet_title')
+        : isNode
+          ? t('diag.mem_node_title')
+          : t('diag.mem_runtime_title');
 
   const { primaryDonut, secondaryDonut, headlinePct, rows } = useMemo(() => {
     const statRows: Array<{ label: string; value: string; divider?: boolean }> = [];
@@ -565,7 +574,10 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
         strokeColor: thresholdColor(pctNum, 'var(--chart-3)'),
         testId: 'heap-used',
       };
-      statRows.push({ label: t('diag.mem_req_allocated'), value: formatBytes(mem.request_allocated_bytes) });
+      statRows.push({
+        label: t('diag.mem_req_allocated'),
+        value: formatBytes(mem.request_allocated_bytes),
+      });
       statRows.push({ label: t('diag.mem_req_peak'), value: formatBytes(mem.request_peak_bytes) });
       statRows.push({ label: 'memory_limit', value: formatBytes(mem.request_limit_bytes) });
       if (rt.details?.php?.opcache) {
@@ -589,15 +601,15 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
         mem.heap_utilization_pct !== undefined
           ? mem.heap_utilization_pct
           : heapMax > 0
-          ? (heapUsed / heapMax) * 100
-          : 0;
+            ? (heapUsed / heapMax) * 100
+            : 0;
       const pctStr = pctNum.toFixed(1);
       primary = {
         label: isJava
           ? t('diag.mem_heap_short')
           : isDotnet
-          ? t('diag.mem_managed_short')
-          : t('diag.mem_v8_short'),
+            ? t('diag.mem_managed_short')
+            : t('diag.mem_v8_short'),
         used: heapUsed,
         total: heapMax,
         usagePercent: pctStr,
@@ -666,7 +678,10 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
             value: rt.details.jvm.loaded_class_count.toLocaleString(),
           });
         }
-        if (rt.details.jvm.deadlocked_thread_count !== undefined && rt.details.jvm.deadlocked_thread_count > 0) {
+        if (
+          rt.details.jvm.deadlocked_thread_count !== undefined &&
+          rt.details.jvm.deadlocked_thread_count > 0
+        ) {
           statRows.push({
             label: t('diag.mem_deadlocked_threads'),
             value: String(rt.details.jvm.deadlocked_thread_count),
@@ -721,7 +736,9 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-heading text-sm font-semibold text-foreground"><ZhHeadingText>{title}</ZhHeadingText></h2>
+        <h2 className="font-heading text-sm font-semibold text-foreground">
+          <ZhHeadingText>{title}</ZhHeadingText>
+        </h2>
         {!memoryUnavailable && (
           <span
             className={cn(
@@ -786,18 +803,22 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
 
   const hasHttpMeta = Boolean(
     net.http_server_software ||
-      net.http_protocol ||
-      net.http_listen_port ||
-      net.proxy_detected ||
-      (net.affinity_cookie_names && net.affinity_cookie_names.length > 0)
+    net.http_protocol ||
+    net.http_listen_port ||
+    net.proxy_detected ||
+    (net.affinity_cookie_names && net.affinity_cookie_names.length > 0)
   );
 
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-heading text-sm font-semibold text-foreground"><ZhHeadingText>{t('diag.network')}</ZhHeadingText></h2>
+        <h2 className="font-heading text-sm font-semibold text-foreground">
+          <ZhHeadingText>{t('diag.network')}</ZhHeadingText>
+        </h2>
         <div className="flex items-center gap-2 text-xs">
-          {net.proxy_detected && <span className="text-status-warn">{t('diag.proxy_detected')}</span>}
+          {net.proxy_detected && (
+            <span className="text-status-warn">{t('diag.proxy_detected')}</span>
+          )}
           <span className="font-mono tabular-nums text-muted-foreground">{rows.length}</span>
         </div>
       </div>
@@ -922,11 +943,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
           {processed.length > 0 ? (
             processed.map((m) => {
               const barColorClass =
-                m.pct > 90
-                  ? 'bg-destructive'
-                  : m.pct > 75
-                  ? 'bg-status-warn'
-                  : 'bg-primary';
+                m.pct > 90 ? 'bg-destructive' : m.pct > 75 ? 'bg-status-warn' : 'bg-primary';
               return (
                 <div key={m.path} className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -1036,9 +1053,9 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
 
   const hasExtensionData = Boolean(
     (ext?.db_drivers && ext.db_drivers.length > 0) ||
-      (ext?.web_frameworks && ext.web_frameworks.length > 0) ||
-      (ext?.disabled_functions && ext.disabled_functions.length > 0) ||
-      (ext?.modules && ext.modules.length > 0)
+    (ext?.web_frameworks && ext.web_frameworks.length > 0) ||
+    (ext?.disabled_functions && ext.disabled_functions.length > 0) ||
+    (ext?.modules && ext.modules.length > 0)
   );
 
   if (!caps && !hasExtensionData) {
@@ -1141,8 +1158,9 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
         </div>
       )}
 
-      {ext?.modules && ext.modules.length > 0 && (
-        filteredModules.length > 0 ? (
+      {ext?.modules &&
+        ext.modules.length > 0 &&
+        (filteredModules.length > 0 ? (
           <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-1 overflow-y-auto pt-1 font-mono text-xs text-muted-foreground">
             {filteredModules.map((m) => (
               <span key={m}>{m}</span>
@@ -1153,10 +1171,11 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
             size="row"
             announce
             title={t('empty.diag_no_match_modules', { query: modFilter.trim() })}
-            actions={[{ label: t('common.clear'), onClick: () => setModFilter(''), variant: 'link' }]}
+            actions={[
+              { label: t('common.clear'), onClick: () => setModFilter(''), variant: 'link' },
+            ]}
           />
-        )
-      )}
+        ))}
     </div>
   );
 });
@@ -1257,9 +1276,7 @@ export const DiagnosticsView: React.FC<Props> = ({
       setHistoryError(null);
       setHistoryLoadedOnce(true);
       if (list.length > 0) {
-        setSelectedRunId((prev) =>
-          list.some((s) => s.run_id === prev) ? prev : list[0].run_id
-        );
+        setSelectedRunId((prev) => (list.some((s) => s.run_id === prev) ? prev : list[0].run_id));
         if (list.length > 1) {
           setCompareBaseRunId((prev) =>
             list.some((s) => s.run_id === prev) ? prev : list[1].run_id
@@ -1449,7 +1466,12 @@ export const DiagnosticsView: React.FC<Props> = ({
     const baseMap = flattenSnapshotForDiff(compareBaseBody);
     const currMap = flattenSnapshotForDiff(parsedBody);
     const keys = Array.from(new Set([...Object.keys(baseMap), ...Object.keys(currMap)])).sort();
-    const diffs: Array<{ key: string; before?: string; after?: string; kind: 'added' | 'removed' | 'changed' }> = [];
+    const diffs: Array<{
+      key: string;
+      before?: string;
+      after?: string;
+      kind: 'added' | 'removed' | 'changed';
+    }> = [];
     for (const k of keys) {
       if (k === 'meta.sample_id' || k === 'meta.probe_duration_ms') continue;
       const b = baseMap[k];
@@ -1489,10 +1511,7 @@ export const DiagnosticsView: React.FC<Props> = ({
   const latestRun = runs[0] || null;
   const latestRunError = useMemo(() => {
     if (!latestRun?.error_code && !latestRun?.error_detail) return null;
-    return classifyError(
-      { code: latestRun.error_code, message: latestRun.error_detail },
-      locale
-    );
+    return classifyError({ code: latestRun.error_code, message: latestRun.error_detail }, locale);
   }, [latestRun?.error_code, latestRun?.error_detail, locale]);
 
   function formatRunStatus(status: CollectionRun['status']): string {
@@ -1628,8 +1647,8 @@ export const DiagnosticsView: React.FC<Props> = ({
                     latestRun.status === 'succeeded'
                       ? 'text-status-ok'
                       : latestRun.status === 'running'
-                      ? 'text-foreground'
-                      : 'text-destructive'
+                        ? 'text-foreground'
+                        : 'text-destructive'
                   )}
                   data-testid="latest-run-status"
                 >
@@ -1694,12 +1713,7 @@ export const DiagnosticsView: React.FC<Props> = ({
           <ErrorFeedbackPanel error={(collectError || latestRunError)!} compact />
           <div className="flex justify-end gap-2">
             {collectError && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => setCollectError(null)}
-              >
+              <Button type="button" size="xs" variant="ghost" onClick={() => setCollectError(null)}>
                 {t('common.close')}
               </Button>
             )}
@@ -1720,10 +1734,7 @@ export const DiagnosticsView: React.FC<Props> = ({
       )}
 
       {historyError && snapshots.length > 0 && (
-        <div
-          className="flex flex-col gap-2"
-          data-testid="diag-history-inline-error"
-        >
+        <div className="flex flex-col gap-2" data-testid="diag-history-inline-error">
           <ErrorFeedbackPanel error={historyError} />
           <div className="flex justify-end">
             <Button
@@ -1847,219 +1858,216 @@ export const DiagnosticsView: React.FC<Props> = ({
         }
         const compareBaseLoaded = Boolean(
           compareBaseRunId &&
-            (snapshotBodies[compareBaseRunId] ||
-              snapshots.find((s) => s.run_id === compareBaseRunId)?.body_json)
+          (snapshotBodies[compareBaseRunId] ||
+            snapshots.find((s) => s.run_id === compareBaseRunId)?.body_json)
         );
         return (
-        <div className="flex flex-col gap-8" data-testid="snapshot-detail-panel">
-          {/* Snapshot Diff */}
-          {compareMode && snapshots.length >= 2 && (
-            <section className="flex flex-col gap-3" data-testid="diag-diff-panel">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-heading text-sm font-semibold text-foreground">
-                    {t('diag.diff_title')}
-                  </h2>
-                  <label
-                    htmlFor="diag-baseline-select"
-                    className="text-xs text-muted-foreground"
-                  >
-                    {t('diag.diff_col_baseline')}
-                  </label>
-                  <NativeSelect
-                    id="diag-baseline-select"
-                    size="sm"
-                    className="w-80 max-w-full font-mono"
-                    value={compareBaseRunId}
-                    onChange={(e) => setCompareBaseRunId(e.target.value)}
-                    aria-label={t('diag.baseline_snapshot_aria')}
-                  >
-                    {snapshots
-                      .map((sn, idx) => ({ sn, seq: snapshots.length - idx }))
-                      .filter(({ sn }) => sn.run_id !== activeSnap.run_id)
-                      .map(({ sn, seq }) => (
-                        <NativeSelectOption key={sn.run_id} value={sn.run_id}>
-                          #{seq} · {formatTimestamp(sn.received_at)} ({sn.run_id})
-                        </NativeSelectOption>
-                      ))}
-                  </NativeSelect>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    → {activeSnap.run_id}
+          <div className="flex flex-col gap-8" data-testid="snapshot-detail-panel">
+            {/* Snapshot Diff */}
+            {compareMode && snapshots.length >= 2 && (
+              <section className="flex flex-col gap-3" data-testid="diag-diff-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-heading text-sm font-semibold text-foreground">
+                      {t('diag.diff_title')}
+                    </h2>
+                    <label htmlFor="diag-baseline-select" className="text-xs text-muted-foreground">
+                      {t('diag.diff_col_baseline')}
+                    </label>
+                    <NativeSelect
+                      id="diag-baseline-select"
+                      size="sm"
+                      className="w-80 max-w-full font-mono"
+                      value={compareBaseRunId}
+                      onChange={(e) => setCompareBaseRunId(e.target.value)}
+                      aria-label={t('diag.baseline_snapshot_aria')}
+                    >
+                      {snapshots
+                        .map((sn, idx) => ({ sn, seq: snapshots.length - idx }))
+                        .filter(({ sn }) => sn.run_id !== activeSnap.run_id)
+                        .map(({ sn, seq }) => (
+                          <NativeSelectOption key={sn.run_id} value={sn.run_id}>
+                            #{seq} · {formatTimestamp(sn.received_at)} ({sn.run_id})
+                          </NativeSelectOption>
+                        ))}
+                    </NativeSelect>
+                    <span className="font-mono text-xs text-muted-foreground">
+                      → {activeSnap.run_id}
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                    {t('diag.diff_changes', { count: snapshotDiffRows.length })}
                   </span>
                 </div>
-                <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                  {t('diag.diff_changes', { count: snapshotDiffRows.length })}
-                </span>
-              </div>
 
-              {compareBaseError ? (
-                <FailedState
-                  size="row"
-                  error={compareBaseError}
-                  title={t('empty.diag_baseline_failed')}
-                  onRetry={retryCompareBase}
-                  retrying={compareBaseLoading}
-                />
-              ) : compareBaseLoading || !compareBaseLoaded ? (
-                <div className="py-4 text-xs text-muted-foreground">{t('diag.diff_loading')}</div>
-              ) : !compareBaseBody ? (
-                <EmptyState size="row" title={t('empty.diag_unreadable')} />
-              ) : snapshotDiffRows.length === 0 ? (
-                <EmptyState size="row" title={t('diag.diff_none')} />
-              ) : (
-                <div className="max-h-64 overflow-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead className="pl-2">{t('diag.diff_col_field')}</TableHead>
-                        <TableHead>{t('diag.diff_col_baseline')}</TableHead>
-                        <TableHead className="pr-2">{t('diag.diff_col_current')}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {snapshotDiffRows.map((row) => (
-                        <TableRow key={row.key}>
-                          <TableCell className="pl-2 font-mono text-xs font-medium">
-                            {row.key}
-                          </TableCell>
-                          <TableCell className="font-mono text-xs wrap-anywhere text-destructive">
-                            {row.before ?? t('diag.diff_val_none')}
-                          </TableCell>
-                          <TableCell className="pr-2 font-mono text-xs wrap-anywhere text-status-ok">
-                            {row.after ?? t('diag.diff_val_removed')}
-                          </TableCell>
+                {compareBaseError ? (
+                  <FailedState
+                    size="row"
+                    error={compareBaseError}
+                    title={t('empty.diag_baseline_failed')}
+                    onRetry={retryCompareBase}
+                    retrying={compareBaseLoading}
+                  />
+                ) : compareBaseLoading || !compareBaseLoaded ? (
+                  <div className="py-4 text-xs text-muted-foreground">{t('diag.diff_loading')}</div>
+                ) : !compareBaseBody ? (
+                  <EmptyState size="row" title={t('empty.diag_unreadable')} />
+                ) : snapshotDiffRows.length === 0 ? (
+                  <EmptyState size="row" title={t('diag.diff_none')} />
+                ) : (
+                  <div className="max-h-64 overflow-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead className="pl-2">{t('diag.diff_col_field')}</TableHead>
+                          <TableHead>{t('diag.diff_col_baseline')}</TableHead>
+                          <TableHead className="pr-2">{t('diag.diff_col_current')}</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {snapshotDiffRows.map((row) => (
+                          <TableRow key={row.key}>
+                            <TableCell className="pl-2 font-mono text-xs font-medium">
+                              {row.key}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs wrap-anywhere text-destructive">
+                              {row.before ?? t('diag.diff_val_none')}
+                            </TableCell>
+                            <TableCell className="pr-2 font-mono text-xs wrap-anywhere text-status-ok">
+                              {row.after ?? t('diag.diff_val_removed')}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Operating System */}
+            <OsWidget data={parsedBody} />
+
+            {/* Process & Runtime */}
+            <ProcessWidget data={parsedBody} onOpenPathInFiles={onOpenPathInFiles} />
+
+            {/* Memory, Network, File Systems */}
+            <div className="grid grid-cols-1 gap-8 xl:grid-cols-3">
+              <MemoryWidget data={parsedBody} />
+              <NetworkWidget data={parsedBody} />
+              <FileSystemWidget data={parsedBody} onOpenPathInFiles={onOpenPathInFiles} />
+            </div>
+
+            {/* Searchable Tables */}
+            <Tabs value={activeTab} onValueChange={setActiveTab}>
+              <TabsList aria-label={t('diag.details_tabs_aria')}>
+                <TabsTrigger value="props" data-testid="diag-tab-props">
+                  {t('diag.tab_props')}
+                  <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
+                    {Object.keys(runtimeProps).length}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="env" data-testid="diag-tab-env">
+                  {t('diag.tab_env')}
+                  <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
+                    {Object.keys(envRecord).length}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="caps" data-testid="diag-tab-caps">
+                  {t('diag.tab_caps')}
+                  {(parsedBody.extensions?.loaded_count ?? 0) > 0 && (
+                    <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
+                      {parsedBody.extensions?.loaded_count}
+                    </span>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="raw" data-testid="diag-tab-raw">
+                  {t('diag.tab_raw')}
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="props">
+                <KeyValueList
+                  data={runtimeProps}
+                  emptyText={t('diag.empty_props')}
+                  noMatchKey="empty.kv_no_match_props"
+                  enableSecretMask={Boolean(
+                    parsedBody.properties && Object.keys(parsedBody.properties).length > 0
+                  )}
+                />
+              </TabsContent>
+
+              <TabsContent value="env">
+                <KeyValueList
+                  data={envRecord}
+                  emptyText={t('diag.empty_env')}
+                  noMatchKey="empty.kv_no_match_env"
+                  testId="snap-env-tags"
+                  enableSecretMask
+                />
+              </TabsContent>
+
+              <TabsContent value="caps">
+                <CapabilitiesAndExtensionsPanel data={parsedBody} />
+              </TabsContent>
+
+              <TabsContent value="raw">
+                <div className="flex flex-col gap-3 pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {t('diag.schema_label', { version: activeSnap.schema_version })}
+                    </span>
+                    <Button size="xs" variant="ghost" onClick={handleCopyRawJson}>
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('diag.copy_json')}
+                    </Button>
+                  </div>
+                  <pre className="max-h-96 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed text-foreground">
+                    {prettyRawJson}
+                  </pre>
+                </div>
+              </TabsContent>
+            </Tabs>
+
+            {/* AI Compact Summary */}
+            <section className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-baseline gap-3">
+                  <h2 className="font-heading text-sm font-semibold text-foreground">
+                    {t('diag.ai_summary')}
+                  </h2>
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {summaryByteLength} / 2048 B · {activeSnap.run_id}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('diag.ai_summary_hint')}
+                  </span>
+                </div>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="copy-ai-summary-btn"
+                  disabled={!activeSnap.summary_text?.trim()}
+                  onClick={handleCopySummary}
+                >
+                  <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('common.copy')}
+                </Button>
+              </div>
+              {activeSnap.summary_text?.trim() ? (
+                <pre
+                  className="max-h-56 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
+                  data-testid="ai-summary-box"
+                >
+                  {activeSnap.summary_text}
+                </pre>
+              ) : (
+                <div className="rounded-md bg-muted/35" data-testid="ai-summary-box">
+                  <EmptyState size="row" title={t('empty.diag_no_summary')} />
                 </div>
               )}
             </section>
-          )}
-
-          {/* Operating System */}
-          <OsWidget data={parsedBody} />
-
-          {/* Process & Runtime */}
-          <ProcessWidget data={parsedBody} onOpenPathInFiles={onOpenPathInFiles} />
-
-          {/* Memory, Network, File Systems */}
-          <div className="grid grid-cols-1 gap-8 xl:grid-cols-3">
-            <MemoryWidget data={parsedBody} />
-            <NetworkWidget data={parsedBody} />
-            <FileSystemWidget data={parsedBody} onOpenPathInFiles={onOpenPathInFiles} />
           </div>
-
-          {/* Searchable Tables */}
-          <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList aria-label={t('diag.details_tabs_aria')}>
-              <TabsTrigger value="props" data-testid="diag-tab-props">
-                {t('diag.tab_props')}
-                <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
-                  {Object.keys(runtimeProps).length}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="env" data-testid="diag-tab-env">
-                {t('diag.tab_env')}
-                <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
-                  {Object.keys(envRecord).length}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="caps" data-testid="diag-tab-caps">
-                {t('diag.tab_caps')}
-                {(parsedBody.extensions?.loaded_count ?? 0) > 0 && (
-                  <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
-                    {parsedBody.extensions?.loaded_count}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="raw" data-testid="diag-tab-raw">
-                {t('diag.tab_raw')}
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="props">
-              <KeyValueList
-                data={runtimeProps}
-                emptyText={t('diag.empty_props')}
-                noMatchKey="empty.kv_no_match_props"
-                enableSecretMask={Boolean(
-                  parsedBody.properties && Object.keys(parsedBody.properties).length > 0
-                )}
-              />
-            </TabsContent>
-
-            <TabsContent value="env">
-              <KeyValueList
-                data={envRecord}
-                emptyText={t('diag.empty_env')}
-                noMatchKey="empty.kv_no_match_env"
-                testId="snap-env-tags"
-                enableSecretMask
-              />
-            </TabsContent>
-
-            <TabsContent value="caps">
-              <CapabilitiesAndExtensionsPanel data={parsedBody} />
-            </TabsContent>
-
-            <TabsContent value="raw">
-              <div className="flex flex-col gap-3 pt-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {t('diag.schema_label', { version: activeSnap.schema_version })}
-                  </span>
-                  <Button size="xs" variant="ghost" onClick={handleCopyRawJson}>
-                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-                    {t('diag.copy_json')}
-                  </Button>
-                </div>
-                <pre className="max-h-96 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed text-foreground">
-                  {prettyRawJson}
-                </pre>
-              </div>
-            </TabsContent>
-          </Tabs>
-
-          {/* AI Compact Summary */}
-          <section className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-baseline gap-3">
-                <h2 className="font-heading text-sm font-semibold text-foreground">
-                  {t('diag.ai_summary')}
-                </h2>
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {summaryByteLength} / 2048 B · {activeSnap.run_id}
-                </span>
-                <span className="text-[11px] text-muted-foreground">
-                  {t('diag.ai_summary_hint')}
-                </span>
-              </div>
-              <Button
-                size="xs"
-                variant="ghost"
-                data-testid="copy-ai-summary-btn"
-                disabled={!activeSnap.summary_text?.trim()}
-                onClick={handleCopySummary}
-              >
-                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-                {t('common.copy')}
-              </Button>
-            </div>
-            {activeSnap.summary_text?.trim() ? (
-              <pre
-                className="max-h-56 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
-                data-testid="ai-summary-box"
-              >
-                {activeSnap.summary_text}
-              </pre>
-            ) : (
-              <div className="rounded-md bg-muted/35" data-testid="ai-summary-box">
-                <EmptyState size="row" title={t('empty.diag_no_summary')} />
-              </div>
-            )}
-          </section>
-        </div>
         );
       })()}
     </div>

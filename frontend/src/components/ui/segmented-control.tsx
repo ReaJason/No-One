@@ -126,9 +126,4 @@ function SegmentedToggleItem<Value extends string = string>({
   );
 }
 
-export {
-  SegmentedControl,
-  SegmentedControlItem,
-  SegmentedToggleGroup,
-  SegmentedToggleItem,
-};
+export { SegmentedControl, SegmentedControlItem, SegmentedToggleGroup, SegmentedToggleItem };

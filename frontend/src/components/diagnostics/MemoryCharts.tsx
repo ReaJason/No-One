@@ -43,14 +43,7 @@ const MemoryDonut: React.FC<Readonly<DonutMetric & { compact?: boolean }>> = ({
           role="img"
           aria-label={accessibleLabel}
         >
-          <circle
-            cx="48"
-            cy="48"
-            r="37.5"
-            fill="none"
-            strokeWidth="12"
-            className="stroke-muted"
-          />
+          <circle cx="48" cy="48" r="37.5" fill="none" strokeWidth="12" className="stroke-muted" />
           <circle
             data-testid={testId}
             cx="48"
@@ -64,12 +57,12 @@ const MemoryDonut: React.FC<Readonly<DonutMetric & { compact?: boolean }>> = ({
           />
         </svg>
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <span className="font-mono text-xs font-semibold tabular-nums text-foreground">{displayPercent}</span>
+          <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
+            {displayPercent}
+          </span>
         </div>
       </div>
-      <span className="text-[11px] font-medium text-muted-foreground">
-        {label}
-      </span>
+      <span className="text-[11px] font-medium text-muted-foreground">{label}</span>
     </div>
   );
 };

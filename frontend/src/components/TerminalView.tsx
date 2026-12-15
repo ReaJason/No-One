@@ -114,9 +114,7 @@ const RUNTIME_PRESETS: Record<RuntimeType, CommandPreset[]> = {
     { label: 'java -version', cmd: 'java -version' },
     { label: 'jps -v', cmd: 'jps -v' },
   ],
-  dotnet: [
-    { label: 'dotnet --info', cmd: 'dotnet --info' },
-  ],
+  dotnet: [{ label: 'dotnet --info', cmd: 'dotnet --info' }],
   nodejs: [
     { label: 'node -v', cmd: 'node -v' },
     { label: 'process.cwd', cmd: 'node -e "console.log(process.cwd())"' },
@@ -418,7 +416,10 @@ export const TerminalView: React.FC<Props> = ({
       if (resp.cwd) {
         setCwd(resp.cwd);
       }
-      setEntries((prev) => [...prev, { id, cmd, cwdBefore: resp.cwd || cwdBefore, timestamp: ts, response: resp }]);
+      setEntries((prev) => [
+        ...prev,
+        { id, cmd, cwdBefore: resp.cwd || cwdBefore, timestamp: ts, response: resp },
+      ]);
     } catch (err) {
       setEntries((prev) => [
         ...prev,
@@ -463,10 +464,7 @@ export const TerminalView: React.FC<Props> = ({
   }
 
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col gap-3"
-      data-testid="terminal-view"
-    >
+    <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="terminal-view">
       {/* Top Control Strip */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -477,7 +475,11 @@ export const TerminalView: React.FC<Props> = ({
                 onClick={() => onOpenPathInFiles(cwd)}
                 className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-foreground transition-colors hover:bg-muted hover:text-primary"
               >
-                <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5 text-primary" />
+                <HugeiconsIcon
+                  icon={Folder01Icon}
+                  strokeWidth={2}
+                  className="size-3.5 text-primary"
+                />
                 <span className="max-w-md truncate" data-testid="terminal-cwd">
                   {cwd}
                 </span>
@@ -485,7 +487,11 @@ export const TerminalView: React.FC<Props> = ({
             </TooltipLabel>
           ) : (
             <span className="inline-flex items-center gap-2 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-foreground">
-              <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5 text-primary" />
+              <HugeiconsIcon
+                icon={Folder01Icon}
+                strokeWidth={2}
+                className="size-3.5 text-primary"
+              />
               {cwd ? (
                 <TruncatedTooltip
                   className="max-w-md"
@@ -496,7 +502,11 @@ export const TerminalView: React.FC<Props> = ({
                   {cwd}
                 </TruncatedTooltip>
               ) : (
-                <TooltipLabel content={t('term.default_cwd_title')} side="bottom" touchBehavior="tap">
+                <TooltipLabel
+                  content={t('term.default_cwd_title')}
+                  side="bottom"
+                  touchBehavior="tap"
+                >
                   <span
                     tabIndex={0}
                     className="max-w-md truncate rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
@@ -551,7 +561,9 @@ export const TerminalView: React.FC<Props> = ({
               value={shell}
               onChange={(e) => setShell(e.target.value as typeof shell)}
             >
-              <NativeSelectOption value="auto">{t('term.interpreter_auto_short')}</NativeSelectOption>
+              <NativeSelectOption value="auto">
+                {t('term.interpreter_auto_short')}
+              </NativeSelectOption>
               <NativeSelectOption value="sh">/bin/sh</NativeSelectOption>
               <NativeSelectOption value="bash">/bin/bash</NativeSelectOption>
               <NativeSelectOption value="cmd">cmd.exe</NativeSelectOption>
@@ -666,7 +678,9 @@ export const TerminalView: React.FC<Props> = ({
           displayedEntries.map((entry) => {
             const resp = entry.response;
             const okExit = resp && !resp.timed_out && resp.exit_code === 0;
-            const combinedOutput = [resp?.stdout || '', resp?.stderr || ''].filter(Boolean).join('\n');
+            const combinedOutput = [resp?.stdout || '', resp?.stderr || '']
+              .filter(Boolean)
+              .join('\n');
 
             return (
               <div
@@ -689,8 +703,8 @@ export const TerminalView: React.FC<Props> = ({
                             resp.timed_out
                               ? 'bg-status-warn/15 text-status-warn'
                               : okExit
-                              ? 'bg-status-ok/15 text-status-ok'
-                              : 'bg-destructive/15 text-destructive'
+                                ? 'bg-status-ok/15 text-status-ok'
+                                : 'bg-destructive/15 text-destructive'
                           )}
                         >
                           {resp.timed_out
@@ -698,7 +712,10 @@ export const TerminalView: React.FC<Props> = ({
                             : t('term.exit_code', { code: resp.exit_code })}
                         </span>
                         <span className="text-muted-foreground">{resp.backend}</span>
-                        <span className="tabular-nums text-muted-foreground">{resp.duration_ms}{'\u00A0'}ms</span>
+                        <span className="tabular-nums text-muted-foreground">
+                          {resp.duration_ms}
+                          {'\u00A0'}ms
+                        </span>
                       </>
                     )}
                     {combinedOutput && (
@@ -734,7 +751,11 @@ export const TerminalView: React.FC<Props> = ({
 
                 {entry.error ? (
                   <div className="flex items-start gap-2 font-sans text-xs text-destructive">
-                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="mt-0.5 size-3.5 shrink-0" />
+                    <HugeiconsIcon
+                      icon={AlertCircleIcon}
+                      strokeWidth={2}
+                      className="mt-0.5 size-3.5 shrink-0"
+                    />
                     <span className="break-words">{entry.error}</span>
                   </div>
                 ) : (

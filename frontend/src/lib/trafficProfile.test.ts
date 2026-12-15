@@ -56,9 +56,18 @@ test('estimateMaxEncodedBytes and formatTrafficByteLimit respect carrier caps', 
 });
 
 test('hasTrafficProfileDrift and parseTrafficProfileJSON handle boundaries', () => {
-  assert.equal(hasTrafficProfileDrift({ traffic_profile_hash: 'aaa', deployed_traffic_hash: 'aaa' }), false);
-  assert.equal(hasTrafficProfileDrift({ traffic_profile_hash: 'aaa', deployed_traffic_hash: 'bbb' }), true);
-  assert.equal(hasTrafficProfileDrift({ traffic_profile_hash: 'aaa', deployed_traffic_hash: '' }), false);
+  assert.equal(
+    hasTrafficProfileDrift({ traffic_profile_hash: 'aaa', deployed_traffic_hash: 'aaa' }),
+    false
+  );
+  assert.equal(
+    hasTrafficProfileDrift({ traffic_profile_hash: 'aaa', deployed_traffic_hash: 'bbb' }),
+    true
+  );
+  assert.equal(
+    hasTrafficProfileDrift({ traffic_profile_hash: 'aaa', deployed_traffic_hash: '' }),
+    false
+  );
   assert.equal(parseTrafficProfileJSON('   '), undefined);
   assert.throws(() => parseTrafficProfileJSON('{"name":"broken"}'));
 });

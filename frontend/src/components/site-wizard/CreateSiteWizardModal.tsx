@@ -135,8 +135,8 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
         ? nextDisabledReason
         : undefined
       : submitDisabled
-      ? submitDisabledReason
-      : undefined;
+        ? submitDisabledReason
+        : undefined;
 
   function goToStep(next: WizardStep) {
     if (step === 3 && next !== 3 && c.testState.status === 'testing') {
@@ -343,7 +343,11 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                     onClick={handlePrev}
                     disabled={c.isBusy}
                   >
-                    <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} data-icon="inline-start" />
+                    <HugeiconsIcon
+                      icon={ArrowLeft01Icon}
+                      strokeWidth={2}
+                      data-icon="inline-start"
+                    />
                     {t('wizard.prev')}
                   </Button>
                 ) : (
@@ -414,7 +418,11 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                       onClick={handleNext}
                     >
                       {nextButtonLabel}
-                      <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
+                      <HugeiconsIcon
+                        icon={ArrowRight01Icon}
+                        strokeWidth={2}
+                        data-icon="inline-end"
+                      />
                     </Button>
                   </DisabledTooltipWrapper>
                 ) : (
@@ -424,7 +432,9 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                         type="submit"
                         variant={preferEnterAfterSave ? 'outline' : 'default'}
                         data-testid="create-site-submit"
-                        aria-describedby={visibleBlockedReason ? 'wizard-blocked-reason' : undefined}
+                        aria-describedby={
+                          visibleBlockedReason ? 'wizard-blocked-reason' : undefined
+                        }
                         disabled={submitDisabled}
                       >
                         {showSavingSpinner === 'save' && <Spinner data-icon="inline-start" />}
@@ -436,7 +446,9 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                         type="button"
                         variant={preferEnterAfterSave ? 'default' : 'outline'}
                         data-testid="create-site-submit-enter"
-                        aria-describedby={visibleBlockedReason ? 'wizard-blocked-reason' : undefined}
+                        aria-describedby={
+                          visibleBlockedReason ? 'wizard-blocked-reason' : undefined
+                        }
                         disabled={submitDisabled}
                         onClick={() => c.handleSubmit(true)}
                       >

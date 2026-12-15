@@ -97,7 +97,13 @@ import {
   subscribeSyncMessages,
   useSyncedTheme,
 } from '@/lib/windowSync';
-import { DEFAULT_GROUP_ID, type Site, type SiteGroup, type SiteTab, type WorkspaceInfo } from '@/types';
+import {
+  DEFAULT_GROUP_ID,
+  type Site,
+  type SiteGroup,
+  type SiteTab,
+  type WorkspaceInfo,
+} from '@/types';
 
 const EXPANDED_GROUPS_KEY = 'noone-expanded-groups';
 
@@ -185,8 +191,8 @@ function DevSessionFooterControl({
     sessionSource === 'dev_browser'
       ? t('auth.status_dev_active')
       : sessionSource === 'desktop'
-      ? t('auth.status_desktop_active')
-      : t('auth.status_headless_active');
+        ? t('auth.status_desktop_active')
+        : t('auth.status_headless_active');
 
   return (
     <div className="relative" ref={containerRef}>
@@ -381,9 +387,7 @@ function MainControlWindow({
     const nextGroups = gRes.groups || [];
     setSites(nextSites);
     setGroups(nextGroups);
-    setSelectedGroupId((prev) =>
-      prev && !nextGroups.some((g) => g.id === prev) ? null : prev
-    );
+    setSelectedGroupId((prev) => (prev && !nextGroups.some((g) => g.id === prev) ? null : prev));
     setWorkspace(wRes);
     setInitialErrorRaw(null);
     if (wRes.desktop_mode && isDesktopSession() && Array.isArray(wRes.open_site_windows)) {
@@ -537,10 +541,15 @@ function MainControlWindow({
           tab: targetTab,
         });
         if (res.blocked) {
-          pushToast(t('sites.toast_popup_blocked', { name: site.name }), 'error', Number.POSITIVE_INFINITY, {
-            label: t('sites.open_in_new_tab'),
-            onClick: () => openSiteInNewTab(site.id, targetTab),
-          });
+          pushToast(
+            t('sites.toast_popup_blocked', { name: site.name }),
+            'error',
+            Number.POSITIVE_INFINITY,
+            {
+              label: t('sites.open_in_new_tab'),
+              onClick: () => openSiteInNewTab(site.id, targetTab),
+            }
+          );
           return;
         }
         if (isDesktopWindow) {
@@ -781,8 +790,8 @@ function MainControlWindow({
                     ? `MCP ${mcpStatus.url}`
                     : t('nav.mcp_running')
                   : mcpHost
-                  ? `${t('nav.mcp_stopped')} (${mcpHost})`
-                  : t('nav.mcp_stopped')
+                    ? `${t('nav.mcp_stopped')} (${mcpHost})`
+                    : t('nav.mcp_stopped')
               }
               side="right"
             >
@@ -876,9 +885,7 @@ function MainControlWindow({
                   <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-3.5" />
                   <span className="tabular-nums">
                     {openWindowCount}{' '}
-                    {openWindowCount === 1
-                      ? t('nav.open_window_one')
-                      : t('nav.open_window_many')}
+                    {openWindowCount === 1 ? t('nav.open_window_one') : t('nav.open_window_many')}
                   </span>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
@@ -979,74 +986,74 @@ function MainControlWindow({
               retryTestId="hub-initial-retry-btn"
             />
           ) : (
-          <div key={tab} className="noone-view-enter flex flex-1 flex-col gap-6">
-            {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
-              <HomeView
-                sites={sites}
-                groups={groups}
-                openSiteIds={openSiteIds}
-                mcpStatus={mcpStatus}
-                mcpHost={mcpHost}
-                autoOpenCreateSite={pendingCreateSite}
-                onConsumeAutoOpenCreateSite={() => setPendingCreateSite(false)}
-                onEnterSite={handleEnterSite}
-                onRefresh={refreshAll}
-                onSelectGroup={(gid) => {
-                  if (gid) {
-                    switchHubTab('sites');
-                    setSelectedGroupId(gid);
-                    expandGroupAncestors(gid, groups);
-                  } else {
+            <div key={tab} className="noone-view-enter flex flex-1 flex-col gap-6">
+              {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
+                <HomeView
+                  sites={sites}
+                  groups={groups}
+                  openSiteIds={openSiteIds}
+                  mcpStatus={mcpStatus}
+                  mcpHost={mcpHost}
+                  autoOpenCreateSite={pendingCreateSite}
+                  onConsumeAutoOpenCreateSite={() => setPendingCreateSite(false)}
+                  onEnterSite={handleEnterSite}
+                  onRefresh={refreshAll}
+                  onSelectGroup={(gid) => {
+                    if (gid) {
+                      switchHubTab('sites');
+                      setSelectedGroupId(gid);
+                      expandGroupAncestors(gid, groups);
+                    } else {
+                      switchHubTab('home');
+                      setSelectedGroupId(null);
+                    }
+                  }}
+                  onCreateGroup={handleOpenCreateGroup}
+                  onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                  onOpenMcpAccess={() => switchHubTab('mcp')}
+                  onOpenLocalData={() => switchHubTab('local')}
+                  onOpenQuickSwitcher={() => setQuickOpen(true)}
+                />
+              )}
+              {tab === 'sites' && selectedGroupId && (
+                <SitesView
+                  sites={sites}
+                  groups={groups}
+                  selectedGroupId={selectedGroupId}
+                  openSiteIds={openSiteIds}
+                  onSelectGroup={(gid) => {
+                    if (gid) {
+                      switchHubTab('sites');
+                      setSelectedGroupId(gid);
+                      expandGroupAncestors(gid, groups);
+                    } else {
+                      switchHubTab('home');
+                      setSelectedGroupId(null);
+                    }
+                  }}
+                  onCreateGroup={handleOpenCreateGroup}
+                  onEnterSite={handleEnterSite}
+                  onRefresh={refreshAll}
+                  onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                />
+              )}
+              {tab === 'traffic-profiles' && (
+                <TrafficProfilesView sites={sites} onRefreshSites={() => refreshAll()} />
+              )}
+              {tab === 'mcp' && (
+                <MCPView
+                  sites={sites}
+                  initialStatus={workspace?.mcp_status}
+                  onRefreshSites={() => refreshAll()}
+                  onCreateSite={() => {
+                    setPendingCreateSite(true);
                     switchHubTab('home');
                     setSelectedGroupId(null);
-                  }
-                }}
-                onCreateGroup={handleOpenCreateGroup}
-                onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                onOpenMcpAccess={() => switchHubTab('mcp')}
-                onOpenLocalData={() => switchHubTab('local')}
-                onOpenQuickSwitcher={() => setQuickOpen(true)}
-              />
-            )}
-            {tab === 'sites' && selectedGroupId && (
-              <SitesView
-                sites={sites}
-                groups={groups}
-                selectedGroupId={selectedGroupId}
-                openSiteIds={openSiteIds}
-                onSelectGroup={(gid) => {
-                  if (gid) {
-                    switchHubTab('sites');
-                    setSelectedGroupId(gid);
-                    expandGroupAncestors(gid, groups);
-                  } else {
-                    switchHubTab('home');
-                    setSelectedGroupId(null);
-                  }
-                }}
-                onCreateGroup={handleOpenCreateGroup}
-                onEnterSite={handleEnterSite}
-                onRefresh={refreshAll}
-                onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-              />
-            )}
-            {tab === 'traffic-profiles' && (
-              <TrafficProfilesView sites={sites} onRefreshSites={() => refreshAll()} />
-            )}
-            {tab === 'mcp' && (
-              <MCPView
-                sites={sites}
-                initialStatus={workspace?.mcp_status}
-                onRefreshSites={() => refreshAll()}
-                onCreateSite={() => {
-                  setPendingCreateSite(true);
-                  switchHubTab('home');
-                  setSelectedGroupId(null);
-                }}
-              />
-            )}
-            {tab === 'local' && <LocalDataView sites={sites} />}
-          </div>
+                  }}
+                />
+              )}
+              {tab === 'local' && <LocalDataView sites={sites} />}
+            </div>
           )}
         </div>
       </SidebarInset>
@@ -1097,7 +1104,8 @@ function MainControlWindow({
                 const count = Math.max(affectedSiteCount, liveSiteCount);
                 let subPart = '';
                 if (subCount === 1) subPart = t('groups.delete_desc_sub_one');
-                else if (subCount > 1) subPart = t('groups.delete_desc_sub_many', { count: subCount });
+                else if (subCount > 1)
+                  subPart = t('groups.delete_desc_sub_many', { count: subCount });
                 let sitePart = t('groups.delete_desc_no_sites');
                 if (count === 1) sitePart = t('groups.delete_desc_sites_one');
                 else if (count > 1) sitePart = t('groups.delete_desc_sites_many', { count });
@@ -1212,9 +1220,7 @@ function SessionTokenGuide({
   }, [authError, onAuthenticated, onRetry, probeWorkspace]);
 
   const canEnterDevSession = Boolean(workspace?.dev_browser_entry);
-  const apiAddressDisplay = probing
-    ? '…'
-    : workspace?.api_url || t('auth.api_unreachable_value');
+  const apiAddressDisplay = probing ? '…' : workspace?.api_url || t('auth.api_unreachable_value');
   const workspaceDisplay = probing ? '…' : workspace?.workspace_dir || '—';
 
   let sessionStatusLabel = t('auth.status_token_missing');
@@ -1240,11 +1246,7 @@ function SessionTokenGuide({
     >
       <div className="absolute top-4 right-4 flex items-center gap-1">
         <LocaleSwitcher />
-        <ThemeSwitcher
-          themeMode={themeMode}
-          resolvedDark={resolvedDark}
-          onChange={setThemeMode}
-        />
+        <ThemeSwitcher themeMode={themeMode} resolvedDark={resolvedDark} onChange={setThemeMode} />
       </div>
 
       <div className="flex w-full max-w-xl flex-col gap-5 rounded-4xl border border-border bg-card p-6 shadow-sm">
@@ -1256,9 +1258,7 @@ function SessionTokenGuide({
             <h1 className="font-heading text-base font-semibold tracking-tight">
               <ZhHeadingText>{t('auth.token_title')}</ZhHeadingText>
             </h1>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {t('auth.token_desc')}
-            </p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('auth.token_desc')}</p>
           </div>
         </div>
 
@@ -1303,12 +1303,8 @@ function SessionTokenGuide({
             className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-3 text-xs"
           >
             <div className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">
-                {t('auth.dev_entry_title')}
-              </span>
-              <p className="leading-relaxed text-muted-foreground">
-                {t('auth.dev_entry_desc')}
-              </p>
+              <span className="font-medium text-foreground">{t('auth.dev_entry_title')}</span>
+              <p className="leading-relaxed text-muted-foreground">{t('auth.dev_entry_desc')}</p>
             </div>
             {devError && (
               <p className="text-destructive" data-testid="dev-browser-entry-error">
@@ -1325,15 +1321,9 @@ function SessionTokenGuide({
                 {enteringDev ? (
                   <Spinner data-icon="inline-start" />
                 ) : (
-                  <HugeiconsIcon
-                    icon={ArrowRight01Icon}
-                    strokeWidth={2}
-                    data-icon="inline-start"
-                  />
+                  <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-start" />
                 )}
-                {enteringDev
-                  ? t('auth.dev_entry_connecting')
-                  : t('auth.dev_entry_action')}
+                {enteringDev ? t('auth.dev_entry_connecting') : t('auth.dev_entry_action')}
               </Button>
             </div>
           </div>
@@ -1341,24 +1331,17 @@ function SessionTokenGuide({
 
         <div className="flex flex-col gap-3 border-t border-border pt-4 text-xs">
           <div className="flex flex-col gap-2">
-            <span className="font-medium text-foreground">
-              {t('auth.option1_title')}
-            </span>
-            <p className="text-muted-foreground">
-              {t('auth.option1_desc')}
-            </p>
+            <span className="font-medium text-foreground">{t('auth.option1_title')}</span>
+            <p className="text-muted-foreground">{t('auth.option1_desc')}</p>
           </div>
 
           <div className="flex flex-col gap-2">
-            <span className="font-medium text-foreground">
-              {t('auth.option2_title')}
-            </span>
+            <span className="font-medium text-foreground">{t('auth.option2_title')}</span>
             <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] text-foreground">
-              ./bin/noone-desktop -headless -secret-mode file -workspace /tmp/noone-ws -static-dir frontend/dist
+              ./bin/noone-desktop -headless -secret-mode file -workspace /tmp/noone-ws -static-dir
+              frontend/dist
             </pre>
-            <p className="text-muted-foreground">
-              {t('auth.option2_desc')}
-            </p>
+            <p className="text-muted-foreground">{t('auth.option2_desc')}</p>
           </div>
         </div>
 

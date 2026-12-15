@@ -40,14 +40,11 @@ export const FAKE_USER_AGENT_TEMPLATES: readonly FakeUserAgentTemplate[] = [
   {
     withToken:
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64; %s; rv:133.0) Gecko/20100101 Firefox/133.0',
-    plain:
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+    plain: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
   },
   {
-    withToken:
-      'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; %s; rv:132.0) Gecko/20100101 Firefox/132.0',
-    plain:
-      'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0',
+    withToken: 'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; %s; rv:132.0) Gecko/20100101 Firefox/132.0',
+    plain: 'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0',
   },
 ];
 

@@ -153,7 +153,9 @@ export function flattenGroupOptions(
   }
 ): GroupSelectOption[] {
   const { excludeSubtreeOf = null, includeDefault = true, maxDepth, defaultLabel } = options;
-  const excluded = excludeSubtreeOf ? getDescendantGroupIds(groups, excludeSubtreeOf) : new Set<string>();
+  const excluded = excludeSubtreeOf
+    ? getDescendantGroupIds(groups, excludeSubtreeOf)
+    : new Set<string>();
   const tree = buildGroupTree(groups, []);
   const out: GroupSelectOption[] = [];
 

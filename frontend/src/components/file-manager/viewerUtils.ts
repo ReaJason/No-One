@@ -34,8 +34,7 @@ export function formatHexAsciiDump(
   maxBytesOrEmptyLabel: number | string = 524288,
   emptyLabel = '(empty)'
 ): string {
-  const bytesPerLine =
-    typeof bytesPerLineOrEmptyLabel === 'number' ? bytesPerLineOrEmptyLabel : 16;
+  const bytesPerLine = typeof bytesPerLineOrEmptyLabel === 'number' ? bytesPerLineOrEmptyLabel : 16;
   const maxBytes = typeof maxBytesOrEmptyLabel === 'number' ? maxBytesOrEmptyLabel : 524288;
   const resolvedEmptyLabel =
     typeof bytesPerLineOrEmptyLabel === 'string'

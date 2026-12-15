@@ -246,7 +246,11 @@ export const RemoteFileTree: React.FC<Props> = ({
     const canExpand = !node.loaded || hasChildren;
 
     return (
-      <li key={node.path} className="relative select-none" data-testid={`fs-tree-node-${node.path}`}>
+      <li
+        key={node.path}
+        className="relative select-none"
+        data-testid={`fs-tree-node-${node.path}`}
+      >
         <div
           className={cn(
             'flex h-7 items-center gap-1 rounded-md pr-2 text-xs transition-colors',
@@ -346,95 +350,103 @@ export const RemoteFileTree: React.FC<Props> = ({
           </TooltipLabel>
         </div>
 
-      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto py-1">
-        {treeData.length === 0 ? (
-          busy ? (
-            <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true">
-              <Skeleton className="h-5 w-32" />
-              <Skeleton className="ml-4 h-5 w-28" />
-              <Skeleton className="ml-4 h-5 w-24" />
-            </div>
-          ) : treeError ? (
-            <FailedState
-              size="card"
-              error={treeError}
-              title={t('empty.fm_tree_failed')}
-              onRetry={onRetryTree ?? onReload}
-              retrying={busy}
-            />
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto py-1">
+          {treeData.length === 0 ? (
+            busy ? (
+              <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true">
+                <Skeleton className="h-5 w-32" />
+                <Skeleton className="ml-4 h-5 w-28" />
+                <Skeleton className="ml-4 h-5 w-24" />
+              </div>
+            ) : treeError ? (
+              <FailedState
+                size="card"
+                error={treeError}
+                title={t('empty.fm_tree_failed')}
+                onRetry={onRetryTree ?? onReload}
+                retrying={busy}
+              />
+            ) : (
+              <EmptyState size="row" title={t('empty.fm_no_subfolders')} />
+            )
           ) : (
-            <EmptyState size="row" title={t('empty.fm_no_subfolders')} />
-          )
-        ) : (
-          <ul role="tree" aria-label={t('fm.remote_tree_aria')} className="flex w-full flex-col gap-1 px-1">
-            {treeData.map((node) => renderTreeNode(node, 0))}
-          </ul>
+            <ul
+              role="tree"
+              aria-label={t('fm.remote_tree_aria')}
+              className="flex w-full flex-col gap-1 px-1"
+            >
+              {treeData.map((node) => renderTreeNode(node, 0))}
+            </ul>
+          )}
+        </div>
+
+        {/* Quick Jump Locations (from Diagnostics Snapshot) */}
+        {!offlineCachedMode && quickPaths.length > 0 && (
+          <div className="shrink-0 px-2 pb-2 pt-3">
+            <div className="mb-1 px-2 text-[11px] font-medium text-muted-foreground">
+              {t('fm.locations')}
+            </div>
+            <div className="flex flex-col gap-1">
+              {quickPaths.map((qp) => {
+                const active = normalizedCurrent === normalizeRemotePath(qp.path);
+                return (
+                  <TooltipLabel key={qp.path} content={qp.path} side="right">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(qp.path)}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted',
+                        active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <FolderIcon className="size-3 shrink-0" />
+                        <span className="truncate">{qp.label}</span>
+                      </span>
+                    </button>
+                  </TooltipLabel>
+                );
+              })}
+            </div>
+          </div>
         )}
-      </div>
 
-      {/* Quick Jump Locations (from Diagnostics Snapshot) */}
-      {!offlineCachedMode && quickPaths.length > 0 && (
-        <div className="shrink-0 px-2 pb-2 pt-3">
-          <div className="mb-1 px-2 text-[11px] font-medium text-muted-foreground">
-            {t('fm.locations')}
-          </div>
-          <div className="flex flex-col gap-1">
-            {quickPaths.map((qp) => {
-              const active = normalizedCurrent === normalizeRemotePath(qp.path);
-              return (
-                <TooltipLabel key={qp.path} content={qp.path} side="right">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(qp.path)}
-                    className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted',
-                      active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
-                    )}
+        {/* Offline Cached Directories */}
+        {offlineCachedMode && cachedDirs.length > 0 && (
+          <div className="shrink-0 px-2 pb-2 pt-3">
+            <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
+              <HugeiconsIcon
+                icon={Database01Icon}
+                strokeWidth={2}
+                className="size-3 text-status-warn"
+              />
+              {t('fm.cached_dirs')}
+            </div>
+            <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
+              {cachedDirs.map((cd) => {
+                const active = normalizedCurrent === normalizeRemotePath(cd.path);
+                return (
+                  <TooltipLabel
+                    key={cd.path}
+                    content={t('fm.cached_at_title', { time: formatLocalDateTime(cd.cachedAt) })}
+                    side="right"
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <FolderIcon className="size-3 shrink-0" />
-                      <span className="truncate">{qp.label}</span>
-                    </span>
-                  </button>
-                </TooltipLabel>
-              );
-            })}
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(cd.path)}
+                      className={cn(
+                        'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                        active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
+                      )}
+                    >
+                      {cd.path}
+                    </button>
+                  </TooltipLabel>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
-
-      {/* Offline Cached Directories */}
-      {offlineCachedMode && cachedDirs.length > 0 && (
-        <div className="shrink-0 px-2 pb-2 pt-3">
-          <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
-            <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-3 text-status-warn" />
-            {t('fm.cached_dirs')}
-          </div>
-          <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
-            {cachedDirs.map((cd) => {
-              const active = normalizedCurrent === normalizeRemotePath(cd.path);
-              return (
-                <TooltipLabel
-                  key={cd.path}
-                  content={t('fm.cached_at_title', { time: formatLocalDateTime(cd.cachedAt) })}
-                  side="right"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(cd.path)}
-                    className={cn(
-                      'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
-                      active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
-                    )}
-                  >
-                    {cd.path}
-                  </button>
-                </TooltipLabel>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        )}
       </div>
     </TooltipGroup>
   );

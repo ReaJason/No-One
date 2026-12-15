@@ -3,10 +3,7 @@ import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import { cn } from 'cn';
 
-function RadioGroup<Value = string>({
-  className,
-  ...props
-}: RadioGroupPrimitive.Props<Value>) {
+function RadioGroup<Value = string>({ className, ...props }: RadioGroupPrimitive.Props<Value>) {
   return (
     <RadioGroupPrimitive
       data-slot="radio-group"
@@ -16,10 +13,7 @@ function RadioGroup<Value = string>({
   );
 }
 
-function RadioGroupItem<Value = string>({
-  className,
-  ...props
-}: RadioPrimitive.Root.Props<Value>) {
+function RadioGroupItem<Value = string>({ className, ...props }: RadioPrimitive.Root.Props<Value>) {
   return (
     <RadioPrimitive.Root
       data-slot="radio-group-item"
@@ -39,8 +33,10 @@ function RadioGroupItem<Value = string>({
   );
 }
 
-interface RadioOptionProps<Value = string>
-  extends Omit<RadioPrimitive.Root.Props<Value>, 'children'> {
+interface RadioOptionProps<Value = string> extends Omit<
+  RadioPrimitive.Root.Props<Value>,
+  'children'
+> {
   label: React.ReactNode;
   description?: React.ReactNode;
   badge?: React.ReactNode;
@@ -87,9 +83,7 @@ function RadioOption<Value = string>({
           {badge}
         </div>
         {description && (
-          <p className="pl-5.5 text-[11px] leading-relaxed text-muted-foreground">
-            {description}
-          </p>
+          <p className="pl-5.5 text-[11px] leading-relaxed text-muted-foreground">{description}</p>
         )}
       </RadioPrimitive.Root>
     );
@@ -117,9 +111,7 @@ function RadioOption<Value = string>({
           {badge}
         </div>
         {description && (
-          <span className="text-[11px] leading-relaxed text-muted-foreground">
-            {description}
-          </span>
+          <span className="text-[11px] leading-relaxed text-muted-foreground">{description}</span>
         )}
       </div>
     </label>

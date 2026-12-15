@@ -106,9 +106,7 @@ export const SitesSummaryBar: React.FC<Props> = ({
               />
             )}
             <span>{metric.label}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-75">
-              {metric.count}
-            </span>
+            <span className="font-mono text-[10px] tabular-nums opacity-75">{metric.count}</span>
           </RadioPrimitive.Root>
         ))}
 
@@ -157,7 +155,10 @@ export const SitesSummaryBar: React.FC<Props> = ({
               onClick={() => onFocusSite(st)}
               className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
             >
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sidebar-primary" />
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-sidebar-primary"
+              />
               <TruncatedTooltip focusable={false} className="max-w-36" content={st.name}>
                 {st.name}
               </TruncatedTooltip>

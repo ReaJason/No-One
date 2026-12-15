@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { ApiError, MAX_ASYNC_UPLOAD_BYTES, api, classifyError, formatErrorHint, type AppError } from '@/api';
+import {
+  ApiError,
+  MAX_ASYNC_UPLOAD_BYTES,
+  api,
+  classifyError,
+  formatErrorHint,
+  type AppError,
+} from '@/api';
 import { getParentRemotePath, getRemoteBaseName } from '@/components/file-manager/pathUtils';
 import { pushNotification } from '@/components/ui/notifications';
 import { pushToast } from '@/components/ui/toast';
@@ -73,9 +80,10 @@ function claimStoredAutoExport(taskId: string): boolean {
     const ids = readStoredAutoExportedIds();
     if (ids.includes(taskId)) return false;
     ids.push(taskId);
-    const trimmed = ids.length > MAX_STORED_AUTO_EXPORTED_IDS
-      ? ids.slice(ids.length - MAX_STORED_AUTO_EXPORTED_IDS)
-      : ids;
+    const trimmed =
+      ids.length > MAX_STORED_AUTO_EXPORTED_IDS
+        ? ids.slice(ids.length - MAX_STORED_AUTO_EXPORTED_IDS)
+        : ids;
     localStorage.setItem(AUTO_EXPORTED_STORAGE_KEY, JSON.stringify(trimmed));
     return true;
   } catch {
@@ -165,7 +173,9 @@ export function useSiteTransfers(
   } | null>(null);
 
   const siteId = site?.id || '';
-  const canPoll = Boolean(siteId && !site?.archived_at && site?.runtime !== 'asp' && !offlineCachedMode);
+  const canPoll = Boolean(
+    siteId && !site?.archived_at && site?.runtime !== 'asp' && !offlineCachedMode
+  );
   const [initialLoading, setInitialLoading] = useState(canPoll);
   const loadError = useMemo(
     () => (loadErrorRaw ? classifyError(loadErrorRaw, locale) : null),
@@ -484,7 +494,11 @@ export function useSiteTransfers(
           if (settingsRef.current.autoSaveBrowserDownloads) {
             if (!autoExportedRef.current.has(task.id) && claimStoredAutoExport(task.id)) {
               autoExportedRef.current.add(task.id);
-              postSyncMessage({ type: 'transfer-exported', siteId: siteIdRef.current, taskId: task.id });
+              postSyncMessage({
+                type: 'transfer-exported',
+                siteId: siteIdRef.current,
+                taskId: task.id,
+              });
               void exportArtifact(task, true);
             }
           } else {
@@ -689,17 +703,25 @@ export function useSiteTransfers(
       for (let i = 0; i < eligibleItems.length; i++) {
         const item = eligibleItems[i];
         try {
-          const { transfer } = await api.startFileUploadTransfer(siteId, item.remotePath, item.file, {
-            createParents: activeSettings.createParents,
-            overwrite: item.overwrite ?? true,
-            chunkSize,
-            checksumAlgorithm,
-            verifyChecksum: activeSettings.verifyChecksum,
-          });
+          const { transfer } = await api.startFileUploadTransfer(
+            siteId,
+            item.remotePath,
+            item.file,
+            {
+              createParents: activeSettings.createParents,
+              overwrite: item.overwrite ?? true,
+              chunkSize,
+              checksumAlgorithm,
+              verifyChecksum: activeSettings.verifyChecksum,
+            }
+          );
           created.push(transfer);
           localEnqueuedRef.current.add(transfer.id);
           if (!prevStatusRef.current.has(transfer.id)) {
-            prevStatusRef.current.set(transfer.id, isTerminal(transfer.status) ? 'running' : transfer.status);
+            prevStatusRef.current.set(
+              transfer.id,
+              isTerminal(transfer.status) ? 'running' : transfer.status
+            );
           }
           if (batchId) {
             const batch = batchesRef.current.get(batchId);
@@ -773,7 +795,10 @@ export function useSiteTransfers(
         });
         localEnqueuedRef.current.add(transfer.id);
         if (!prevStatusRef.current.has(transfer.id)) {
-          prevStatusRef.current.set(transfer.id, isTerminal(transfer.status) ? 'running' : transfer.status);
+          prevStatusRef.current.set(
+            transfer.id,
+            isTerminal(transfer.status) ? 'running' : transfer.status
+          );
         }
         pushToast(t('xfer.toast_download_started', { name: transfer.file_name }), 'info');
         postSyncMessage({ type: 'transfers-changed', siteId });

@@ -9,7 +9,10 @@ function useShadowId(): string {
   return `noone-ew-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
 }
 
-const Frame: React.FC<{ shadowId: string; children: React.ReactNode }> = ({ shadowId, children }) => (
+const Frame: React.FC<{ shadowId: string; children: React.ReactNode }> = ({
+  shadowId,
+  children,
+}) => (
   <svg
     aria-hidden="true"
     focusable="false"
@@ -69,7 +72,11 @@ const AddButton: React.FC<{ cx: number; cy: number }> = ({ cx, cy }) => (
   </g>
 );
 
-const LockBadge: React.FC<{ shadowId: string; cx: number; cy: number }> = ({ shadowId, cx, cy }) => (
+const LockBadge: React.FC<{ shadowId: string; cx: number; cy: number }> = ({
+  shadowId,
+  cx,
+  cy,
+}) => (
   <g>
     <circle className="noone-ew-card" cx={cx} cy={cy} r={11.5} filter={`url(#${shadowId})`} />
     <rect className="noone-ew-lock-body" x={cx - 5} y={cy - 1.5} width={10} height={8} rx={2} />

@@ -13,10 +13,7 @@ import { useI18n } from '@/lib/i18n';
 import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
 import { DEFAULT_RUNTIME } from '@/lib/runtimeMeta';
 import { flattenGroupOptions } from '@/lib/siteGroups';
-import {
-  parseTrafficProfileJSON,
-  serializeTrafficProfile,
-} from '@/lib/trafficProfile';
+import { parseTrafficProfileJSON, serializeTrafficProfile } from '@/lib/trafficProfile';
 import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,
@@ -288,7 +285,9 @@ export function useSiteFormState({
           if (Object.keys(qrec).length > 0) setShowCustomQueryParams(true);
           setValidTrafficProfile(detail.traffic_profile, true);
           setShowTrafficProfile(Boolean(detail.traffic_profile));
-          setSelectedTrafficProfileID(detail.traffic_profile_id || detail.traffic_profile?.id || '');
+          setSelectedTrafficProfileID(
+            detail.traffic_profile_id || detail.traffic_profile?.id || ''
+          );
         })
         .catch(() => {});
     } else {

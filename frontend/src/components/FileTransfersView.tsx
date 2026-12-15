@@ -213,7 +213,11 @@ export const FileTransfersView: React.FC<Props> = ({
             ? { label: t('empty.open_site_settings'), onClick: onOpenSettings, variant: 'primary' }
             : null,
           onBackToDiagnostics
-            ? { label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }
+            ? {
+                label: t('empty.back_to_diagnostics'),
+                onClick: onBackToDiagnostics,
+                variant: 'ghost',
+              }
             : null
         )}
       />
@@ -375,7 +379,10 @@ export const FileTransfersView: React.FC<Props> = ({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="file-transfers-view">
       {offlineCachedMode && (
-        <Alert className="border-status-warn/40 bg-status-warn/5" data-testid="transfers-offline-notice">
+        <Alert
+          className="border-status-warn/40 bg-status-warn/5"
+          data-testid="transfers-offline-notice"
+        >
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
           <AlertDescription>{t('xfer.offline_notice')}</AlertDescription>
         </Alert>
@@ -402,7 +409,11 @@ export const FileTransfersView: React.FC<Props> = ({
               <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
                 {t('xfer.title')}
               </h2>
-              <Badge variant="outline" className="font-mono text-[11px]" data-testid="xfer-active-config-badge">
+              <Badge
+                variant="outline"
+                className="font-mono text-[11px]"
+                data-testid="xfer-active-config-badge"
+              >
                 {activeConfigSummary}
               </Badge>
             </div>
@@ -645,8 +656,8 @@ export const FileTransfersView: React.FC<Props> = ({
                               {task.direction === 'upload'
                                 ? t('xfer.dir_upload')
                                 : task.destination === 'workspace'
-                                ? t('xfer.dest_workspace')
-                                : t('xfer.dest_browser')}
+                                  ? t('xfer.dest_workspace')
+                                  : t('xfer.dest_browser')}
                             </Badge>
                           </div>
                           <div className="flex items-center gap-1">
@@ -667,7 +678,11 @@ export const FileTransfersView: React.FC<Props> = ({
                                   }
                                 }}
                               >
-                                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
+                                <HugeiconsIcon
+                                  icon={Copy01Icon}
+                                  strokeWidth={2}
+                                  className="size-3"
+                                />
                               </button>
                             </TooltipLabel>
                           </div>
@@ -717,7 +732,11 @@ export const FileTransfersView: React.FC<Props> = ({
                               }}
                             >
                               <span>{task.checksum.slice(0, 16)}…</span>
-                              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-2.5" />
+                              <HugeiconsIcon
+                                icon={Copy01Icon}
+                                strokeWidth={2}
+                                className="size-2.5"
+                              />
                             </button>
                           </TooltipLabel>
                         ) : task.status === 'completed' && !task.verify_checksum ? (
@@ -742,7 +761,8 @@ export const FileTransfersView: React.FC<Props> = ({
                           <span>
                             {t('xfer.chunks_progress', {
                               done: task.completed_chunks,
-                              total: task.total_chunks > 0 ? task.total_chunks : task.completed_chunks,
+                              total:
+                                task.total_chunks > 0 ? task.total_chunks : task.completed_chunks,
                             })}
                           </span>
                           {task.speed_bytes_per_sec > 0 && (
@@ -853,7 +873,8 @@ export const FileTransfersView: React.FC<Props> = ({
                 );
               })}
 
-              {transfers.initialLoading && transfers.transfers.length === 0 &&
+              {transfers.initialLoading &&
+                transfers.transfers.length === 0 &&
                 Array.from({ length: 4 }, (_, idx) => (
                   <TableRow key={`xfer-skel-${idx}`} className="hover:bg-transparent">
                     <TableCell>
@@ -962,7 +983,9 @@ export const FileTransfersView: React.FC<Props> = ({
           <form onSubmit={handleSubmitUpload} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="xfer-upload-dir-input">{t('xfer.upload_remote_dir')}</FieldLabel>
+                <FieldLabel htmlFor="xfer-upload-dir-input">
+                  {t('xfer.upload_remote_dir')}
+                </FieldLabel>
                 <Input
                   id="xfer-upload-dir-input"
                   className="font-mono"
@@ -1015,7 +1038,11 @@ export const FileTransfersView: React.FC<Props> = ({
                   />
                 </div>
                 {uploadRejectedNames.length > 0 && (
-                  <Alert variant="destructive" className="mt-2" data-testid="xfer-upload-rejected-alert">
+                  <Alert
+                    variant="destructive"
+                    className="mt-2"
+                    data-testid="xfer-upload-rejected-alert"
+                  >
                     <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
                     <AlertDescription>
                       {t('fm.toast_upload_too_large', { name: uploadRejectedNames.join(', ') })}
@@ -1054,11 +1081,7 @@ export const FileTransfersView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setUploadDialogOpen(false)}
-              >
+              <Button type="button" variant="outline" onClick={() => setUploadDialogOpen(false)}>
                 {t('common.cancel')}
               </Button>
               <Button
@@ -1137,11 +1160,7 @@ export const FileTransfersView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDownloadDialogOpen(false)}
-              >
+              <Button type="button" variant="outline" onClick={() => setDownloadDialogOpen(false)}>
                 {t('common.cancel')}
               </Button>
               <Button
@@ -1171,10 +1190,7 @@ export const FileTransfersView: React.FC<Props> = ({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={deletingTask}
-              onClick={() => setDeleteTarget(null)}
-            >
+            <AlertDialogCancel disabled={deletingTask} onClick={() => setDeleteTarget(null)}>
               {t('common.cancel')}
             </AlertDialogCancel>
             <AlertDialogAction

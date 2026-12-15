@@ -141,7 +141,15 @@ export const QuickSwitcher: React.FC<Props> = ({
       });
     }
     return out;
-  }, [filteredSites, filteredGroups, filteredNav, onOpenChange, onEnterSite, onSelectGroup, onSwitchHubTab]);
+  }, [
+    filteredSites,
+    filteredGroups,
+    filteredNav,
+    onOpenChange,
+    onEnterSite,
+    onSelectGroup,
+    onSwitchHubTab,
+  ]);
 
   const activeKey = flatActions[activeIndex]?.key ?? '';
 
@@ -241,7 +249,11 @@ export const QuickSwitcher: React.FC<Props> = ({
                             onEnterSite(st, 'diagnostics');
                           }}
                         >
-                          <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} className="size-3.5" />
+                          <HugeiconsIcon
+                            icon={Activity01Icon}
+                            strokeWidth={2}
+                            className="size-3.5"
+                          />
                         </button>
                       </TooltipLabel>
                       {canFiles && st.runtime !== 'asp' && (
@@ -256,7 +268,11 @@ export const QuickSwitcher: React.FC<Props> = ({
                                 onEnterSite(st, 'files');
                               }}
                             >
-                              <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5" />
+                              <HugeiconsIcon
+                                icon={Folder01Icon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                              />
                             </button>
                           </TooltipLabel>
                           <TooltipLabel content={t('quick.open_terminal')}>
@@ -269,7 +285,11 @@ export const QuickSwitcher: React.FC<Props> = ({
                                 onEnterSite(st, 'terminal');
                               }}
                             >
-                              <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} className="size-3.5" />
+                              <HugeiconsIcon
+                                icon={CommandLineIcon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                              />
                             </button>
                           </TooltipLabel>
                         </>
@@ -368,14 +388,16 @@ export const QuickSwitcher: React.FC<Props> = ({
             </div>
           )}
 
-          {filteredSites.length === 0 && filteredGroups.length === 0 && filteredNav.length === 0 && (
-            <EmptyState
-              size="menu"
-              announce
-              title={t('quick.no_matches', { query })}
-              className="px-3 py-2"
-            />
-          )}
+          {filteredSites.length === 0 &&
+            filteredGroups.length === 0 &&
+            filteredNav.length === 0 && (
+              <EmptyState
+                size="menu"
+                announce
+                title={t('quick.no_matches', { query })}
+                className="px-3 py-2"
+              />
+            )}
         </div>
       </DialogContent>
     </Dialog>

@@ -53,7 +53,10 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   }, [defaultOpen]);
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-border/70 bg-muted/20" data-testid={testId}>
+    <section
+      className="overflow-hidden rounded-2xl border border-border/70 bg-muted/20"
+      data-testid={testId}
+    >
       <button
         type="button"
         className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40"
@@ -93,7 +96,9 @@ const KeyValueTable: React.FC<KeyValueTableProps> = ({ record }) => {
             key={key}
             className={cn(
               'grid gap-1 text-xs',
-              isMultiline ? 'grid-cols-1' : 'grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3'
+              isMultiline
+                ? 'grid-cols-1'
+                : 'grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3'
             )}
           >
             <dt className="font-mono text-[11px] text-muted-foreground">{key}</dt>
@@ -185,9 +190,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                   {entry.result_code}
                 </span>
               </div>
-              <SheetDescription>
-                {details?.summary || t('local.detail_title')}
-              </SheetDescription>
+              <SheetDescription>{details?.summary || t('local.detail_title')}</SheetDescription>
             </SheetHeader>
 
             <div className="flex-1 overflow-y-auto px-4 py-4">
@@ -255,7 +258,11 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                           variant="ghost"
                           onClick={() => copyValue(t('local.detail_request_id'), entry.request_id)}
                         >
-                          <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
                           {t('common.copy')}
                         </Button>
                         <Button
@@ -302,7 +309,11 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                               className="shrink-0 text-muted-foreground hover:text-foreground"
                               onClick={() => copyValue(t('local.detail_target_path'), targetPath)}
                             >
-                              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                              <HugeiconsIcon
+                                icon={Copy01Icon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                              />
                             </button>
                           </TooltipLabel>
                         </div>
@@ -369,7 +380,11 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                           <dd className="flex flex-wrap gap-1">
                             {details.auth_scope.scopes.length > 0 ? (
                               details.auth_scope.scopes.map((scope) => (
-                                <Badge key={scope} variant="secondary" className="font-mono text-[11px]">
+                                <Badge
+                                  key={scope}
+                                  variant="secondary"
+                                  className="font-mono text-[11px]"
+                                >
                                   {scope}
                                 </Badge>
                               ))

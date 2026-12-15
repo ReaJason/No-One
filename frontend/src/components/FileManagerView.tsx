@@ -97,7 +97,8 @@ export const FileManagerView: React.FC<Props> = ({
     [transfers?.transfers]
   );
   const showingTransfers = Boolean(transfers && subView === 'transfers');
-  const openTransfers = transfers && onSubViewChange ? () => onSubViewChange('transfers') : undefined;
+  const openTransfers =
+    transfers && onSubViewChange ? () => onSubViewChange('transfers') : undefined;
   const transfersDisabledReason =
     offlineCachedMode && (transfers?.summary.total ?? 0) === 0
       ? t('ws.transfers_disabled_cached')
@@ -116,7 +117,11 @@ export const FileManagerView: React.FC<Props> = ({
             ? { label: t('empty.open_site_settings'), onClick: onOpenSettings, variant: 'primary' }
             : null,
           onBackToDiagnostics
-            ? { label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }
+            ? {
+                label: t('empty.back_to_diagnostics'),
+                onClick: onBackToDiagnostics,
+                variant: 'ghost',
+              }
             : null
         )}
       />
@@ -132,7 +137,13 @@ export const FileManagerView: React.FC<Props> = ({
         description={t('empty.locked_unsupported_desc', { plugin: 'fs.manager' })}
         actions={
           onBackToDiagnostics
-            ? [{ label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }]
+            ? [
+                {
+                  label: t('empty.back_to_diagnostics'),
+                  onClick: onBackToDiagnostics,
+                  variant: 'ghost',
+                },
+              ]
             : undefined
         }
       />
@@ -163,7 +174,11 @@ export const FileManagerView: React.FC<Props> = ({
               }
             : null,
           onBackToDiagnostics
-            ? { label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }
+            ? {
+                label: t('empty.back_to_diagnostics'),
+                onClick: onBackToDiagnostics,
+                variant: 'ghost',
+              }
             : null
         )}
       />
@@ -209,328 +224,330 @@ export const FileManagerView: React.FC<Props> = ({
         }}
         onDrop={c.handleDrop}
       >
-      {c.dragOver && !offlineCachedMode && (
-        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
-          <div className="rounded-lg border bg-background px-4 py-3 text-xs font-medium text-foreground shadow-sm">
-            {t('fm.drop_hint')}{' '}
-            <span className="font-mono text-primary">{c.listing?.resolved_path}</span>
+        {c.dragOver && !offlineCachedMode && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
+            <div className="rounded-lg border bg-background px-4 py-3 text-xs font-medium text-foreground shadow-sm">
+              {t('fm.drop_hint')}{' '}
+              <span className="font-mono text-primary">{c.listing?.resolved_path}</span>
+            </div>
           </div>
-        </div>
-      )}
-
-      <TransferStatusBanner
-        offlineCachedMode={offlineCachedMode}
-        cachedAt={c.cachedAt}
-        onReconnect={onReconnect}
-        activeTransfers={activeTransfers}
-        summary={
-          transfers?.summary || {
-            total: 0,
-            active: 0,
-            queued: 0,
-            running: 0,
-            completed: 0,
-            failed: 0,
-            canceled: 0,
-          }
-        }
-        onOpenTransfers={openTransfers}
-        onCancelTransfer={(taskId) => {
-          void transfers?.cancelTask(taskId);
-        }}
-      />
-
-      {c.dirError && c.listing && (
-        <div className="flex flex-col gap-2" data-testid="fs-dir-error">
-          <ErrorFeedbackPanel error={c.dirError} compact />
-          <div className="flex justify-end gap-2">
-            <Button size="xs" variant="ghost" onClick={() => c.setDirError(null)}>
-              {t('common.close')}
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={c.busy}
-              onClick={() => void c.loadDir(c.listing?.resolved_path || c.pathInput, c.page)}
-            >
-              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-              {t('common.retry')}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {c.inlineNoticeError && (
-        <Alert variant="destructive" data-testid="fs-inline-error">
-          <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-          <AlertDescription className="whitespace-pre-line">{c.inlineNoticeError}</AlertDescription>
-          <AlertAction>
-            <Button size="xs" variant="ghost" onClick={() => c.setInlineNoticeError('')}>
-              {t('common.close')}
-            </Button>
-          </AlertAction>
-        </Alert>
-      )}
-
-      {/* Workbench: Resizable Directory Tree + Main File & Preview Pane */}
-      <div
-        className="grid min-h-[320px] w-full flex-1 overflow-hidden bg-background"
-        style={{
-          gridTemplateColumns: c.treeOpen
-            ? `${c.treeWidth}px 1px minmax(0, 1fr)`
-            : 'minmax(0, 1fr)',
-        }}
-        data-testid="fs-workbench"
-      >
-        {c.treeOpen && (
-          <>
-            <RemoteFileTree
-              siteId={site.id}
-              currentPath={c.listing?.resolved_path || c.pathInput}
-              listing={c.listing}
-              busy={c.busy}
-              offlineCachedMode={offlineCachedMode}
-              quickPaths={quickPaths}
-              cachedDirs={c.cachedDirs}
-              treeError={c.treeError}
-              onRetryTree={() => void c.handleRetryList()}
-              onNavigate={(target) => c.navigateDirGuarded(target, 1)}
-              onReload={() => c.loadDir(c.listing?.resolved_path || c.pathInput, 1)}
-            />
-            <TooltipLabel content={t('fm.resize_tree_title')} side="right" touchBehavior="none">
-              <div
-                role="separator"
-                aria-label={t('fm.resize_tree_aria')}
-                aria-orientation="vertical"
-                tabIndex={0}
-                data-testid="fs-tree-resize-handle"
-                onPointerDown={c.handleTreeResizePointerDown}
-                onDoubleClick={c.resetTreeWidth}
-                className={cn(
-                  'cursor-col-resize bg-border transition-colors hover:bg-primary/50',
-                  c.resizingTree && 'bg-primary'
-                )}
-              />
-            </TooltipLabel>
-          </>
         )}
 
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden pl-3">
-          <FileManagerToolbar
-            runtime={site.runtime}
-            treeOpen={c.treeOpen}
-            onToggleTree={() => c.setTreeOpen((v) => !v)}
-            listing={c.listing}
-            pathInput={c.pathInput}
-            onPathInputChange={c.setPathInput}
-            onNavigate={(p) => c.navigateDirGuarded(p, 1)}
-            onRefresh={() => c.loadDir(c.listing?.resolved_path || c.pathInput, c.page)}
-            busy={c.busy}
-            refreshing={c.refreshingDir}
-            offlineCachedMode={offlineCachedMode}
-            onOpenMkdir={() => c.setMkdirModal(true)}
-            onOpenNewFile={() => c.setNewFileModal(true)}
-            uploadInputRef={c.uploadInputRef}
-            onUploadChange={c.handleUploadChange}
-            compactBreadcrumbs={c.compactBreadcrumbs}
-            entryFilter={c.entryFilter}
-            onEntryFilterChange={c.setEntryFilter}
-            sortBy={c.sortBy}
-            onChangeSortBy={(v) => {
-              c.setSortBy(v);
-              void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, c.pageSize, v, c.order);
-            }}
-            order={c.order}
-            onChangeOrder={(v) => {
-              c.setOrder(v);
-              void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, c.pageSize, c.sortBy, v);
-            }}
-            pageSize={c.pageSize}
-            onChangePageSize={(v) => {
-              c.setPageSize(v);
-              void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, v, c.sortBy, c.order);
-            }}
-            selectedCount={c.selectedEntries.length}
-            onOpenBatchDelete={() => {
-              c.setBatchDeleteRecursive(false);
-              c.setBatchDeleteModal(true);
-            }}
-            onClearSelection={() => c.setSelectedPaths(new Set())}
-            transferSettings={transfers?.settings}
-            onOpenTransferSettings={
-              transfers ? () => c.setTransferSettingsOpen(true) : undefined
+        <TransferStatusBanner
+          offlineCachedMode={offlineCachedMode}
+          cachedAt={c.cachedAt}
+          onReconnect={onReconnect}
+          activeTransfers={activeTransfers}
+          summary={
+            transfers?.summary || {
+              total: 0,
+              active: 0,
+              queued: 0,
+              running: 0,
+              completed: 0,
+              failed: 0,
+              canceled: 0,
             }
-            activeTransferCount={transfers?.summary.active ?? 0}
-            failedTransferCount={transfers?.summary.failed ?? 0}
-            pendingExportCount={pendingExportCount}
-            totalTransferCount={transfers?.summary.total ?? 0}
-            transfersDisabledReason={transfersDisabledReason}
-            onOpenTransfers={openTransfers}
-          />
+          }
+          onOpenTransfers={openTransfers}
+          onCancelTransfer={(taskId) => {
+            void transfers?.cancelTask(taskId);
+          }}
+        />
 
-          <div className="flex min-h-0 flex-1 overflow-hidden">
-            {(!c.activeFile || !c.viewerMaximized) && (
-              <FileEntriesTable
-                listing={c.listing}
+        {c.dirError && c.listing && (
+          <div className="flex flex-col gap-2" data-testid="fs-dir-error">
+            <ErrorFeedbackPanel error={c.dirError} compact />
+            <div className="flex justify-end gap-2">
+              <Button size="xs" variant="ghost" onClick={() => c.setDirError(null)}>
+                {t('common.close')}
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={c.busy}
+                onClick={() => void c.loadDir(c.listing?.resolved_path || c.pathInput, c.page)}
+              >
+                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('common.retry')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {c.inlineNoticeError && (
+          <Alert variant="destructive" data-testid="fs-inline-error">
+            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+            <AlertDescription className="whitespace-pre-line">
+              {c.inlineNoticeError}
+            </AlertDescription>
+            <AlertAction>
+              <Button size="xs" variant="ghost" onClick={() => c.setInlineNoticeError('')}>
+                {t('common.close')}
+              </Button>
+            </AlertAction>
+          </Alert>
+        )}
+
+        {/* Workbench: Resizable Directory Tree + Main File & Preview Pane */}
+        <div
+          className="grid min-h-[320px] w-full flex-1 overflow-hidden bg-background"
+          style={{
+            gridTemplateColumns: c.treeOpen
+              ? `${c.treeWidth}px 1px minmax(0, 1fr)`
+              : 'minmax(0, 1fr)',
+          }}
+          data-testid="fs-workbench"
+        >
+          {c.treeOpen && (
+            <>
+              <RemoteFileTree
+                siteId={site.id}
                 currentPath={c.listing?.resolved_path || c.pathInput}
-                entries={c.displayedEntries}
-                entryFilter={c.entryFilter}
-                activeFilePath={c.activeFile?.resolved_path || null}
-                hasActiveFile={Boolean(c.activeFile)}
-                selectedPaths={c.selectedPaths}
-                allVisibleSelected={c.allVisibleSelected}
-                someVisibleSelected={c.someVisibleSelected}
-                sortBy={c.sortBy}
-                order={c.order}
+                listing={c.listing}
                 busy={c.busy}
                 offlineCachedMode={offlineCachedMode}
-                listError={c.listError}
-                listErrorPath={c.listErrorPath}
-                isCacheMiss={c.isCacheMiss}
-                retryingList={c.retryingList}
-                reconnecting={reconnecting}
-                onRetryList={() => void c.handleRetryList()}
-                onClearFilter={() => c.setEntryFilter('')}
-                onUpOneLevel={() =>
-                  c.navigateDirGuarded(
-                    getParentRemotePath(c.listErrorPath || c.listing?.resolved_path || c.pathInput || '/'),
-                    1
-                  )
-                }
-                onReconnect={onReconnect}
-                onToggleSelectAll={c.toggleSelectAllVisible}
-                onToggleSelectEntry={c.toggleSelectEntry}
-                onToggleHeaderSort={c.toggleHeaderSort}
-                onOpenDir={(path) => c.navigateDirGuarded(path, 1)}
-                onOpenFile={(path) => c.openFileGuarded(path, 'bytes', 0, 1)}
-                onSaveToWorkspace={c.handleSaveDownloadToWorkspace}
-                onBrowserDownload={c.handleBrowserDownload}
-                onRename={c.openRenameDialog}
-                onDelete={(entry) => {
-                  c.setDeleteTarget(entry);
-                  c.setDeleteRecursive(false);
-                }}
-                onPageChange={(nextPage) =>
-                  c.listing && c.navigateDirGuarded(c.listing.resolved_path, nextPage)
-                }
+                quickPaths={quickPaths}
+                cachedDirs={c.cachedDirs}
+                treeError={c.treeError}
+                onRetryTree={() => void c.handleRetryList()}
+                onNavigate={(target) => c.navigateDirGuarded(target, 1)}
+                onReload={() => c.loadDir(c.listing?.resolved_path || c.pathInput, 1)}
               />
-            )}
+              <TooltipLabel content={t('fm.resize_tree_title')} side="right" touchBehavior="none">
+                <div
+                  role="separator"
+                  aria-label={t('fm.resize_tree_aria')}
+                  aria-orientation="vertical"
+                  tabIndex={0}
+                  data-testid="fs-tree-resize-handle"
+                  onPointerDown={c.handleTreeResizePointerDown}
+                  onDoubleClick={c.resetTreeWidth}
+                  className={cn(
+                    'cursor-col-resize bg-border transition-colors hover:bg-primary/50',
+                    c.resizingTree && 'bg-primary'
+                  )}
+                />
+              </TooltipLabel>
+            </>
+          )}
 
-            {c.activeFile && (
-              <FileViewerPanel
-                activeFile={c.activeFile}
-                readMode={c.readMode}
-                bytesChunkLimit={c.bytesChunkLimit}
-                linesChunkLimit={c.linesChunkLimit}
-                editing={c.editing}
-                editorText={c.editorText}
-                isEditorDirty={c.isEditorDirty}
-                viewerMaximized={c.viewerMaximized}
-                busy={c.busy}
-                loadingFile={c.loadingFile}
-                viewerError={c.viewerError}
-                onDismissViewerError={() => c.setViewerError('')}
-                onToggleMaximize={() => c.setViewerMaximized((v) => !v)}
-                onClose={() => c.guardUnsavedChanges(c.closeViewer)}
-                onSwitchReadMode={(mode) =>
-                  c.activeFile && c.openFileGuarded(c.activeFile.resolved_path, mode, 0, 1)
-                }
-                onTailFile={c.handleTailFile}
-                onStartEdit={c.handleStartEdit}
-                onEditorTextChange={c.setEditorText}
-                onSaveEdit={c.handleSaveEdit}
-                onCancelEdit={() =>
-                  c.guardUnsavedChanges(() => {
-                    c.setEditing(false);
-                    c.setEditorText(c.activeFile?.content_text || '');
-                  })
-                }
-                onLoadFirst={c.handleLoadFirstChunk}
-                onLoadPrev={c.handleLoadPrevChunk}
-                onLoadNext={c.handleLoadNextChunk}
-                onJumpChunk={c.handleJumpChunk}
-                onChangeChunkLimit={c.handleChangeChunkLimit}
-              />
-            )}
+          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden pl-3">
+            <FileManagerToolbar
+              runtime={site.runtime}
+              treeOpen={c.treeOpen}
+              onToggleTree={() => c.setTreeOpen((v) => !v)}
+              listing={c.listing}
+              pathInput={c.pathInput}
+              onPathInputChange={c.setPathInput}
+              onNavigate={(p) => c.navigateDirGuarded(p, 1)}
+              onRefresh={() => c.loadDir(c.listing?.resolved_path || c.pathInput, c.page)}
+              busy={c.busy}
+              refreshing={c.refreshingDir}
+              offlineCachedMode={offlineCachedMode}
+              onOpenMkdir={() => c.setMkdirModal(true)}
+              onOpenNewFile={() => c.setNewFileModal(true)}
+              uploadInputRef={c.uploadInputRef}
+              onUploadChange={c.handleUploadChange}
+              compactBreadcrumbs={c.compactBreadcrumbs}
+              entryFilter={c.entryFilter}
+              onEntryFilterChange={c.setEntryFilter}
+              sortBy={c.sortBy}
+              onChangeSortBy={(v) => {
+                c.setSortBy(v);
+                void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, c.pageSize, v, c.order);
+              }}
+              order={c.order}
+              onChangeOrder={(v) => {
+                c.setOrder(v);
+                void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, c.pageSize, c.sortBy, v);
+              }}
+              pageSize={c.pageSize}
+              onChangePageSize={(v) => {
+                c.setPageSize(v);
+                void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, v, c.sortBy, c.order);
+              }}
+              selectedCount={c.selectedEntries.length}
+              onOpenBatchDelete={() => {
+                c.setBatchDeleteRecursive(false);
+                c.setBatchDeleteModal(true);
+              }}
+              onClearSelection={() => c.setSelectedPaths(new Set())}
+              transferSettings={transfers?.settings}
+              onOpenTransferSettings={transfers ? () => c.setTransferSettingsOpen(true) : undefined}
+              activeTransferCount={transfers?.summary.active ?? 0}
+              failedTransferCount={transfers?.summary.failed ?? 0}
+              pendingExportCount={pendingExportCount}
+              totalTransferCount={transfers?.summary.total ?? 0}
+              transfersDisabledReason={transfersDisabledReason}
+              onOpenTransfers={openTransfers}
+            />
+
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {(!c.activeFile || !c.viewerMaximized) && (
+                <FileEntriesTable
+                  listing={c.listing}
+                  currentPath={c.listing?.resolved_path || c.pathInput}
+                  entries={c.displayedEntries}
+                  entryFilter={c.entryFilter}
+                  activeFilePath={c.activeFile?.resolved_path || null}
+                  hasActiveFile={Boolean(c.activeFile)}
+                  selectedPaths={c.selectedPaths}
+                  allVisibleSelected={c.allVisibleSelected}
+                  someVisibleSelected={c.someVisibleSelected}
+                  sortBy={c.sortBy}
+                  order={c.order}
+                  busy={c.busy}
+                  offlineCachedMode={offlineCachedMode}
+                  listError={c.listError}
+                  listErrorPath={c.listErrorPath}
+                  isCacheMiss={c.isCacheMiss}
+                  retryingList={c.retryingList}
+                  reconnecting={reconnecting}
+                  onRetryList={() => void c.handleRetryList()}
+                  onClearFilter={() => c.setEntryFilter('')}
+                  onUpOneLevel={() =>
+                    c.navigateDirGuarded(
+                      getParentRemotePath(
+                        c.listErrorPath || c.listing?.resolved_path || c.pathInput || '/'
+                      ),
+                      1
+                    )
+                  }
+                  onReconnect={onReconnect}
+                  onToggleSelectAll={c.toggleSelectAllVisible}
+                  onToggleSelectEntry={c.toggleSelectEntry}
+                  onToggleHeaderSort={c.toggleHeaderSort}
+                  onOpenDir={(path) => c.navigateDirGuarded(path, 1)}
+                  onOpenFile={(path) => c.openFileGuarded(path, 'bytes', 0, 1)}
+                  onSaveToWorkspace={c.handleSaveDownloadToWorkspace}
+                  onBrowserDownload={c.handleBrowserDownload}
+                  onRename={c.openRenameDialog}
+                  onDelete={(entry) => {
+                    c.setDeleteTarget(entry);
+                    c.setDeleteRecursive(false);
+                  }}
+                  onPageChange={(nextPage) =>
+                    c.listing && c.navigateDirGuarded(c.listing.resolved_path, nextPage)
+                  }
+                />
+              )}
+
+              {c.activeFile && (
+                <FileViewerPanel
+                  activeFile={c.activeFile}
+                  readMode={c.readMode}
+                  bytesChunkLimit={c.bytesChunkLimit}
+                  linesChunkLimit={c.linesChunkLimit}
+                  editing={c.editing}
+                  editorText={c.editorText}
+                  isEditorDirty={c.isEditorDirty}
+                  viewerMaximized={c.viewerMaximized}
+                  busy={c.busy}
+                  loadingFile={c.loadingFile}
+                  viewerError={c.viewerError}
+                  onDismissViewerError={() => c.setViewerError('')}
+                  onToggleMaximize={() => c.setViewerMaximized((v) => !v)}
+                  onClose={() => c.guardUnsavedChanges(c.closeViewer)}
+                  onSwitchReadMode={(mode) =>
+                    c.activeFile && c.openFileGuarded(c.activeFile.resolved_path, mode, 0, 1)
+                  }
+                  onTailFile={c.handleTailFile}
+                  onStartEdit={c.handleStartEdit}
+                  onEditorTextChange={c.setEditorText}
+                  onSaveEdit={c.handleSaveEdit}
+                  onCancelEdit={() =>
+                    c.guardUnsavedChanges(() => {
+                      c.setEditing(false);
+                      c.setEditorText(c.activeFile?.content_text || '');
+                    })
+                  }
+                  onLoadFirst={c.handleLoadFirstChunk}
+                  onLoadPrev={c.handleLoadPrevChunk}
+                  onLoadNext={c.handleLoadNextChunk}
+                  onJumpChunk={c.handleJumpChunk}
+                  onChangeChunkLimit={c.handleChangeChunkLimit}
+                />
+              )}
+            </div>
           </div>
         </div>
-      </div>
 
-      <FileManagerDialogs
-        busy={c.busy}
-        resolvedPath={c.listing?.resolved_path || ''}
-        activeFilePath={c.activeFile?.resolved_path}
-        mkdirModal={c.mkdirModal}
-        onMkdirModalChange={(open) => {
-          c.setMkdirModal(open);
-          if (!open) c.setMkdirError('');
-        }}
-        mkdirError={c.mkdirError}
-        mkdirPath={c.mkdirPath}
-        onMkdirPathChange={c.setMkdirPath}
-        mkdirCreateParents={c.mkdirCreateParents}
-        onMkdirCreateParentsChange={c.setMkdirCreateParents}
-        onMkdirSubmit={c.handleMkdirSubmit}
-        renameTarget={c.renameTarget}
-        onCloseRename={() => {
-          c.setRenameTarget(null);
-          c.setRenameError('');
-        }}
-        renameError={c.renameError}
-        renameNewPath={c.renameNewPath}
-        onRenameNewPathChange={c.setRenameNewPath}
-        renameOverwrite={c.renameOverwrite}
-        onRenameOverwriteChange={c.setRenameOverwrite}
-        onRenameSubmit={c.handleRenameSubmit}
-        newFileModal={c.newFileModal}
-        onNewFileModalChange={(open) => {
-          c.setNewFileModal(open);
-          if (!open) c.setNewFileError('');
-        }}
-        newFileError={c.newFileError}
-        newFilePath={c.newFilePath}
-        onNewFilePathChange={c.setNewFilePath}
-        newFileContent={c.newFileContent}
-        onNewFileContentChange={c.setNewFileContent}
-        createParents={c.createParents}
-        onCreateParentsChange={c.setCreateParents}
-        onCreateFileSubmit={c.handleCreateFile}
-        pendingDiscardOpen={Boolean(c.pendingDiscardAction)}
-        onKeepEditing={() => c.setPendingDiscardAction(null)}
-        onDiscardChanges={() => {
-          const fn = c.pendingDiscardAction;
-          c.setPendingDiscardAction(null);
-          c.setEditing(false);
-          fn?.();
-        }}
-        overwriteConfirm={c.overwriteConfirm}
-        onCloseOverwriteConfirm={() => c.setOverwriteConfirm(null)}
-        deleteTarget={c.deleteTarget}
-        onCloseDeleteTarget={() => {
-          c.setDeleteTarget(null);
-          c.setDeleteError('');
-        }}
-        deleteError={c.deleteError}
-        deleteRecursive={c.deleteRecursive}
-        onDeleteRecursiveChange={c.setDeleteRecursive}
-        onConfirmDelete={c.handleConfirmDelete}
-        batchDeleteModal={c.batchDeleteModal}
-        onBatchDeleteModalChange={c.setBatchDeleteModal}
-        selectedEntries={c.selectedEntries}
-        batchDeleteRecursive={c.batchDeleteRecursive}
-        onBatchDeleteRecursiveChange={c.setBatchDeleteRecursive}
-        onConfirmBatchDelete={c.handleConfirmBatchDelete}
-      />
-
-      {transfers && (
-        <TransferSettingsDialog
-          open={c.transferSettingsOpen}
-          onOpenChange={c.setTransferSettingsOpen}
-          settings={transfers.settings}
-          onChange={transfers.updateSettings}
-          onReset={transfers.resetSettings}
+        <FileManagerDialogs
+          busy={c.busy}
+          resolvedPath={c.listing?.resolved_path || ''}
+          activeFilePath={c.activeFile?.resolved_path}
+          mkdirModal={c.mkdirModal}
+          onMkdirModalChange={(open) => {
+            c.setMkdirModal(open);
+            if (!open) c.setMkdirError('');
+          }}
+          mkdirError={c.mkdirError}
+          mkdirPath={c.mkdirPath}
+          onMkdirPathChange={c.setMkdirPath}
+          mkdirCreateParents={c.mkdirCreateParents}
+          onMkdirCreateParentsChange={c.setMkdirCreateParents}
+          onMkdirSubmit={c.handleMkdirSubmit}
+          renameTarget={c.renameTarget}
+          onCloseRename={() => {
+            c.setRenameTarget(null);
+            c.setRenameError('');
+          }}
+          renameError={c.renameError}
+          renameNewPath={c.renameNewPath}
+          onRenameNewPathChange={c.setRenameNewPath}
+          renameOverwrite={c.renameOverwrite}
+          onRenameOverwriteChange={c.setRenameOverwrite}
+          onRenameSubmit={c.handleRenameSubmit}
+          newFileModal={c.newFileModal}
+          onNewFileModalChange={(open) => {
+            c.setNewFileModal(open);
+            if (!open) c.setNewFileError('');
+          }}
+          newFileError={c.newFileError}
+          newFilePath={c.newFilePath}
+          onNewFilePathChange={c.setNewFilePath}
+          newFileContent={c.newFileContent}
+          onNewFileContentChange={c.setNewFileContent}
+          createParents={c.createParents}
+          onCreateParentsChange={c.setCreateParents}
+          onCreateFileSubmit={c.handleCreateFile}
+          pendingDiscardOpen={Boolean(c.pendingDiscardAction)}
+          onKeepEditing={() => c.setPendingDiscardAction(null)}
+          onDiscardChanges={() => {
+            const fn = c.pendingDiscardAction;
+            c.setPendingDiscardAction(null);
+            c.setEditing(false);
+            fn?.();
+          }}
+          overwriteConfirm={c.overwriteConfirm}
+          onCloseOverwriteConfirm={() => c.setOverwriteConfirm(null)}
+          deleteTarget={c.deleteTarget}
+          onCloseDeleteTarget={() => {
+            c.setDeleteTarget(null);
+            c.setDeleteError('');
+          }}
+          deleteError={c.deleteError}
+          deleteRecursive={c.deleteRecursive}
+          onDeleteRecursiveChange={c.setDeleteRecursive}
+          onConfirmDelete={c.handleConfirmDelete}
+          batchDeleteModal={c.batchDeleteModal}
+          onBatchDeleteModalChange={c.setBatchDeleteModal}
+          selectedEntries={c.selectedEntries}
+          batchDeleteRecursive={c.batchDeleteRecursive}
+          onBatchDeleteRecursiveChange={c.setBatchDeleteRecursive}
+          onConfirmBatchDelete={c.handleConfirmBatchDelete}
         />
-      )}
+
+        {transfers && (
+          <TransferSettingsDialog
+            open={c.transferSettingsOpen}
+            onOpenChange={c.setTransferSettingsOpen}
+            settings={transfers.settings}
+            onChange={transfers.updateSettings}
+            onReset={transfers.resetSettings}
+          />
+        )}
       </div>
     </div>
   );

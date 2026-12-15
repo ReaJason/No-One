@@ -20,11 +20,7 @@ import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { copySensitiveText, copyText } from '@/lib/clipboard';
 import { type TranslateFn, useI18n } from '@/lib/i18n';
-import {
-  formatLocalDateTime,
-  formatRelativeTime,
-  utcIsoToLocalDatetimeInput,
-} from '@/lib/time';
+import { formatLocalDateTime, formatRelativeTime, utcIsoToLocalDatetimeInput } from '@/lib/time';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -164,14 +160,20 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   { name: 'create_site', description: 'Create a site with isolated secret-store PSK' },
   { name: 'update_site', description: 'Update endpoint URL, proxy, or TLS settings' },
   { name: 'download_script', description: 'Save inline-PSK connector script locally' },
-  { name: 'confirm_deployment', description: 'Confirm deployed traffic profile contract hash for a site' },
+  {
+    name: 'confirm_deployment',
+    description: 'Confirm deployed traffic profile contract hash for a site',
+  },
   { name: 'connect_site', description: 'Ping and auto-collect initial diagnostics' },
   { name: 'check_connection', description: 'Lightweight authenticated NNEP health ping' },
   { name: 'collect_snapshot', description: 'Run live diag.sys_info probe on target' },
   { name: 'list_snapshots', description: 'List stored diagnostic snapshot history' },
   { name: 'get_snapshot', description: 'Fetch compact AI summary or full snapshot JSON' },
   { name: 'list_traffic_profiles', description: 'List built-in and custom HTTP traffic profiles' },
-  { name: 'preview_traffic_profile', description: 'Preview encoded HTTP wire exchange and contract hash' },
+  {
+    name: 'preview_traffic_profile',
+    description: 'Preview encoded HTTP wire exchange and contract hash',
+  },
   { name: 'file_list', description: 'Paginated remote directory listing within allowed roots' },
   { name: 'file_read', description: 'Read text or binary file chunks (bytes/lines)' },
   { name: 'file_download', description: 'Chunked SHA-256 verified download to workspace' },
@@ -495,8 +497,7 @@ export const MCPView: React.FC<Props> = ({
   const maskedMcpSnippet = issuedKey
     ? buildClientConfig(templateFormat, mcpURL, MASKED_MCP_TOKEN)
     : '';
-  const activeTools =
-    status.tools && status.tools.length > 0 ? status.tools : FALLBACK_MCP_TOOLS;
+  const activeTools = status.tools && status.tools.length > 0 ? status.tools : FALLBACK_MCP_TOOLS;
   const toolGroups = groupMcpTools(activeTools, t);
 
   async function handleCopyIssuedToken() {
@@ -624,16 +625,16 @@ export const MCPView: React.FC<Props> = ({
                 !keyConfig.configured
                   ? 'text-muted-foreground'
                   : keyConfig.status === 'active'
-                  ? 'text-status-ok'
-                  : 'text-destructive'
+                    ? 'text-status-ok'
+                    : 'text-destructive'
               )}
               data-testid="mcp-key-status"
             >
               {!keyConfig.configured
                 ? t('mcp.key_not_generated')
                 : keyConfig.status === 'active'
-                ? t('mcp.key_active')
-                : t('mcp.key_disabled')}
+                  ? t('mcp.key_active')
+                  : t('mcp.key_disabled')}
             </span>
           </div>
 
@@ -703,7 +704,10 @@ export const MCPView: React.FC<Props> = ({
                 </span>
               </TooltipLabel>
               {keyConfig.rotated_at && (
-                <TooltipLabel content={formatLocalDateTime(keyConfig.rotated_at)} touchBehavior="tap">
+                <TooltipLabel
+                  content={formatLocalDateTime(keyConfig.rotated_at)}
+                  touchBehavior="tap"
+                >
                   <span
                     tabIndex={0}
                     className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
@@ -713,13 +717,15 @@ export const MCPView: React.FC<Props> = ({
                 </TooltipLabel>
               )}
               {keyConfig.last_used_at && (
-                <TooltipLabel content={formatLocalDateTime(keyConfig.last_used_at)} touchBehavior="tap">
+                <TooltipLabel
+                  content={formatLocalDateTime(keyConfig.last_used_at)}
+                  touchBehavior="tap"
+                >
                   <span
                     tabIndex={0}
                     className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                   >
-                    · {t('mcp.last_used_at')}{' '}
-                    {formatRelativeTime(keyConfig.last_used_at, locale)}
+                    · {t('mcp.last_used_at')} {formatRelativeTime(keyConfig.last_used_at, locale)}
                   </span>
                 </TooltipLabel>
               )}
@@ -763,7 +769,10 @@ export const MCPView: React.FC<Props> = ({
 
       {/* Newly generated/rotated token panel (masked display, copy-only) */}
       {issuedKey && (
-        <section className="flex flex-col gap-3 rounded-3xl bg-muted/30 p-4" data-testid="mcp-token-card">
+        <section
+          className="flex flex-col gap-3 rounded-3xl bg-muted/30 p-4"
+          data-testid="mcp-token-card"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
               <HugeiconsIcon icon={Key01Icon} strokeWidth={2} className="size-4 text-status-ok" />
@@ -962,7 +971,9 @@ export const MCPView: React.FC<Props> = ({
                           variant="outline"
                           data-testid={`edit-mcp-site-perm-${st.id}`}
                           onClick={() => openSitePermModal(st)}
-                          disabled={busyAction === 'save-perm' || busyAction === 'revoke-perm' || archived}
+                          disabled={
+                            busyAction === 'save-perm' || busyAction === 'revoke-perm' || archived
+                          }
                         >
                           <HugeiconsIcon
                             icon={PencilEdit01Icon}
@@ -1032,8 +1043,8 @@ export const MCPView: React.FC<Props> = ({
                       cat.badge === 'file:write'
                         ? 'bg-destructive/15 text-destructive'
                         : cat.badge === 'file:read'
-                        ? 'bg-status-ok/15 text-status-ok'
-                        : 'bg-primary/15 text-primary'
+                          ? 'bg-status-ok/15 text-status-ok'
+                          : 'bg-primary/15 text-primary'
                     )}
                   >
                     {cat.badge}
@@ -1188,9 +1199,7 @@ export const MCPView: React.FC<Props> = ({
                   onChange={(e) => setExpiresAt(e.target.value)}
                 />
                 {expiresAtInPast && (
-                  <FieldError data-testid="mcp-expires-field-error">
-                    {t('mcp.expired')}
-                  </FieldError>
+                  <FieldError data-testid="mcp-expires-field-error">{t('mcp.expired')}</FieldError>
                 )}
                 <div className="flex flex-wrap items-center gap-1 pt-1">
                   {[

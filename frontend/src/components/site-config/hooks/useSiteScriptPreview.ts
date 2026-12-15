@@ -73,7 +73,9 @@ export function useSiteScriptPreview({
   const { t, locale } = useI18n();
   const initialRuntime = defaultRuntime ?? DEFAULT_RUNTIME;
 
-  const [javaGenStatus, setJavaGenStatus] = useState<'loading' | 'available' | 'unavailable'>('loading');
+  const [javaGenStatus, setJavaGenStatus] = useState<'loading' | 'available' | 'unavailable'>(
+    'loading'
+  );
   const [javaGenPackers, setJavaGenPackers] = useState<JavaPackerCategory[]>([]);
   const [javaGenServers, setJavaGenServers] = useState<JavaGenServer[]>([]);
   const javaGenAvailable = javaGenStatus === 'available';
@@ -379,7 +381,12 @@ export function useSiteScriptPreview({
                 : builtinProfile;
             setScriptProfile(resolvedProfile);
             setGeneratedBuiltinKey(
-              JSON.stringify([nextRt, resolvedProfile, selectedTrafficProfileID, resolvedTrafficJSON])
+              JSON.stringify([
+                nextRt,
+                resolvedProfile,
+                selectedTrafficProfileID,
+                resolvedTrafficJSON,
+              ])
             );
             setGeneratedJavaOptsKey(null);
           }
@@ -519,12 +526,16 @@ export function useSiteScriptPreview({
     [javaOpts, selectedTrafficProfileID, trafficProfileJSON]
   );
   const isJavaOptsDirty =
-    runtime === 'java' &&
-    javaGenMode === 'advanced' &&
-    generatedJavaOptsKey !== currentJavaOptsKey;
+    runtime === 'java' && javaGenMode === 'advanced' && generatedJavaOptsKey !== currentJavaOptsKey;
 
   const currentBuiltinKey = useMemo(
-    () => JSON.stringify([runtime, effectiveBuiltinProfile, selectedTrafficProfileID, trafficProfileJSON]),
+    () =>
+      JSON.stringify([
+        runtime,
+        effectiveBuiltinProfile,
+        selectedTrafficProfileID,
+        trafficProfileJSON,
+      ]),
     [runtime, effectiveBuiltinProfile, selectedTrafficProfileID, trafficProfileJSON]
   );
   const isBuiltinDirty =
@@ -534,9 +545,9 @@ export function useSiteScriptPreview({
 
   const editedProfileDirtyForScript = Boolean(
     isEdit &&
-      trafficProfileJSON.trim() &&
-      scriptCompiledProfileJSON &&
-      trafficProfileJSON !== scriptCompiledProfileJSON
+    trafficProfileJSON.trim() &&
+    scriptCompiledProfileJSON &&
+    trafficProfileJSON !== scriptCompiledProfileJSON
   );
 
   return {

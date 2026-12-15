@@ -41,8 +41,8 @@ export const TransferStatusBanner: React.FC<Props> = ({
     lead && lead.total_bytes > 0
       ? Math.min(100, Math.round((lead.transferred_bytes / lead.total_bytes) * 100))
       : lead && lead.total_chunks > 0
-      ? Math.min(100, Math.round((lead.completed_chunks / lead.total_chunks) * 100))
-      : 0;
+        ? Math.min(100, Math.round((lead.completed_chunks / lead.total_chunks) * 100))
+        : 0;
 
   return (
     <>
@@ -65,7 +65,10 @@ export const TransferStatusBanner: React.FC<Props> = ({
       )}
 
       {lead && summary.active > 0 && (
-        <Alert data-testid="fs-transfer-active-banner" className="border-primary/30 bg-primary/5 py-2">
+        <Alert
+          data-testid="fs-transfer-active-banner"
+          className="border-primary/30 bg-primary/5 py-2"
+        >
           <Spinner className="size-3.5 text-primary" />
           <AlertDescription className="flex w-full flex-col gap-2">
             <span className="truncate font-mono text-xs">

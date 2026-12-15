@@ -101,9 +101,8 @@ export async function saveBlobWithPicker(
     return { status: 'saved', path: res.path };
   }
 
-  const showSaveFilePicker = (
-    window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn }
-  ).showSaveFilePicker;
+  const showSaveFilePicker = (window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn })
+    .showSaveFilePicker;
   if (showSaveFilePicker && !navigator.webdriver && !options?.preferAnchorFallback) {
     try {
       const handle = await showSaveFilePicker({
@@ -119,7 +118,10 @@ export async function saveBlobWithPicker(
         return { status: 'canceled' };
       }
       // Background async downloads finish after user activation expires; fall back to browser download.
-      if (err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+      if (
+        err instanceof DOMException &&
+        (err.name === 'NotAllowedError' || err.name === 'SecurityError')
+      ) {
         triggerAnchorDownload(safeName, blob);
         return { status: 'saved' };
       }
@@ -145,9 +147,8 @@ export async function saveFileWithPicker(payload: SaveFilePayload): Promise<Save
   }
 
   const blob = buildBlob(payload);
-  const showSaveFilePicker = (
-    window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn }
-  ).showSaveFilePicker;
+  const showSaveFilePicker = (window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn })
+    .showSaveFilePicker;
 
   // Use native OS save dialog in interactive browsers; keep anchor download for webdriver E2E and browsers without File System Access API.
   if (showSaveFilePicker && !navigator.webdriver) {

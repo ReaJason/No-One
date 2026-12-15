@@ -75,7 +75,11 @@ export const GuideStepsBox: React.FC<{
                 {stepMatch[1]}
               </span>
               <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                {renderInlineCode(stepMatch[2], t('common.copied_snippet'), t('common.click_to_copy'))}
+                {renderInlineCode(
+                  stepMatch[2],
+                  t('common.copied_snippet'),
+                  t('common.click_to_copy')
+                )}
               </p>
             </div>
           );

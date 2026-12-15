@@ -66,11 +66,14 @@ test('small files do not show pagination while large or partial files do', () =>
 
 test('bytes mode forward, backward, tail-then-prev, and jump navigation stay strictly consistent', () => {
   const fileSize = 204800; // 200 KiB = 3 * 64 KiB + 8 KiB
-  const chunk1 = { file_size: fileSize, offset: 0, next_offset: 65536, eof: false, is_binary: false };
-  assert.equal(
-    computePrevChunkTarget(chunk1, 'bytes', 65536, 200, []),
-    null
-  );
+  const chunk1 = {
+    file_size: fileSize,
+    offset: 0,
+    next_offset: 65536,
+    eof: false,
+    is_binary: false,
+  };
+  assert.equal(computePrevChunkTarget(chunk1, 'bytes', 65536, 200, []), null);
 
   const toChunk2 = computeNextChunkTarget(chunk1, 'bytes', 65536, 200, []);
   assert.deepEqual(toChunk2, {
@@ -78,11 +81,14 @@ test('bytes mode forward, backward, tail-then-prev, and jump navigation stay str
     nextAnchors: [0],
   });
 
-  const chunk4 = { file_size: fileSize, offset: 196608, next_offset: fileSize, eof: true, is_binary: false };
-  assert.equal(
-    computeNextChunkTarget(chunk4, 'bytes', 65536, 200, [0, 65536, 131072]),
-    null
-  );
+  const chunk4 = {
+    file_size: fileSize,
+    offset: 196608,
+    next_offset: fileSize,
+    eof: true,
+    is_binary: false,
+  };
+  assert.equal(computeNextChunkTarget(chunk4, 'bytes', 65536, 200, [0, 65536, 131072]), null);
   const backToChunk3 = computePrevChunkTarget(chunk4, 'bytes', 65536, 200, [0, 65536, 131072]);
   assert.deepEqual(backToChunk3, {
     cursor: { mode: 'bytes', offset: 131072, startLine: 1, limit: 65536 },
@@ -93,7 +99,13 @@ test('bytes mode forward, backward, tail-then-prev, and jump navigation stay str
   const tailCursor = computeTailChunkTarget(fileSize, 65536);
   assert.deepEqual(tailCursor, { mode: 'bytes', offset: 139264, startLine: 1, limit: 65536 });
 
-  const tailSnap = { file_size: fileSize, offset: 139264, next_offset: fileSize, eof: true, is_binary: false };
+  const tailSnap = {
+    file_size: fileSize,
+    offset: 139264,
+    next_offset: fileSize,
+    eof: true,
+    is_binary: false,
+  };
   assert.equal(getChunkPaginationMeta(tailSnap, 'bytes', 65536, 200).currentPage, 4);
 
   const step1 = computePrevChunkTarget(tailSnap, 'bytes', 65536, 200, []);
@@ -164,7 +176,13 @@ test('lines mode handles regular chunks, byte-capped short chunks, jumps, and ou
   assert.equal(meta1.totalPages, null);
 
   // Short chunk capped at 512 KiB (only 120 lines returned: 201..320)
-  const cappedPage2 = { file_size: 900000, offset: 201, next_offset: 321, eof: false, is_binary: false };
+  const cappedPage2 = {
+    file_size: 900000,
+    offset: 201,
+    next_offset: 321,
+    eof: false,
+    is_binary: false,
+  };
   const toPage3 = computeNextChunkTarget(cappedPage2, 'lines', 65536, 200, [1]);
   assert.deepEqual(toPage3, {
     cursor: { mode: 'lines', offset: 0, startLine: 321, limit: 200 },

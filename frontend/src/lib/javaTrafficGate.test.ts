@@ -98,10 +98,7 @@ test('doesHeaderValueSatisfyGatePatch preserves matching fake UA across differen
     doesHeaderValueSatisfyGatePatch('user-agent', chromeWithToken, safariWithOtherToken),
     false
   );
-  assert.equal(
-    doesHeaderValueSatisfyGatePatch('User-Agent', chromeWithToken, plainChrome),
-    false
-  );
+  assert.equal(doesHeaderValueSatisfyGatePatch('User-Agent', chromeWithToken, plainChrome), false);
   assert.equal(
     doesHeaderValueSatisfyGatePatch('User-Agent', 'MyCustomBot/1.0 lLAqLK', safariWithSameToken),
     true

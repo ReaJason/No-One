@@ -152,9 +152,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
             id={`${idPrefix}-auto-save`}
             data-testid={`${idPrefix}-auto-save`}
             checked={settings.autoSaveBrowserDownloads}
-            onCheckedChange={(checked) =>
-              onChange({ autoSaveBrowserDownloads: Boolean(checked) })
-            }
+            onCheckedChange={(checked) => onChange({ autoSaveBrowserDownloads: Boolean(checked) })}
           />
         </div>
       </div>

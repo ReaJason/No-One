@@ -93,7 +93,13 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
 
   const prevConnParamsKeyRef = useRef(form.connectionParamsKey);
   const { resetTestState, testState } = connTest;
-  const { setValidTrafficProfile, setSelectedTrafficProfileID, setShowTrafficProfile, syncTrafficGatePatch, handleSubmit: submitForm } = form;
+  const {
+    setValidTrafficProfile,
+    setSelectedTrafficProfileID,
+    setShowTrafficProfile,
+    syncTrafficGatePatch,
+    handleSubmit: submitForm,
+  } = form;
   const previewPatch = preview.script?.connection_patch;
   const previewDraftId = preview.draftId;
 

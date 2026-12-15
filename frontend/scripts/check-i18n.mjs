@@ -191,7 +191,12 @@ function isTechnicalLiteral(raw) {
   // Pure symbols, numbers, units, or single-letter tokens
   if (!/[A-Za-z]{2,}/.test(s)) return true;
   // CLI command, file path, URL, PEM block, JSON literal, or code placeholder
-  if (s.startsWith('./') || s.startsWith('/') || s.startsWith('http://') || s.startsWith('https://')) {
+  if (
+    s.startsWith('./') ||
+    s.startsWith('/') ||
+    s.startsWith('http://') ||
+    s.startsWith('https://')
+  ) {
     return true;
   }
   if (s.startsWith('-----BEGIN ') || (s.startsWith('{') && s.endsWith('}'))) {
@@ -204,7 +209,26 @@ function isTechnicalLiteral(raw) {
   // Single technical identifier with dots/underscores/slashes (e.g. "raw_body", "custom.probe", "v1.0.0")
   if (/^[a-z0-9_./:-]+$/i.test(s) && !/^[A-Z][a-z]{2,}$/.test(s)) {
     // Disallow single capitalized English words like "Default", "Reset", "None", "Empty", "Page", "Field", "Copy"
-    if (/^[a-z]{3,}$/.test(s) && !['admin', 'mcp', 'raw', 'hex', 'base64', 'base64url', 'header', 'cookie', 'query', 'path', 'template', 'equals', 'prefix', 'contains', 'exists'].includes(s)) {
+    if (
+      /^[a-z]{3,}$/.test(s) &&
+      ![
+        'admin',
+        'mcp',
+        'raw',
+        'hex',
+        'base64',
+        'base64url',
+        'header',
+        'cookie',
+        'query',
+        'path',
+        'template',
+        'equals',
+        'prefix',
+        'contains',
+        'exists',
+      ].includes(s)
+    ) {
       return false;
     }
     return true;
@@ -229,16 +253,22 @@ function parseCatalog(errors) {
         continue;
       }
       if (map.has(key)) {
-        errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} duplicate key "${key}" in ${name}`);
+        errors.push(
+          `src/lib/i18n.tsx:${getLine(lineStarts, prop)} duplicate key "${key}" in ${name}`
+        );
       }
       const val = getStaticStringValue(prop.value);
       if (val !== null) {
         if (!val.trim()) {
-          errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} empty translation for "${key}" in ${name}`);
+          errors.push(
+            `src/lib/i18n.tsx:${getLine(lineStarts, prop)} empty translation for "${key}" in ${name}`
+          );
         }
         map.set(key, { value: val, line: getLine(lineStarts, prop) });
       } else {
-        errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} non-string value for "${key}" in ${name}`);
+        errors.push(
+          `src/lib/i18n.tsx:${getLine(lineStarts, prop)} non-string value for "${key}" in ${name}`
+        );
       }
     }
     return map;
@@ -280,7 +310,9 @@ function parseCatalog(errors) {
 
   for (const [key, entry] of en.entries()) {
     if (!zh.has(key)) {
-      errors.push(`src/lib/i18n.tsx:${entry.line} key "${key}" exists in EN_MESSAGES but is missing from ZH_MESSAGES`);
+      errors.push(
+        `src/lib/i18n.tsx:${entry.line} key "${key}" exists in EN_MESSAGES but is missing from ZH_MESSAGES`
+      );
       continue;
     }
     const enParams = extractPlaceholders(entry.value);
@@ -288,19 +320,25 @@ function parseCatalog(errors) {
     const zhParams = extractPlaceholders(zhEntry.value);
     for (const p of enParams) {
       if (!zhParams.has(p)) {
-        errors.push(`src/lib/i18n.tsx:${zhEntry.line} key "${key}" in ZH_MESSAGES is missing placeholder {${p}}`);
+        errors.push(
+          `src/lib/i18n.tsx:${zhEntry.line} key "${key}" in ZH_MESSAGES is missing placeholder {${p}}`
+        );
       }
     }
     for (const p of zhParams) {
       if (!enParams.has(p)) {
-        errors.push(`src/lib/i18n.tsx:${zhEntry.line} key "${key}" in ZH_MESSAGES has extra placeholder {${p}}`);
+        errors.push(
+          `src/lib/i18n.tsx:${zhEntry.line} key "${key}" in ZH_MESSAGES has extra placeholder {${p}}`
+        );
       }
     }
   }
 
   for (const [key, entry] of zh.entries()) {
     if (!en.has(key)) {
-      errors.push(`src/lib/i18n.tsx:${entry.line} key "${key}" exists in ZH_MESSAGES but is missing from EN_MESSAGES`);
+      errors.push(
+        `src/lib/i18n.tsx:${entry.line} key "${key}" exists in ZH_MESSAGES but is missing from EN_MESSAGES`
+      );
     }
   }
 
@@ -317,7 +355,12 @@ function checkExpressionForHardcodedText(expr, code, lineStarts, rel, contextLab
   }
   if (expr.type === 'BinaryExpression') {
     // Only inspect the value side of logical expressions (cond && "text") or comparison branches not inside condition
-    if (expr.operator === '===' || expr.operator === '!==' || expr.operator === '==' || expr.operator === '!=') {
+    if (
+      expr.operator === '===' ||
+      expr.operator === '!==' ||
+      expr.operator === '==' ||
+      expr.operator === '!='
+    ) {
       return;
     }
   }
@@ -338,7 +381,9 @@ function checkExpressionForHardcodedText(expr, code, lineStarts, rel, contextLab
   }
   if (expr.type === 'TemplateLiteral') {
     const staticText = expr.quasis.map((q) => q.value.cooked ?? '').join(' ');
-    const preview = expr.quasis.map((q, i) => (i > 0 ? '${...}' : '') + (q.value.cooked ?? '')).join('');
+    const preview = expr.quasis
+      .map((q, i) => (i > 0 ? '${...}' : '') + (q.value.cooked ?? ''))
+      .join('');
     if (/[A-Za-z]{2,}/.test(staticText) && !isTechnicalLiteral(preview)) {
       errors.push(
         `${rel}:${getLine(lineStarts, expr)} hardcoded visible template in ${contextLabel}: ${JSON.stringify(preview)}`
@@ -346,7 +391,9 @@ function checkExpressionForHardcodedText(expr, code, lineStarts, rel, contextLab
     }
     return;
   }
-  forEachChild(expr, (child) => checkExpressionForHardcodedText(child, code, lineStarts, rel, contextLabel, errors));
+  forEachChild(expr, (child) =>
+    checkExpressionForHardcodedText(child, code, lineStarts, rel, contextLabel, errors)
+  );
 }
 
 function checkFile(filePath, catalogKeys, errors) {
@@ -354,7 +401,10 @@ function checkFile(filePath, catalogKeys, errors) {
   const code = fs.readFileSync(filePath, 'utf8');
   const lineStarts = computeLineStarts(code);
   const program = parseSource(filePath, code);
-  const isUiPrimitive = rel.startsWith('src/components/ui/') && rel !== 'src/components/ui/sidebar.tsx' && rel !== 'src/components/ui/spinner.tsx';
+  const isUiPrimitive =
+    rel.startsWith('src/components/ui/') &&
+    rel !== 'src/components/ui/sidebar.tsx' &&
+    rel !== 'src/components/ui/spinner.tsx';
 
   function visit(node) {
     // 1. Validate t('...') keys exist in catalog
@@ -372,19 +422,34 @@ function checkFile(filePath, catalogKeys, errors) {
 
       // 2. Disallow hardcoded visible strings in pushToast(...)
       if (callee === 'pushToast' && node.arguments.length >= 1) {
-        checkExpressionForHardcodedText(node.arguments[0], code, lineStarts, rel, 'pushToast()', errors);
+        checkExpressionForHardcodedText(
+          node.arguments[0],
+          code,
+          lineStarts,
+          rel,
+          'pushToast()',
+          errors
+        );
       }
     }
 
     // 3. Disallow inline locale === 'zh' / isZh copy branching outside allowlist
     if (!LOCALE_BRANCH_ALLOWLIST.has(filePath)) {
-      if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === 'isZh') {
-        errors.push(`${rel}:${getLine(lineStarts, node)} inline "isZh" branching is forbidden; move localized copy into src/lib/i18n.tsx`);
+      if (
+        node.type === 'VariableDeclarator' &&
+        node.id?.type === 'Identifier' &&
+        node.id.name === 'isZh'
+      ) {
+        errors.push(
+          `${rel}:${getLine(lineStarts, node)} inline "isZh" branching is forbidden; move localized copy into src/lib/i18n.tsx`
+        );
       }
       if (node.type === 'ConditionalExpression') {
         const condText = getText(code, node.test);
         if (/\blocale\s*===?\s*['"](?:zh|en)['"]/.test(condText) || /\bisZh\b/.test(condText)) {
-          errors.push(`${rel}:${getLine(lineStarts, node)} inline locale ternary is forbidden; use t(...) from src/lib/i18n.tsx`);
+          errors.push(
+            `${rel}:${getLine(lineStarts, node)} inline locale ternary is forbidden; use t(...) from src/lib/i18n.tsx`
+          );
         }
       }
     }
@@ -394,7 +459,9 @@ function checkFile(filePath, catalogKeys, errors) {
       if (node.type === 'JSXText') {
         const txt = getText(code, node).replace(/\s+/g, ' ').trim();
         if (txt && !isTechnicalLiteral(txt)) {
-          errors.push(`${rel}:${getLine(lineStarts, node)} hardcoded JSX text: ${JSON.stringify(txt)}`);
+          errors.push(
+            `${rel}:${getLine(lineStarts, node)} hardcoded JSX text: ${JSON.stringify(txt)}`
+          );
         }
       }
 
@@ -404,7 +471,9 @@ function checkFile(filePath, catalogKeys, errors) {
         if (CHECK_ATTRS.has(attrName) && node.value) {
           if (node.value.type === 'Literal' && typeof node.value.value === 'string') {
             if (!isTechnicalLiteral(node.value.value)) {
-              errors.push(`${rel}:${getLine(lineStarts, node)} hardcoded attribute ${attrName}=${JSON.stringify(node.value.value)}`);
+              errors.push(
+                `${rel}:${getLine(lineStarts, node)} hardcoded attribute ${attrName}=${JSON.stringify(node.value.value)}`
+              );
             }
           } else if (
             node.value.type === 'JSXExpressionContainer' &&
@@ -445,4 +514,6 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`i18n check passed (${en.size} EN/ZH keys verified, 0 hardcoded visible text violations).`);
+console.log(
+  `i18n check passed (${en.size} EN/ZH keys verified, 0 hardcoded visible text violations).`
+);

@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "semi": true,
+  "tabWidth": 2,
+  "printWidth": 100,
+  "trailingComma": "es5",
+  "endOfLine": "lf",
+  "ignorePatterns": ["dist/**", "pnpm-lock.yaml", "tsconfig.tsbuildinfo", "src/lib/i18n.tsx"]
+}

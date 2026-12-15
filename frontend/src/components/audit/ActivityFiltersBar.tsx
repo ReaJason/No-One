@@ -2,10 +2,7 @@ import React, { useMemo } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons';
 
-import {
-  ACTION_CATEGORY_OPTIONS,
-  type TimeRangePreset,
-} from '@/components/audit/auditMeta';
+import { ACTION_CATEGORY_OPTIONS, type TimeRangePreset } from '@/components/audit/auditMeta';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -100,7 +97,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
   }, [specificActions, t]);
 
   const resolveActionLabel = (value: string | null) =>
-    value === null ? '' : actionMeta.labels.get(value) ?? value;
+    value === null ? '' : (actionMeta.labels.get(value) ?? value);
 
   return (
     <div className="flex flex-col gap-2" data-testid="activity-filters">
@@ -178,7 +175,11 @@ export const ActivityFiltersBar: React.FC<Props> = ({
                     value={val}
                     data-testid={`activity-action-option-${val || 'all'}`}
                   >
-                    <TruncatedTooltip focusable={false} className="min-w-0 flex-1" content={display}>
+                    <TruncatedTooltip
+                      focusable={false}
+                      className="min-w-0 flex-1"
+                      content={display}
+                    >
                       {display}
                     </TruncatedTooltip>
                     {kind === 'category' && (
@@ -262,12 +263,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         </Button>
 
         {hasFilters && (
-          <Button
-            size="xs"
-            variant="ghost"
-            data-testid="activity-reset-filters"
-            onClick={onReset}
-          >
+          <Button size="xs" variant="ghost" data-testid="activity-reset-filters" onClick={onReset}>
             {t('common.reset_filters')}
           </Button>
         )}

@@ -49,26 +49,19 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
 
   const activeCategory = useMemo(
     () =>
-      categories.find(
-        (category) => category.name === value || category.children.includes(value)
-      ) ?? categories[0],
+      categories.find((category) => category.name === value || category.children.includes(value)) ??
+      categories[0],
     [categories, value]
   );
 
-  const categoryItems = useMemo(
-    () => categories.map((category) => category.name),
-    [categories]
-  );
+  const categoryItems = useMemo(() => categories.map((category) => category.name), [categories]);
 
   const variantItems = useMemo(() => {
     if (!activeCategory) return [];
-    return activeCategory.children.length > 0
-      ? activeCategory.children
-      : [activeCategory.name];
+    return activeCategory.children.length > 0 ? activeCategory.children : [activeCategory.name];
   }, [activeCategory]);
 
-  const label = (name: string) =>
-    name === 'class' ? t('modal.javagen_packer_class') : name;
+  const label = (name: string) => (name === 'class' ? t('modal.javagen_packer_class') : name);
 
   const selectCategory = (name: string | null) => {
     const category = name ? categoryByName.get(name) : undefined;
@@ -120,7 +113,11 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
                     value={name}
                     data-testid={`javagen-packer-category-option-${name}`}
                   >
-                    <TruncatedTooltip focusable={false} className="min-w-0 flex-1" content={display}>
+                    <TruncatedTooltip
+                      focusable={false}
+                      className="min-w-0 flex-1"
+                      content={display}
+                    >
                       {display}
                     </TruncatedTooltip>
                     {childCount > 0 && (
@@ -187,7 +184,11 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
                       value={name}
                       data-testid={`javagen-packer-variant-option-${name}`}
                     >
-                      <TruncatedTooltip focusable={false} className="min-w-0 flex-1" content={display}>
+                      <TruncatedTooltip
+                        focusable={false}
+                        className="min-w-0 flex-1"
+                        content={display}
+                      >
                         {display}
                       </TruncatedTooltip>
                     </ComboboxItem>

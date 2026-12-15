@@ -131,7 +131,11 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-3.5 text-muted-foreground" />
+          <HugeiconsIcon
+            icon={CodeIcon}
+            strokeWidth={2}
+            className="size-3.5 text-muted-foreground"
+          />
           {t('modal.connector_script')}
           {compiledHash && (
             <TooltipLabel
@@ -249,7 +253,11 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               data-testid="edit-script-two-step-guide"
             >
               <span className="flex min-w-0 flex-1 items-start gap-2">
-                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-0.5 size-3.5 shrink-0" />
+                <HugeiconsIcon
+                  icon={Alert02Icon}
+                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0"
+                />
                 <span>{t('tp.two_step_guide')}</span>
               </span>
               {onApplyEditedProfileToSite && (

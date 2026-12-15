@@ -208,9 +208,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
             </div>
           )}
 
-          {helperNote && (
-            <p className="text-[11px] text-muted-foreground">{helperNote}</p>
-          )}
+          {helperNote && <p className="text-[11px] text-muted-foreground">{helperNote}</p>}
 
           {rows.length === 0 ? (
             <EmptyState size="row" className="px-0" title={resolvedEmptyTitle} />
@@ -259,12 +257,18 @@ export const KeyValueListEditor: React.FC<Props> = ({
           )}
 
           {validation.hasEmptyKey && (
-            <p className="text-[11px] text-destructive" data-testid={`${editorTestId}-empty-key-error`}>
+            <p
+              className="text-[11px] text-destructive"
+              data-testid={`${editorTestId}-empty-key-error`}
+            >
               {t('modal.kv_empty_key_error')}
             </p>
           )}
           {validation.hasDuplicateKey && (
-            <p className="text-[11px] text-status-warn" data-testid={`${editorTestId}-dup-key-warn`}>
+            <p
+              className="text-[11px] text-status-warn"
+              data-testid={`${editorTestId}-dup-key-warn`}
+            >
               {t('modal.kv_duplicate_key_warn')}
             </p>
           )}

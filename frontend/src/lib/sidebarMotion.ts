@@ -12,7 +12,7 @@
 // SwiftUI-equivalent spring terms matching magpie's NAV_SPRING
 const SPRING_RESPONSE = 0.4; // seconds
 const SPRING_DAMPING = 0.84; // damping ratio (near-critically damped, subtle settle)
-const SPRING_STIFFNESS = (2 * Math.PI / SPRING_RESPONSE) ** 2;
+const SPRING_STIFFNESS = ((2 * Math.PI) / SPRING_RESPONSE) ** 2;
 const SPRING_FRICTION = (4 * Math.PI * SPRING_DAMPING) / SPRING_RESPONSE;
 const SUBSTEPS = 4;
 
@@ -30,8 +30,7 @@ const LAMP_OUT_RATE = 9.5; // soft afterglow fade-out rate (1/s)
 
 function prefersReducedMotion(): boolean {
   return (
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }
 
@@ -542,8 +541,7 @@ export function attachSidebarNavlamp(sidebarRoot: HTMLElement): () => void {
 
   function isRowActive(row: HTMLElement): boolean {
     return (
-      row.getAttribute('data-sidebar-nav-active') === 'true' ||
-      row.hasAttribute('data-active')
+      row.getAttribute('data-sidebar-nav-active') === 'true' || row.hasAttribute('data-active')
     );
   }
 
@@ -668,7 +666,8 @@ export function attachSidebarNavlamp(sidebarRoot: HTMLElement): () => void {
       return;
     }
     const row = target.closest<HTMLElement>(LAMP_ROW_SELECTOR);
-    const nextText = row && sidebarRoot.contains(row) && isRowLitable(row) ? findParts(row).text : null;
+    const nextText =
+      row && sidebarRoot.contains(row) && isRowLitable(row) ? findParts(row).text : null;
 
     if (nextText && !currentText) {
       x = e.clientX;

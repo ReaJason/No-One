@@ -28,12 +28,7 @@ export const REQUEST_CARRIERS: TrafficCarrierType[] = [
 
 export const WS_REQUEST_CARRIERS: TrafficCarrierType[] = ['raw_body', 'template'];
 
-export const RESPONSE_CARRIERS: TrafficCarrierType[] = [
-  'raw_body',
-  'template',
-  'header',
-  'cookie',
-];
+export const RESPONSE_CARRIERS: TrafficCarrierType[] = ['raw_body', 'template', 'header', 'cookie'];
 
 export const WS_RESPONSE_CARRIERS: TrafficCarrierType[] = ['raw_body', 'template'];
 
@@ -306,7 +301,9 @@ export function shortContractHash(hash?: string, length = 12): string {
   return hash.slice(0, length);
 }
 
-export function hasTrafficProfileDrift(site?: Pick<Site, 'traffic_profile_hash' | 'deployed_traffic_hash'> | null): boolean {
+export function hasTrafficProfileDrift(
+  site?: Pick<Site, 'traffic_profile_hash' | 'deployed_traffic_hash'> | null
+): boolean {
   if (!site?.traffic_profile_hash || !site?.deployed_traffic_hash) return false;
   return site.traffic_profile_hash !== site.deployed_traffic_hash;
 }

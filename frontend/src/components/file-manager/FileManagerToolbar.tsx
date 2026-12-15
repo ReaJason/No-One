@@ -163,9 +163,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
             onChange={(e) => onPathInputChange(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && onNavigate(pathInput)}
             placeholder={
-              runtime === 'dotnet'
-                ? t('fm.path_placeholder_dotnet')
-                : t('fm.path_placeholder_unix')
+              runtime === 'dotnet' ? t('fm.path_placeholder_dotnet') : t('fm.path_placeholder_unix')
             }
           />
           <Button size="sm" data-testid="fs-go-btn" onClick={() => onNavigate(pathInput)}>
@@ -276,8 +274,8 @@ export const FileManagerToolbar: React.FC<Props> = ({
                         activeTransferCount > 0
                           ? 'default'
                           : failedTransferCount > 0
-                          ? 'destructive'
-                          : 'secondary'
+                            ? 'destructive'
+                            : 'secondary'
                       }
                       className={cn(
                         'ml-0.5 h-4 px-2 font-mono text-[10px] tabular-nums',
@@ -291,10 +289,10 @@ export const FileManagerToolbar: React.FC<Props> = ({
                       {activeTransferCount > 0
                         ? activeTransferCount
                         : failedTransferCount > 0
-                        ? failedTransferCount
-                        : pendingExportCount > 0
-                        ? pendingExportCount
-                        : totalTransferCount}
+                          ? failedTransferCount
+                          : pendingExportCount > 0
+                            ? pendingExportCount
+                            : totalTransferCount}
                     </Badge>
                   )}
                 </Button>
@@ -318,10 +316,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {compactBreadcrumbs.length > 0 ? (
             <TooltipGroupStrip className="flex min-w-0 items-center overflow-x-auto">
-              <nav
-                aria-label={t('fm.breadcrumb_aria')}
-                className="flex min-w-0 items-center gap-1"
-              >
+              <nav aria-label={t('fm.breadcrumb_aria')} className="flex min-w-0 items-center gap-1">
                 {compactBreadcrumbs.map((crumb, idx) => {
                   const isLast = idx === compactBreadcrumbs.length - 1;
                   return (

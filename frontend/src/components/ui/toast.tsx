@@ -54,7 +54,13 @@ export interface ResolveToastOptions {
 interface ToastStoreState {
   current: ToastRecord | null;
   leaving: ToastRecord | null;
-  previousContent: { key: number; message: string; kind: ToastKind; tone: ToastTone; actionLabel?: string } | null;
+  previousContent: {
+    key: number;
+    message: string;
+    kind: ToastKind;
+    tone: ToastTone;
+    actionLabel?: string;
+  } | null;
   announcement: string;
   announceSeq: number;
 }
@@ -197,12 +203,8 @@ export function resolveToast(id: string, options: ResolveToastOptions): void {
   const tone = options.tone ?? 'success';
   const kind: ToastKind = options.action ? 'action' : 'status';
   const durationMs =
-    options.durationMs !== undefined
-      ? options.durationMs
-      : options.action
-      ? 5000
-      : 3000;
-  const shouldSheen = options.sheen ?? (tone !== 'error');
+    options.durationMs !== undefined ? options.durationMs : options.action ? 5000 : 3000;
+  const shouldSheen = options.sheen ?? tone !== 'error';
 
   if (!curr || curr.id !== id) {
     const next: ToastRecord = {
@@ -704,10 +706,7 @@ export const Toaster: React.FC = () => {
 
           <div
             key={`curr-line-${active.version}`}
-            className={cn(
-              'flex min-w-0 items-center gap-1',
-              isMorphing && 'noone-toast-line-in'
-            )}
+            className={cn('flex min-w-0 items-center gap-1', isMorphing && 'noone-toast-line-in')}
           >
             <span
               className="truncate text-[14px] leading-5 font-medium text-popover-foreground"
