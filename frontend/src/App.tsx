@@ -496,7 +496,7 @@ function MainControlWindow({
     });
 
     const onWindowsChanged = () => {
-      refreshDesktopWindows();
+      void refreshDesktopWindows();
     };
     const onFocus = () => {
       const now = Date.now();
@@ -900,7 +900,7 @@ function MainControlWindow({
                         key={id}
                         className="justify-between gap-2"
                         onClick={() => {
-                          if (st) handleEnterSite(st);
+                          if (st) void handleEnterSite(st);
                         }}
                       >
                         <span className="truncate font-medium text-foreground">
@@ -1121,7 +1121,7 @@ function MainControlWindow({
               disabled={deletingGroup}
               onClick={(e) => {
                 e.preventDefault();
-                handleConfirmDeleteGroup();
+                void handleConfirmDeleteGroup();
               }}
             >
               {showDeletingGroupSpinner && <Spinner data-icon="inline-start" />}

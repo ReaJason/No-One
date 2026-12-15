@@ -62,7 +62,7 @@ export interface ErrorLike {
   status?: number;
 }
 
-export type ErrorInput = ApiError | ErrorLike | Error | string | unknown;
+export type ErrorInput = unknown;
 
 interface LocalizedCopy {
   title: string;
@@ -127,7 +127,14 @@ function extractError(input: ErrorInput): ExtractedError {
     const status = typeof obj.status === 'number' ? obj.status : 0;
     return { code: code || 'unknown', message: rawMsg.trim(), status };
   }
-  return { code: 'unknown', message: String(input ?? '').trim(), status: 0 };
+  const message =
+    typeof input === 'number' ||
+    typeof input === 'boolean' ||
+    typeof input === 'bigint' ||
+    typeof input === 'symbol'
+      ? String(input).trim()
+      : '';
+  return { code: 'unknown', message, status: 0 };
 }
 
 const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {

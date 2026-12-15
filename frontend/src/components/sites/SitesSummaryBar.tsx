@@ -84,7 +84,7 @@ export const SitesSummaryBar: React.FC<Props> = ({
     <div className="flex flex-col gap-3" data-testid="sites-summary-bar">
       <RadioGroupPrimitive
         value={statusFilter}
-        onValueChange={(next) => onChangeStatusFilter(next as SitesStatusFilter)}
+        onValueChange={(next) => onChangeStatusFilter(next)}
         aria-label={t('sites.filter_status_aria')}
         className="flex flex-wrap items-center gap-2"
       >

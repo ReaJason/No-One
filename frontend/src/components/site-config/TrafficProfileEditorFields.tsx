@@ -41,14 +41,12 @@ import {
 } from '@/lib/trafficProfile';
 import type {
   TrafficCarrierType,
-  TrafficEncoding,
   TrafficMatchLocation,
   TrafficMatchOp,
   TrafficMatchRule,
   TrafficProfile,
   TrafficProfilePreview,
   TrafficProfileProtocol,
-  TrafficRequestSpec,
 } from '@/types';
 
 interface Props {
@@ -208,7 +206,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       ...cur,
                       request: {
                         ...cur.request,
-                        method: next as TrafficRequestSpec['method'],
+                        method: next,
                       },
                     }))
                   }
@@ -278,7 +276,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     ...cur,
                     request: {
                       ...cur.request,
-                      encoding: next as TrafficEncoding,
+                      encoding: next,
                     },
                   }))
                 }
@@ -449,7 +447,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       ...cur.response,
                       carrier: {
                         ...cur.response.carrier,
-                        type: next as TrafficCarrierType,
+                        type: next,
                       },
                     },
                   }))
@@ -481,7 +479,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     ...cur,
                     response: {
                       ...cur.response,
-                      encoding: next as TrafficEncoding,
+                      encoding: next,
                     },
                   }))
                 }

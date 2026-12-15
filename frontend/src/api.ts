@@ -219,11 +219,6 @@ async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Hea
   return { blob: await res.blob(), headers: res.headers };
 }
 
-async function reqBlob(path: string): Promise<Blob> {
-  const { blob } = await reqBlobResponse(path);
-  return blob;
-}
-
 function buildActivityQuery(params?: ActivityListParams): URLSearchParams {
   const q = new URLSearchParams();
   if (params?.limit !== undefined) q.set('limit', String(params.limit));
@@ -244,13 +239,16 @@ function buildActivityQuery(params?: ActivityListParams): URLSearchParams {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getSessionToken();
+  const headers = new Headers(init?.headers);
+  if (token && !headers.has('X-NoOne-Token')) {
+    headers.set('X-NoOne-Token', token);
+  }
+  if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   const res = await fetch(apiURL(path), {
     ...init,
-    headers: {
-      ...(token ? { 'X-NoOne-Token': token } : {}),
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers || {}),
-    },
+    headers,
   });
   const text = await res.text();
   let data: any = {};

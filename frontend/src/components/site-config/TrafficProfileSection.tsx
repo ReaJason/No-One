@@ -592,7 +592,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               disabled={deleting}
               onClick={(e) => {
                 e.preventDefault();
-                handleDeleteCustomProfile();
+                void handleDeleteCustomProfile();
               }}
             >
               {showDeleteSpinner && <Spinner data-icon="inline-start" />}

@@ -155,7 +155,7 @@ export function useFileManagerController(
 
   const cachedDirs = useMemo(
     () => (offlineCachedMode ? listCachedDirs(site.id) : []),
-    [offlineCachedMode, site.id, listing?.resolved_path]
+    [offlineCachedMode, site.id]
   );
 
   useEffect(() => {
@@ -356,6 +356,35 @@ export function useFileManagerController(
     void loadDir(listing?.resolved_path || pathInput, 1, pageSize, field, nextOrder);
   }
 
+  const latestRef = useRef({
+    loadDir,
+    handleSaveEdit,
+    pageSize,
+    sortBy,
+    order,
+    page,
+    listingResolvedPath: listing?.resolved_path,
+    initialPathTarget,
+    optionsInitialPath: options?.initialPath,
+    readyForFiles,
+    offlineCachedMode,
+    lastUploadCompletion: options?.transfers?.lastUploadCompletion,
+  });
+  latestRef.current = {
+    loadDir,
+    handleSaveEdit,
+    pageSize,
+    sortBy,
+    order,
+    page,
+    listingResolvedPath: listing?.resolved_path,
+    initialPathTarget,
+    optionsInitialPath: options?.initialPath,
+    readyForFiles,
+    offlineCachedMode,
+    lastUploadCompletion: options?.transfers?.lastUploadCompletion,
+  };
+
   useEffect(() => {
     fileReadSeqRef.current++;
     setListing(null);
@@ -375,25 +404,36 @@ export function useFileManagerController(
     dirtyPathRef.current = false;
     setPage(1);
     if (readyForFiles) {
-      const startPath = initialPathTarget?.path || options?.initialPath || '';
-      void loadDir(startPath, 1, pageSize, sortBy, order, !startPath);
+      const cur = latestRef.current;
+      const startPath = cur.initialPathTarget?.path || cur.optionsInitialPath || '';
+      void cur.loadDir(startPath, 1, cur.pageSize, cur.sortBy, cur.order, !startPath);
     }
   }, [site.id, readyForFiles, offlineCachedMode]);
 
   useEffect(() => {
-    if (initialPathTarget?.path && readyForFiles) {
-      setPathInput(initialPathTarget.path);
-      void loadDir(initialPathTarget.path, 1, pageSize, sortBy, order, false);
+    const cur = latestRef.current;
+    if (cur.initialPathTarget?.path && cur.readyForFiles) {
+      setPathInput(cur.initialPathTarget.path);
+      void cur.loadDir(cur.initialPathTarget.path, 1, cur.pageSize, cur.sortBy, cur.order, false);
     }
   }, [initialPathTarget?.nonce]);
 
   const lastUploadCompletion = options?.transfers?.lastUploadCompletion;
   useEffect(() => {
-    if (!lastUploadCompletion || offlineCachedMode || !listing?.resolved_path) return;
-    const currentNorm = normalizeRemotePath(listing.resolved_path);
-    const completedNorm = normalizeRemotePath(lastUploadCompletion.dir);
+    const cur = latestRef.current;
+    if (!cur.lastUploadCompletion || cur.offlineCachedMode || !cur.listingResolvedPath) return;
+    const currentNorm = normalizeRemotePath(cur.listingResolvedPath);
+    const completedNorm = normalizeRemotePath(cur.lastUploadCompletion.dir);
     if (currentNorm.toLowerCase() === completedNorm.toLowerCase()) {
-      void loadDir(listing.resolved_path, page, pageSize, sortBy, order, false, true);
+      void cur.loadDir(
+        cur.listingResolvedPath,
+        cur.page,
+        cur.pageSize,
+        cur.sortBy,
+        cur.order,
+        false,
+        true
+      );
     }
   }, [lastUploadCompletion?.nonce]);
 
@@ -402,12 +442,12 @@ export function useFileManagerController(
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void handleSaveEdit();
+        void latestRef.current.handleSaveEdit();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editing, editorText, activeFile]);
+  }, [editing]);
 
   async function readFileChunk(filePath: string, cursor: ReadCursor, nextAnchors: number[]) {
     if (offlineCachedMode) return;

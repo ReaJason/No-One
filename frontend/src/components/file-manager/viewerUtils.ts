@@ -47,7 +47,7 @@ export function formatHexAsciiDump(
   const shown = Math.min(bytes.length, maxBytes);
   const half = Math.floor(bytesPerLine / 2);
   const lineCount = Math.ceil(shown / bytesPerLine);
-  const lines = new Array<string>(lineCount + (bytes.length > maxBytes ? 1 : 0));
+  const lines: string[] = Array.from({ length: lineCount + (bytes.length > maxBytes ? 1 : 0) });
   let lineIdx = 0;
 
   for (let i = 0; i < shown; i += bytesPerLine) {

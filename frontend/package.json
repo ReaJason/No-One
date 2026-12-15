@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test": "node --test 'src/**/*.test.ts'",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives .",
+    "fmt": "oxfmt --write .",
+    "fmt:check": "oxfmt --check .",
     "check:i18n": "node scripts/check-i18n.mjs",
     "preview": "vite preview"
   },

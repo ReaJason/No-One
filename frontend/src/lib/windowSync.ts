@@ -44,6 +44,8 @@ export function postSyncMessage(msg: SyncMessage): void {
   const ch = getChannel();
   if (!ch) return;
   try {
+    // BroadcastChannel.postMessage accepts a single message argument (unlike Window.postMessage).
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin
     ch.postMessage(msg);
   } catch {
     // ignore closed channel errors
@@ -112,7 +114,7 @@ function applyThemeWithFade(nextDark: boolean, syncUpdate?: () => void): void {
         applyDomTheme(nextDark);
         syncUpdate?.();
         // Force computed style flush so the new snapshot captures final colors
-        void root.offsetHeight;
+        root.getBoundingClientRect();
       });
       vt.finished
         .catch(() => {})
@@ -129,7 +131,7 @@ function applyThemeWithFade(nextDark: boolean, syncUpdate?: () => void): void {
 
   // Fallback for older engines without View Transitions API
   root.classList.add('theme-fading');
-  void root.offsetHeight;
+  root.getBoundingClientRect();
   applyDomTheme(nextDark);
   syncUpdate?.();
   fallbackFadeTimer = setTimeout(() => {

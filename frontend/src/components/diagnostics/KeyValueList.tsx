@@ -44,7 +44,7 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
     const q = query.trim().toLowerCase();
     if (!q) return allEntries;
     return allEntries.filter(
-      ([k, v]) => k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)
+      ([k, v]) => k.toLowerCase().includes(q) || v.toLowerCase().includes(q)
     );
   }, [allEntries, query]);
 

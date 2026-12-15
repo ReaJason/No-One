@@ -552,7 +552,7 @@ export const FileTransfersView: React.FC<Props> = ({
           size="sm"
           aria-label={t('xfer.filter_direction_aria')}
           value={directionFilter}
-          onValueChange={(v) => setDirectionFilter(v as 'all' | 'upload' | 'download')}
+          onValueChange={(v) => setDirectionFilter(v)}
         >
           <SegmentedControlItem value="all" data-testid="xfer-tab-all">
             {t('xfer.filter_all')}
@@ -1073,7 +1073,7 @@ export const FileTransfersView: React.FC<Props> = ({
                   id="xfer-upload-overwrite-check"
                   data-testid="xfer-upload-overwrite-check"
                   checked={uploadOverwrite}
-                  onCheckedChange={(checked) => setUploadOverwrite(Boolean(checked))}
+                  onCheckedChange={(checked) => setUploadOverwrite(checked)}
                 />
                 <FieldLabel htmlFor="xfer-upload-overwrite-check" className="font-normal">
                   {t('xfer.upload_overwrite_label')}

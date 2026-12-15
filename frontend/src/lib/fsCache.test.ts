@@ -46,20 +46,9 @@ test('fsCache saves, retrieves, evicts past 15-directory cap, and clears cleanly
   installMemoryLocalStorage();
   const siteId = 'site-cache-test';
 
-  // Insert 18 directories with strictly increasing timestamps
-  const origNow = Date.prototype.toISOString;
-  let tick = 1700000000000;
-  Date.prototype.toISOString = function () {
-    return new Date(tick).toISOString.call(new Date(tick));
-  };
-  try {
-    // Use real Date instances with stepping via direct save order
-    Date.prototype.toISOString = origNow;
-    for (let i = 1; i <= 18; i++) {
-      saveDirCache(siteId, makeListing(`/dir/${String(i).padStart(2, '0')}`));
-    }
-  } finally {
-    Date.prototype.toISOString = origNow;
+  // Insert 18 directories with sequential save order
+  for (let i = 1; i <= 18; i++) {
+    saveDirCache(siteId, makeListing(`/dir/${String(i).padStart(2, '0')}`));
   }
 
   const dirs = listCachedDirs(siteId);

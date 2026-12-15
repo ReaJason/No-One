@@ -137,7 +137,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
             id={`${idPrefix}-create-parents`}
             data-testid={`${idPrefix}-create-parents`}
             checked={settings.createParents}
-            onCheckedChange={(checked) => onChange({ createParents: Boolean(checked) })}
+            onCheckedChange={(checked) => onChange({ createParents: checked })}
           />
         </div>
 
@@ -152,7 +152,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
             id={`${idPrefix}-auto-save`}
             data-testid={`${idPrefix}-auto-save`}
             checked={settings.autoSaveBrowserDownloads}
-            onCheckedChange={(checked) => onChange({ autoSaveBrowserDownloads: Boolean(checked) })}
+            onCheckedChange={(checked) => onChange({ autoSaveBrowserDownloads: checked })}
           />
         </div>
       </div>

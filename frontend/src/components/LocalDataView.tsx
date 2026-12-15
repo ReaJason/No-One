@@ -194,7 +194,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
       setTotal(nextTotal);
       setPage(a.page || targetPage);
       setPageSize(a.page_size || targetPageSize);
-      setHasMore(Boolean(a.has_more));
+      setHasMore(a.has_more);
       setLoadError(null);
       setLoadedOnce(true);
     } catch (err) {
@@ -207,9 +207,12 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     }
   }
 
+  const loadActivityRef = useRef(loadActivity);
+  loadActivityRef.current = loadActivity;
+
   useEffect(() => {
     void loadWorkspace();
-    void loadActivity({ page: 1 });
+    void loadActivityRef.current({ page: 1 });
     return () => {
       if (searchDebounceRef.current !== null) {
         window.clearTimeout(searchDebounceRef.current);

@@ -452,7 +452,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         }
       }
     },
-    [locale, switchTab, t]
+    [switchTab, t]
   );
 
   const fetchSite = useCallback(
@@ -487,7 +487,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           if (shouldRunInitialGate) {
             const desiredTab = initialRouteFromUrl.current?.tab ?? 'diagnostics';
             const desiredFilesView = initialRouteFromUrl.current?.filesView ?? 'browser';
-            runLiveProbe(loaded, {
+            void runLiveProbe(loaded, {
               targetTabOnSuccess: desiredTab,
               targetFilesViewOnSuccess: desiredFilesView,
             });
@@ -561,10 +561,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     setProbeError(null);
     setLiveRttMs(null);
     setReportedRuntime('');
-    fetchSite(false);
+    void fetchSite(false);
     return () => {
       // Invalidate in-flight fetches & probes on unmount or StrictMode remount so
       // a stale mount can never leave gateState stuck in 'probing'.
+      // oxlint-disable-next-line react-hooks/exhaustive-deps
       fetchSeqRef.current++;
       probeAbortRef.current?.abort();
       probeAbortRef.current = null;
@@ -575,6 +576,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     ? `${site.name} [${getRuntimeMeta(site.runtime, t).label}] — NoOne`
     : t('ws.window_title_fallback');
   useDocumentTitleWithNotifications(windowBaseTitle);
+
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // Announce open window lifecycle and stay in sync with Control Hub and other windows
   useEffect(() => {
@@ -589,11 +593,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setSite(null);
         setSiteDeleted(true);
         setLoadErrorRaw(null);
-        setLoadError(t('ws.site_deleted_error'));
+        setLoadError(tRef.current('ws.site_deleted_error'));
         pushNotification({
           id: `site-deleted-${siteId}`,
-          title: t('ws.notif_site_deleted_title'),
-          body: t('ws.site_deleted_error'),
+          title: tRef.current('ws.notif_site_deleted_title'),
+          body: tRef.current('ws.site_deleted_error'),
           tone: 'warning',
           requiresDecision: false,
         });
@@ -654,10 +658,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   const cachedMode = gateState === 'cached';
   const gateActive = gateState === 'probing' || gateState === 'failed';
-  const cachedDirCount = useMemo(
-    () => (site ? listCachedDirs(site.id).length : 0),
-    [site?.id, gateState, tab]
-  );
+  const cachedSiteId = site?.id;
+  const cachedDirCount = useMemo(() => {
+    // Re-read localStorage directory cache when connection gate or active tab changes.
+    if (!cachedSiteId || !gateState || !tab) return 0;
+    return listCachedDirs(cachedSiteId).length;
+  }, [cachedSiteId, gateState, tab]);
   const hasCachedData = Boolean(site && (site.snapshot_count > 0 || cachedDirCount > 0));
 
   const filesEnabled = !gateActive && canUseFileManager(site, cachedMode, cachedDirCount);
@@ -1740,7 +1746,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 gateState === 'cached' ||
                 updated.status === 'pending_deploy')
             ) {
-              runLiveProbe(updated, { background: false });
+              void runLiveProbe(updated, { background: false });
             }
           }}
         />

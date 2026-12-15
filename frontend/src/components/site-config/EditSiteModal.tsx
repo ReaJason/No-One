@@ -169,7 +169,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            c.handleSubmit(false);
+            void c.handleSubmit(false);
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
@@ -494,7 +494,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     c.setJavaGenMode(nextMode);
                     if (nextMode === 'builtin') {
                       c.setGeneratedJavaOptsKey(null);
-                      c.refreshPreviewForRuntime('java', false, 'jsp', null);
+                      void c.refreshPreviewForRuntime('java', false, 'jsp', null);
                     }
                   }}
                   onChangeJavaOpts={c.setJavaOpts}

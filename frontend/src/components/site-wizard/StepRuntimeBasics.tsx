@@ -46,7 +46,7 @@ export const StepRuntimeBasics: React.FC<Props> = ({
       <RadioGroup
         aria-labelledby="wizard-runtime-heading"
         value={c.runtime}
-        onValueChange={(next) => c.selectRuntimeForCreate(next as RuntimeType)}
+        onValueChange={(next) => c.selectRuntimeForCreate(next)}
         className="grid-cols-1 gap-2.5 sm:grid-cols-2"
       >
         {RUNTIME_ORDER.map((rt) => {

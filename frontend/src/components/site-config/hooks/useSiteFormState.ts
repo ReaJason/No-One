@@ -182,6 +182,9 @@ export function useSiteFormState({
     setTrafficJsonError('');
   }, [lastValidTrafficJSON]);
 
+  const siteRef = useRef(site);
+  siteRef.current = site;
+
   // Initialize / reset form state when dialog opens or closes
   useEffect(() => {
     if (!open) {
@@ -230,7 +233,7 @@ export function useSiteFormState({
         const list = res.traffic_profiles || [];
         setTrafficProfiles(list);
         setProfilesErrorRaw(null);
-        if (!site && list.length > 0) {
+        if (!siteRef.current && list.length > 0) {
           const defaultProfile =
             list.find((item) => item.id === 'nnep-http-raw-v1') ||
             list.find((item) => item.builtin) ||
@@ -246,32 +249,35 @@ export function useSiteFormState({
         }
       });
 
-    if (site) {
-      setLocalSite(site);
-      setName(site.name);
-      setGroupId(site.group_id || DEFAULT_GROUP_ID);
-      setRuntime(site.runtime);
-      setEndpoint(site.endpoint || '');
-      setProxyUrl(site.proxy_url || '');
-      setTlsVerify(site.tls_verify);
-      setCaCertPem(site.ca_cert_pem || '');
-      setShowAdvancedTLS(Boolean(site.tls_verify || site.ca_cert_pem));
-      const initialRec = site.custom_headers || {};
+    const currentSite = siteRef.current;
+    if (currentSite) {
+      setLocalSite(currentSite);
+      setName(currentSite.name);
+      setGroupId(currentSite.group_id || DEFAULT_GROUP_ID);
+      setRuntime(currentSite.runtime);
+      setEndpoint(currentSite.endpoint || '');
+      setProxyUrl(currentSite.proxy_url || '');
+      setTlsVerify(currentSite.tls_verify);
+      setCaCertPem(currentSite.ca_cert_pem || '');
+      setShowAdvancedTLS(Boolean(currentSite.tls_verify || currentSite.ca_cert_pem));
+      const initialRec = currentSite.custom_headers || {};
       setHeaderRows(recordToKeyValueRows(initialRec, nextRowId));
       setInitialHeadersJSON(JSON.stringify(initialRec));
-      setShowCustomHeaders(Boolean((site.custom_header_names?.length || 0) > 0));
-      const initialQRec = site.custom_query_params || {};
+      setShowCustomHeaders((currentSite.custom_header_names?.length || 0) > 0);
+      const initialQRec = currentSite.custom_query_params || {};
       setQueryParamRows(recordToKeyValueRows(initialQRec, nextRowId));
       setInitialQueryParamsJSON(JSON.stringify(initialQRec));
       setShowCustomQueryParams(
-        Boolean((site.custom_query_param_names?.length || Object.keys(initialQRec).length) > 0)
+        (currentSite.custom_query_param_names?.length || Object.keys(initialQRec).length) > 0
       );
-      setValidTrafficProfile(site.traffic_profile, true);
-      setShowTrafficProfile(Boolean(site.traffic_profile));
-      setSelectedTrafficProfileID(site.traffic_profile_id || site.traffic_profile?.id || '');
+      setValidTrafficProfile(currentSite.traffic_profile, true);
+      setShowTrafficProfile(Boolean(currentSite.traffic_profile));
+      setSelectedTrafficProfileID(
+        currentSite.traffic_profile_id || currentSite.traffic_profile?.id || ''
+      );
 
       api
-        .getSite(site.id)
+        .getSite(currentSite.id)
         .then(({ site: detail }) => {
           if (loadSeq !== detailSeqRef.current) return;
           setLocalSite(detail);
@@ -362,8 +368,8 @@ export function useSiteFormState({
         if (hasNextQuery) setShowCustomQueryParams(true);
         setQueryParamRows((prev) => {
           let next = prev.filter((row) => {
-            const name = row.name.trim();
-            return !removedQueryEntries.some(([rk, rv]) => rk === name && row.value === rv);
+            const rowName = row.name.trim();
+            return !removedQueryEntries.some(([rk, rv]) => rk === rowName && row.value === rv);
           });
           for (const [k, v] of Object.entries(nextQuery)) {
             const idx = next.findIndex((r) => r.name.trim() === k);

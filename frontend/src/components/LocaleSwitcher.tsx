@@ -1,7 +1,7 @@
 import React from 'react';
 
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { useI18n, type LocaleMode } from '@/lib/i18n';
+import { useI18n } from '@/lib/i18n';
 
 export const LocaleSwitcher: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
@@ -11,7 +11,7 @@ export const LocaleSwitcher: React.FC = () => {
       size="xs"
       value={locale}
       onValueChange={(next) => {
-        if (next === 'en' || next === 'zh') setLocale(next as LocaleMode);
+        if (next === 'en' || next === 'zh') setLocale(next);
       }}
       aria-label={t('nav.language_aria')}
       data-testid="locale-switcher"

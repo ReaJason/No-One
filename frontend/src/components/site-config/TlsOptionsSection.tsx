@@ -63,7 +63,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
               id="create-site-tls-verify-check"
               data-testid="create-site-tls-verify"
               checked={tlsVerify}
-              onCheckedChange={(checked) => onChangeTlsVerify(Boolean(checked))}
+              onCheckedChange={(checked) => onChangeTlsVerify(checked)}
             />
             <FieldLabel htmlFor="create-site-tls-verify-check" className="font-normal">
               {t('modal.tls_strict')}

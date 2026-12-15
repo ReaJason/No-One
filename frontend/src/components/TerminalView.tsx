@@ -75,7 +75,7 @@ interface Props {
 
 function buildEmptyActions(
   first: EmptyAction | false | undefined,
-  second?: EmptyAction | false | undefined
+  second?: EmptyAction | false
 ): EmptyStateProps['actions'] {
   if (first && second) return [first, second];
   if (first) return [first];
@@ -435,7 +435,7 @@ export const TerminalView: React.FC<Props> = ({
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter') {
       e.preventDefault();
-      runCommand();
+      void runCommand();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
@@ -635,8 +635,16 @@ export const TerminalView: React.FC<Props> = ({
             disabled={running}
             data-local-click-recovery="true"
             onMouseDown={preservePromptFocusOnMouseDown}
-            onMouseUp={(e) => handleButtonMouseUp(e, () => runCommand(p.cmd))}
-            onClick={() => handleButtonClick(() => runCommand(p.cmd))}
+            onMouseUp={(e) =>
+              handleButtonMouseUp(e, () => {
+                void runCommand(p.cmd);
+              })
+            }
+            onClick={() =>
+              handleButtonClick(() => {
+                void runCommand(p.cmd);
+              })
+            }
             className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/25 px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50"
           >
             {p.label}
@@ -800,7 +808,9 @@ export const TerminalView: React.FC<Props> = ({
         className="flex shrink-0 items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          handleButtonClick(() => runCommand());
+          handleButtonClick(() => {
+            void runCommand();
+          });
         }}
       >
         <InputGroup className="h-9 flex-1 bg-background">
@@ -840,7 +850,11 @@ export const TerminalView: React.FC<Props> = ({
           data-local-click-recovery="true"
           disabled={running || !cmdInput.trim()}
           onMouseDown={preservePromptFocusOnMouseDown}
-          onMouseUp={(e) => handleButtonMouseUp(e, () => runCommand())}
+          onMouseUp={(e) =>
+            handleButtonMouseUp(e, () => {
+              void runCommand();
+            })
+          }
         >
           {showRunSpinner ? (
             <Spinner data-icon="inline-start" />

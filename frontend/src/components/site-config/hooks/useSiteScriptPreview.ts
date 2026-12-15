@@ -127,6 +127,9 @@ export function useSiteScriptPreview({
       setScriptErrorRaw(null);
     }, []);
 
+  const siteId = site?.id;
+  const siteRuntime = site?.runtime;
+
   // Initialize / reset script preview on modal open/close
   useEffect(() => {
     if (!open) {
@@ -183,17 +186,19 @@ export function useSiteScriptPreview({
 
     const seq = ++scriptSeqRef.current;
 
-    if (site) {
+    if (siteId) {
       setScriptProfile('');
       setScriptLoading(true);
       setScriptErrorRaw(null);
       api
-        .generateScript(site.id)
+        .generateScript(siteId)
         .then((gen) => {
           if (seq === scriptSeqRef.current) {
             setScript(gen);
             setScriptErrorRaw(null);
-            setScriptProfile(gen.profile || getDefaultBuiltinProfileId(site.runtime));
+            setScriptProfile(
+              gen.profile || getDefaultBuiltinProfileId(siteRuntime || initialRuntime)
+            );
             setScriptCompiledProfileJSON(serializeTrafficProfile(gen.traffic_profile));
           }
         })
@@ -216,7 +221,7 @@ export function useSiteScriptPreview({
     return () => {
       cancelled = true;
     };
-  }, [open, site?.id, site?.runtime, initialRuntime]);
+  }, [open, siteId, siteRuntime, initialRuntime]);
 
   // Hydrate advanced connector traffic gate from existing site headers/query params until manually edited.
   useEffect(() => {
@@ -411,6 +416,7 @@ export function useSiteScriptPreview({
       parsedTrafficProfile,
       selectedTrafficProfileID,
       setRuntime,
+      onEditConnectionPatch,
       onResetConnectionTest,
       setError,
       isEdit,
@@ -481,6 +487,7 @@ export function useSiteScriptPreview({
     selectedTrafficProfileID,
     trafficProfileJSON,
     setLocalSite,
+    onEditConnectionPatch,
     onUpdated,
     t,
   ]);

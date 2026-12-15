@@ -67,7 +67,7 @@ export const GroupModal: React.FC<Props> = ({
       setName('');
       setParentId(defaultParentId || '');
     }
-  }, [open, editingGroup?.id, defaultParentId]);
+  }, [open, editingGroup, defaultParentId]);
 
   const parentOptions = useMemo(
     () =>

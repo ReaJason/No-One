@@ -112,7 +112,7 @@ export const SitesTable: React.FC<Props> = ({
                 data-testid="sites-select-all"
                 checked={allVisibleSelected}
                 indeterminate={someVisibleSelected}
-                onCheckedChange={(checked) => onToggleVisibleSelection(Boolean(checked))}
+                onCheckedChange={(checked) => onToggleVisibleSelection(checked)}
               />
             </TableHead>
             <TableHead>{t('sites.col_site')}</TableHead>
@@ -172,7 +172,7 @@ export const SitesTable: React.FC<Props> = ({
                     aria-label={t('sites.select_site_aria', { name: st.name })}
                     data-testid={`site-select-${st.id}`}
                     checked={selectedSiteIds.has(st.id)}
-                    onCheckedChange={(checked) => onToggleSiteSelection(st.id, Boolean(checked))}
+                    onCheckedChange={(checked) => onToggleSiteSelection(st.id, checked)}
                   />
                 </TableCell>
                 <TableCell className="pl-2">

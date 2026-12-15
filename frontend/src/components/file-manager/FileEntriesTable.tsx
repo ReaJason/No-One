@@ -169,7 +169,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                       disabled={offlineCachedMode || entries.length === 0}
                       checked={allVisibleSelected}
                       indeterminate={someVisibleSelected}
-                      onCheckedChange={(checked) => onToggleSelectAll(Boolean(checked))}
+                      onCheckedChange={(checked) => onToggleSelectAll(checked)}
                     />
                   </DisabledTooltipWrapper>
                 </TableHead>
@@ -257,9 +257,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                         data-testid={`fs-select-${entry.name}`}
                         disabled={offlineCachedMode}
                         checked={isSelected}
-                        onCheckedChange={(checked) =>
-                          onToggleSelectEntry(entry.path, Boolean(checked))
-                        }
+                        onCheckedChange={(checked) => onToggleSelectEntry(entry.path, checked)}
                       />
                     </TableCell>
                     <TableCell

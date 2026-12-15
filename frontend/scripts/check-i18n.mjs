@@ -502,7 +502,7 @@ function checkFile(filePath, catalogKeys, errors) {
 const errors = [];
 const { en } = parseCatalog(errors);
 
-for (const file of walkSourceFiles(SRC_DIR).sort()) {
+for (const file of walkSourceFiles(SRC_DIR).sort((a, b) => a.localeCompare(b))) {
   checkFile(file, en, errors);
 }
 

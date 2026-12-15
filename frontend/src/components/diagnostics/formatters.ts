@@ -140,7 +140,7 @@ export interface SysInfoSnapshotData {
     cgroup_cpu_quota_cores?: number;
   };
   memory?: {
-    model?: 'process_heap' | 'request_scoped' | 'unavailable' | string;
+    model?: string;
     heap_used_bytes?: number;
     heap_committed_bytes?: number;
     heap_max_bytes?: number;
@@ -283,7 +283,15 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
       out[key] = val ? 'true' : 'false';
       return;
     }
-    out[key] = String(val);
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'bigint') {
+      out[key] = String(val);
+      return;
+    }
+    try {
+      out[key] = JSON.stringify(val);
+    } catch {
+      out[key] = Object.prototype.toString.call(val);
+    }
   };
 
   const rt = data.runtime;
@@ -449,7 +457,7 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
   if (data.properties) {
     for (const [k, v] of Object.entries(data.properties).sort(([a], [b]) => a.localeCompare(b))) {
       if (!(k in out)) {
-        out[k] = String(v);
+        out[k] = v;
       }
     }
   }

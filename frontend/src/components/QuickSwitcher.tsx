@@ -98,18 +98,21 @@ export const QuickSwitcher: React.FC<Props> = ({
     return allOpts.filter((g) => g.pathLabel.toLowerCase().includes(q));
   }, [groups, query, defaultGroupLabel]);
 
-  const navItems: Array<{ id: HubTab; label: string; icon: typeof Home01Icon }> = [
-    { id: 'home', label: t('nav.home'), icon: Home01Icon },
-    { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: SlidersHorizontalIcon },
-    { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
-    { id: 'local', label: t('nav.local_data'), icon: Database01Icon },
-  ];
+  const navItems = useMemo<Array<{ id: HubTab; label: string; icon: typeof Home01Icon }>>(
+    () => [
+      { id: 'home', label: t('nav.home'), icon: Home01Icon },
+      { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: SlidersHorizontalIcon },
+      { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
+      { id: 'local', label: t('nav.local_data'), icon: Database01Icon },
+    ],
+    [t]
+  );
 
   const filteredNav = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return navItems;
     return navItems.filter((n) => n.label.toLowerCase().includes(q));
-  }, [query, t]);
+  }, [navItems, query]);
 
   const flatActions = useMemo(() => {
     const out: Array<{ key: string; run: () => void }> = [];

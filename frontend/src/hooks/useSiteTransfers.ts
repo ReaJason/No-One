@@ -201,6 +201,8 @@ export function useSiteTransfers(
   const refreshSeqRef = useRef(0);
   const siteIdRef = useRef(siteId);
   siteIdRef.current = siteId;
+  const canPollRef = useRef(canPoll);
+  canPollRef.current = canPoll;
   const deletedRef = useRef(false);
 
   useEffect(() => {
@@ -212,7 +214,7 @@ export function useSiteTransfers(
     setSummary(EMPTY_SUMMARY);
     setLoadErrorRaw(null);
     setRetrying(false);
-    setInitialLoading(canPoll);
+    setInitialLoading(canPollRef.current);
     setLastUploadCompletion(null);
     prevStatusRef.current.clear();
     localEnqueuedRef.current.clear();
@@ -619,13 +621,15 @@ export function useSiteTransfers(
     if (!canPoll || summary.active <= 0) return;
     let cancelled = false;
     const schedule = () => {
-      pollTimerRef.current = window.setTimeout(async () => {
+      pollTimerRef.current = window.setTimeout(() => {
         pollTimerRef.current = null;
         if (cancelled) return;
-        await refresh(true);
-        if (!cancelled && activeCountRef.current > 0) {
-          schedule();
-        }
+        void (async () => {
+          await refresh(true);
+          if (!cancelled && activeCountRef.current > 0) {
+            schedule();
+          }
+        })();
       }, 400);
     };
     schedule();

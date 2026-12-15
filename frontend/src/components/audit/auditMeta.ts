@@ -66,7 +66,7 @@ const KNOWN_SPECIFIC_ACTIONS = [
 ];
 
 export function isHighRiskActivity(entry: ActivityEntry): boolean {
-  return Boolean(entry.details?.high_risk || HIGH_RISK_ACTIONS.has(entry.action));
+  return entry.details?.high_risk || HIGH_RISK_ACTIONS.has(entry.action);
 }
 
 export function mergeAuditActions(observed: string[]): string[] {
@@ -131,7 +131,7 @@ export function formatDetailValue(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2);
   } catch {
-    return String(value);
+    return typeof value === 'bigint' ? value.toString() : Object.prototype.toString.call(value);
   }
 }
 

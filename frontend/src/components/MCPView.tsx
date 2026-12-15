@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   AlertCircleIcon,
@@ -296,8 +296,11 @@ export const MCPView: React.FC<Props> = ({
     }
   }
 
+  const loadAllRef = useRef(loadAll);
+  loadAllRef.current = loadAll;
+
   useEffect(() => {
-    loadAll(true);
+    void loadAllRef.current(true);
   }, []);
 
   useEffect(() => {
@@ -739,7 +742,7 @@ export const MCPView: React.FC<Props> = ({
                   size="xs"
                   aria-label={t('mcp.template_format_aria')}
                   value={templateFormat}
-                  onValueChange={(v) => setTemplateFormat(v as ClientTemplateFormat)}
+                  onValueChange={(v) => setTemplateFormat(v)}
                 >
                   <SegmentedControlItem value="claude-code">Claude Code</SegmentedControlItem>
                   <SegmentedControlItem value="cursor">Cursor</SegmentedControlItem>
@@ -820,7 +823,7 @@ export const MCPView: React.FC<Props> = ({
               size="xs"
               aria-label={t('mcp.template_format_aria')}
               value={templateFormat}
-              onValueChange={(v) => setTemplateFormat(v as ClientTemplateFormat)}
+              onValueChange={(v) => setTemplateFormat(v)}
             >
               <SegmentedControlItem value="claude-code">Claude Code</SegmentedControlItem>
               <SegmentedControlItem value="cursor">Cursor</SegmentedControlItem>
@@ -1099,7 +1102,7 @@ export const MCPView: React.FC<Props> = ({
                         data-testid={`mcp-scope-${sc.id}`}
                         className="mt-0.5"
                         checked={selectedScopes.includes(sc.id)}
-                        onCheckedChange={(checked) => setScopeChecked(sc.id, Boolean(checked))}
+                        onCheckedChange={(checked) => setScopeChecked(sc.id, checked)}
                       />
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <FieldLabel
@@ -1154,7 +1157,7 @@ export const MCPView: React.FC<Props> = ({
                         id="mcp-allow-all-roots-check"
                         data-testid="mcp-allow-all-roots"
                         checked={allowUnrestrictedRoots}
-                        onCheckedChange={(checked) => setAllowUnrestrictedRoots(Boolean(checked))}
+                        onCheckedChange={(checked) => setAllowUnrestrictedRoots(checked)}
                       />
                       <FieldLabel
                         htmlFor="mcp-allow-all-roots-check"

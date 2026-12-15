@@ -91,6 +91,8 @@ function trySendSystemNotification(title: string, body: string): void {
   if (typeof Notification === 'undefined') return;
   if (Notification.permission !== 'granted') return;
   try {
+    // Constructing Notification dispatches the OS notification via its constructor side effect.
+    // oxlint-disable-next-line no-new
     new Notification(title, { body });
   } catch {
     // Ignore platform notification restriction errors

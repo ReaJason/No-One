@@ -1,5 +1,4 @@
 import type {
-  JavaComponent,
   Site,
   TrafficCarrier,
   TrafficCarrierType,
@@ -50,7 +49,7 @@ export function effectiveTrafficProtocol(
   return profile?.protocol === 'ws' ? 'ws' : 'http';
 }
 
-export function isRawWebSocketComponent(component?: JavaComponent | string): boolean {
+export function isRawWebSocketComponent(component?: string): boolean {
   return component === 'raw_websocket' || component === 'jakarta_raw_websocket';
 }
 

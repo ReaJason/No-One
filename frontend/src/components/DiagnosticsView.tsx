@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Copy01Icon,
@@ -71,7 +71,12 @@ function fmtText(v: unknown, t: TranslateFn, fallback = '-'): string {
   if (v === undefined || v === null || v === '') return fallback;
   if (typeof v === 'boolean') return v ? t('common.yes') : t('common.no');
   if (Array.isArray(v)) return v.length ? v.join(', ') : fallback;
-  return String(v);
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint') return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return fallback;
+  }
 }
 
 /* ==================== OsWidget ==================== */
@@ -555,15 +560,17 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
           : t('diag.mem_runtime_title');
 
   const { primaryDonut, secondaryDonut, headlinePct, rows } = useMemo(() => {
+    const rtVal = data.runtime ?? {};
+    const memVal = data.memory ?? {};
     const statRows: Array<{ label: string; value: string; divider?: boolean }> = [];
     let primary: DonutMetric;
     let secondary: DonutMetric | null = null;
     let pctNum = 0;
 
     if (isRequestScoped) {
-      const alloc = mem.request_allocated_bytes ?? 0;
-      const peak = mem.request_peak_bytes ?? alloc;
-      const limit = mem.request_limit_bytes ?? 0;
+      const alloc = memVal.request_allocated_bytes ?? 0;
+      const peak = memVal.request_peak_bytes ?? alloc;
+      const limit = memVal.request_limit_bytes ?? 0;
       pctNum = limit > 0 ? (peak / limit) * 100 : 0;
       const pctStr = pctNum.toFixed(1);
       primary = {
@@ -576,12 +583,15 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
       };
       statRows.push({
         label: t('diag.mem_req_allocated'),
-        value: formatBytes(mem.request_allocated_bytes),
+        value: formatBytes(memVal.request_allocated_bytes),
       });
-      statRows.push({ label: t('diag.mem_req_peak'), value: formatBytes(mem.request_peak_bytes) });
-      statRows.push({ label: 'memory_limit', value: formatBytes(mem.request_limit_bytes) });
-      if (rt.details?.php?.opcache) {
-        const oc = rt.details.php.opcache;
+      statRows.push({
+        label: t('diag.mem_req_peak'),
+        value: formatBytes(memVal.request_peak_bytes),
+      });
+      statRows.push({ label: 'memory_limit', value: formatBytes(memVal.request_limit_bytes) });
+      if (rtVal.details?.php?.opcache) {
+        const oc = rtVal.details.php.opcache;
         statRows.push({
           label: 'OPcache',
           value: oc.enabled
@@ -595,11 +605,11 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
         });
       }
     } else {
-      const heapUsed = mem.heap_used_bytes ?? 0;
-      const heapMax = mem.heap_max_bytes ?? mem.heap_committed_bytes ?? mem.rss_bytes ?? 0;
+      const heapUsed = memVal.heap_used_bytes ?? 0;
+      const heapMax = memVal.heap_max_bytes ?? memVal.heap_committed_bytes ?? memVal.rss_bytes ?? 0;
       pctNum =
-        mem.heap_utilization_pct !== undefined
-          ? mem.heap_utilization_pct
+        memVal.heap_utilization_pct !== undefined
+          ? memVal.heap_utilization_pct
           : heapMax > 0
             ? (heapUsed / heapMax) * 100
             : 0;
@@ -617,46 +627,52 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
         testId: 'heap-used',
       };
 
-      statRows.push({ label: t('diag.mem_heap_used'), value: formatBytes(mem.heap_used_bytes) });
-      if (mem.heap_committed_bytes !== undefined) {
+      statRows.push({
+        label: t('diag.mem_heap_used'),
+        value: formatBytes(memVal.heap_used_bytes),
+      });
+      if (memVal.heap_committed_bytes !== undefined) {
         statRows.push({
           label: t('diag.mem_heap_committed'),
-          value: formatBytes(mem.heap_committed_bytes),
+          value: formatBytes(memVal.heap_committed_bytes),
         });
       }
-      if (mem.heap_max_bytes !== undefined) {
-        statRows.push({ label: t('diag.mem_heap_max'), value: formatBytes(mem.heap_max_bytes) });
+      if (memVal.heap_max_bytes !== undefined) {
+        statRows.push({
+          label: t('diag.mem_heap_max'),
+          value: formatBytes(memVal.heap_max_bytes),
+        });
       }
-      if (mem.non_heap_used_bytes !== undefined) {
+      if (memVal.non_heap_used_bytes !== undefined) {
         statRows.push({
           label: t('diag.mem_non_heap_used'),
-          value: formatBytes(mem.non_heap_used_bytes),
+          value: formatBytes(memVal.non_heap_used_bytes),
           divider: true,
         });
       }
-      if (mem.rss_bytes !== undefined) {
+      if (memVal.rss_bytes !== undefined) {
         statRows.push({
           label: isDotnet ? t('diag.mem_working_set') : t('diag.mem_rss'),
-          value: formatBytes(mem.rss_bytes),
-          divider: mem.non_heap_used_bytes === undefined,
+          value: formatBytes(memVal.rss_bytes),
+          divider: memVal.non_heap_used_bytes === undefined,
         });
       }
-      if (isNode && rt.details?.node) {
-        if (rt.details.node.external_bytes !== undefined) {
+      if (isNode && rtVal.details?.node) {
+        if (rtVal.details.node.external_bytes !== undefined) {
           statRows.push({
             label: t('diag.mem_external'),
-            value: formatBytes(rt.details.node.external_bytes),
+            value: formatBytes(rtVal.details.node.external_bytes),
           });
         }
-        if (rt.details.node.array_buffers_bytes !== undefined) {
+        if (rtVal.details.node.array_buffers_bytes !== undefined) {
           statRows.push({
             label: t('diag.mem_array_buffers'),
-            value: formatBytes(rt.details.node.array_buffers_bytes),
+            value: formatBytes(rtVal.details.node.array_buffers_bytes),
           });
         }
       }
-      if (mem.gc) {
-        const gc = mem.gc;
+      if (memVal.gc) {
+        const gc = memVal.gc;
         if (gc.total_count !== undefined) {
           statRows.push({
             label: t('diag.mem_gc_count_pause'),
@@ -671,39 +687,39 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
           });
         }
       }
-      if (isJava && rt.details?.jvm) {
-        if (rt.details.jvm.loaded_class_count !== undefined) {
+      if (isJava && rtVal.details?.jvm) {
+        if (rtVal.details.jvm.loaded_class_count !== undefined) {
           statRows.push({
             label: t('diag.mem_loaded_classes'),
-            value: rt.details.jvm.loaded_class_count.toLocaleString(),
+            value: rtVal.details.jvm.loaded_class_count.toLocaleString(),
           });
         }
         if (
-          rt.details.jvm.deadlocked_thread_count !== undefined &&
-          rt.details.jvm.deadlocked_thread_count > 0
+          rtVal.details.jvm.deadlocked_thread_count !== undefined &&
+          rtVal.details.jvm.deadlocked_thread_count > 0
         ) {
           statRows.push({
             label: t('diag.mem_deadlocked_threads'),
-            value: String(rt.details.jvm.deadlocked_thread_count),
+            value: String(rtVal.details.jvm.deadlocked_thread_count),
           });
         }
       }
-      if (isDotnet && rt.details?.dotnet) {
+      if (isDotnet && rtVal.details?.dotnet) {
         if (
-          rt.details.dotnet.threadpool_worker_avail !== undefined &&
-          rt.details.dotnet.threadpool_worker_max !== undefined
+          rtVal.details.dotnet.threadpool_worker_avail !== undefined &&
+          rtVal.details.dotnet.threadpool_worker_max !== undefined
         ) {
           statRows.push({
             label: t('diag.mem_threadpool_workers'),
-            value: `${rt.details.dotnet.threadpool_worker_avail} / ${rt.details.dotnet.threadpool_worker_max}`,
+            value: `${rtVal.details.dotnet.threadpool_worker_avail} / ${rtVal.details.dotnet.threadpool_worker_max}`,
           });
         }
-        if (rt.details.dotnet.gc_latency_mode) {
+        if (rtVal.details.dotnet.gc_latency_mode) {
           statRows.push({
             label: t('diag.mem_gc_mode'),
             value: `${
-              mem.gc?.server_gc ? t('diag.mem_gc_server') : t('diag.mem_gc_workstation')
-            } · ${rt.details.dotnet.gc_latency_mode}`,
+              memVal.gc?.server_gc ? t('diag.mem_gc_server') : t('diag.mem_gc_workstation')
+            } · ${rtVal.details.dotnet.gc_latency_mode}`,
           });
         }
       }
@@ -731,7 +747,7 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
       headlinePct: pctNum > 0 || model !== 'unavailable' ? `${pctNum.toFixed(1)}%` : '',
       rows: statRows,
     };
-  }, [mem, rt, container, isJava, isDotnet, isNode, isRequestScoped, model, t]);
+  }, [data.memory, data.runtime, container, isJava, isDotnet, isNode, isRequestScoped, model, t]);
 
   return (
     <section className="flex flex-col gap-3">
@@ -783,23 +799,23 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
 const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnapshotData }) {
   const { t } = useI18n();
   const net = data.network ?? {};
-  const interfaces = net.interfaces ?? [];
-  const localIps = net.local_ips ?? [];
 
   const rows = useMemo(() => {
-    if (interfaces.length > 0) {
-      return interfaces.map((ni) => ({
+    const netInterfaces = data.network?.interfaces ?? [];
+    const netLocalIps = data.network?.local_ips ?? [];
+    if (netInterfaces.length > 0) {
+      return netInterfaces.map((ni) => ({
         name: ni.name,
         ips: ni.ips ?? [],
         isUp: ni.is_up !== false,
         isLoopback: Boolean(ni.is_loopback),
       }));
     }
-    if (localIps.length > 0) {
-      return [{ name: 'local_ips', ips: localIps, isUp: true, isLoopback: false }];
+    if (netLocalIps.length > 0) {
+      return [{ name: 'local_ips', ips: netLocalIps, isUp: true, isLoopback: false }];
     }
     return [];
-  }, [interfaces, localIps]);
+  }, [data.network]);
 
   const hasHttpMeta = Boolean(
     net.http_server_software ||
@@ -908,10 +924,10 @@ const FileSystemWidget = memo(function FileSystemWidget({
 }) {
   const { t } = useI18n();
   const fs = data.filesystem ?? {};
-  const mounts = fs.mounts ?? [];
 
   const processed = useMemo(() => {
-    return mounts
+    const fsMounts = data.filesystem?.mounts ?? [];
+    return fsMounts
       .map((m) => {
         const total = m.total_bytes ?? 0;
         const free = m.free_bytes ?? 0;
@@ -925,7 +941,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
         if (aHas !== bHas) return bHas - aHas;
         return b.total - a.total;
       });
-  }, [mounts]);
+  }, [data.filesystem]);
 
   return (
     <section className="flex flex-col gap-3">
@@ -1214,7 +1230,7 @@ function flattenSnapshotForDiff(data: SysInfoSnapshotData): Record<string, strin
   }
   if (data.env) {
     for (const [k, v] of Object.entries(data.env)) {
-      out[`env.${k}`] = String(v);
+      out[`env.${k}`] = v;
     }
   }
   if (data.extensions?.loaded_count !== undefined) {
@@ -1261,8 +1277,13 @@ export const DiagnosticsView: React.FC<Props> = ({
     setCompareBaseRetryNonce((n) => n + 1);
   }
 
-  async function loadHistory() {
-    if (!historyLoadedOnce) {
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const historyLoadedOnceRef = useRef(historyLoadedOnce);
+  historyLoadedOnceRef.current = historyLoadedOnce;
+
+  const loadHistory = useCallback(async () => {
+    if (!historyLoadedOnceRef.current) {
       setHistoryLoading(true);
     }
     try {
@@ -1287,11 +1308,11 @@ export const DiagnosticsView: React.FC<Props> = ({
         setCompareBaseRunId('');
       }
     } catch (err) {
-      setHistoryError(classifyError(err, locale));
+      setHistoryError(classifyError(err, localeRef.current));
     } finally {
       setHistoryLoading(false);
     }
-  }
+  }, [site.id]);
 
   useEffect(() => {
     setSnapshotBodies({});
@@ -1305,7 +1326,7 @@ export const DiagnosticsView: React.FC<Props> = ({
     setCompareBaseLoading(false);
     setCompareBaseErrorRaw(null);
     void loadHistory();
-  }, [site.id]);
+  }, [loadHistory]);
 
   // Lazy-load active snapshot body_json for selectedRunId.
   useEffect(() => {
@@ -1489,7 +1510,7 @@ export const DiagnosticsView: React.FC<Props> = ({
     return Object.fromEntries(
       Object.entries(parsedBody.env)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => [k, String(v)])
+        .map(([k, v]) => [k, v])
     );
   }, [parsedBody]);
 

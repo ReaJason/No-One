@@ -463,9 +463,14 @@ export const Toaster: React.FC = () => {
   const dragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const [modalPortal, setModalPortal] = useState<HTMLElement | null>(null);
 
+  const currentId = state.current?.id;
+  const currentKind = state.current?.kind;
+  const currentVersion = state.current?.version;
+  const currentDurationMs = state.current?.durationMs;
+
   // Detect open modal dialog when an action toast needs to stay interactive above inert backdrop.
   useEffect(() => {
-    if (!state.current || state.current.kind !== 'action') {
+    if (!currentId || currentKind !== 'action') {
       setModalPortal(null);
       return;
     }
@@ -476,7 +481,7 @@ export const Toaster: React.FC = () => {
     const obs = new MutationObserver(syncPortal);
     obs.observe(document.body, { childList: true, subtree: true });
     return () => obs.disconnect();
-  }, [state.current?.id, state.current?.kind, state.current?.version]);
+  }, [currentId, currentKind, currentVersion]);
 
   // Keep host in browser top layer via popover="manual" when mounted outside modal dialogs.
   useEffect(() => {
@@ -507,17 +512,23 @@ export const Toaster: React.FC = () => {
   useEffect(() => {
     setActionBusy(false);
     setDragOffset({ x: 0, y: 0 });
-    if (!state.current) {
+    if (!currentId || currentDurationMs === undefined) {
       setRemainingMs(0);
       return;
     }
-    setRemainingMs(state.current.durationMs);
-  }, [state.current?.id, state.current?.version, state.current?.durationMs]);
+    setRemainingMs(currentDurationMs);
+  }, [currentId, currentVersion, currentDurationMs]);
 
   // Countdown tick with pause on hover or focus inside toast.
   useEffect(() => {
-    const curr = state.current;
-    if (!curr || !Number.isFinite(curr.durationMs) || curr.durationMs <= 0) return;
+    if (
+      !currentId ||
+      currentDurationMs === undefined ||
+      !Number.isFinite(currentDurationMs) ||
+      currentDurationMs <= 0
+    ) {
+      return;
+    }
     if (paused || actionBusy) return;
 
     let last = performance.now();
@@ -528,7 +539,7 @@ export const Toaster: React.FC = () => {
       setRemainingMs((prev) => {
         const next = Math.max(0, prev - delta);
         if (next <= 0) {
-          dismissToast(curr.id);
+          dismissToast(currentId);
           return 0;
         }
         return next;
@@ -537,11 +548,17 @@ export const Toaster: React.FC = () => {
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [state.current?.id, state.current?.version, state.current?.durationMs, paused, actionBusy]);
+  }, [currentId, currentVersion, currentDurationMs, paused, actionBusy]);
+
+  const activeId = active?.id;
+  const activeVersion = active?.version;
+  const activeMessage = active?.message;
+  const activeActionLabel = active?.action?.label;
+  const activeKind = active?.kind;
 
   // Measure content width for smooth 380ms width morphing on in-place transitions.
   useLayoutEffect(() => {
-    if (!active || !measureRef.current) {
+    if (!activeId || !measureRef.current) {
       setPillWidth(undefined);
       return;
     }
@@ -550,7 +567,7 @@ export const Toaster: React.FC = () => {
     if (measured > 0) {
       setPillWidth(measured);
     }
-  }, [active?.id, active?.version, active?.message, active?.action?.label, active?.kind]);
+  }, [activeId, activeVersion, activeMessage, activeActionLabel, activeKind]);
 
   async function handleActionClick(record: ToastRecord) {
     if (!record.action || actionBusy) return;

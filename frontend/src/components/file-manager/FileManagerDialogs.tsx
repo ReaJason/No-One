@@ -176,7 +176,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 <Checkbox
                   id="fs-mkdir-parents-check"
                   checked={mkdirCreateParents}
-                  onCheckedChange={(checked) => onMkdirCreateParentsChange(Boolean(checked))}
+                  onCheckedChange={(checked) => onMkdirCreateParentsChange(checked)}
                 />
                 <FieldLabel htmlFor="fs-mkdir-parents-check" className="font-normal">
                   {t('fm.create_parents')}
@@ -231,7 +231,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   id="fs-rename-overwrite-check"
                   data-testid="fs-rename-overwrite"
                   checked={renameOverwrite}
-                  onCheckedChange={(checked) => onRenameOverwriteChange(Boolean(checked))}
+                  onCheckedChange={(checked) => onRenameOverwriteChange(checked)}
                 />
                 <FieldLabel htmlFor="fs-rename-overwrite-check" className="font-normal">
                   {t('fm.overwrite_dest')}
@@ -291,7 +291,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 <Checkbox
                   id="fs-create-parents-check"
                   checked={createParents}
-                  onCheckedChange={(checked) => onCreateParentsChange(Boolean(checked))}
+                  onCheckedChange={(checked) => onCreateParentsChange(checked)}
                 />
                 <FieldLabel htmlFor="fs-create-parents-check" className="font-normal">
                   {t('fm.create_parents')}
@@ -390,7 +390,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 data-testid="fs-delete-recursive"
                 disabled={busy}
                 checked={deleteRecursive}
-                onCheckedChange={(checked) => onDeleteRecursiveChange(Boolean(checked))}
+                onCheckedChange={(checked) => onDeleteRecursiveChange(checked)}
               />
               <FieldLabel htmlFor="fs-delete-recursive-check" className="font-normal">
                 {t('fm.delete_recursive')}
@@ -444,7 +444,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 data-testid="fs-batch-delete-recursive"
                 disabled={busy}
                 checked={batchDeleteRecursive}
-                onCheckedChange={(checked) => onBatchDeleteRecursiveChange(Boolean(checked))}
+                onCheckedChange={(checked) => onBatchDeleteRecursiveChange(checked)}
               />
               <FieldLabel htmlFor="fs-batch-delete-recursive-check" className="font-normal">
                 {t('fm.batch_delete_recursive')}

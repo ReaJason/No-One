@@ -49,7 +49,7 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 ## 验证命令
 
 ```bash
-# 桌面入口单测、前端单测、i18n 检查、TypeScript 类型检查与生产构建
+# 桌面入口单测、前端单测、oxfmt/oxlint 类型感知检查、i18n 检查、TypeScript 类型检查与生产构建
 just check
 CGO_ENABLED=0 go test -v ./cmd/noone-desktop/...
 

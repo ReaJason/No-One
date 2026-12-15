@@ -34,7 +34,6 @@ import type {
   JavaGenServer,
   JavaGenOptions,
   JavaPackerCategory,
-  JavaTrafficMatchMode,
 } from '@/types';
 
 const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey: string }[]> = {
@@ -369,7 +368,7 @@ const CheckboxRow: React.FC<{
         id={id}
         data-testid={testId}
         checked={checked}
-        onCheckedChange={(value) => onCheckedChange(Boolean(value))}
+        onCheckedChange={(value) => onCheckedChange(value)}
       />
       <label
         htmlFor={id}
@@ -395,11 +394,7 @@ const CheckboxOption: React.FC<{
   onCheckedChange: (checked: boolean) => void;
 }> = ({ id, checked, label, tooltip, onCheckedChange }) => (
   <div className="flex items-center gap-2">
-    <Checkbox
-      id={id}
-      checked={checked}
-      onCheckedChange={(value) => onCheckedChange(Boolean(value))}
-    />
+    <Checkbox id={id} checked={checked} onCheckedChange={(value) => onCheckedChange(value)} />
     <label htmlFor={id} className="cursor-pointer text-xs font-medium text-foreground select-none">
       {label}
     </label>
@@ -505,7 +500,7 @@ const JavaGenTrafficGateSection: React.FC<{
               data-testid="javagen-traffic-mode"
               value={gateMode}
               onValueChange={(next) => {
-                const mode = next as JavaTrafficMatchMode;
+                const mode = next;
                 if (mode === 'none' && !isStandalone) return;
                 onChangeOpts((prev) => ({
                   ...prev,
@@ -744,7 +739,7 @@ const JavaGenBuildOptionsSection: React.FC<{
                   onValueChange={(next) =>
                     onChangeOpts((prev) => ({
                       ...prev,
-                      obfuscation_scope: next as JavaGenOptions['obfuscation_scope'],
+                      obfuscation_scope: next,
                     }))
                   }
                 >

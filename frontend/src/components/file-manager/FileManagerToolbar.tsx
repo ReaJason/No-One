@@ -419,7 +419,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
               data-testid="fs-order-select"
               value={order}
               disabled={offlineCachedMode}
-              onValueChange={(v) => onChangeOrder(v as 'asc' | 'desc')}
+              onValueChange={(v) => onChangeOrder(v)}
             >
               <SegmentedControlItem value="asc" data-testid="fs-order-asc">
                 {t('fm.order_asc')}

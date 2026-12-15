@@ -179,7 +179,7 @@ export const PluginsWireframe: React.FC<WireframeProps> = ({ accent, locked }) =
           <Card shadowId={id} x={x} y={20} w={42} h={48} />
           <path
             className="noone-ew-line"
-            d={`M${x + 10} ${33}a1.5 1.5 0 0 1 1.5-1.5h2a2 2 0 1 1 4 0h2a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-8a1.5 1.5 0 0 1-1.5-1.5Z`}
+            d={`M${x + 10} 33a1.5 1.5 0 0 1 1.5-1.5h2a2 2 0 1 1 4 0h2a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-8a1.5 1.5 0 0 1-1.5-1.5Z`}
           />
           <Bar x={x + 10} y={49} w={22} tone="title" />
           <Bar x={x + 10} y={57} w={16} tone="bar" />

@@ -315,7 +315,7 @@ export const FileViewerPanel: React.FC<Props> = ({
             aria-label={t('fm.read_mode_aria')}
             value={pagination.effectiveMode}
             disabled={busy}
-            onValueChange={(v) => onSwitchReadMode(v as FileReadMode)}
+            onValueChange={(v) => onSwitchReadMode(v)}
           >
             <SegmentedControlItem value="bytes" data-testid="fs-mode-bytes">
               {t('fm.bytes')}

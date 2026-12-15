@@ -69,7 +69,7 @@ interface Props {
 
 function buildEmptyActions(
   first: EmptyAction | false | undefined,
-  second?: EmptyAction | false | undefined
+  second?: EmptyAction | false
 ): EmptyStateProps['actions'] {
   if (first && second) return [first, second];
   if (first) return [first];
@@ -156,7 +156,7 @@ export const PluginsView: React.FC<Props> = ({
   useEffect(() => {
     setData(null);
     setErrorRaw(null);
-    loadPlugins(true);
+    void loadPlugins(true);
   }, [loadPlugins]);
 
   if (site.archived_at) {

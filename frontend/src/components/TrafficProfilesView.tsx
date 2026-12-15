@@ -318,6 +318,9 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     [t]
   );
 
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
   const loadProfiles = useCallback(
     async (preferId?: string) => {
       setLoading(true);
@@ -327,7 +330,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
         const res = await api.listTrafficProfiles();
         const list = res.traffic_profiles || [];
         setProfiles(list);
-        const targetId = preferId || selectedId;
+        const targetId = preferId || selectedIdRef.current;
         const visualFirst =
           TRAFFIC_TASK_CATEGORIES.flatMap((cat) =>
             list.filter((p) => getTrafficTaskCategory(p) === cat)
@@ -344,12 +347,12 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
         setLoading(false);
       }
     },
-    [selectedId, loadEditorFromProfile]
+    [loadEditorFromProfile]
   );
 
   useEffect(() => {
     void loadProfiles();
-  }, []);
+  }, [loadProfiles]);
 
   useEffect(() => {
     if (!selectedProfile && visibleProfiles.length > 0) {
@@ -1381,7 +1384,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               disabled={deleting}
               onClick={(e) => {
                 e.preventDefault();
-                handleConfirmDelete();
+                void handleConfirmDelete();
               }}
             >
               {showDeletingSpinner && <Spinner data-icon="inline-start" />}

@@ -70,9 +70,9 @@ build-macos *args:
 build-release *args:
     ./scripts/build-cross-platform.sh "$@"
 
-# 运行全套快速护栏检查（格式检查 + Go 单测 + 前端单测 + go vet + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 前端单测 + go vet + oxlint + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check test frontend-test vet check-i18n frontend-build
+check: fmt-check frontend-fmt-check test frontend-test vet frontend-lint check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -82,6 +82,21 @@ check-full: check test-race
 [group('check')]
 fmt-check:
     @out="$(gofmt -l cmd internal tests)"; if [ -n "$out" ]; then echo "以下 Go 文件未格式化（可执行 gofmt -w cmd internal tests 修复）："; echo "$out"; exit 1; fi
+
+# 检查前端代码格式（oxfmt）
+[group('check')]
+frontend-fmt-check:
+    pnpm --dir frontend run fmt:check
+
+# 格式化前端代码（oxfmt）
+[group('check')]
+frontend-fmt:
+    pnpm --dir frontend run fmt
+
+# 运行前端静态与类型感知检查（oxlint --type-aware）
+[group('check')]
+frontend-lint:
+    pnpm --dir frontend run lint
 
 # 运行 Go 静态检查（默认 ./cmd/... ./internal/...，可传入自定义包路径）
 [group('check')]

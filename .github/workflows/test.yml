@@ -247,6 +247,12 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile
 
+      - name: Check frontend formatting (oxfmt)
+        run: pnpm --dir frontend run fmt:check
+
+      - name: Lint frontend (oxlint --type-aware)
+        run: pnpm --dir frontend run lint
+
       - name: Frontend unit tests
         run: pnpm --dir frontend test
 
