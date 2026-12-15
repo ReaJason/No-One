@@ -291,10 +291,14 @@ func NewClientWithTimeout(pc session.EndpointSession, payload []byte, entry stri
 }
 
 func (c *Client) execContext(ctx context.Context, args map[string]any, allowedRoots []string) (map[string]any, error) {
-	return c.execContextWithTimeout(ctx, args, allowedRoots, 25000)
+	return c.execContextWithOptions(ctx, args, allowedRoots, 25000, false)
 }
 
 func (c *Client) execContextWithTimeout(ctx context.Context, args map[string]any, allowedRoots []string, pluginTimeoutMS uint32) (map[string]any, error) {
+	return c.execContextWithOptions(ctx, args, allowedRoots, pluginTimeoutMS, false)
+}
+
+func (c *Client) execContextWithOptions(ctx context.Context, args map[string]any, allowedRoots []string, pluginTimeoutMS uint32, forceUnary bool) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -323,13 +327,14 @@ func (c *Client) execContextWithTimeout(ctx context.Context, args map[string]any
 		args["allowed_roots"] = roots
 	}
 	resp, err := c.pc.InvokePlugin(callCtx, session.PluginExecRequest{
-		PluginID:  PluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: pluginTimeoutMS,
+		PluginID:   PluginID,
+		PluginVer:  PluginVer,
+		Payload:    c.payload,
+		SHA256:     c.sha256,
+		Entry:      c.entry,
+		Args:       args,
+		TimeoutMS:  pluginTimeoutMS,
+		ForceUnary: forceUnary,
 	})
 	if err != nil {
 		return nil, err
@@ -719,20 +724,26 @@ func (c *Client) abortUploadBestEffort(uploadID string, allowedRoots []string) {
 }
 
 func (c *Client) HashFileContext(ctx context.Context, remotePath string, algo ChecksumAlgorithm, allowedRoots []string) (*HashResponse, error) {
+	return c.hashFileContextWithOptions(ctx, remotePath, algo, allowedRoots, false)
+}
+
+func (c *Client) hashFileContextWithOptions(ctx context.Context, remotePath string, algo ChecksumAlgorithm, allowedRoots []string, forceUnary bool) (*HashResponse, error) {
 	if err := CheckAllowedRoots(remotePath, allowedRoots); err != nil {
 		return nil, err
 	}
 	if algo != ChecksumSHA256 && algo != ChecksumMD5 {
 		return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported checksum_algorithm %q for hash", algo)}
 	}
-	if resp, handled, err := c.hashViaDeclarativeAPI(ctx, remotePath, algo, allowedRoots); handled {
-		return resp, err
+	if !forceUnary {
+		if resp, handled, err := c.hashViaDeclarativeAPI(ctx, remotePath, algo, allowedRoots); handled {
+			return resp, err
+		}
 	}
-	res, err := c.execContextWithTimeout(ctx, map[string]any{
+	res, err := c.execContextWithOptions(ctx, map[string]any{
 		"action": []byte("hash"),
 		"path":   []byte(remotePath),
 		"algo":   []byte(algo),
-	}, allowedRoots, session.MaxTimeoutMS)
+	}, allowedRoots, session.MaxTimeoutMS, forceUnary)
 	if err != nil {
 		return nil, err
 	}
@@ -1093,7 +1104,8 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 	if err := ValidateTransferOptions(opts); err != nil {
 		return nil, err
 	}
-	if resp, handled, err := c.downloadToFileStream(ctx, remotePath, localDest, opts, allowedRoots, onProgress); handled {
+	resp, handled, forceUnary, err := c.downloadToFileStream(ctx, remotePath, localDest, opts, allowedRoots, onProgress)
+	if handled {
 		return resp, err
 	}
 	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
@@ -1139,7 +1151,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 				args["with_md5"] = []byte("1")
 			}
 		}
-		res, err := c.execContext(ctx, args, allowedRoots)
+		res, err := c.execContextWithOptions(ctx, args, allowedRoots, 25000, forceUnary)
 		if err != nil {
 			if ctx.Err() == nil && effectiveChunkSize > DefaultChunkSize && shouldDowngradeDownloadChunkSize(err) {
 				effectiveChunkSize = DefaultChunkSize
@@ -1224,7 +1236,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 	}
 
 	if deferSeparateHash && opts.ChecksumAlgorithm != ChecksumNone && remoteSha == "" && remoteMd5 == "" {
-		hashResp, hashErr := c.HashFileContext(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots)
+		hashResp, hashErr := c.hashFileContextWithOptions(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots, forceUnary)
 		if hashErr != nil {
 			var fe *Error
 			if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
@@ -1240,7 +1252,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 				} else {
 					fbArgs["with_md5"] = []byte("1")
 				}
-				fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
+				fbRes, fbErr := c.execContextWithOptions(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS, forceUnary)
 				if fbErr != nil {
 					_ = os.Remove(partPath)
 					return nil, fbErr
@@ -1363,6 +1375,36 @@ func (c *Client) statRemoteFileForStream(ctx context.Context, remotePath string,
 	}, nil
 }
 
+const (
+	httpDuplexSlowFallbackMinFileSize = 1 << 20
+	httpDuplexFirstChunkProbeTimeout  = 5 * time.Second
+	httpDuplexFirstChunkSlowThreshold = 3 * time.Second
+)
+
+func isStreamTransportFallbackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var resetErr *mux.StreamResetError
+	if errors.As(err, &resetErr) {
+		switch resetErr.Code {
+		case "stream_unsupported", "plugin_not_staged", "unsupported_stream":
+			return true
+		default:
+			return false
+		}
+	}
+	if errors.Is(err, mux.ErrSessionClosed) ||
+		errors.Is(err, mux.ErrDeadlineExceeded) ||
+		errors.Is(err, mux.ErrStreamClosed) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var trErr *carrier.TransportError
+	return errors.As(err, &trErr)
+}
+
 func (c *Client) openDownloadStream(ctx context.Context, remotePath string, allowedRoots []string) (*mux.Stream, error) {
 	args := map[string]any{
 		"path":   remotePath,
@@ -1375,60 +1417,94 @@ func (c *Client) openDownloadStream(ctx context.Context, remotePath string, allo
 		}
 		args["allowed_roots"] = roots
 	}
-	st, err := c.pc.OpenStream(ctx, "fs.download", args)
-	if err != nil {
-		return nil, err
-	}
-	st.ExpandReceiveWindow(mux.DefaultReceiveWindow)
-	return st, nil
+	return c.pc.OpenStream(ctx, "fs.download", args)
 }
 
-func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, bool, error) {
-	st, err := c.openDownloadStream(ctx, remotePath, allowedRoots)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
+func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, bool, bool, error) {
+	activeBefore := c.pc.ActiveTransport()
+	var (
+		stInfo *remoteFileStat
+		st     *mux.Stream
+		err    error
+	)
+	if activeBefore != handshake.TransportUnaryHTTP {
+		// Stat before opening fs.download on an already-upgraded stream so small metadata RPCs
+		// are not head-of-line blocked behind initial download frames on a slow downlink.
+		stInfo, err = c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, true, false, ctx.Err()
+			}
+			return nil, false, true, nil
 		}
-		return nil, false, nil
+		if stInfo.fileType == "dir" {
+			return nil, true, false, &Error{Code: "not_a_file", Message: "path is a directory"}
+		}
+		if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
+			return nil, true, false, err
+		}
+		st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, true, false, ctx.Err()
+			}
+			return nil, false, true, nil
+		}
+	} else {
+		st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, true, false, ctx.Err()
+			}
+			return nil, false, false, nil
+		}
+		stInfo, err = c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
+		if err != nil {
+			_ = st.Reset("stat_failed", "stat failed")
+			if ctx.Err() != nil {
+				return nil, true, false, ctx.Err()
+			}
+			return nil, false, true, nil
+		}
+		if stInfo.fileType == "dir" {
+			_ = st.Reset("not_a_file", "path is a directory")
+			return nil, true, false, &Error{Code: "not_a_file", Message: "path is a directory"}
+		}
+		if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
+			_ = st.Reset("permission_denied", err.Error())
+			return nil, true, false, err
+		}
 	}
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = st.Reset("canceled", "context canceled")
 	})
 
-	stInfo, err := c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
-	if err != nil {
-		stopCancel()
-		_ = st.Reset("stat_failed", "stat failed")
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
+	activeMode := c.pc.ActiveTransport()
+	readChunk := func(stream *mux.Stream, buf []byte, timeout time.Duration) (int, error) {
+		if timeout > 0 {
+			_ = stream.SetReadDeadline(time.Now().Add(timeout))
 		}
-		return nil, false, nil
+		return stream.Read(buf)
 	}
-	if stInfo.fileType == "dir" {
-		stopCancel()
-		_ = st.Reset("not_a_file", "path is a directory")
-		return nil, true, &Error{Code: "not_a_file", Message: "path is a directory"}
-	}
-	if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
-		stopCancel()
-		_ = st.Reset("permission_denied", err.Error())
-		return nil, true, err
-	}
-
-	readFirst := func(st *mux.Stream, buf []byte) (int, error) {
-		if c.chunkTimeout > 0 {
-			_ = st.SetReadDeadline(time.Now().Add(c.chunkTimeout))
+	firstTimeout := c.chunkTimeout
+	if activeMode == handshake.TransportHTTPDuplex && stInfo.fileSize > httpDuplexSlowFallbackMinFileSize {
+		if firstTimeout <= 0 || firstTimeout > httpDuplexFirstChunkProbeTimeout {
+			firstTimeout = httpDuplexFirstChunkProbeTimeout
 		}
-		return st.Read(buf)
 	}
 
 	buf := make([]byte, mux.MaxStreamDataChunk)
-	n, rErr := readFirst(st, buf)
+	firstStart := time.Now()
+	n, rErr := readChunk(st, buf, firstTimeout)
 	if n == 0 && rErr != nil && !errors.Is(rErr, io.EOF) {
 		stopCancel()
-		_ = st.Close()
+		if errors.Is(rErr, mux.ErrDeadlineExceeded) {
+			_ = st.Reset("slow_stream", "stream first chunk timed out; falling back to unary")
+		} else {
+			_ = st.Close()
+		}
 		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
+			return nil, true, false, ctx.Err()
 		}
 		var resetErr *mux.StreamResetError
 		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged") && len(c.payload) > 0 {
@@ -1442,24 +1518,41 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 				st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
 				if err != nil {
 					if ctx.Err() != nil {
-						return nil, true, ctx.Err()
+						return nil, true, false, ctx.Err()
 					}
-					return nil, false, nil
+					return nil, false, true, nil
 				}
 				stopCancel = context.AfterFunc(ctx, func() {
 					_ = st.Reset("canceled", "context canceled")
 				})
-				n, rErr = readFirst(st, buf)
+				firstStart = time.Now()
+				n, rErr = readChunk(st, buf, firstTimeout)
 			}
 		}
 		if n == 0 && rErr != nil && !errors.Is(rErr, io.EOF) {
 			stopCancel()
-			_ = st.Close()
-			if ctx.Err() != nil {
-				return nil, true, ctx.Err()
+			if errors.Is(rErr, mux.ErrDeadlineExceeded) {
+				_ = st.Reset("slow_stream", "stream first chunk timed out; falling back to unary")
+			} else {
+				_ = st.Close()
 			}
-			return nil, false, nil
+			if ctx.Err() != nil {
+				return nil, true, false, ctx.Err()
+			}
+			return nil, false, true, nil
 		}
+	}
+	if activeMode == handshake.TransportHTTPDuplex &&
+		stInfo.fileSize > httpDuplexSlowFallbackMinFileSize &&
+		int64(n) < stInfo.fileSize &&
+		!errors.Is(rErr, io.EOF) &&
+		time.Since(firstStart) >= httpDuplexFirstChunkSlowThreshold {
+		stopCancel()
+		_ = st.Reset("slow_stream", "http_duplex downlink throttled; falling back to unary")
+		return nil, false, true, nil
+	}
+	if int64(n) < stInfo.fileSize && !errors.Is(rErr, io.EOF) && stInfo.fileSize > mux.DefaultInitialWindow {
+		st.ExpandReceiveWindow(mux.DefaultReceiveWindow)
 	}
 	defer func() {
 		stopCancel()
@@ -1467,12 +1560,12 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 	}()
 
 	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
-		return nil, true, err
+		return nil, true, false, err
 	}
 	partPath := localDest + ".part." + randomHex(8)
 	pf, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, true, err
+		return nil, true, false, err
 	}
 	cleanup := func() {
 		_ = pf.Close()
@@ -1510,7 +1603,7 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		if n > 0 {
 			if _, err := pf.Write(buf[:n]); err != nil {
 				cleanup()
-				return nil, true, err
+				return nil, true, false, err
 			}
 			if hasher != nil {
 				hasher.Write(buf[:n])
@@ -1524,29 +1617,33 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		if rErr != nil {
 			cleanup()
 			if ctx.Err() != nil {
-				return nil, true, ctx.Err()
+				return nil, true, false, ctx.Err()
 			}
-			return nil, true, rErr
+			if isStreamTransportFallbackError(rErr) {
+				_ = st.Reset("fallback", "stream interrupted; falling back to unary")
+				return nil, false, true, nil
+			}
+			return nil, true, false, rErr
 		}
 		if err := ctx.Err(); err != nil {
 			cleanup()
-			return nil, true, err
+			return nil, true, false, err
 		}
-		n, rErr = readFirst(st, buf)
+		n, rErr = readChunk(st, buf, c.chunkTimeout)
 	}
 
 	if err := pf.Sync(); err != nil {
 		cleanup()
-		return nil, true, err
+		return nil, true, false, err
 	}
 	if err := pf.Close(); err != nil {
 		_ = os.Remove(partPath)
-		return nil, true, err
+		return nil, true, false, err
 	}
 
 	if offset != expectedSize {
 		_ = os.Remove(partPath)
-		return nil, true, &Error{Code: "io_error", Message: fmt.Sprintf("remote file changed during chunked download (downloaded %d bytes, expected %d)", offset, expectedSize)}
+		return nil, true, false, &Error{Code: "io_error", Message: fmt.Sprintf("remote file changed during chunked download (downloaded %d bytes, expected %d)", offset, expectedSize)}
 	}
 
 	var remoteSha, remoteMd5 string
@@ -1569,24 +1666,24 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 				fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
 				if fbErr != nil {
 					_ = os.Remove(partPath)
-					return nil, true, fbErr
+					return nil, true, false, fbErr
 				}
 				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
 				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
 				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
 					_ = os.Remove(partPath)
-					return nil, true, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+					return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 				}
 				remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
 				remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
 			} else {
 				_ = os.Remove(partPath)
-				return nil, true, hashErr
+				return nil, true, false, hashErr
 			}
 		} else {
 			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
 				_ = os.Remove(partPath)
-				return nil, true, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+				return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 			}
 			remoteSha = hashResp.SHA256
 			remoteMd5 = hashResp.MD5
@@ -1595,11 +1692,11 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		postStat, postErr := c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
 		if postErr != nil {
 			_ = os.Remove(partPath)
-			return nil, true, postErr
+			return nil, true, false, postErr
 		}
 		if postStat.fileSize != expectedSize || postStat.mtime != expectedMtime {
 			_ = os.Remove(partPath)
-			return nil, true, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 		}
 	}
 
@@ -1617,11 +1714,11 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		localSha := hex.EncodeToString(hasher.Sum(nil))
 		if remoteSha == "" {
 			_ = os.Remove(partPath)
-			return nil, true, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
+			return nil, true, false, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
 		}
 		if remoteSha != localSha {
 			_ = os.Remove(partPath)
-			return nil, true, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", remoteSha, localSha)}
+			return nil, true, false, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", remoteSha, localSha)}
 		}
 		out.SHA256 = localSha
 		out.Checksum = localSha
@@ -1630,11 +1727,11 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		localMd5 := hex.EncodeToString(hasher.Sum(nil))
 		if remoteMd5 == "" {
 			_ = os.Remove(partPath)
-			return nil, true, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
+			return nil, true, false, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
 		}
 		if remoteMd5 != localMd5 {
 			_ = os.Remove(partPath)
-			return nil, true, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", remoteMd5, localMd5)}
+			return nil, true, false, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", remoteMd5, localMd5)}
 		}
 		out.MD5 = localMd5
 		out.Checksum = localMd5
@@ -1646,9 +1743,9 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 	reportProgress(true)
 	if err := os.Rename(partPath, localDest); err != nil {
 		_ = os.Remove(partPath)
-		return nil, true, err
+		return nil, true, false, err
 	}
-	return out, true, nil
+	return out, true, false, nil
 }
 
 func (c *Client) supportsDeclarativeFS(ctx context.Context) bool {

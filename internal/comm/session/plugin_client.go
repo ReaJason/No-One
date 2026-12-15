@@ -47,6 +47,7 @@ type PluginExecRequest struct {
 	TimeoutMS            uint32
 	RequiredCapabilities []string
 	ForceInline          bool
+	ForceUnary           bool
 }
 
 type PluginExecResponse struct {
@@ -206,7 +207,7 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 		reqMap["timeout_ms"] = int64(req.TimeoutMS)
 	}
 
-	respHdr, respMap, err := s.unaryRPC(ctx, envelope.ModeUnaryRPC, flags, reqMap)
+	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, envelope.ModeUnaryRPC, flags, reqMap, req.ForceUnary && s.unary != nil)
 	if err != nil {
 		return nil, err
 	}

@@ -2173,3 +2173,353 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 		t.Fatal("expected unary fallback upload calls after stream_unsupported")
 	}
 }
+
+func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x47}, envelope.KeySize)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 17})
+
+	// > 1 MiB payload to exercise multi-chunk stream download and slow-SSE fallback.
+	payload := bytes.Repeat([]byte("NOONE-DUPLEX-STREAM-FALLBACK-0123456789\n"), 32000)
+	wantSum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(wantSum[:])
+	const fileMtime int64 = 1700000500
+
+	var (
+		orderMu              sync.Mutex
+		orderEvents          []string
+		dropAfterFirstChunk  atomic.Bool
+		stallFirstChunk      atomic.Bool
+		directUnaryDownloads atomic.Int32
+		muxUnaryDownloads    atomic.Int32
+		channels             sync.Map
+	)
+	recordEvent := func(ev string) {
+		orderMu.Lock()
+		orderEvents = append(orderEvents, ev)
+		orderMu.Unlock()
+	}
+
+	handleUnary := func(req map[string]any, viaMux bool) map[string]any {
+		op, _ := ntlv.GetString(req, "op")
+		switch op {
+		case "":
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "boot-duplex-fb-1",
+				"runtime":          map[string]any{"language": "java", "worker_model": "resident"},
+				"capabilities": map[string]any{
+					"memory_resident":   true,
+					"chunked_streaming": true,
+					"stream_staged":     true,
+					"host_track":        "java_servlet",
+				},
+				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
+				"cached_plugins": []any{"fs.manager@1.1.0"},
+				"builtin_apis":   []any{"fs.stat_read"},
+			}
+		case "api.call":
+			method, _ := ntlv.GetString(req, "method")
+			if method == "fs.stat_read" {
+				args, _ := ntlv.GetMap(req, "args")
+				if stringValue(args, "action") == "stat" {
+					recordEvent("stat")
+				}
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-duplex-fb-1",
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": "/sandbox/large.bin",
+						"type":          "file",
+						"file_size":     int64(len(payload)),
+						"mtime":         fileMtime,
+						"sha256":        wantSHA,
+					},
+				}
+			}
+		case "plugin_exec":
+			args, _ := ntlv.GetMap(req, "args")
+			switch stringValue(args, "action") {
+			case "hash":
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-duplex-fb-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": "/sandbox/large.bin",
+						"file_size":     strconv.Itoa(len(payload)),
+						"mtime":         strconv.FormatInt(fileMtime, 10),
+						"checksum_algo": "sha256",
+						"checksum":      wantSHA,
+						"sha256":        wantSHA,
+					},
+				}
+			case "download":
+				if viaMux {
+					muxUnaryDownloads.Add(1)
+				} else {
+					directUnaryDownloads.Add(1)
+				}
+				off, _ := strconv.Atoi(stringValue(args, "offset"))
+				cs, _ := strconv.Atoi(stringValue(args, "chunk_size"))
+				end := off + cs
+				if end > len(payload) {
+					end = len(payload)
+				}
+				eof := "0"
+				if end >= len(payload) {
+					eof = "1"
+				}
+				data := map[string]any{
+					"ok":            "1",
+					"resolved_path": "/sandbox/large.bin",
+					"file_size":     strconv.Itoa(len(payload)),
+					"mtime":         strconv.FormatInt(fileMtime, 10),
+					"offset":        strconv.Itoa(off),
+					"next_offset":   strconv.Itoa(end),
+					"eof":           eof,
+					"chunk":         payload[off:end],
+				}
+				if eof == "1" {
+					data["sha256"] = wantSHA
+				}
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-duplex-fb-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data":             data,
+				}
+			}
+		}
+		return map[string]any{"status": "error", "error_code": "unknown_op"}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		control, decodeErr := ntlv.DecodeMap(plain)
+		if decodeErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if hdr.Flags&envelope.FlagDuplex != 0 {
+			op, _ := ntlv.GetString(control, "op")
+			channelID, channelOK := ntlv.GetString(control, "channel")
+			switch op {
+			case "duplex_down":
+				flusher, ok := w.(http.Flusher)
+				if !channelOK || !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				upCh := make(chan []byte, 64)
+				done := make(chan struct{})
+				channels.Store(channelID, upCh)
+				defer channels.Delete(channelID)
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				flusher.Flush()
+
+				srvTr := &testDuplexServerTransport{upCh: upCh, w: w, flusher: flusher, done: done}
+				ms, sessionErr := mux.NewSession(srvTr, mux.Config{
+					Role:       mux.RoleServer,
+					Keys:       keys,
+					EndpointID: epID,
+					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+						return handleUnary(req, true), 0, nil
+					},
+				})
+				if sessionErr != nil {
+					return
+				}
+				closeDown := make(chan struct{})
+				go func() {
+					for {
+						st, acceptErr := ms.AcceptStream(r.Context())
+						if acceptErr != nil {
+							return
+						}
+						go func(s *mux.Stream) {
+							recordEvent("open_stream")
+							if stallFirstChunk.Load() {
+								// Simulate an SSE-throttled proxy that delays the first chunk past probe threshold.
+								select {
+								case <-time.After(6 * time.Second):
+								case <-r.Context().Done():
+									return
+								case <-done:
+									return
+								}
+								_, _ = s.Write(payload[:mux.DefaultInitialWindow])
+								_ = s.Close()
+								return
+							}
+							if dropAfterFirstChunk.Load() {
+								_, _ = s.Write(payload[:mux.DefaultInitialWindow])
+								time.Sleep(30 * time.Millisecond)
+								_ = ms.Close()
+								close(closeDown)
+								return
+							}
+							_, _ = s.Write(payload)
+							_ = s.Close()
+						}(st)
+					}
+				}()
+				select {
+				case <-r.Context().Done():
+				case <-closeDown:
+				}
+				_ = srvTr.Close()
+				close(done)
+				_ = ms.Close()
+				return
+			case "duplex_up":
+				value, ok := channels.Load(channelID)
+				if !channelOK || !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				upCh := value.(chan []byte)
+				frames, ok := control["frames"].([]any)
+				if !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				for _, value := range frames {
+					frame, ok := value.([]byte)
+					if !ok {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					select {
+					case upCh <- frame:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				ackPlain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
+				nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				ack, _ := envelope.PackFrame(keys, envelope.Header{
+					Mode:       envelope.ModeUnaryRPC,
+					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
+					EndpointID: epID,
+					Nonce:      nonce,
+					TraceID:    hdr.TraceID,
+				}, ackPlain)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(ack)
+				return
+			}
+		}
+
+		respBytes, _ := ntlv.EncodeMap(handleUnary(control, false))
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		wire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:       hdr.Mode,
+			Flags:      envelope.FlagResponse,
+			EndpointID: epID,
+			Nonce:      nonce,
+			TraceID:    hdr.TraceID,
+		}, respBytes)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wire)
+	}))
+	defer srv.Close()
+
+	mgr := session.NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(session.SiteSpec{
+		SiteID:     "site-stream-dl-fb",
+		SiteBaseID: siteBaseID,
+		PSK:        psk,
+		Endpoint:   srv.URL,
+		Timeout:    10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
+		t.Fatalf("UpgradeTransport: %v", err)
+	}
+
+	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 10*time.Second)
+
+	// 1. Mid-stream session close after first chunk falls back cleanly to unary HTTP instead of failing.
+	dropAfterFirstChunk.Store(true)
+	dest1 := filepath.Join(t.TempDir(), "mid-drop.bin")
+	res1, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/large.bin", dest1, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil {
+		t.Fatalf("mid-stream disconnect download failed instead of falling back: %v", err)
+	}
+	if !res1.ChecksumVerified || res1.SHA256 != wantSHA {
+		t.Fatalf("unexpected mid-stream fallback response: %+v", res1)
+	}
+	got1, err := os.ReadFile(dest1)
+	if err != nil || !bytes.Equal(got1, payload) {
+		t.Fatalf("mid-stream fallback payload mismatch: err=%v len=%d", err, len(got1))
+	}
+	orderMu.Lock()
+	if len(orderEvents) < 2 || orderEvents[0] != "stat" || orderEvents[1] != "open_stream" {
+		orderMu.Unlock()
+		t.Fatalf("expected stat before open_stream on upgraded transport, got order=%v", orderEvents)
+	}
+	orderMu.Unlock()
+	dropAfterFirstChunk.Store(false)
+
+	// 2. Throttled http_duplex SSE proxy falls back to direct unary HTTP (ForceUnary) while keeping http_duplex active.
+	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
+		t.Fatalf("re-UpgradeTransport: %v", err)
+	}
+	directBefore := directUnaryDownloads.Load()
+	muxBefore := muxUnaryDownloads.Load()
+	stallFirstChunk.Store(true)
+	dest2 := filepath.Join(t.TempDir(), "slow-sse.bin")
+	res2, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/large.bin", dest2, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil {
+		t.Fatalf("throttled http_duplex download failed: %v", err)
+	}
+	if !res2.ChecksumVerified || res2.SHA256 != wantSHA {
+		t.Fatalf("unexpected throttled fallback response: %+v", res2)
+	}
+	if directUnaryDownloads.Load() <= directBefore {
+		t.Fatalf("expected direct unary HTTP fallback calls, got direct=%d mux=%d", directUnaryDownloads.Load()-directBefore, muxUnaryDownloads.Load()-muxBefore)
+	}
+	if muxUnaryDownloads.Load() != muxBefore {
+		t.Fatalf("fallback must bypass throttled http_duplex mux channel, got %d mux unary download calls", muxUnaryDownloads.Load()-muxBefore)
+	}
+	if sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("expected http_duplex transport to stay active after slow-stream fallback, got %s", sess.ActiveTransport())
+	}
+	got2, err := os.ReadFile(dest2)
+	if err != nil || !bytes.Equal(got2, payload) {
+		t.Fatalf("throttled fallback payload mismatch: err=%v len=%d", err, len(got2))
+	}
+}
