@@ -90,6 +90,11 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install Mono runtime and compiler (for .NET Framework 3.5 / Classic ASP.NET interop)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mono-devel
+
       - name: Verify embedded connectors and plugins across 5 runtimes
         timeout-minutes: 25
         run: ./scripts/run-interop.sh --skip-build

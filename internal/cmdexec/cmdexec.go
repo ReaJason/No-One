@@ -4,9 +4,9 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
 )
 
 const (
@@ -47,19 +47,19 @@ type ExecResponse struct {
 	TimedOut   bool   `json:"timed_out,omitempty"`
 }
 
-// Client invokes cmd.exec v1.0.0 over an nnep.PluginClient.
+// Client invokes cmd.exec v1.0.0 over an NNEP/2.0 endpoint session.
 type Client struct {
-	pc      *nnep.PluginClient
+	pc      session.EndpointSession
 	payload []byte
 	sha256  []byte
 	entry   string
 }
 
-func NewClient(pc *nnep.PluginClient, payload []byte, entry string) *Client {
+func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return &Client{
 		pc:      pc,
 		payload: payload,
-		sha256:  nnep.ComputePluginSHA256(payload),
+		sha256:  session.ComputePluginSHA256(payload),
 		entry:   entry,
 	}
 }
@@ -86,7 +86,7 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	if timeoutMS > MaxTimeoutMS {
 		timeoutMS = MaxTimeoutMS
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"cmd":        []byte(cmd),
 		"timeout_ms": []byte(strconv.Itoa(timeoutMS)),
 	}
@@ -98,11 +98,11 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	}
 
 	pluginTimeout := uint32(timeoutMS + 4000)
-	if pluginTimeout > nnep.MaxTimeoutMS {
-		pluginTimeout = nnep.MaxTimeoutMS
+	if pluginTimeout > session.MaxTimeoutMS {
+		pluginTimeout = session.MaxTimeoutMS
 	}
 
-	resp, err := c.pc.InvokePluginContext(ctx, nnep.PluginExecRequest{
+	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
 		PluginID:  PluginID,
 		PluginVer: PluginVer,
 		Payload:   c.payload,
@@ -110,27 +110,29 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		Entry:     c.entry,
 		Args:      args,
 		TimeoutMS: pluginTimeout,
-	}, uint32(time.Now().Unix()))
+	})
 	if err != nil {
 		return nil, err
 	}
+	if !resp.OK {
+		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
+	}
 
-	dur, _ := strconv.ParseInt(string(resp.Result["duration_ms"]), 10, 64)
+	dur, _ := strconv.ParseInt(ntlv.ScalarString(resp.Data["duration_ms"]), 10, 64)
 	if dur == 0 {
 		dur = resp.DurationMS
 	}
-	truncated := string(resp.Result["truncated"]) == "1"
-
-	if string(resp.Result["ok"]) != "1" {
-		code := string(resp.Result["error_code"])
-		msg := string(resp.Result["error_message"])
+	truncated := ntlv.ScalarString(resp.Data["truncated"]) == "1" || ntlv.ScalarString(resp.Data["truncated"]) == "true"
+	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
+		code := ntlv.ScalarString(resp.Data["error_code"])
+		msg := ntlv.ScalarString(resp.Data["error_message"])
 		if code == "exec_timeout" {
 			return &ExecResponse{
 				ExitCode:   124,
-				Stdout:     string(resp.Result["stdout"]),
-				Stderr:     string(resp.Result["stderr"]),
-				Cwd:        string(resp.Result["cwd"]),
-				Backend:    string(resp.Result["backend"]),
+				Stdout:     ntlv.ScalarString(resp.Data["stdout"]),
+				Stderr:     ntlv.ScalarString(resp.Data["stderr"]),
+				Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
+				Backend:    ntlv.ScalarString(resp.Data["backend"]),
 				DurationMS: dur,
 				Truncated:  truncated,
 				TimedOut:   true,
@@ -142,13 +144,13 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		return nil, &Error{Code: code, Message: msg}
 	}
 
-	exitCode, _ := strconv.Atoi(string(resp.Result["exit_code"]))
+	exitCode, _ := strconv.Atoi(ntlv.ScalarString(resp.Data["exit_code"]))
 	return &ExecResponse{
 		ExitCode:   exitCode,
-		Stdout:     string(resp.Result["stdout"]),
-		Stderr:     string(resp.Result["stderr"]),
-		Cwd:        string(resp.Result["cwd"]),
-		Backend:    string(resp.Result["backend"]),
+		Stdout:     ntlv.ScalarString(resp.Data["stdout"]),
+		Stderr:     ntlv.ScalarString(resp.Data["stderr"]),
+		Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
+		Backend:    ntlv.ScalarString(resp.Data["backend"]),
 		DurationMS: dur,
 		Truncated:  truncated,
 	}, nil

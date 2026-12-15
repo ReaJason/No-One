@@ -195,7 +195,11 @@ public class Main {
                 .lambdaSuffix(lambdaSuffix);
         if (req.obfuscation != null && req.obfuscation.enabled
                 && (packerImplementation == null || !packerImplementation.transportedAsSpelExpression())) {
-            shellBuilder.obfuscation(ObfuscationConfig.enabled());
+            Map<String, Object> obfuscationOptions = new java.util.LinkedHashMap<>();
+            obfuscationOptions.put("methodBlackList", java.util.Arrays.asList(
+                    "getConnector", "handleBootstrapFrame", "defineBootstrapClass",
+                    "cfgPskHex", "cfgSiteBaseIdHex", "cfgRuntimeFlags"));
+            shellBuilder.obfuscation(ObfuscationConfig.enabled(obfuscationOptions));
             shellBuilder.obfuscationScope(ObfuscationScope.valueOf(valueOrDefault(req.obfuscationScope, "ALL").toUpperCase(Locale.ROOT)));
         }
         ShellConfig config = shellBuilder.build();
@@ -212,8 +216,8 @@ public class Main {
         if (customShellClassName != null) {
             toolConfig.setShellClassName(customShellClassName);
         }
-        toolConfig.setConnectorClassName(ClassNameRandomizer.sampleConnectorClassName());
         toolConfig.setPskHex(req.pskHex.toLowerCase(Locale.ROOT));
+        toolConfig.setSiteBaseIdHex(req.siteBaseIdHex == null ? "" : req.siteBaseIdHex.toLowerCase(Locale.ROOT));
         toolConfig.setTrafficMode(trafficMode);
         toolConfig.setTrafficName(trafficName);
         toolConfig.setTrafficValue(trafficValue);
@@ -277,8 +281,6 @@ public class Main {
                     valueOrDefault(responseSpec.contentType, "application/json")));
             toolConfig.setFallbackBody(valueOrDefault(responseSpec.fallbackBody, "{\"status\":\"ok\"}"));
         }
-        toolConfig.setConnectorBase64(Base64.getEncoder().encodeToString(connectorBytes));
-
         MemShellResult result = generateConnector(config, injectorConfig, toolConfig);
 
         CliResponse resp = new CliResponse();
@@ -318,6 +320,9 @@ public class Main {
             }
             Map<String, List<String>> tools = catalog.get(serverName);
             List<String> shellTypes = tools == null ? Collections.<String>emptyList() : tools.get("NoOne");
+            if (shellTypes == null || shellTypes.isEmpty()) {
+                continue;
+            }
             response.servers.add(new ServerCatalogEntry(
                     serverName,
                     server.getMinimumTargetJreVersion(),
@@ -525,12 +530,12 @@ public class Main {
         }
         switch (comp) {
             case "filter":
-                if ("spring_mvc".equals(c) || "struts2".equals(c)) {
+                if ("spring_mvc".equals(c)) {
                     throw new IllegalArgumentException("filter is not supported on " + c);
                 }
                 return ShellType.FILTER;
             case "jakarta_filter":
-                if ("spring_mvc".equals(c) || "struts2".equals(c)) {
+                if ("spring_mvc".equals(c)) {
                     throw new IllegalArgumentException("jakarta_filter is not supported on " + c);
                 }
                 return ShellType.JAKARTA_FILTER;
@@ -539,22 +544,22 @@ public class Main {
             case "jakarta_valve":
                 return ShellType.JAKARTA_VALVE;
             case "listener":
-                if ("spring_mvc".equals(c) || "struts2".equals(c)) {
+                if ("spring_mvc".equals(c)) {
                     throw new IllegalArgumentException("listener is not supported on " + c);
                 }
                 return ShellType.LISTENER;
             case "jakarta_listener":
-                if ("spring_mvc".equals(c) || "struts2".equals(c)) {
+                if ("spring_mvc".equals(c)) {
                     throw new IllegalArgumentException("jakarta_listener is not supported on " + c);
                 }
                 return ShellType.JAKARTA_LISTENER;
             case "servlet":
-                if ("spring_mvc".equals(c) || "struts2".equals(c)) {
+                if ("spring_mvc".equals(c)) {
                     throw new IllegalArgumentException("servlet is not supported on " + c);
                 }
                 return ShellType.SERVLET;
             case "jakarta_servlet":
-                if ("spring_mvc".equals(c) || "struts2".equals(c)) {
+                if ("spring_mvc".equals(c)) {
                     throw new IllegalArgumentException("jakarta_servlet is not supported on " + c);
                 }
                 return ShellType.JAKARTA_SERVLET;
@@ -596,11 +601,6 @@ public class Main {
                     throw new IllegalArgumentException("spring_webflux_handler_function is only supported on spring_webflux");
                 }
                 return ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION;
-            case "upgrade":
-                if (!"tomcat".equals(c)) {
-                    throw new IllegalArgumentException("upgrade is only supported on tomcat");
-                }
-                return ShellType.UPGRADE;
             case "customizer":
                 if (!"jetty".equals(c)) {
                     throw new IllegalArgumentException("customizer is only supported on jetty");
@@ -625,11 +625,6 @@ public class Main {
                     throw new IllegalArgumentException("framework_servlet is only supported on spring_mvc");
                 }
                 return ShellType.SPRING_WEBMVC_AGENT_FRAMEWORK_SERVLET;
-            case "struts2_action":
-                if (!"struts2".equals(c)) {
-                    throw new IllegalArgumentException("action is only supported on struts2");
-                }
-                return ShellType.ACTION;
             case "raw_websocket":
                 return ShellType.RAW_WEBSOCKET;
             case "jakarta_raw_websocket":
@@ -701,8 +696,6 @@ public class Main {
             case "agentframeworkservlet":
             case "framework_servlet":
                 return "spring_agent_framework_servlet";
-            case "action":
-                return "struts2_action";
             case "rawwebsocket":
                 return "raw_websocket";
             case "jakartarawwebsocket":
@@ -726,15 +719,12 @@ public class Main {
         if ("xxljob".equals(container)) {
             return "xxljob_netty_handler".equals(component);
         }
-        if ("struts2".equals(container)) {
-            return "struts2_action".equals(component);
-        }
         if ("tomcat".equals(container)) {
             return "filter".equals(component) || "jakarta_filter".equals(component)
                     || "valve".equals(component) || "jakarta_valve".equals(component)
                     || "listener".equals(component) || "jakarta_listener".equals(component)
                     || "servlet".equals(component) || "jakarta_servlet".equals(component)
-                    || "upgrade".equals(component) || "agent_filter_chain".equals(component)
+                    || "agent_filter_chain".equals(component)
                     || "catalina_agent_context_valve".equals(component)
                     || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
         }
@@ -805,7 +795,6 @@ public class Main {
         String pat = urlPattern == null ? "" : urlPattern.trim();
         if ("servlet".equals(comp) || "jakarta_servlet".equals(comp)
                 || "spring_controller".equals(comp) || "spring_jakarta_controller".equals(comp)
-                || "struts2_action".equals(comp)
                 || "spring_webflux_handler_method".equals(comp) || "spring_webflux_handler_function".equals(comp)
                 || "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp)) {
             if (pat.isEmpty() || "/*".equals(pat)) {
@@ -857,7 +846,7 @@ public class Main {
                 || "jboss".equals(container) || "resin".equals(container) || "resin2".equals(container)
                 || "weblogic".equals(container) || "websphere".equals(container) || "glassfish".equals(container)
                 || "tongweb".equals(container) || "bes".equals(container) || "inforsuite".equals(container)
-                || "apusic".equals(container) || "xxljob".equals(container) || "struts2".equals(container))) {
+                || "apusic".equals(container) || "xxljob".equals(container))) {
             throw new IllegalArgumentException("unsupported_combination container=" + container);
         }
         if (!packer.matches("^[A-Za-z0-9]+$")) {
@@ -1093,7 +1082,6 @@ public class Main {
         if ("filter".equals(component) || "jakarta_filter".equals(component)
                 || "servlet".equals(component) || "jakarta_servlet".equals(component)
                 || "spring_controller".equals(component) || "spring_jakarta_controller".equals(component)
-                || "struts2_action".equals(component)
                 || "spring_webflux_handler_method".equals(component)
                 || "spring_webflux_handler_function".equals(component)
                 || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component)) {

@@ -12,8 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
-	"noone/internal/nnep"
 	"noone/internal/store"
 )
 
@@ -190,25 +191,25 @@ func validateTransferCarrierForSite(site *store.Site, direction TransferDirectio
 		carrierType = tp.Response.Carrier.Type
 		encoding = tp.Response.Encoding
 	}
-	if carrierType != nnep.CarrierHeader && carrierType != nnep.CarrierCookie && carrierType != nnep.CarrierQuery {
+	if carrierType != traffic.CarrierHeader && carrierType != traffic.CarrierCookie && carrierType != traffic.CarrierQuery {
 		return nil
 	}
 	frameBytes := chunkSize + 160
 	var encoded int
 	switch encoding {
-	case nnep.EncodingBase64, nnep.EncodingBase64URL:
+	case traffic.EncodingBase64, traffic.EncodingBase64URL:
 		encoded = ((frameBytes + 2) / 3) * 4
-	case nnep.EncodingHex:
+	case traffic.EncodingHex:
 		encoded = frameBytes * 2
 	default:
 		encoded = frameBytes
 	}
-	if encoded > nnep.MaxNonBodyCarrierBytes {
-		return &nnep.TransportError{
-			Code: nnep.TransportErrPayloadExceedsCarrierLimit,
+	if encoded > traffic.MaxNonBodyCarrierBytes {
+		return &carrier.TransportError{
+			Code: carrier.TransportErrPayloadExceedsCarrierLimit,
 			Message: fmt.Sprintf(
 				"chunk_size=%d bytes exceeds %s %s carrier limit (%d encoded bytes > %d bytes); switch traffic profile to a body carrier or reduce chunk_size",
-				chunkSize, string(direction), carrierType, encoded, nnep.MaxNonBodyCarrierBytes,
+				chunkSize, string(direction), carrierType, encoded, traffic.MaxNonBodyCarrierBytes,
 			),
 		}
 	}

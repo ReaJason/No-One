@@ -8,8 +8,12 @@ return function ($action, $args) {
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);
 
     $t0 = microtime(true);
-    $argStr = function ($k, $def) use ($args) {
-        return (isset($args[$k]) && $args[$k] !== '') ? (string) $args[$k] : $def;
+    $options = $args; if (isset($args['options']) && is_array($args['options'])) $options = array_merge($args, $args['options']);
+    $argStr = function ($k, $def) use ($options) {
+        if (!isset($options[$k]) || $options[$k] === '') return $def;
+        $v = $options[$k];
+        if (is_object($v) && isset($v->data)) return (string) $v->data;
+        return is_scalar($v) ? (string) $v : $def;
     };
     $argInt = function ($k, $def) use ($argStr) {
         $s = $argStr($k, '');

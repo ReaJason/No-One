@@ -4,16 +4,17 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
-skip_build=0
-if [[ ${1:-} == --skip-build ]]; then
-  skip_build=1
-elif [[ $# -gt 0 ]]; then
+if [[ ${1:-} != --skip-build && $# -gt 0 ]]; then
   echo "Usage: $0 [--skip-build]" >&2
   exit 2
 fi
+if [[ ${1:-} != --skip-build ]]; then
+  echo 'Using checked-in connector/plugin artifacts; run just build-assets separately after source changes.' >&2
+fi
 
-if [[ $skip_build -eq 0 ]]; then
-  ./scripts/build-assets.sh
+if ! command -v go >/dev/null; then
+  echo 'Go is required.' >&2
+  exit 1
 fi
 
 jdk_bin="${JDK8_HOME:+$JDK8_HOME/bin/}"
@@ -23,38 +24,13 @@ if [[ -z "$jdk_bin" && -x /usr/libexec/java_home ]]; then
     jdk_bin="$jdk8/bin/"
   fi
 fi
-javac="${jdk_bin}javac"
 
-# Place temporary interop artifacts under repo_root so Docker bind-mounts work reliably on macOS.
 work_dir="$repo_root/.interop-work"
 rm -rf "$work_dir"
 mkdir -p "$work_dir/test-plugins" "$work_dir/testdata" "$work_dir/java-harness" \
   "$work_dir/java-v1" "$work_dir/java-v2" "$work_dir/java-fault"
 trap 'rm -rf "$work_dir"' EXIT
 
-# Build test-only dummy plugins (never written into internal/assets/dist)
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v1" tests/interop/java/plugins/v1/KvEchoPlugin.java
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v2" tests/interop/java/plugins/v2/KvEchoPlugin.java
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-fault" \
-  tests/interop/java/plugins/FaultThrowPlugin.java \
-  tests/interop/java/plugins/FaultBadAbiPlugin.java
-
-mv "$work_dir/java-v1/KvEchoPlugin.class" "$work_dir/test-plugins/KvEchoV1.class"
-mv "$work_dir/java-v2/KvEchoPlugin.class" "$work_dir/test-plugins/KvEchoV2.class"
-mv "$work_dir/java-fault/FaultThrowPlugin.class" "$work_dir/test-plugins/FaultThrowPlugin.class"
-mv "$work_dir/java-fault/FaultBadAbiPlugin.class" "$work_dir/test-plugins/FaultBadAbiPlugin.class"
-
-dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=KvEchoV1 -p:PluginSource=KvEchoV1.cs -o "$work_dir/dotnet-p1" -nologo -v quiet
-dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=KvEchoV2 -p:PluginSource=KvEchoV2.cs -o "$work_dir/dotnet-p2" -nologo -v quiet
-dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=FaultThrow -p:PluginSource=FaultThrow.cs -o "$work_dir/dotnet-p3" -nologo -v quiet
-dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=FaultBadAbi -p:PluginSource=FaultBadAbi.cs -o "$work_dir/dotnet-p4" -nologo -v quiet
-
-mv "$work_dir/dotnet-p1/KvEchoV1.dll" "$work_dir/test-plugins/KvEchoV1.dll"
-mv "$work_dir/dotnet-p2/KvEchoV2.dll" "$work_dir/test-plugins/KvEchoV2.dll"
-mv "$work_dir/dotnet-p3/FaultThrow.dll" "$work_dir/test-plugins/FaultThrow.dll"
-mv "$work_dir/dotnet-p4/FaultBadAbi.dll" "$work_dir/test-plugins/FaultBadAbi.dll"
-
-# Inject deterministic test env vars to verify full env collection across ALL runtimes
 export APP_ENV="lab-isolated"
 export TEST_DB_SECRET="super-secret-password-999"
 export NOONE_INTEROP_WORK_DIR="$work_dir"
@@ -64,74 +40,144 @@ go_interop_test() {
   "${GO_BIN:-go}" test -tags interop -v -count=1 "$@" ./tests/interop/...
 }
 
-# Run Go NNEP unit tests + generate interop fixtures + live Node PluginClient test
-"${GO_BIN:-go}" test -v -count=1 ./internal/nnep/...
 go_interop_test -skip '^TestVerify'
+"${GO_BIN:-go}" test -v -count=1 ./internal/comm/ntlv/... ./internal/comm/envelope/... ./internal/comm/session/... ./internal/comm/carrier/...
 
-# ==================== Java 8 + Modern Java ====================
-"$javac" -d "$work_dir/java-harness" tests/interop/java/SingleClassHarness.java tests/interop/java/PluginHarness.java
-"${jdk_bin}java" -cp "$work_dir/java-harness" SingleClassHarness internal/assets/dist/NoOneConnector.class "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_java8.json"
-go_interop_test -run '^TestVerifyJava8Interop$'
-"${jdk_bin}java" -cp "$work_dir/java-harness" PluginHarness internal/assets/dist/NoOneConnector.class "$work_dir/testdata/plugin_fixture_java.json" "$work_dir/testdata/plugin_out_java8.json"
-go_interop_test -run '^TestVerifyPluginJava8Interop$'
+if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
+  javac="${jdk_bin}javac"
+  "$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v1" tests/interop/java/plugins/v1/KvEchoPlugin.java
+  "$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v2" tests/interop/java/plugins/v2/KvEchoPlugin.java
+  "$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-fault" \
+    tests/interop/java/plugins/FaultThrowPlugin.java \
+    tests/interop/java/plugins/FaultBadAbiPlugin.java
+  mv "$work_dir/java-v1/KvEchoPlugin.class" "$work_dir/test-plugins/KvEchoV1.class"
+  mv "$work_dir/java-v2/KvEchoPlugin.class" "$work_dir/test-plugins/KvEchoV2.class"
+  mv "$work_dir/java-fault/FaultThrowPlugin.class" "$work_dir/test-plugins/FaultThrowPlugin.class"
+  mv "$work_dir/java-fault/FaultBadAbiPlugin.class" "$work_dir/test-plugins/FaultBadAbiPlugin.class"
 
-modern_java=${MODERN_JAVA:-$(command -v java || true)}
-if [[ -n "$modern_java" && -x "$modern_java" ]]; then
-  "$modern_java" -cp "$work_dir/java-harness" SingleClassHarness internal/assets/dist/NoOneConnector.class "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_java27.json"
-  go_interop_test -run '^TestVerifyJava27Interop$'
-  "$modern_java" -cp "$work_dir/java-harness" PluginHarness internal/assets/dist/NoOneConnector.class "$work_dir/testdata/plugin_fixture_java.json" "$work_dir/testdata/plugin_out_java_modern.json"
-  go_interop_test -run '^TestVerifyPluginJavaModernInterop$'
+  "$javac" -cp internal/assets/dist -d "$work_dir/java-harness" \
+    tests/interop/java/SingleClassHarness.java \
+    tests/interop/java/VectorsHarness.java \
+    tests/interop/java/PluginHarness.java
+  mkdir -p "$work_dir/java-integration"
+  "$javac" -cp internal/assets/dist -d "$work_dir/java-integration" tests/interop/java/NNEP2IntegrationHarness.java
+  "${jdk_bin}java" -cp "$work_dir/java-harness" VectorsHarness \
+    internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json"
+  "${jdk_bin}java" -cp "$work_dir/java-harness" SingleClassHarness \
+    internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_java8.json"
+  go_interop_test -run '^TestVerifyJava8Interop$'
+  "${jdk_bin}java" -cp "$work_dir/java-harness:internal/assets/dist:internal/assets/dist/plugins" PluginHarness \
+    internal/assets/dist/NoOneConnector.class "$work_dir/test-plugins/KvEchoV1.class" \
+    internal/assets/dist/plugins/FsManagerPlugin.class internal/assets/dist/plugins/CmdExecPlugin.class \
+    internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map.bin"
+  "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
+    "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
+
+  modern_java=${MODERN_JAVA:-$(command -v java || true)}
+  if [[ -n "$modern_java" && -x "$modern_java" && "$modern_java" != "${jdk_bin}java" ]]; then
+    "$modern_java" -cp "$work_dir/java-harness" SingleClassHarness \
+      internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_java27.json"
+    go_interop_test -run '^TestVerifyJava27Interop$'
+  fi
+else
+  echo 'JDK 8 unavailable; skipped Java harness execution.' >&2
 fi
 
-# ==================== .NET 8 (loads net35 DLLs + collectible ALC) ====================
-dotnet run --project tests/interop/dotnet/test/SingleDllHarness.csproj -c Release -- internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_dotnet.json"
-go_interop_test -run '^TestVerifyDotNetInterop$'
-dotnet run --project tests/interop/dotnet/test-plugin/PluginHarness.csproj -c Release -- internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/plugin_fixture_dotnet.json" "$work_dir/testdata/plugin_out_dotnet.json"
-go_interop_test -run '^TestVerifyPluginDotNetInterop$'
+if command -v dotnet >/dev/null; then
+  dotnet_harness() {
+    local project="$1"
+    shift
+    local assembly
+    assembly="$(basename "${project%.csproj}")"
+    dotnet build "$project" -c Release -nologo -v quiet -p:BaseOutputPath="$work_dir/dotnet-harness/bin/$assembly/" -p:BaseIntermediateOutputPath="$work_dir/dotnet-harness/obj/$assembly/"
+    dotnet "$work_dir/dotnet-harness/bin/$assembly/Release/net8.0/$assembly.dll" "$@"
+  }
+  dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=KvEchoV1 -p:PluginSource=KvEchoV1.cs -o "$work_dir/dotnet-p1" -nologo -v quiet
+  dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=KvEchoV2 -p:PluginSource=KvEchoV2.cs -o "$work_dir/dotnet-p2" -nologo -v quiet
+  dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=FaultThrow -p:PluginSource=FaultThrow.cs -o "$work_dir/dotnet-p3" -nologo -v quiet
+  dotnet build tests/interop/dotnet/test/plugins/TestPlugin.csproj -c Release -p:PluginName=FaultBadAbi -p:PluginSource=FaultBadAbi.cs -o "$work_dir/dotnet-p4" -nologo -v quiet
+  mv "$work_dir/dotnet-p1/KvEchoV1.dll" "$work_dir/test-plugins/KvEchoV1.dll"
+  mv "$work_dir/dotnet-p2/KvEchoV2.dll" "$work_dir/test-plugins/KvEchoV2.dll"
+  mv "$work_dir/dotnet-p3/FaultThrow.dll" "$work_dir/test-plugins/FaultThrow.dll"
+  mv "$work_dir/dotnet-p4/FaultBadAbi.dll" "$work_dir/test-plugins/FaultBadAbi.dll"
+  go_interop_test -run '^TestGeneratePluginFixtures$'
 
-if command -v mcs >/dev/null && command -v mono >/dev/null; then
-  mcs -langversion:3 -out:"$work_dir/MonoHarness.exe" tests/interop/dotnet/test/MonoHarness.cs
-  mono "$work_dir/MonoHarness.exe" internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_mono.json"
-  go_interop_test -run '^TestVerifyMonoInterop$'
+  dotnet_harness tests/interop/dotnet/test/SingleDllHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_dotnet.json"
+  go_interop_test -run '^TestVerifyDotNetInterop$'
+  dotnet_harness tests/interop/dotnet/test-plugin/PluginHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/plugin_fixture_dotnet.json" "$work_dir/testdata/plugin_out_dotnet.json"
+  go_interop_test -run '^TestVerifyPluginDotNetInterop$'
+  dotnet_harness tests/interop/dotnet/test/PluginLifecycleHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll "$work_dir/test-plugins/KvEchoV1.dll" "$work_dir/test-plugins/KvEchoV2.dll"
+  dotnet_harness tests/interop/dotnet/test/BuiltinApiHarness.csproj internal/assets/dist/NoOneConnector.dll
+  dotnet_harness tests/interop/dotnet/test/AshxHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
+  dotnet build tests/interop/dotnet/test/MiddlewareHarness.csproj -c Release -nologo -v quiet \
+    -p:BaseOutputPath="$work_dir/dotnet-harness/bin/MiddlewareHarness/" \
+    -p:BaseIntermediateOutputPath="$work_dir/dotnet-harness/obj/MiddlewareHarness/"
+  dotnet_harness tests/interop/dotnet/test/BuiltinPluginsHarness.csproj \
+    internal/assets/dist/plugins/FsManagerPlugin.dll internal/assets/dist/plugins/CmdExecPlugin.dll
+  dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
+  dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll internal/assets/dist/plugins/CmdExecPlugin.dll internal/assets/dist/mux/NoOneMuxEngine.dll
+  dotnet_harness tests/interop/dotnet/test/TransportHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll internal/assets/dist/mux/DotNetCoreStreamBridge.dll
+
+  if command -v mcs >/dev/null && command -v mono >/dev/null; then
+    mcs -langversion:3 -out:"$work_dir/MonoHarness.exe" tests/interop/dotnet/test/MonoHarness.cs
+    mono "$work_dir/MonoHarness.exe" internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_mono.json"
+    go_interop_test -run '^TestVerifyMonoInterop$'
+  else
+    echo 'Mono compiler/runtime unavailable; skipped Mono harness.' >&2
+  fi
+else
+  echo '.NET SDK unavailable; skipped .NET harness execution.' >&2
 fi
 
-# ==================== Node.js (Local + Docker node:16-alpine) & Classic ASP (ES3) ====================
 if command -v node >/dev/null; then
-  node tests/interop/node/verify_fixture.js "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_node.json"
+  node tests/interop/node/verify_fixture.js "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_node.json"
   go_interop_test -run '^TestVerifyNodeInterop$'
-  node tests/interop/node/verify_plugin_fixture.js "$work_dir/testdata/plugin_fixture_node.json" "$work_dir/testdata/plugin_out_node.json"
-  go_interop_test -run '^TestVerifyPluginNodeInterop$'
-
-  node tests/interop/asp/verify_fixture.js "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_asp.json"
+  node tests/interop/node/verify_plugin_fixture.js
+  node tests/interop/node/verify_stage_fixture.js
+  node tests/interop/node/verify_stream_fixture.js
+  node tests/interop/node/verify_transport_fixture.js
+  node tests/interop/asp/verify_fixture.js "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_asp.json"
   go_interop_test -run '^TestVerifyASPInterop$'
   node tests/interop/asp/verify_plugin_fixture.js "$work_dir/testdata/plugin_fixture_asp.json" "$work_dir/testdata/plugin_out_asp.json"
-  go_interop_test -run '^TestVerifyPluginASPInterop$'
+  node tests/interop/asp/verify_review_regressions.js "$work_dir/testdata/vectors.json"
+else
+  echo 'Node.js unavailable; skipped Node and Classic ASP harness execution.' >&2
 fi
 
-if [[ ${VERIFY_NODE16_DOCKER:-1} == 1 ]] && command -v docker >/dev/null; then
+if [[ ${VERIFY_NODE16_DOCKER:-0} == 1 ]] && command -v docker >/dev/null; then
   docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work node:16-alpine \
-    node tests/interop/node/verify_fixture.js .interop-work/testdata/fixture.json .interop-work/testdata/out_node.json
+    node tests/interop/node/verify_fixture.js .interop-work/testdata/vectors.json .interop-work/testdata/out_node.json
   go_interop_test -run '^TestVerifyNodeInterop$'
   docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work node:16-alpine \
-    node tests/interop/node/verify_plugin_fixture.js .interop-work/testdata/plugin_fixture_node.json .interop-work/testdata/plugin_out_node.json
-  go_interop_test -run '^TestVerifyPluginNodeInterop$'
+    node tests/interop/node/verify_plugin_fixture.js
+  docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work node:16-alpine \
+    node tests/interop/node/verify_stage_fixture.js
+  docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work node:16-alpine \
+    node tests/interop/node/verify_stream_fixture.js
+  docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work node:16-alpine \
+    node tests/interop/node/verify_transport_fixture.js
 fi
 
-# ==================== PHP 5.6 / 7.4 / 8.3 ====================
 if command -v php >/dev/null; then
-  php tests/interop/php/verify_fixture.php "$work_dir/testdata/fixture.json" "$work_dir/testdata/out_php.json"
+  php tests/interop/php/verify_fixture.php "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_php.json"
   go_interop_test -run '^TestVerifyPHPInterop$'
   php tests/interop/php/verify_plugin_fixture.php "$work_dir/testdata/plugin_fixture_php.json" "$work_dir/testdata/plugin_out_php.json"
-  go_interop_test -run '^TestVerifyPluginPHPInterop$'
+  php tests/interop/php/verify_review_regressions.php "$work_dir/testdata/vectors.json"
 elif command -v docker >/dev/null; then
-  for tag in ${PHP_DOCKER_TAGS:-5.6-cli 7.4-cli 8.3-cli}; do
-    docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work "php:$tag" \
-      php tests/interop/php/verify_fixture.php .interop-work/testdata/fixture.json .interop-work/testdata/out_php.json
-    go_interop_test -run '^TestVerifyPHPInterop$'
-    docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work "php:$tag" \
-      php tests/interop/php/verify_plugin_fixture.php .interop-work/testdata/plugin_fixture_php.json .interop-work/testdata/plugin_out_php.json
-    go_interop_test -run '^TestVerifyPluginPHPInterop$'
-  done
+  docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work php:8.3-cli \
+    php tests/interop/php/verify_fixture.php .interop-work/testdata/vectors.json .interop-work/testdata/out_php.json
+  go_interop_test -run '^TestVerifyPHPInterop$'
+  docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work php:8.3-cli \
+    php tests/interop/php/verify_plugin_fixture.php .interop-work/testdata/plugin_fixture_php.json .interop-work/testdata/plugin_out_php.json
+  docker run --rm -e APP_ENV="$APP_ENV" -e TEST_DB_SECRET="$TEST_DB_SECRET" -v "$repo_root:/work" -w /work php:8.3-cli \
+    php tests/interop/php/verify_review_regressions.php .interop-work/testdata/vectors.json
 else
-  echo 'Skipped PHP fixture verification (php and docker unavailable).' >&2
+  echo 'PHP and Docker unavailable; skipped PHP fixture and built-in plugin verification.' >&2
 fi

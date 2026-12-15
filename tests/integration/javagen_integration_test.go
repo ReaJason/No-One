@@ -27,9 +27,11 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/assets"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
-	"noone/internal/nnep"
 	"noone/internal/scriptgen"
 	"noone/internal/secrets"
 	"noone/internal/webapi"
@@ -116,10 +118,16 @@ func newMockNNEPPingServer(t *testing.T, pskHex string, gateCheck func(r *http.R
 	if err != nil {
 		t.Fatalf("decode psk: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(pskRaw)
+	baseID, err := envelope.DefaultSiteBaseID(pskRaw)
 	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
+		t.Fatal(err)
 	}
+	keys, err := envelope.DeriveKeys(pskRaw, baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpointID := envelope.MakeEndpointID(baseID, [envelope.WorkerSubIDSize]byte{})
+	replay := envelope.NewReplayCache()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gateCheck != nil && !gateCheck(r) {
 			http.NotFound(w, r)
@@ -130,33 +138,38 @@ func newMockNNEPPingServer(t *testing.T, pskHex string, gateCheck func(r *http.R
 			http.Error(w, "read error", http.StatusBadRequest)
 			return
 		}
-		now := uint32(time.Now().Unix())
-		_, kv, err := nnep.UnpackFrame(keys, false, body, now)
-		if err != nil {
+		header, _, err := envelope.UnpackFrame(keys, body, envelope.UnpackOptions{
+			NowUnix: uint32(time.Now().Unix()), ReplayCache: replay,
+		})
+		if err != nil || header.Mode != envelope.ModeHandshake {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		var respKV map[string][]byte
-		switch string(kv["op"]) {
-		case "ping":
-			respKV = map[string][]byte{
-				"status":  []byte("ok"),
-				"pong":    []byte("1"),
-				"runtime": []byte("java"),
-			}
-		default:
-			respKV = map[string][]byte{
-				"status": []byte("err"),
-				"error":  []byte("unsupported_in_mock"),
-			}
+		plain, err := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+			Status:         "ok",
+			BootInstanceID: "integration-handshake",
+			Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
+			Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: handshake.CacheCollectibleLoader},
+			BuiltinAPIs:    []string{"sys.env_probe", "fs.stat_read", "log.tail"},
+		})
+		if err != nil {
+			http.Error(w, "handshake error", http.StatusInternalServerError)
+			return
 		}
-		respWire, err := nnep.PackFrame(keys, true, respKV, now, nil)
+		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		if err != nil {
+			http.Error(w, "nonce error", http.StatusInternalServerError)
+			return
+		}
+		respWire, err := envelope.PackFrame(keys, envelope.Header{
+			Mode: header.Mode, Flags: envelope.FlagResponse, EndpointID: endpointID,
+			Nonce: nonce, TraceID: header.TraceID,
+		}, plain)
 		if err != nil {
 			http.Error(w, "pack error", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(respWire)
 	}))
 	t.Cleanup(srv.Close)
@@ -230,6 +243,17 @@ var (
 	reBase64Run        = regexp.MustCompile(`[A-Za-z0-9+/]{64,}={0,2}`)
 )
 
+func decodeEmbeddedBase64(match []byte) ([]byte, bool) {
+	// Class UTF-8 length bytes can prepend one or two Base64-alphabet characters to the string constant.
+	for skip := 0; skip < 3 && skip < len(match); skip++ {
+		decoded, err := base64.StdEncoding.DecodeString(string(match[skip:]))
+		if err == nil && len(decoded) > 0 {
+			return decoded, true
+		}
+	}
+	return nil, false
+}
+
 // containsEmbeddedPSK inspects generated JSP/class payloads (including chunked Java string literals,
 // nested Base64, and GZIP layers) for the bound 64-hex PSK independent of randomized Java class names.
 func containsEmbeddedPSK(blob []byte, pskHex string, depth int) bool {
@@ -245,8 +269,8 @@ func containsEmbeddedPSK(blob []byte, pskHex string, depth int) bool {
 	}
 	normalized := reJavaStringConcat.ReplaceAll(blob, nil)
 	for _, match := range reBase64Run.FindAll(normalized, -1) {
-		decoded, err := base64.StdEncoding.DecodeString(string(match))
-		if err != nil || len(decoded) == 0 {
+		decoded, ok := decodeEmbeddedBase64(match)
+		if !ok {
 			continue
 		}
 		if len(decoded) >= 2 && decoded[0] == 0x1f && decoded[1] == 0x8b {
@@ -263,6 +287,33 @@ func containsEmbeddedPSK(blob []byte, pskHex string, depth int) bool {
 		}
 	}
 	return false
+}
+
+func TestContainsEmbeddedPSKBehindClassUTF8LengthPrefix(t *testing.T) {
+	const pskHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write([]byte("class-prefix-" + pskHex)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(compressed.Bytes())
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+	}{
+		{name: "one Base64 length byte", prefix: []byte{0x01, 0x96, 0x70}},
+		{name: "two Base64 length bytes", prefix: []byte{0x01, 0x75, 0x70}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			classBytes := append(append([]byte(nil), tc.prefix...), encoded...)
+			if !containsEmbeddedPSK(classBytes, pskHex, 2) {
+				t.Fatal("embedded PSK was not found behind class UTF-8 length prefix")
+			}
+		})
+	}
 }
 
 func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
@@ -389,6 +440,9 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	boundPSKHex := hex.EncodeToString(boundPSKBytes)
 	if sameGen.ConnectorSHA256 != prev.Script.ConnectorSHA256 {
 		t.Fatalf("site script ConnectorSHA256 = %s, want preview ConnectorSHA256 %s", sameGen.ConnectorSHA256, prev.Script.ConnectorSHA256)
+	}
+	if sameGen.SiteBaseIDHex != prev.Script.SiteBaseIDHex {
+		t.Fatalf("site script SiteBaseIDHex = %s, want preview SiteBaseIDHex %s", sameGen.SiteBaseIDHex, prev.Script.SiteBaseIDHex)
 	}
 	if !containsEmbeddedPSK([]byte(prev.Script.Content), boundPSKHex, 3) {
 		t.Fatalf("preview script does not embed bound site PSK (draft_id PSK was not bound)")
@@ -525,22 +579,21 @@ func TestCustomQueryParamsTransport(t *testing.T) {
 		gotHeader = r.Header.Get("X-NoOne-Gate")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(make([]byte, 32))
+		_, _ = w.Write(make([]byte, envelope.MinFrameSize))
 	}))
 	defer srv.Close()
 
-	tr, err := nnep.NewHTTPTransport(context.Background(), nnep.HTTPTransportOptions{
+	tr, err := carrier.NewUnaryHTTPCarrier(carrier.EndpointConfig{
 		Endpoint:          srv.URL + "/api/test",
 		CustomHeaders:     map[string]string{"X-NoOne-Gate": "hdr-val"},
 		CustomQueryParams: map[string]string{"nn_gate": "qry-val"},
 	})
 	if err != nil {
-		t.Fatalf("NewHTTPTransport: %v", err)
+		t.Fatalf("NewUnaryHTTPCarrier: %v", err)
 	}
-	defer tr.Close()
 
-	if _, err := tr.RoundTrip([]byte("hello")); err != nil {
-		t.Fatalf("RoundTrip: %v", err)
+	if _, err := tr.Exchange(context.Background(), []byte("hello")); err != nil {
+		t.Fatalf("Exchange: %v", err)
 	}
 	if gotHeader != "hdr-val" {
 		t.Fatalf("expected X-NoOne-Gate=hdr-val, got %q", gotHeader)
@@ -908,11 +961,11 @@ func TestCustomQueryParamsSpecialCharsJavaURLDecoderInterop(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(make([]byte, 32))
+		_, _ = w.Write(make([]byte, envelope.MinFrameSize))
 	}))
 	defer srv.Close()
 
-	// Collect actual wire RawQuery values sent by nnep.HTTPTransport for JVM verification.
+	// Collect actual wire RawQuery values sent by carrier.UnaryHTTPCarrier for JVM verification.
 	type capturedCase struct {
 		name     string
 		rawQuery string
@@ -927,17 +980,16 @@ func TestCustomQueryParamsSpecialCharsJavaURLDecoderInterop(t *testing.T) {
 			if tc.endpointQ != "" {
 				ep += "?" + tc.endpointQ
 			}
-			tr, err := nnep.NewHTTPTransport(context.Background(), nnep.HTTPTransportOptions{
+			tr, err := carrier.NewUnaryHTTPCarrier(carrier.EndpointConfig{
 				Endpoint:          ep,
 				CustomQueryParams: tc.params,
 			})
 			if err != nil {
-				t.Fatalf("NewHTTPTransport: %v", err)
+				t.Fatalf("NewUnaryHTTPCarrier: %v", err)
 			}
-			defer tr.Close()
 
-			if _, err := tr.RoundTrip([]byte("hello")); err != nil {
-				t.Fatalf("RoundTrip: %v", err)
+			if _, err := tr.Exchange(context.Background(), []byte("hello")); err != nil {
+				t.Fatalf("Exchange: %v", err)
 			}
 
 			mu.Lock()

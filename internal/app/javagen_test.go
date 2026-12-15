@@ -16,8 +16,8 @@ import (
 
 	"encoding/json"
 	"noone/internal/assets"
+	"noone/internal/comm/traffic"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 	"noone/internal/scriptgen"
 	"noone/internal/secrets"
 	"runtime"
@@ -345,7 +345,7 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 	content := "<% /* stub */ %>"
 	artSum := sha256.Sum256([]byte(content))
 	respPath := filepath.Join(dir, "response.json")
-	writeStubResp := func(tp nnep.TrafficProfile) {
+	writeStubResp := func(tp traffic.TrafficProfile) {
 		t.Helper()
 		withHash, herr := tp.WithHash()
 		if herr != nil {
@@ -372,7 +372,7 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 			t.Fatal(werr)
 		}
 	}
-	writeStubResp(nnep.DefaultTrafficProfile())
+	writeStubResp(traffic.DefaultTrafficProfile())
 	stubScript := "#!/bin/sh\ncat >/dev/null\ncat '" + respPath + "'\n"
 	if err := os.WriteFile(filepath.Join(javaDir, "java"), []byte(stubScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -453,8 +453,8 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 		t.Fatalf("expected updated fake User-Agent containing NewTok, got %q", changedUA)
 	}
 
-	explicitProfile := nnep.DefaultTrafficProfile()
-	explicitProfile.Request.Match = []nnep.MatchRule{{
+	explicitProfile := traffic.DefaultTrafficProfile()
+	explicitProfile.Request.Match = []traffic.MatchRule{{
 		Location: "header",
 		Name:     "User-Agent",
 		Op:       "exact",

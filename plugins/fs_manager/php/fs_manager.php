@@ -17,8 +17,12 @@ return function ($action, $args) {
     $maxPageSize = 500;
     $defPageSize = 100;
 
-    $argStr = function ($k, $def) use ($args) {
-        return (isset($args[$k]) && $args[$k] !== '') ? (string) $args[$k] : $def;
+    $options = $args; if (isset($args['options']) && is_array($args['options'])) $options = array_merge($args, $args['options']);
+    $argStr = function ($k, $def) use ($options) {
+        if (!isset($options[$k]) || $options[$k] === '') return $def;
+        $v = $options[$k];
+        if (is_object($v) && isset($v->data)) return (string) $v->data;
+        return is_scalar($v) ? (string) $v : $def;
     };
     $argInt = function ($k, $def) use ($argStr) {
         $s = $argStr($k, '');
@@ -223,7 +227,7 @@ return function ($action, $args) {
                     'eof' => ($byteLen($probe) >= $fileSize) ? '1' : '0',
                     'is_binary' => '1',
                     'encoding' => 'binary',
-                    'content' => $probe,
+                    'content' => new NoOneBytes($probe),
                 );
             }
             rewind($fp);
@@ -291,7 +295,7 @@ return function ($action, $args) {
                 'eof' => $eof ? '1' : '0',
                 'is_binary' => '0',
                 'encoding' => 'utf-8',
-                'content' => $out,
+                'content' => new NoOneBytes($out),
             );
         }
 
@@ -321,7 +325,7 @@ return function ($action, $args) {
             'eof' => ($nextOffset >= $fileSize) ? '1' : '0',
             'is_binary' => $isBin ? '1' : '0',
             'encoding' => $isBin ? 'binary' : 'utf-8',
-            'content' => $content,
+            'content' => new NoOneBytes($content),
         );
     }
 
@@ -329,7 +333,7 @@ return function ($action, $args) {
         $rawPath = $argStr('path', '');
         if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
         if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing to write through unresolved symlink');
-        $content = isset($args['content']) ? (string) $args['content'] : '';
+        $content = $argStr('content', '');
         $cLen = $byteLen($content);
         if ($cLen > $maxWriteBytes) return $errOut('payload_too_large', 'content exceeds 512 KiB');
         $createParents = ($argStr('create_parents', '0') === '1');
@@ -376,7 +380,7 @@ return function ($action, $args) {
         $checksumAlgoReq = strtolower($argStr('checksum_algo', ''));
         $createParents = ($argStr('create_parents', '0') === '1');
         $overwrite = ($argStr('overwrite', '1') !== '0');
-        $chunk = isset($args['chunk']) ? (string) $args['chunk'] : '';
+        $chunk = $argStr('chunk', '');
         $chunkLen = $byteLen($chunk);
 
         if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
@@ -573,7 +577,7 @@ return function ($action, $args) {
             'offset' => (string) $offset,
             'next_offset' => (string) $nextOffset,
             'eof' => $eof ? '1' : '0',
-            'chunk' => $chunk,
+            'chunk' => new NoOneBytes($chunk),
         );
         if ($eof) {
             if ($withSha) {

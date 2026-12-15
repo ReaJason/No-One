@@ -63,6 +63,9 @@ public class CliRequest {
     @SerializedName("psk_hex")
     public String pskHex;
 
+    @SerializedName("site_base_id_hex")
+    public String siteBaseIdHex;
+
     public static class TrafficMatch {
         @SerializedName("mode")
         public String mode;

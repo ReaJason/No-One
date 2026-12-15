@@ -11,7 +11,7 @@ public class CliResponse {
     public String schemaVersion = "noone.javagen.v1";
 
     @SerializedName("protocol")
-    public String protocol = "noone-nnep-1";
+    public String protocol = "noone-nnep-2";
 
     @SerializedName("connector_sha256")
     public String connectorSha256;

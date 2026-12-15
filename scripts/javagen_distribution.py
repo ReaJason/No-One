@@ -669,16 +669,85 @@ def publish(root, destination, approved=False, cache=None):
     return destination
 
 
+def dev_source_paths(root):
+    cli_root = root / "javagen-cli"
+    paths = []
+    main_src = cli_root / "src" / "main"
+    if main_src.is_dir():
+        paths.append(main_src)
+        for item in main_src.rglob("*"):
+            if item.name == ".DS_Store":
+                continue
+            paths.append(item)
+    for rel in (
+        "build.gradle.kts",
+        "settings.gradle.kts",
+        "gradle.lockfile",
+        "gradle/verification-metadata.xml",
+        "legal/README.md",
+    ):
+        candidate = cli_root / rel
+        if candidate.is_file():
+            paths.append(candidate)
+    return paths
+
+
+def check_fresh(root, directory):
+    root = Path(root).resolve()
+    directory = Path(directory).resolve()
+    mf = verify(directory, require_approved=False)
+
+    connector = root / "internal" / "assets" / "dist" / "NoOneConnector.class"
+    if not connector.is_file():
+        raise ValueError(f"missing connector: {connector}")
+    if mf["connector_sha256"] != sha256(connector):
+        raise ValueError("connector_sha256 is stale")
+
+    sbom = canonical_sbom(directory / "sbom.json")
+    check_lockfile(sbom, root)
+    check_gradle_verification(root, sbom, mf["dependency_lock"])
+
+    legal_readme = root / "javagen-cli" / "legal" / "README.md"
+    published_readme = directory / "licenses" / "README.md"
+    if (
+        not legal_readme.is_file()
+        or not published_readme.is_file()
+        or sha256(legal_readme) != sha256(published_readme)
+    ):
+        raise ValueError("licenses/README.md is stale")
+
+    staged_jar = root / "javagen-cli" / "build" / "javagen-dist" / "javagen-cli.jar"
+    if staged_jar.is_file() and mf["cli_jar_sha256"] != sha256(staged_jar):
+        raise ValueError("javagen-cli.jar is stale relative to staged dist")
+
+    published_mtime_ns = min(
+        (directory / "javagen-cli.jar").stat().st_mtime_ns,
+        (directory / "manifest.json").stat().st_mtime_ns,
+    )
+    for path in dev_source_paths(root):
+        if path.stat().st_mtime_ns > published_mtime_ns:
+            raise ValueError(
+                f"javagen-cli source is newer than published output: {path.relative_to(root)}"
+            )
+    return mf
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) < 2:
-        raise ValueError("usage: javagen_distribution.py prepare|verify|publish ...")
+        raise ValueError("usage: javagen_distribution.py prepare|verify|publish|check-fresh ...")
     command = argv[0]
     if command == "verify":
         directory = Path(argv[1])
         require_approved = "--release" in argv[2:]
         mf = verify(directory, require_approved=require_approved)
         print(f"verified {directory} ({len(mf['dependency_lock'])} runtime JARs; {mf['license_review']['status']})")
+    elif command == "check-fresh":
+        if len(argv) != 3:
+            raise ValueError("usage: javagen_distribution.py check-fresh ROOT DIRECTORY")
+        root, destination = Path(argv[1]).resolve(), Path(argv[2]).resolve()
+        mf = check_fresh(root, destination)
+        print(f"fresh {destination} ({len(mf['dependency_lock'])} runtime JARs; {mf['license_review']['status']})")
     elif command in ("prepare", "publish"):
         if len(argv) != 4 or argv[3] not in ("pending", "approved"):
             raise ValueError(f"usage: javagen_distribution.py {command} ROOT DIRECTORY pending|approved")

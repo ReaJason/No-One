@@ -1,6 +1,7 @@
 package com.noone.javagen.adapter;
 
 import com.noone.javagen.Main;
+import com.noone.javagen.Nnep2TestVectors;
 import com.noone.javagen.NoOneConnectorToolConfig;
 import com.reajason.javaweb.memshell.MemShellResult;
 import com.reajason.javaweb.memshell.ShellType;
@@ -41,6 +42,8 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -49,6 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NoOneExtendedAdapterRuntimeTest {
@@ -58,6 +62,7 @@ class NoOneExtendedAdapterRuntimeTest {
         for (int i = 0; i < PSK.length; i++) PSK[i] = (byte) (0x60 + i);
     }
     private static final String PSK_HEX = hex(PSK);
+    private static final byte[] SITE_BASE_ID = siteBaseId();
     private static final byte[] DOWNSTREAM = "DOWNSTREAM".getBytes(StandardCharsets.UTF_8);
 
     private AutoCloseable server;
@@ -143,45 +148,6 @@ class NoOneExtendedAdapterRuntimeTest {
 
     @Test
     @Timeout(30)
-    void tomcatUpgradeProtocolHandlesMatchingUpgradeRequest() throws Exception {
-        String className = "test.tomcat.UpgradeShell";
-        MemShellResult result = generate("Tomcat", ShellType.UPGRADE, className, "/*", "POST");
-        BytesLoader loader = new BytesLoader(getClass().getClassLoader());
-        Object shell = loader.defineShell(result.getShellBytes()).getConstructor().newInstance();
-
-        org.apache.catalina.startup.Tomcat tomcat = new org.apache.catalina.startup.Tomcat();
-        tomcat.setPort(0);
-        org.apache.catalina.Context context = tomcat.addContext("", null);
-        context.setParentClassLoader(loader);
-        org.apache.catalina.startup.Tomcat.addServlet(context, "downstream",
-                new DownstreamServlet(new AtomicInteger()));
-        context.addServletMappingDecoded("/*", "downstream");
-        tomcat.getConnector();
-        upgradeProtocols(tomcat.getConnector()).put(className, shell);
-        tomcat.start();
-        server = () -> { tomcat.stop(); tomcat.destroy(); };
-        int port = tomcat.getConnector().getLocalPort();
-
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 3000);
-            socket.setSoTimeout(5000);
-            String request = "POST / HTTP/1.1\r\n"
-                    + "Host: 127.0.0.1\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Upgrade: " + className + "\r\n"
-                    + "X-Gate: secret\r\n"
-                    + "Content-Length: 3\r\n"
-                    + "\r\n"
-                    + "abc";
-            socket.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
-            socket.getOutputStream().flush();
-            String response = readHeaders(socket.getInputStream());
-            assertTrue(response.startsWith("HTTP/1.1 400"), response);
-        }
-    }
-
-    @Test
-    @Timeout(30)
     void rawWebSocketAdapterServesNnepFrame() throws Exception {
         String className = "test.tomcat.RawWsShell";
         MemShellResult result = generate("Tomcat", ShellType.RAW_WEBSOCKET, className, "/ws", "GET");
@@ -189,46 +155,157 @@ class NoOneExtendedAdapterRuntimeTest {
         BytesLoader loader = new BytesLoader(getClass().getClassLoader());
         loader.register(result.getHelperClassName(), result.getHelperBytes());
         Object shell = loader.defineShell(result.getShellBytes()).getConstructor().newInstance();
+        Class<?> shellType = shell.getClass();
 
         org.apache.catalina.startup.Tomcat tomcat = new org.apache.catalina.startup.Tomcat();
         tomcat.setPort(0);
         org.apache.catalina.Context context = tomcat.addContext("", null);
         context.setParentClassLoader(loader);
+        AtomicInteger downstreamCalls = new AtomicInteger();
         org.apache.catalina.startup.Tomcat.addServlet(context, "downstream",
-                new DownstreamServlet(new AtomicInteger()));
+                new DownstreamServlet(downstreamCalls));
         context.addServletMappingDecoded("/*", "downstream");
         installFilter(context, "rawws", (Filter) shell);
         tomcat.start();
         server = () -> { tomcat.stop(); tomcat.destroy(); };
+        baseURL = "http://127.0.0.1:" + tomcat.getConnector().getLocalPort();
         int port = tomcat.getConnector().getLocalPort();
+        int timestamp = (int) (System.currentTimeMillis() / 1000L);
+        Set<String> usedUpgradeHeaders = new HashSet<>();
+
+        byte[] connectorBytes = NoOneConnectorSourceFixture.compileCurrentConnector();
+        String connectorClassName = com.noone.javagen.ClassNameRandomizer.sampleConnectorClassName();
+        byte[] renamed = com.noone.javagen.ClassNameRandomizer.renameClass(connectorBytes, connectorClassName);
+        byte[] compressedConnector = NoOneBootstrapFixture.gzip(renamed);
+
+        Response rejectedHttpPost = http("POST", "/ws", "secret", NoOneBootstrapFixture.stageFrame(
+                PSK, SITE_BASE_ID, renamed, connectorClassName, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
+                0, 1, compressedConnector, compressedConnector.length, true));
+        assertEquals(200, rejectedHttpPost.status);
+        assertArrayEquals(DOWNSTREAM, rejectedHttpPost.body);
+        assertEquals(1, downstreamCalls.get());
+        assertNull(NoOneBootstrapFixture.connector(shell));
+
+        try (Socket rejected = new Socket()) {
+            rejected.connect(new InetSocketAddress("127.0.0.1", port), 3000);
+            rejected.setSoTimeout(5000);
+            OutputStream out = rejected.getOutputStream();
+            out.write(webSocketHandshake(port, null).getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            String response = readHeaders(rejected.getInputStream());
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+            assertArrayEquals(DOWNSTREAM, readHttpBody(rejected.getInputStream(), response));
+        }
+
+        try (Socket bootstrapSocket = new Socket()) {
+            bootstrapSocket.connect(new InetSocketAddress("127.0.0.1", port), 3000);
+            bootstrapSocket.setSoTimeout(5000);
+            String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID, timestamp));
+            assertTrue(usedUpgradeHeaders.add(upgrade));
+            OutputStream out = bootstrapSocket.getOutputStream();
+            out.write(webSocketHandshake(port, upgrade).getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            String responseHeaders = readHeaders(bootstrapSocket.getInputStream());
+            assertTrue(responseHeaders.startsWith("HTTP/1.1 101"), responseHeaders);
+
+            sendClientFrame(out, 0x2, Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID, timestamp));
+            Frame challenge = readServerFrame(bootstrapSocket.getInputStream());
+            assertEquals(0x2, challenge.opcode);
+            byte[] challengePlain = NoOneBootstrapFixture.decryptResponse(challenge.payload, PSK, SITE_BASE_ID);
+            assertEquals(24, challengePlain.length);
+            assertEquals('N', challengePlain[0]);
+            assertEquals('N', challengePlain[1]);
+            assertEquals('B', challengePlain[2]);
+            assertEquals('S', challengePlain[3]);
+
+            sendClientFrame(out, 0x2, NoOneBootstrapFixture.stageFrame(
+                    PSK, SITE_BASE_ID, renamed, connectorClassName, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
+                    0, 1, compressedConnector, compressedConnector.length, true));
+            Frame stageAck = readServerFrame(bootstrapSocket.getInputStream());
+            assertEquals(0x2, stageAck.opcode);
+            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+                    NoOneBootstrapFixture.decryptResponse(stageAck.payload, PSK, SITE_BASE_ID));
+            assertNotNull(NoOneBootstrapFixture.connector(shell));
+
+            sendClientFrame(out, 0x2, Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID, timestamp));
+            Frame postBootstrapHs = readServerFrame(bootstrapSocket.getInputStream());
+            assertEquals(0x2, postBootstrapHs.opcode);
+            Map<String, Object> hsPayload = unpackResponse(postBootstrapHs.payload);
+            assertEquals("ok", String.valueOf(hsPayload.get("status")));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> caps = (Map<String, Object>) hsPayload.get("capabilities");
+            assertEquals("java_raw_ws", String.valueOf(caps.get("host_track")));
+            assertEquals(Boolean.FALSE, caps.get("stream_staged"));
+
+            byte[] muxBytes = NoOneStreamBridgeFixture.muxEngine();
+            Map<String, Object> stageReq = new LinkedHashMap<>();
+            stageReq.put("op", "transport_stage");
+            stageReq.put("mux_payload", muxBytes);
+            stageReq.put("mux_sha256", java.security.MessageDigest.getInstance("SHA-256").digest(muxBytes));
+            sendClientFrame(out, 0x2, Nnep2TestVectors.unaryRequest(PSK, SITE_BASE_ID, timestamp, stageReq));
+            Frame muxStageResp = readServerFrame(bootstrapSocket.getInputStream());
+            assertEquals(0x2, muxStageResp.opcode);
+            Map<String, Object> muxStagePayload = unpackResponse(muxStageResp.payload);
+            assertEquals("ok", String.valueOf(muxStagePayload.get("status")));
+            assertEquals(Boolean.TRUE, muxStagePayload.get("stream_staged"));
+
+            sendClientFrame(out, 0x8, new byte[0]);
+        }
 
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress("127.0.0.1", port), 3000);
             socket.setSoTimeout(5000);
-            String handshake = "GET /ws HTTP/1.1\r\n"
-                    + "Host: 127.0.0.1:" + port + "\r\n"
-                    + "Upgrade: websocket\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-                    + "Sec-WebSocket-Version: 13\r\n"
-                    + "X-Gate: secret\r\n"
-                    + "\r\n";
+            String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID, timestamp));
+            assertTrue(usedUpgradeHeaders.add(upgrade));
+            String handshake = webSocketHandshake(port, upgrade);
             OutputStream out = socket.getOutputStream();
             out.write(handshake.getBytes(StandardCharsets.ISO_8859_1));
             out.flush();
             String responseHeaders = readHeaders(socket.getInputStream());
             assertTrue(responseHeaders.startsWith("HTTP/1.1 101"), responseHeaders);
 
+            Frame handshakeFrame = readServerFrame(socket.getInputStream());
+            assertEquals(0x2, handshakeFrame.opcode);
+            Map<String, Object> handshakePayload = unpackResponse(handshakeFrame.payload);
+            assertEquals("ok", String.valueOf(handshakePayload.get("status")));
+            assertTrue(handshakePayload.get("capabilities") instanceof Map);
+
             byte[] frame = packFrame((int) (System.currentTimeMillis() / 1000L));
             sendClientFrame(out, 0x2, frame);
             Frame pong = readServerFrame(socket.getInputStream());
             assertEquals(0x2, pong.opcode);
-            Map<String, String> payload = unpackResponse(pong.payload);
-            assertEquals("ok", payload.get("status"));
-            assertEquals("1", payload.get("pong"));
+            Map<String, Object> payload = unpackResponse(pong.payload);
+            assertEquals("ok", String.valueOf(payload.get("status")));
+            assertEquals("1", String.valueOf(payload.get("pong")));
 
             sendClientFrame(out, 0x8, new byte[0]);
         }
+    }
+
+    private static String webSocketHandshake(int port, String upgrade) {
+        return "GET /ws HTTP/1.1\r\n"
+                + "Host: 127.0.0.1:" + port + "\r\n"
+                + "Upgrade: websocket\r\n"
+                + "Connection: Upgrade\r\n"
+                + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                + "Sec-WebSocket-Version: 13\r\n"
+                + "X-Gate: secret\r\n"
+                + (upgrade == null ? "" : "X-NNEP-Upgrade: " + upgrade + "\r\n")
+                + "\r\n";
+    }
+
+    private static byte[] readHttpBody(InputStream in, String headers) throws IOException {
+        int length = 0;
+        for (String line : headers.split("\\r\\n")) {
+            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                length = Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
+            }
+        }
+        byte[] body = new byte[length];
+        new DataInputStream(in).readFully(body);
+        return body;
     }
 
     private static void installFilter(org.apache.catalina.Context context, String name, Filter filter) {
@@ -242,45 +319,20 @@ class NoOneExtendedAdapterRuntimeTest {
         context.addFilterMap(mapping);
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> upgradeProtocols(org.apache.catalina.connector.Connector connector)
-            throws Exception {
-        java.lang.reflect.Field handlerField = org.apache.catalina.connector.Connector.class
-                .getDeclaredField("protocolHandler");
-        handlerField.setAccessible(true);
-        Object handler = handlerField.get(connector);
-        Class<?> type = handler.getClass();
-        while (type != null) {
-            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
-                if ("httpUpgradeProtocols".equals(field.getName())) {
-                    field.setAccessible(true);
-                    return (Map<String, Object>) field.get(handler);
-                }
-            }
-            type = type.getSuperclass();
-        }
-        throw new IllegalStateException("httpUpgradeProtocols field not found");
-    }
-
     private static MemShellResult generate(String server, String shellType, String className,
                                            String urlPattern, String requestMethod) throws Exception {
         ShellConfig config = ShellConfig.builder().server(server).shellTool("NoOne")
-                .shellType(shellType).targetJreVersion(52).jakarta(false).build();
+                .shellType(shellType).targetJreVersion(52).jakarta(false).shrink(true).build();
         InjectorConfig injector = InjectorConfig.builder().shellClassName(className)
                 .injectorClassName(className + "Injector").urlPattern(urlPattern).build();
         NoOneConnectorToolConfig tool = new NoOneConnectorToolConfig();
         tool.setShellClassName(className);
         tool.setPskHex(PSK_HEX);
+        tool.setSiteBaseIdHex(hex(SITE_BASE_ID));
         tool.setTrafficMode("header");
         tool.setTrafficName("X-Gate");
         tool.setTrafficValue("secret");
         tool.setRequestMethod(requestMethod);
-        byte[] connector;
-        try (InputStream in = Main.class.getResourceAsStream("/META-INF/noone/NoOneConnector.class")) {
-            assertNotNull(in);
-            connector = in.readAllBytes();
-        }
-        tool.setConnectorBase64(Base64.getEncoder().encodeToString(connector));
         return Main.generateConnector(config, injector, tool);
     }
 
@@ -361,89 +413,20 @@ class NoOneExtendedAdapterRuntimeTest {
         return new String(out.toByteArray(), StandardCharsets.ISO_8859_1);
     }
 
+    private static byte[] siteBaseId() {
+        try {
+            return Nnep2TestVectors.defaultSiteBaseId(PSK);
+        } catch (GeneralSecurityException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private static byte[] packFrame(int timestamp) throws Exception {
-        byte[] payload = new byte[]{0, 2, 'o', 'p', 0, 0, 0, 4, 'p', 'i', 'n', 'g'};
-        byte[] nonce = new byte[12];
-        nonce[0] = (byte) (timestamp >>> 24);
-        nonce[1] = (byte) (timestamp >>> 16);
-        nonce[2] = (byte) (timestamp >>> 8);
-        nonce[3] = (byte) timestamp;
-        for (int i = 4; i < 12; i++) nonce[i] = (byte) (0x20 + i);
-        byte[] magic = MessageDigest.getInstance("SHA-256").digest(concat(ascii("NNEP-TAG"), PSK));
-        byte[] header = concat(new byte[]{magic[0], magic[1], 0x10}, nonce);
-        byte[] encrypted = chacha(payload, 0, payload.length, hmac(PSK, ascii("NNEP-ENC")), nonce);
-        byte[] authenticated = concat(header, encrypted);
-        byte[] tag = Arrays.copyOf(hmac(hmac(PSK, ascii("NNEP-MAC")), authenticated), 16);
-        return concat(authenticated, tag);
+        return Nnep2TestVectors.pingRequest(PSK, SITE_BASE_ID, timestamp);
     }
 
-    private static Map<String, String> unpackResponse(byte[] wire) throws Exception {
-        assertTrue(wire.length >= 31);
-        byte[] magic = MessageDigest.getInstance("SHA-256").digest(concat(ascii("NNEP-TAG"), PSK));
-        assertEquals(magic[0], wire[0]);
-        assertEquals(magic[1], wire[1]);
-        assertEquals(0x11, wire[2]);
-        int cipherEnd = wire.length - 16;
-        byte[] expected = hmac(hmac(PSK, ascii("NNEP-MAC")), Arrays.copyOf(wire, cipherEnd));
-        assertTrue(MessageDigest.isEqual(Arrays.copyOfRange(wire, cipherEnd, wire.length),
-                Arrays.copyOf(expected, 16)));
-        byte[] nonce = Arrays.copyOfRange(wire, 3, 15);
-        byte[] plain = chacha(wire, 15, cipherEnd - 15, hmac(PSK, ascii("NNEP-ENC")), nonce);
-        Map<String, String> result = new HashMap<>();
-        int offset = 0;
-        while (offset < plain.length) {
-            int keyLength = readUnsignedShort(plain, offset);
-            offset += 2;
-            String key = new String(plain, offset, keyLength, StandardCharsets.UTF_8);
-            offset += keyLength;
-            int valueLength = readInt(plain, offset);
-            offset += 4;
-            assertTrue(valueLength >= 0 && offset + valueLength <= plain.length);
-            result.put(key, new String(plain, offset, valueLength, StandardCharsets.UTF_8));
-            offset += valueLength;
-        }
-        assertEquals(offset, plain.length);
-        return result;
-    }
-
-    private static byte[] chacha(byte[] source, int offset, int length, byte[] key, byte[] nonce)
-            throws GeneralSecurityException {
-        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("ChaCha20");
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,
-                new javax.crypto.spec.SecretKeySpec(key, "ChaCha20"),
-                new javax.crypto.spec.ChaCha20ParameterSpec(nonce, 1));
-        return cipher.doFinal(source, offset, length);
-    }
-
-    private static byte[] hmac(byte[] key, byte[] data) throws GeneralSecurityException {
-        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-        mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
-        return mac.doFinal(data);
-    }
-
-    private static byte[] concat(byte[]... parts) {
-        int length = 0;
-        for (byte[] part : parts) length += part.length;
-        byte[] result = new byte[length];
-        int offset = 0;
-        for (byte[] part : parts) {
-            System.arraycopy(part, 0, result, offset, part.length);
-            offset += part.length;
-        }
-        return result;
-    }
-
-    private static int readUnsignedShort(byte[] data, int offset) {
-        return ((data[offset] & 0xff) << 8) | (data[offset + 1] & 0xff);
-    }
-
-    private static int readInt(byte[] data, int offset) {
-        return ((data[offset] & 0xff) << 24) | ((data[offset + 1] & 0xff) << 16)
-                | ((data[offset + 2] & 0xff) << 8) | (data[offset + 3] & 0xff);
-    }
-
-    private static byte[] ascii(String value) {
-        return value.getBytes(StandardCharsets.US_ASCII);
+    private static Map<String, Object> unpackResponse(byte[] wire) throws Exception {
+        return Nnep2TestVectors.unpackResponse(wire, PSK, SITE_BASE_ID);
     }
 
     private static String hex(byte[] bytes) {

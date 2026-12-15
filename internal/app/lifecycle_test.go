@@ -4,16 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/sessiontest"
 	"noone/internal/secrets"
 	"noone/internal/store"
 )
@@ -181,67 +179,53 @@ func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 	t.Cleanup(func() { _ = svc.Close() })
 
 	ctx := context.Background()
-	var keys nnep.DerivedKeys
+	psk := bytes.Repeat([]byte{0x37}, 32)
 	bothInFlight := make(chan struct{})
 	release := make(chan struct{})
-	var arrivedMu sync.Mutex
+	var mu sync.Mutex
 	arrived := 0
+	pluginPayloads := map[string]int{}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	srv, _ := sessiontest.NewServer(t, psk, func(_ context.Context, request map[string]any) map[string]any {
+		pid, _ := request["plugin_id"].(string)
+		_, hasPayload := request["payload"].([]byte)
+		mu.Lock()
+		_, seen := pluginPayloads[pid]
+		if hasPayload {
+			pluginPayloads[pid]++
 		}
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		pid := string(reqKV["plugin_id"])
-		if pid == "plugin.a" || pid == "plugin.b" {
-			arrivedMu.Lock()
+		wait := false
+		if hasPayload && !seen && (pid == "plugin.a" || pid == "plugin.b") {
 			arrived++
+			wait = true
 			if arrived == 2 {
 				close(bothInFlight)
 			}
-			arrivedMu.Unlock()
-			<-release
 		}
-		resKV, _ := nnep.EncodeKV(map[string][]byte{"ok": []byte("1"), "pid": []byte(pid)})
-		respWire, err := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("2"),
-			"result":      resKV,
-		}, uint32(time.Now().Unix()), nil)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		mu.Unlock()
+		if wait {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-release:
+			}
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(respWire)
-	}))
-	defer srv.Close()
+		return map[string]any{
+			"status": "ok", "runtime": "node", "cache_mode": "vm_context",
+			"cache_hit": hasPayload == false, "duration_ms": int64(2),
+			"data": map[string]any{"ok": true, "pid": pid},
+		}
+	})
 
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:     "Concurrent-Plugin-Site",
 		Runtime:  "nodejs",
 		Endpoint: srv.URL,
+		PSKHex:   hex.EncodeToString(psk),
 	})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get: %v", err)
-	}
-	keys, err = nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
-
 	payloadB64 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("p"), 16))
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -262,7 +246,20 @@ func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 	select {
 	case <-bothInFlight:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for concurrent plugin executions")
+		close(release)
+		wg.Wait()
+		close(errs)
+		var execErrors []error
+		for execErr := range errs {
+			execErrors = append(execErrors, execErr)
+		}
+		mu.Lock()
+		counts := map[string]int{}
+		for pid, count := range pluginPayloads {
+			counts[pid] = count
+		}
+		mu.Unlock()
+		t.Fatalf("timed out waiting for concurrent plugin executions: errors=%v payload_counts=%v", execErrors, counts)
 	}
 	close(release)
 	wg.Wait()
@@ -273,15 +270,19 @@ func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 		}
 	}
 
-	svc.mu.Lock()
-	cached := svc.pluginClients[site.ID]
-	var gotA, gotB string
-	if cached != nil {
-		gotA = cached.staged["plugin.a"]
-		gotB = cached.staged["plugin.b"]
+	for _, pid := range []string{"plugin.a", "plugin.b"} {
+		_, execErr := svc.ExecSitePlugin(ctx, AdminActor(), site.ID, ExecSitePluginInput{
+			PluginID: pid, PluginVer: "1.0.0", PayloadBase64: payloadB64, Cache: true,
+		})
+		if execErr != nil {
+			t.Fatalf("cached ExecSitePlugin(%s): %v", pid, execErr)
+		}
 	}
-	svc.mu.Unlock()
-	if gotA != "1.0.0" || gotB != "1.0.0" {
-		t.Fatalf("merged staged cache = %+v, want both plugin.a=1.0.0 and plugin.b=1.0.0", cached)
+	mu.Lock()
+	gotA := pluginPayloads["plugin.a"]
+	gotB := pluginPayloads["plugin.b"]
+	mu.Unlock()
+	if gotA != 1 || gotB != 1 {
+		t.Fatalf("payload upload counts = plugin.a:%d plugin.b:%d, want one each", gotA, gotB)
 	}
 }

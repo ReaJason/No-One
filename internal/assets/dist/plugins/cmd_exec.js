@@ -15,8 +15,8 @@ const MAX_STDERR_BYTES = 128 * 1024;
 
 function argStr(args, key, def) {
   const v = args && args[key];
-  if (!v || v.length === 0) return def;
-  return Buffer.isBuffer(v) ? v.toString('utf8') : String(v);
+  if (v === undefined || v === null) return def;
+  return Buffer.isBuffer(v) ? (v.length ? v.toString('utf8') : def) : String(v);
 }
 
 function argInt(args, key, def) {
@@ -43,6 +43,86 @@ function extractCdTarget(cmd) {
     t = t.slice(1, -1);
   }
   return t;
+}
+
+async function stream(target, args, sink) {
+  const cmd = argStr(args, 'cmd', '').trim();
+  if (!cmd) throw new Error('command is required');
+  const cwd = path.resolve(argStr(args, 'cwd', process.cwd()));
+  if (!fs.statSync(cwd).isDirectory()) throw new Error('invalid working directory');
+  const shell = argStr(args, 'shell', process.platform === 'win32' ? 'cmd' : 'sh').toLowerCase();
+  let executable = '/bin/sh';
+  let argv = ['-c', cmd];
+  if (shell === 'bash') { executable = '/bin/bash'; }
+  if (shell === 'cmd') { executable = 'cmd.exe'; argv = ['/c', cmd]; }
+  if (shell === 'powershell') { executable = 'powershell.exe'; argv = ['-NoProfile', '-NonInteractive', '-Command', cmd]; }
+  const child = childProcess.spawn(executable, argv, { cwd, windowsHide: true });
+  const timeout = Math.max(500, Math.min(MAX_TIMEOUT_MS, argInt(args, 'timeout_ms', DEFAULT_TIMEOUT_MS)));
+  let exited = false;
+  let stdinClosed = false;
+  let notifyExit;
+  const exitNotification = new Promise((resolve) => { notifyExit = resolve; });
+  const closeStdin = () => {
+    if (stdinClosed) return;
+    stdinClosed = true;
+    child.stdin.once('error', () => {});
+    child.stdin.destroy();
+  };
+  const onExit = () => {
+    if (!exited) {
+      exited = true;
+      notifyExit(null);
+    }
+    closeStdin();
+  };
+  child.once('exit', onExit);
+  child.once('error', onExit);
+  const timer = setTimeout(() => { child.kill('SIGKILL'); }, timeout);
+  timer.unref();
+  sink.onAbort = () => { closeStdin(); child.kill('SIGKILL'); };
+  let writing = Promise.resolve();
+  const output = (chunk) => {
+    writing = writing.then(() => sink.write(chunk));
+    writing.catch(() => child.kill('SIGKILL'));
+  };
+  child.stdout.on('data', output);
+  child.stderr.on('data', output);
+  const input = (async () => {
+    while (!exited && !stdinClosed && !child.stdin.destroyed) {
+      const chunk = await Promise.race([sink.read(64 * 1024), exitNotification]);
+      if (chunk === null || !chunk.length) break;
+      const writable = child.stdin.write(chunk);
+      if (!writable) {
+        await new Promise((resolve) => {
+          const cleanup = () => {
+            child.stdin.removeListener('drain', onDrain);
+            child.stdin.removeListener('close', onClose);
+            child.stdin.removeListener('error', onClose);
+          };
+          const onDrain = () => { cleanup(); resolve(); };
+          const onClose = () => { cleanup(); resolve(); };
+          child.stdin.once('drain', onDrain);
+          child.stdin.once('close', onClose);
+          child.stdin.once('error', onClose);
+        });
+      }
+    }
+    if (!exited && !stdinClosed && !child.stdin.destroyed) child.stdin.end();
+  })();
+  try {
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    await input;
+    await writing;
+    await sink.end();
+    return { exit_code: code === null ? -1 : code };
+  } finally {
+    clearTimeout(timer);
+    sink.onAbort = null;
+    child.kill('SIGKILL');
+  }
 }
 
 module.exports = {
@@ -152,5 +232,6 @@ module.exports = {
       truncated: truncated ? '1' : '0',
     };
   },
+  stream,
   close() {},
 };

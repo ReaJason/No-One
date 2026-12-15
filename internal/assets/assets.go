@@ -4,9 +4,11 @@ import (
 	"embed"
 	"fmt"
 	"sync"
+
+	"noone/internal/javaclass"
 )
 
-//go:embed dist/* dist/plugins/*
+//go:embed dist/* dist/plugins/* dist/mux/*
 var distFS embed.FS
 
 type cachedFile struct {
@@ -122,4 +124,66 @@ func CmdExecPluginArtifact(runtime string) (payload []byte, entry string, err er
 	default:
 		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
 	}
+}
+
+type StreamExtensionBundle struct {
+	MuxPayload    []byte
+	MuxClass      string
+	BridgePayload []byte
+	BridgeClass   string
+}
+
+func StreamExtensionForTrack(hostTrack string) (*StreamExtensionBundle, error) {
+	muxPath := ""
+	bridgePath := ""
+	switch hostTrack {
+	case "java_servlet", "java_jsp":
+		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/ServletStreamBridge.class"
+	case "java_jakarta_servlet", "java_jakarta_jsp":
+		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/JakartaServletStreamBridge.class"
+	case "java_webflux":
+		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/WebFluxStreamBridge.class"
+	case "java_netty":
+		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/NettyStreamBridge.class"
+	case "java_raw_ws":
+		muxPath = "dist/mux/NoOneMuxEngine.class"
+	case "dotnet_aspnetcore":
+		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.dll", "dist/mux/DotNetCoreStreamBridge.dll"
+	case "dotnet_ashx":
+		muxPath = "dist/mux/NoOneMuxEngine.dll"
+	case "nodejs_http":
+		muxPath = "dist/mux/node_mux_ext.js"
+	default:
+		return nil, fmt.Errorf("stream extension unavailable for host track %q", hostTrack)
+	}
+	muxPayload, err := readCached(muxPath)
+	if err != nil {
+		return nil, fmt.Errorf("read stream mux extension: %w", err)
+	}
+	bundle := &StreamExtensionBundle{MuxPayload: append([]byte(nil), muxPayload...)}
+	if bridgePath != "" {
+		bridgePayload, err := readCached(bridgePath)
+		if err != nil {
+			return nil, fmt.Errorf("read host stream bridge: %w", err)
+		}
+		bundle.BridgePayload = append([]byte(nil), bridgePayload...)
+	}
+	if len(hostTrack) >= 5 && hostTrack[:5] == "java_" {
+		bundle.MuxPayload, bundle.MuxClass, err = javaclass.RandomizeClassName(bundle.MuxPayload, "Engine")
+		if err != nil {
+			return nil, fmt.Errorf("randomize stream mux class: %w", err)
+		}
+		if len(bundle.BridgePayload) > 0 {
+			bundle.BridgePayload, bundle.BridgeClass, err = javaclass.RandomizeClassName(bundle.BridgePayload, "Bridge")
+			if err != nil {
+				return nil, fmt.Errorf("randomize stream bridge class: %w", err)
+			}
+		}
+	} else if hostTrack == "dotnet_aspnetcore" || hostTrack == "dotnet_ashx" {
+		bundle.MuxClass = "NoOneMuxEngine"
+		if len(bundle.BridgePayload) > 0 {
+			bundle.BridgeClass = "NoOneDotNetCoreStreamBridge"
+		}
+	}
+	return bundle, nil
 }

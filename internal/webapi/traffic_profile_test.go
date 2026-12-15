@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/traffic"
 )
 
 func TestTrafficProfileCRUDAndStatusCodes(t *testing.T) {
@@ -24,7 +26,7 @@ func TestTrafficProfileCRUDAndStatusCodes(t *testing.T) {
 		t.Fatalf("GET /api/traffic-profiles = %d: %s", rec.Code, rec.Body.String())
 	}
 	var listRes struct {
-		TrafficProfiles []nnep.TrafficProfile `json:"traffic_profiles"`
+		TrafficProfiles []traffic.TrafficProfile `json:"traffic_profiles"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &listRes); err != nil {
 		t.Fatalf("decode list: %v", err)
@@ -34,18 +36,18 @@ func TestTrafficProfileCRUDAndStatusCodes(t *testing.T) {
 	}
 
 	// 2. Reject invalid custom profile with 400 (not 500)
-	invalid := nnep.TrafficProfile{
+	invalid := traffic.TrafficProfile{
 		Name: "Invalid Header Base64",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:   http.MethodGet,
-			Carrier:  nnep.CarrierSpec{Type: nnep.CarrierHeader, FieldName: "X-Data"},
-			Encoding: nnep.EncodingBase64,
+			Carrier:  traffic.CarrierSpec{Type: traffic.CarrierHeader, FieldName: "X-Data"},
+			Encoding: traffic.EncodingBase64,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  http.StatusOK,
 			ContentType: "text/plain",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierRawBody},
-			Encoding:    nnep.EncodingRaw,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierRawBody},
+			Encoding:    traffic.EncodingRaw,
 		},
 	}
 	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/traffic-profiles", invalid)
@@ -54,22 +56,22 @@ func TestTrafficProfileCRUDAndStatusCodes(t *testing.T) {
 	}
 
 	// 3. Create valid custom profile
-	valid := nnep.TrafficProfile{
+	valid := traffic.TrafficProfile{
 		Name:        "Custom JSON Sync",
 		Description: "Custom profile",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      http.MethodPost,
 			ContentType: "application/json",
-			Match:       []nnep.MatchRule{{Location: "header", Name: "X-Sync-Mode", Op: "exact", Value: "v2"}},
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Sync-Mode", Op: "exact", Value: "v2"}},
 			Headers:     map[string]string{"X-Sync-Mode": "v2"},
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  http.StatusOK,
 			ContentType: "application/json",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"ok":true,"payload":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"ok":true,"payload":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
 	}
 	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/traffic-profiles", valid)
@@ -77,7 +79,7 @@ func TestTrafficProfileCRUDAndStatusCodes(t *testing.T) {
 		t.Fatalf("POST valid profile = %d, want 201: %s", rec.Code, rec.Body.String())
 	}
 	var createdRes struct {
-		TrafficProfile nnep.TrafficProfile `json:"traffic_profile"`
+		TrafficProfile traffic.TrafficProfile `json:"traffic_profile"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &createdRes); err != nil {
 		t.Fatalf("decode create: %v", err)
@@ -110,7 +112,7 @@ func TestTrafficProfileCRUDAndStatusCodes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST preview = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	var previewRes nnep.HTTPExchangePreview
+	var previewRes traffic.HTTPExchangePreview
 	if err := json.Unmarshal(rec.Body.Bytes(), &previewRes); err != nil {
 		t.Fatalf("decode preview: %v", err)
 	}
@@ -218,7 +220,7 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 	h := srv.Handler()
 
 	// 1. Site creation and update reject traffic profiles containing sensitive credential headers or cookies with 400
-	sensitiveHeaderProfile := nnep.DefaultTrafficProfile()
+	sensitiveHeaderProfile := traffic.DefaultTrafficProfile()
 	sensitiveHeaderProfile.Hash = ""
 	sensitiveHeaderProfile.Request.Headers = map[string]string{"Authorization": "Bearer secret-should-reject"}
 	rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
@@ -230,7 +232,7 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 		t.Fatalf("POST site with sensitive header profile = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
 
-	sensitiveCookieProfile := nnep.DefaultTrafficProfile()
+	sensitiveCookieProfile := traffic.DefaultTrafficProfile()
 	sensitiveCookieProfile.Hash = ""
 	sensitiveCookieProfile.Request.Cookies = map[string]string{"session_id": "secret-session"}
 	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
@@ -243,10 +245,10 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 	}
 
 	// 2. Preview endpoint rejects invalid profile with 400
-	badPreview := nnep.DefaultTrafficProfile()
+	badPreview := traffic.DefaultTrafficProfile()
 	badPreview.Hash = ""
-	badPreview.Request.Carrier = nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"no_placeholder":true}`}
-	badPreview.Request.Encoding = nnep.EncodingBase64URL
+	badPreview.Request.Carrier = traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"no_placeholder":true}`}
+	badPreview.Request.Encoding = traffic.EncodingBase64URL
 	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/traffic-profiles/preview", map[string]any{
 		"traffic_profile": badPreview,
 	})
@@ -288,18 +290,22 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 		t.Fatalf("preview_content must redact inlined PSK")
 	}
 	pskRaw, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskRaw)
+	baseID, err := envelope.DefaultSiteBaseID(pskRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var jsonPreset nnep.TrafficProfile
-	for _, p := range nnep.BuiltinTrafficProfiles() {
+	keys, err := envelope.DeriveKeys(pskRaw, baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jsonPreset traffic.TrafficProfile
+	for _, p := range traffic.BuiltinTrafficProfiles() {
 		if p.ID == "nnep-json-api-v1" {
 			jsonPreset = p
 			break
 		}
 	}
-	codec := nnep.HTTPFrameCodec{Profile: jsonPreset}
+	codec := traffic.HTTPFrameCodec{Profile: jsonPreset}
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !codec.MatchRequest(r) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -319,15 +325,29 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 			return
 		}
 		now := uint32(time.Now().Unix())
-		if _, _, err := nnep.UnpackFrame(keys, false, reqWire, now); err != nil {
+		requestHeader, _, err := envelope.UnpackFrame(keys, reqWire, envelope.UnpackOptions{NowUnix: now})
+		if err != nil {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		respWire, err := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":  []byte("ok"),
-			"pong":    []byte("1"),
-			"runtime": []byte("nodejs 22.0.0"),
-		}, now, nil)
+		responsePlain, err := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+			Status: "ok", BootInstanceID: "draft-test",
+			Runtime:      handshake.RuntimeInfo{Language: "nodejs", Version: "22.0.0", WorkerModel: "resident"},
+			Capabilities: handshake.Capabilities{MemoryResident: true, LocalCacheStore: handshake.CacheVMContext},
+		})
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		nonce, err := envelope.MakeStatelessNonce(now)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		respWire, err := envelope.PackFrame(keys, envelope.Header{
+			Mode: requestHeader.Mode, Flags: envelope.FlagResponse,
+			EndpointID: requestHeader.EndpointID, Nonce: nonce, TraceID: requestHeader.TraceID,
+		}, responsePlain)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/traffic"
 	"noone/internal/secrets"
 )
 
@@ -28,22 +28,22 @@ func TestCredentialsNeverPersistedInSQLiteOrExport(t *testing.T) {
 	defer svc.Close()
 
 	// Create a custom traffic profile with non-sensitive gate metadata and bind it to the site alongside secret credentials.
-	customTP, err := svc.CreateTrafficProfile(ctx, nnep.TrafficProfile{
+	customTP, err := svc.CreateTrafficProfile(ctx, traffic.TrafficProfile{
 		Name: "Canary Custom JSON",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      "POST",
 			ContentType: "application/json",
 			Headers:     map[string]string{"X-Channel": "canary"},
 			Cookies:     map[string]string{"locale": "en-US"},
-			Match:       []nnep.MatchRule{{Location: "header", Name: "X-Channel", Op: "exact", Value: "canary"}},
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Channel", Op: "exact", Value: "canary"}},
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  200,
 			ContentType: "application/json",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
 	})
 	if err != nil {

@@ -17,6 +17,7 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 
 import javax.servlet.Filter;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -59,14 +60,10 @@ class NoOneExtendedAdapterTest {
     }
 
     private static final AdapterSpec[] EXTENDED_ADAPTERS = new AdapterSpec[]{
-            new AdapterSpec("TomcatUpgradeJavax", "Tomcat", ShellType.UPGRADE, 8, false, "POST"),
-            new AdapterSpec("TomcatUpgradeJakarta", "Tomcat", ShellType.UPGRADE, 17, true, "POST"),
             new AdapterSpec("JettyCustomizerJavax", "Jetty", ShellType.CUSTOMIZER, 8, false, "POST"),
             new AdapterSpec("JettyCustomizerJakarta", "Jetty", ShellType.CUSTOMIZER, 17, true, "POST"),
             new AdapterSpec("TomcatAgentFilterChainJavax", "Tomcat", ShellType.AGENT_FILTER_CHAIN, 8, false, "POST"),
             new AdapterSpec("TomcatAgentFilterChainJakarta", "Tomcat", ShellType.AGENT_FILTER_CHAIN, 17, true, "POST"),
-            new AdapterSpec("Struts2ActionJavax", "Struts2", ShellType.ACTION, 8, false, "POST"),
-            new AdapterSpec("Struts2ActionJakarta", "Struts2", ShellType.ACTION, 17, true, "POST"),
             new AdapterSpec("TomcatRawWebSocketJavax", "Tomcat", ShellType.RAW_WEBSOCKET, 8, false, "GET"),
             new AdapterSpec("TomcatRawWebSocketJakarta", "Tomcat", ShellType.JAKARTA_RAW_WEBSOCKET, 17, true, "GET")
     };
@@ -87,6 +84,67 @@ class NoOneExtendedAdapterTest {
             if (ShellType.RAW_WEBSOCKET.equals(spec.shellType) || ShellType.JAKARTA_RAW_WEBSOCKET.equals(spec.shellType)) {
                 assertNotNull(result.getHelperBytes(), spec.label + ": raw websocket helper bytes");
                 assertEquals(className + "$RawWsHelper", result.getHelperClassName());
+                assertRawWebSocketPruned(result.getShellBytes(), spec.label);
+            }
+        }
+    }
+
+    private static void assertRawWebSocketPruned(byte[] bytes, String label) {
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        java.util.Set<String> methods = new java.util.HashSet<>();
+        for (org.objectweb.asm.tree.MethodNode method : node.methods) {
+            methods.add(method.name);
+        }
+        for (String forbidden : new String[]{
+                "handleNnep", "handleNnepPipeline", "handleNnepStandalone",
+                "readBody", "readBodyRaw", "writeConfiguredResponse",
+                "writeConfiguredResponseRawBody", "writeFallbackResponse",
+                "writeNnepResponse", "bridgeCommand",
+                "streamRequest", "duplexFormat"
+        }) {
+            assertFalse(methods.contains(forbidden), label + " should prune HTTP method " + forbidden);
+        }
+        assertTrue(bytes.length <= 18432, label + " pure WebSocket adapter too large: " + bytes.length);
+    }
+
+    @Test
+    void adapterFamiliesDoNotShareContainerDependencies() throws Exception {
+        byte[] connectorBytes = loadConnectorBytes();
+        AdapterSpec servletSpec = new AdapterSpec("ServletIsolation", "Tomcat",
+                ShellType.FILTER, 6, false, "POST");
+        AdapterSpec webFluxSpec = new AdapterSpec("WebFluxIsolation", "SpringWebFlux",
+                ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST");
+        AdapterSpec webFilterSpec = new AdapterSpec("WebFluxFilterIsolation", "SpringWebFlux",
+                ShellType.SPRING_WEBFLUX_WEB_FILTER, 8, false, "POST");
+        AdapterSpec nettySpec = new AdapterSpec("NettyIsolation", "SpringWebFlux",
+                ShellType.NETTY_HANDLER, 8, false, "POST");
+
+        byte[] servlet = generate(servletSpec, "test.isolation.Servlet", connectorBytes).getShellBytes();
+        byte[] webFlux = generate(webFluxSpec, "test.isolation.WebFlux", connectorBytes).getShellBytes();
+        byte[] webFilter = generate(webFilterSpec, "test.isolation.WebFluxFilter", connectorBytes).getShellBytes();
+        byte[] netty = generate(nettySpec, "test.isolation.Netty", connectorBytes).getShellBytes();
+        assertNoConstantPoolReferences(servlet, "reactor/", "io/netty/");
+        assertNoConstantPoolReferences(webFlux, "javax/servlet/", "io/netty/");
+        assertNoConstantPoolReferences(webFilter, "javax/servlet/", "io/netty/");
+        assertNoConstantPoolReferences(netty, "javax/servlet/", "reactor/", "org/springframework/");
+        assertNoConstantPoolReferences(servlet, "com/noone/javagen/adapter/");
+        assertNoConstantPoolReferences(webFlux, "com/noone/javagen/adapter/");
+        assertNoConstantPoolReferences(netty, "com/noone/javagen/adapter/");
+        assertEquals(ClassLoader.class, new TestClassLoader().define(servlet).getSuperclass());
+        assertEquals(ClassLoader.class, new TestClassLoader().define(webFlux).getSuperclass());
+        assertEquals(ClassLoader.class, new TestClassLoader().define(netty).getSuperclass());
+    }
+
+    private static void assertNoConstantPoolReferences(byte[] bytes, String... forbidden) {
+        ClassReader reader = new ClassReader(bytes);
+        for (int index = 1; index < reader.getItemCount(); index++) {
+            int offset = reader.getItem(index);
+            if (offset <= 0 || (bytes[offset - 1] & 0xff) != 1) continue;
+            int length = reader.readUnsignedShort(offset);
+            String value = new String(bytes, offset + 2, length, java.nio.charset.StandardCharsets.UTF_8);
+            for (String prefix : forbidden) {
+                assertFalse(value.contains(prefix), "constant pool reference " + prefix + ": " + value);
             }
         }
     }
@@ -114,10 +172,6 @@ class NoOneExtendedAdapterTest {
 
     private static void verifyEntryPoints(AdapterSpec spec, Class<?> type) throws Exception {
         switch (spec.shellType) {
-            case ShellType.UPGRADE:
-                assertTrue(org.apache.coyote.UpgradeProtocol.class.isAssignableFrom(type));
-                assertNotNull(type.getMethod("accept", org.apache.coyote.Request.class));
-                break;
             case ShellType.CUSTOMIZER:
                 assertTrue(HttpConfiguration.Customizer.class.isAssignableFrom(type));
                 assertNotNull(type.getMethod("customize", org.eclipse.jetty.server.Connector.class,
@@ -125,10 +179,6 @@ class NoOneExtendedAdapterTest {
                 break;
             case ShellType.AGENT_FILTER_CHAIN:
                 assertEquals(boolean.class, type.getMethod("equals", Object.class).getReturnType());
-                break;
-            case ShellType.ACTION:
-                Method execute = type.getMethod("execute");
-                assertTrue(execute.getExceptionTypes().length > 0);
                 break;
             case ShellType.RAW_WEBSOCKET:
             case ShellType.JAKARTA_RAW_WEBSOCKET:
@@ -147,11 +197,11 @@ class NoOneExtendedAdapterTest {
     @Test
     void webFluxHandlerAdaptersSpecializeResponseCarriers() throws Exception {
         byte[] connectorBytes = loadConnectorBytes();
-        AdapterSpec spec = new AdapterSpec("WebFluxHandlerFunctionCarrier", "SpringWebFlux",
-                ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST");
+        AdapterSpec spec = new AdapterSpec("WebFluxHandlerMethodCarrier", "SpringWebFlux",
+                ShellType.SPRING_WEBFLUX_HANDLER_METHOD, 8, false, "POST");
         byte[] wire = new byte[]{1, 2, 3};
         for (String carrier : new String[]{"raw_body", "template", "header", "cookie"}) {
-            MemShellResult result = generate(spec, "test.extended.HandlerFunction" + carrier,
+            MemShellResult result = generate(spec, "test.extended.HandlerMethod" + carrier,
                     connectorBytes, carrier);
             Class<?> type = new TestClassLoader().define(result.getShellBytes());
             Method build = type.getDeclaredMethod("buildWebFluxEntity",
@@ -186,34 +236,110 @@ class NoOneExtendedAdapterTest {
 
     @Test
     void webFluxGeneratedClassesDropUnselectedCarrierAndEncodingMethods() throws Exception {
-        byte[] connectorBytes = loadConnectorBytes();
+        byte[] connectorBytes = readFixtureConnector();
+        byte[] requestBytes = new byte[NoOneWebFluxAdapterBase.NN_MIN_FRAME_SIZE];
+        Arrays.fill(requestBytes, (byte) 0x5a);
+        requestBytes[3] = 0;
         AdapterSpec spec = new AdapterSpec("WebFluxHandlerFunctionTrimmed", "SpringWebFlux",
                 ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST");
         NoOneConnectorToolConfig tool = new NoOneConnectorToolConfig();
-        tool.setRequestEncoding("hex");
-        tool.setRespEncoding("base64url");
-        tool.setRespCarrierType("header");
-        tool.setRespCarrierField("X-Payload");
+        tool.setRequestEncoding("raw");
+        tool.setRespEncoding("raw");
+        tool.setRespCarrierType("raw_body");
+        tool.setSiteBaseIdHex("0102030405060708090a0b0c");
         MemShellResult result = generate(spec, "test.extended.WebFluxHandlerFunctionTrimmed",
                 connectorBytes, tool);
-        assertTrue(result.getShellBytes().length < 32 * 1024,
-                "specialized WebFlux adapter should stay below 32 KiB, got " + result.getShellBytes().length);
+        assertTrue(result.getShellBytes().length < 20 * 1024,
+                "specialized WebFlux adapter with the Mux Host ABI should stay below 20 KiB, got "
+                        + result.getShellBytes().length);
         Class<?> type = new TestClassLoader().define(result.getShellBytes());
+        Object adapter = type.getConstructor().newInstance();
+        assertFalse(java.lang.reflect.InvocationHandler.class.isAssignableFrom(type));
+        assertMissingMethod(type, "invoke");
+        assertDeclaredMethod(type, "equals");
 
         assertDeclaredMethod(type, "decodeConfiguredPayload");
         assertDeclaredMethod(type, "encodeConfiguredPayload");
-        assertDeclaredMethod(type, "buildWebFluxEntity");
-        assertMissingMethod(type, "decodeConfiguredPayloadHex");
-        assertMissingMethod(type, "encodeConfiguredPayloadBase64Url");
-        assertMissingMethod(type, "buildWebFluxEntityHeader");
-        assertMissingMethod(type, "writeWebFluxConfiguredHeader");
+        assertDeclaredMethod(type, "writeWebFluxConfigured");
+        assertDeclaredMethod(type, "handleNnepWebFlux");
         assertMissingMethod(type, "decodeConfiguredPayloadBase64");
-        assertMissingMethod(type, "decodeConfiguredPayloadRaw");
-        assertMissingMethod(type, "encodeConfiguredPayloadRaw");
+        assertMissingMethod(type, "encodeConfiguredPayloadBase64");
+        assertMissingMethod(type, "buildWebFluxEntityHeader");
+        assertMissingMethod(type, "buildWebFluxEntity");
+        assertMissingMethod(type, "handleNnepWebFluxEntity");
         assertMissingMethod(type, "buildWebFluxEntityTemplate");
         assertMissingMethod(type, "buildWebFluxEntityCookie");
         assertMissingMethod(type, "writeWebFluxConfiguredTemplate");
         assertMissingMethod(type, "writeWebFluxConfiguredCookie");
+
+        Object connector = NoOneBootstrapFixture.stage(adapter, hexBytes(TEST_PSK),
+                new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, connectorBytes,
+                AdapterTestConnector.class.getName());
+        Class<?> loadedConnector = connector.getClass();
+        org.springframework.http.server.reactive.HttpHandler handler =
+                org.springframework.web.reactive.function.server.RouterFunctions.toHttpHandler(
+                        org.springframework.web.reactive.function.server.RouterFunctions.route(
+                                org.springframework.web.reactive.function.server.RequestPredicates.POST("/"),
+                                (org.springframework.web.reactive.function.server.HandlerFunction<org.springframework.web.reactive.function.server.ServerResponse>) adapter));
+        reactor.netty.DisposableServer server = reactor.netty.http.server.HttpServer.create().port(0)
+                .handle(new org.springframework.http.server.reactive.ReactorHttpHandlerAdapter(handler)).bindNow();
+        try {
+            byte[] response = reactor.netty.http.client.HttpClient.create()
+                    .headers(headers -> headers.add("X-Gate", "secret"))
+                    .post().uri("http://127.0.0.1:" + server.port() + "/")
+                    .send((request, output) -> output.sendByteArray(reactor.core.publisher.Mono.just(requestBytes)))
+                    .responseSingle((metadata, body) -> {
+                        assertEquals(200, metadata.status().code());
+                        return body.asByteArray();
+                    }).block();
+            assertArrayEquals(requestBytes, response);
+            assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+                    (byte[]) loadedConnector.getDeclaredField("receivedSiteBaseId").get(null));
+            assertEquals(9, loadedConnector.getDeclaredField("receivedRuntimeFlags").getInt(null));
+            assertSame(adapter, loadedConnector.getDeclaredField("receivedHostHook").get(null));
+            String frameThread = (String) loadedConnector.getDeclaredField("frameThread").get(null);
+            assertNotNull(frameThread);
+            assertTrue(frameThread.startsWith("boundedElastic-"), frameThread);
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    void generatedFamiliesUseFourArgumentConnectorAndExactRuntimeFlags() throws Exception {
+        AdapterSpec[] specs = new AdapterSpec[]{
+                new AdapterSpec("Servlet", "Tomcat", ShellType.SERVLET, 8, false, "POST"),
+                new AdapterSpec("JakartaServlet", "Tomcat", ShellType.JAKARTA_SERVLET, 17, true, "POST"),
+                new AdapterSpec("WebFlux", "SpringWebFlux", ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST"),
+                new AdapterSpec("Netty", "SpringWebFlux", ShellType.NETTY_HANDLER, 8, false, "POST"),
+                new AdapterSpec("RawWebSocket", "Tomcat", ShellType.RAW_WEBSOCKET, 8, false, "GET"),
+                new AdapterSpec("JakartaRawWebSocket", "Tomcat", ShellType.JAKARTA_RAW_WEBSOCKET, 17, true, "GET")
+        };
+        int[] expectedFlags = new int[]{2, 4, 9, 17, 32, 32};
+        for (int index = 0; index < specs.length; index++) {
+            AdapterSpec spec = specs[index];
+            NoOneConnectorToolConfig overrides = new NoOneConnectorToolConfig();
+            overrides.setSiteBaseIdHex("0102030405060708090a0b0c");
+            MemShellResult result = generate(spec, "test.flags." + spec.label, readFixtureConnector(), overrides);
+            Class<?> type = new TestClassLoader().define(result.getShellBytes());
+            Object adapter = type.getConstructor().newInstance();
+            Object connectorInstance = NoOneBootstrapFixture.stage(adapter, hexBytes(TEST_PSK),
+                    new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, readFixtureConnector(),
+                    AdapterTestConnector.class.getName());
+            Class<?> connector = connectorInstance.getClass();
+            assertEquals(expectedFlags[index], connector.getDeclaredField("receivedRuntimeFlags").getInt(null), spec.label);
+            assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+                    (byte[]) connector.getDeclaredField("receivedSiteBaseId").get(null), spec.label);
+            assertSame(adapter, connector.getDeclaredField("receivedHostHook").get(null), spec.label);
+        }
+    }
+
+    private static byte[] hexBytes(String value) {
+        byte[] result = new byte[value.length() / 2];
+        for (int index = 0; index < result.length; index++) {
+            result[index] = (byte) Integer.parseInt(value.substring(index * 2, index * 2 + 2), 16);
+        }
+        return result;
     }
 
     private static MemShellResult generate(AdapterSpec spec, String className, byte[] connectorBytes) throws Exception {
@@ -261,18 +387,26 @@ class NoOneExtendedAdapterTest {
             tool.setRespTemplateSuffix(":SUF");
         }
         if (overrides != null) {
-            tool.setRequestEncoding(overrides.getRequestEncoding());
-            tool.setRespEncoding(overrides.getRespEncoding());
-            tool.setRespCarrierType(overrides.getRespCarrierType());
-            tool.setRespCarrierField(overrides.getRespCarrierField());
+            if (overrides.getRequestEncoding() != null) tool.setRequestEncoding(overrides.getRequestEncoding());
+            if (overrides.getRespEncoding() != null) tool.setRespEncoding(overrides.getRespEncoding());
+            if (overrides.getRespCarrierType() != null) tool.setRespCarrierType(overrides.getRespCarrierType());
+            if (overrides.getRespCarrierField() != null) tool.setRespCarrierField(overrides.getRespCarrierField());
+            tool.setSiteBaseIdHex(overrides.getSiteBaseIdHex());
         }
-        tool.setConnectorBase64(Base64.getEncoder().encodeToString(connectorBytes));
         return Main.generateConnector(config, injector, tool);
     }
 
     private static void assertDeclaredMethod(Class<?> type, String name) {
         assertTrue(Arrays.stream(type.getDeclaredMethods()).anyMatch(method -> method.getName().equals(name)),
                 type.getName() + " should retain " + name);
+    }
+
+    private static byte[] readFixtureConnector() throws IOException {
+        try (InputStream in = NoOneExtendedAdapterTest.class.getResourceAsStream(
+                "/com/noone/javagen/adapter/AdapterTestConnector.class")) {
+            assertNotNull(in);
+            return in.readAllBytes();
+        }
     }
 
     private static void assertMissingMethod(Class<?> type, String name) {

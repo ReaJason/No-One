@@ -5,7 +5,7 @@ import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
-public class NoOneSpringWebFluxWebFilterAdapter extends NoOneAdapterBase implements WebFilter {
+public class NoOneSpringWebFluxWebFilterAdapter extends NoOneWebFluxAdapterBase implements WebFilter {
 
     public NoOneSpringWebFluxWebFilterAdapter() {
         super();

@@ -34,9 +34,14 @@ func (r *Runner) PackerCatalog(ctx context.Context) ([]PackerCategory, error) {
 		return nil, err
 	}
 
+	cacheKey := dir
+	if fp, fpErr := runtimeIntegrityFingerprint(dir); fpErr == nil {
+		cacheKey = dir + "|" + fp
+	}
+
 	r.packerMu.Lock()
 	defer r.packerMu.Unlock()
-	if r.packerDir == dir && r.packers != nil {
+	if r.packerKey == cacheKey && r.packers != nil {
 		return clonePackerCategories(r.packers), nil
 	}
 
@@ -51,7 +56,7 @@ func (r *Runner) PackerCatalog(ctx context.Context) ([]PackerCategory, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.packerDir = dir
+	r.packerKey = cacheKey
 	r.packers = catalog
 	return clonePackerCategories(catalog), nil
 }

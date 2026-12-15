@@ -13,8 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"noone/internal/assets"
-	"noone/internal/nnep"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/ntlv"
 )
 
 func TestSampleClassNameProperties(t *testing.T) {
@@ -106,6 +107,10 @@ func TestWordlistsMatchUpstreamCommonJar(t *testing.T) {
 	}
 }
 
+func readEmbeddedJavaArtifact(rel string) ([]byte, error) {
+	return os.ReadFile(filepath.Join("..", "assets", "dist", filepath.FromSlash(rel)))
+}
+
 func TestRenameAllEmbeddedJavaArtifactsAndRunInRealJVM(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real JVM verification in -short mode")
@@ -119,7 +124,7 @@ func TestRenameAllEmbeddedJavaArtifactsAndRunInRealJVM(t *testing.T) {
 		t.Skip("java not installed")
 	}
 
-	rawConn, err := assets.ConnectorArtifact("java")
+	rawConn, err := readEmbeddedJavaArtifact("NoOneConnector.class")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,52 +144,59 @@ func TestRenameAllEmbeddedJavaArtifactsAndRunInRealJVM(t *testing.T) {
 	}
 
 	type pluginFixture struct {
-		id      string
-		ver     string
-		orig    string
-		load    func(string) ([]byte, string, error)
-		args    map[string][]byte
-		wantKey string
+		id       string
+		ver      string
+		orig     string
+		artifact string
+		args     map[string]any
+		wantKey  string
 	}
 	plugins := []pluginFixture{
 		{
-			id:      "diag.sys_info",
-			ver:     "1.0.0",
-			orig:    "DiagSysInfoPlugin",
-			load:    assets.DiagPluginArtifact,
-			args:    map[string][]byte{"scope": []byte("handshake")},
-			wantKey: "data",
+			id:       "diag.sys_info",
+			ver:      "1.0.0",
+			orig:     "DiagSysInfoPlugin",
+			artifact: "plugins/DiagSysInfoPlugin.class",
+			args:     map[string]any{"scope": "handshake"},
+			wantKey:  "data",
 		},
 		{
-			id:      "fs.manager",
-			ver:     "1.0.0",
-			orig:    "FsManagerPlugin",
-			load:    assets.FsManagerPluginArtifact,
-			args:    map[string][]byte{"action": []byte("list"), "path": []byte(".")},
-			wantKey: "ok",
+			id:       "fs.manager",
+			ver:      "1.0.0",
+			orig:     "FsManagerPlugin",
+			artifact: "plugins/FsManagerPlugin.class",
+			args:     map[string]any{"action": "list", "path": "."},
+			wantKey:  "ok",
 		},
 		{
-			id:      "cmd.exec",
-			ver:     "1.0.0",
-			orig:    "CmdExecPlugin",
-			load:    assets.CmdExecPluginArtifact,
-			args:    map[string][]byte{"cmd": []byte("echo javaclass-ok")},
-			wantKey: "ok",
+			id:       "cmd.exec",
+			ver:      "1.0.0",
+			orig:     "CmdExecPlugin",
+			artifact: "plugins/CmdExecPlugin.class",
+			args:     map[string]any{"cmd": "echo javaclass-ok"},
+			wantKey:  "ok",
 		},
 	}
 
 	pskHex := "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
 	pskBytes, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskBytes)
+	siteBaseID, err := envelope.DefaultSiteBaseID(pskBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	nowUnix := uint32(1796800000)
-
-	pingFrame, err := nnep.PackFrame(keys, false, map[string][]byte{"op": []byte("ping")}, nowUnix, nil)
+	keys, err := envelope.DeriveKeys(pskBytes, siteBaseID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	handshakePayload, err := handshake.EncodeRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handshakeRequest, err := ntlv.DecodeMap(handshakePayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handshakeFrame := packConnectorRequest(t, keys, envelope.ModeHandshake, 0, handshakeRequest)
 
 	type encodedExec struct {
 		id       string
@@ -194,7 +206,7 @@ func TestRenameAllEmbeddedJavaArtifactsAndRunInRealJVM(t *testing.T) {
 	}
 	var execFrames []encodedExec
 	for _, p := range plugins {
-		raw, _, err := p.load("java")
+		raw, err := readEmbeddedJavaArtifact(p.artifact)
 		if err != nil {
 			t.Fatalf("load %s: %v", p.id, err)
 		}
@@ -217,20 +229,14 @@ func TestRenameAllEmbeddedJavaArtifactsAndRunInRealJVM(t *testing.T) {
 			t.Fatalf("plugin %s major version = %d, want 49", p.id, major)
 		}
 
-		kv, err := nnep.EncodePluginExecKV(nnep.PluginExecRequest{
-			PluginID:  p.id,
-			PluginVer: p.ver,
-			Payload:   renamed,
-			Cache:     true,
-			Args:      p.args,
+		frame := packConnectorRequest(t, keys, envelope.ModeUnaryRPC, envelope.FlagInlinePayload, map[string]any{
+			"op":         "plugin_exec",
+			"plugin_id":  p.id,
+			"plugin_ver": p.ver,
+			"payload":    renamed,
+			"cache":      true,
+			"args":       p.args,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		frame, err := nnep.PackFrame(keys, false, kv, nowUnix, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
 		execFrames = append(execFrames, encodedExec{
 			id:       p.id,
 			wantKey:  p.wantKey,
@@ -254,14 +260,16 @@ public class VerifyRenamedHarness {
         byte[] connBytes = Files.readAllBytes(Paths.get(args[0]));
         String connName = args[1];
         byte[] psk = hexToBytes("%s");
-        int nowSec = %d;
+        int nowSec = (int) (System.currentTimeMillis() / 1000L);
+        byte[] siteBaseID = hexToBytes("%s");
 
         MemLoader loader = new MemLoader(VerifyRenamedHarness.class.getClassLoader());
         Class<?> cls = loader.loadBytes(connName, connBytes);
         if (!connName.equals(cls.getName())) {
             throw new IllegalStateException("loaded class name mismatch: " + cls.getName());
         }
-        Object connector = cls.getConstructor(byte[].class).newInstance((Object) psk);
+        Object connector = cls.getConstructor(byte[].class, byte[].class, Integer.TYPE)
+                .newInstance(psk, siteBaseID, Integer.valueOf(0));
 
         for (int i = 2; i < args.length; i++) {
             byte[] req = Files.readAllBytes(Paths.get(args[i]));
@@ -282,7 +290,7 @@ public class VerifyRenamedHarness {
         return out;
     }
 }
-`, pskHex, nowUnix)
+`, pskHex, hex.EncodeToString(siteBaseID[:]))
 
 	javaSrc := filepath.Join(tmpDir, "VerifyRenamedHarness.java")
 	if err := os.WriteFile(javaSrc, []byte(harnessSrc), 0o600); err != nil {
@@ -296,8 +304,8 @@ public class VerifyRenamedHarness {
 	if err := os.WriteFile(connPath, renamedConn, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pingPath := filepath.Join(tmpDir, "ping.bin")
-	if err := os.WriteFile(pingPath, pingFrame, 0o600); err != nil {
+	pingPath := filepath.Join(tmpDir, "handshake.bin")
+	if err := os.WriteFile(pingPath, handshakeFrame, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -323,12 +331,9 @@ public class VerifyRenamedHarness {
 	if err != nil {
 		t.Fatalf("decode ping response: %v", err)
 	}
-	_, pingKV, err := nnep.UnpackFrame(keys, true, pingRespWire, nowUnix)
-	if err != nil {
-		t.Fatalf("unpack ping response: %v", err)
-	}
-	if string(pingKV["status"]) != "ok" || string(pingKV["pong"]) != "1" {
-		t.Fatalf("unexpected ping response: status=%q pong=%q", pingKV["status"], pingKV["pong"])
+	pingResponse := unpackConnectorResponse(t, keys, handshakeFrame, pingRespWire)
+	if status, _ := ntlv.GetString(pingResponse, "status"); status != "ok" {
+		t.Fatalf("unexpected handshake response: %v", pingResponse)
 	}
 
 	for i, ef := range execFrames {
@@ -336,16 +341,16 @@ public class VerifyRenamedHarness {
 		if err != nil {
 			t.Fatalf("decode %s response: %v", ef.id, err)
 		}
-		_, respKV, err := nnep.UnpackFrame(keys, true, respWire, nowUnix)
-		if err != nil {
-			t.Fatalf("unpack %s response: %v", ef.id, err)
+		response := unpackConnectorResponse(t, keys, ef.reqFrame, respWire)
+		if status, _ := ntlv.GetString(response, "status"); status != "ok" {
+			t.Fatalf("plugin %s (class=%s) failed: %v", ef.id, ef.fqcn, response)
 		}
-		parsed, err := nnep.DecodePluginExecKV(respKV)
-		if err != nil {
-			t.Fatalf("DecodePluginExecKV(%s, class=%s): %v", ef.id, ef.fqcn, err)
+		data, ok := ntlv.GetMap(response, "data")
+		if !ok {
+			t.Fatalf("plugin %s (class=%s) missing data: %v", ef.id, ef.fqcn, response)
 		}
-		if len(parsed.Result[ef.wantKey]) == 0 {
-			t.Fatalf("plugin %s (class=%s) missing expected key %q in result %v", ef.id, ef.fqcn, ef.wantKey, parsed.Result)
+		if _, ok := data[ef.wantKey]; !ok {
+			t.Fatalf("plugin %s (class=%s) missing expected key %q in result %v", ef.id, ef.fqcn, ef.wantKey, data)
 		}
 	}
 }

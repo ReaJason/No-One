@@ -26,8 +26,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
 	"noone/internal/mcpserver"
-	"noone/internal/nnep"
 	"noone/internal/secrets"
 )
 
@@ -548,21 +552,21 @@ func TestMCPTrafficProfileLifecycleAndDownloadScript(t *testing.T) {
 	sess := connectMCP(t, st.URL, issued.Token)
 
 	// 1. Custom profile created in control plane is visible via list_traffic_profiles
-	customProfile, err := svc.CreateTrafficProfile(ctx, nnep.TrafficProfile{
+	customProfile, err := svc.CreateTrafficProfile(ctx, traffic.TrafficProfile{
 		Name: "MCP Custom Hex",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      http.MethodPost,
 			ContentType: "text/plain",
 			Headers:     map[string]string{"X-MCP-Gate": "hex"},
-			Match:       []nnep.MatchRule{{Location: "header", Name: "X-MCP-Gate", Op: "exact", Value: "hex"}},
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "p={{payload}}"},
-			Encoding:    nnep.EncodingHex,
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-MCP-Gate", Op: "exact", Value: "hex"}},
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "p={{payload}}"},
+			Encoding:    traffic.EncodingHex,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  http.StatusOK,
 			ContentType: "text/plain",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "r={{payload}}"},
-			Encoding:    nnep.EncodingHex,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "r={{payload}}"},
+			Encoding:    traffic.EncodingHex,
 		},
 	})
 	if err != nil {
@@ -758,10 +762,6 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sec.Get: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 
 	var mu sync.Mutex
 	files := map[string][]byte{
@@ -770,23 +770,8 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 	}
 	uploads := map[string]*bytes.Buffer{}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if string(reqKV["op"]) == nnep.OpPluginLoad {
-			wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-				"status":     []byte("ok"),
-				"runtime":    []byte("node"),
-				"cache_mode": []byte(nnep.CacheModeVMContext),
-			}, uint32(time.Now().Unix()), nil)
-			_, _ = w.Write(wire)
-			return
-		}
-		args, _ := nnep.DecodeKV(reqKV["args"])
+	ts := startFakeNNEPServer(t, psk, func(_ context.Context, reqKV map[string][]byte) (map[string][]byte, bool) {
+		args, _ := ntlv.DecodeLegacyMap(reqKV["args"])
 		action := string(args["action"])
 		target := string(args["path"])
 
@@ -855,17 +840,13 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 		}
 		mu.Unlock()
 
-		resBytes, _ := nnep.EncodeKV(res)
-		wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("2"),
-			"result":      resBytes,
-		}, uint32(time.Now().Unix()), nil)
-		_, _ = w.Write(wire)
-	}))
-	defer ts.Close()
+		resBytes, _ := ntlv.EncodeLegacyMap(res)
+		return map[string][]byte{
+			"status": []byte("ok"), "runtime": []byte("node"),
+			"cache_mode":  []byte(session.CacheModeVMContext),
+			"duration_ms": []byte("2"), "result": resBytes,
+		}, true
+	})
 
 	ep := ts.URL
 	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &ep}); err != nil {
@@ -971,5 +952,198 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(dlOut.LocalPath); err != nil || string(raw) != "<configuration/>" {
 		t.Fatalf("downloaded windows file content mismatch: %q err=%v", string(raw), err)
+	}
+}
+
+func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
+	ctx := context.Background()
+	svc, sec := openTestAppWithSecrets(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	listToolNames := func(endpointURL, siteHeader string) map[string]bool {
+		t.Helper()
+		reqBody := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, strings.NewReader(reqBody))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+issued.Token)
+		if siteHeader != "" {
+			req.Header.Set("X-NoOne-Site-ID", siteHeader)
+		}
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("tools/list request: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("tools/list status = %d, want 200", resp.StatusCode)
+		}
+		var rpcResp struct {
+			Result struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
+			t.Fatalf("decode tools/list: %v", err)
+		}
+		out := make(map[string]bool, len(rpcResp.Result.Tools))
+		for _, tool := range rpcResp.Result.Tools {
+			out[tool.Name] = true
+		}
+		return out
+	}
+
+	// 1. Empty workspace exposes full registry for initial discovery.
+	allTools := listToolNames(st.URL, "")
+	if !allTools["file_list"] || !allTools["upgrade_site_transport"] || !allTools["downgrade_site_transport"] {
+		t.Fatalf("empty workspace should expose full toolset, got %d tools", len(allTools))
+	}
+
+	// 2. Classic ASP-only workspace hides file_* and transport upgrade/downgrade tools.
+	aspSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "ASP-Only",
+		Runtime:  "asp",
+		Endpoint: "http://127.0.0.1:19001/connector.asp",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(asp): %v", err)
+	}
+	aspOnlyTools := listToolNames(st.URL, "")
+	if aspOnlyTools["file_list"] || aspOnlyTools["file_write"] || aspOnlyTools["upgrade_site_transport"] || aspOnlyTools["downgrade_site_transport"] {
+		t.Fatalf("ASP-only workspace unexpectedly exposed unsupported tools: %+v", aspOnlyTools)
+	}
+	if !aspOnlyTools["list_sites"] || !aspOnlyTools["check_connection"] || !aspOnlyTools["collect_snapshot"] {
+		t.Fatalf("ASP-only workspace missing core tools: %+v", aspOnlyTools)
+	}
+
+	// 3. Adding a PHP site exposes file_* in workspace union while keeping transport upgrade/downgrade hidden.
+	phpSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "PHP-Stateless",
+		Runtime:  "php",
+		Endpoint: "http://127.0.0.1:19002/connector.php",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(php): %v", err)
+	}
+	mixedTools := listToolNames(st.URL, "")
+	if !mixedTools["file_list"] || !mixedTools["file_upload"] {
+		t.Fatalf("workspace with PHP site should expose file tools")
+	}
+	if mixedTools["upgrade_site_transport"] || mixedTools["downgrade_site_transport"] {
+		t.Fatalf("workspace without resident stream sites must hide transport tools")
+	}
+	// Explicit site_id query / header scopes strictly to the targeted site.
+	scopedASPQuery := listToolNames(st.URL+"?site_id="+aspSite.ID, "")
+	if scopedASPQuery["file_list"] || scopedASPQuery["upgrade_site_transport"] {
+		t.Fatalf("query-scoped ASP site should hide file and transport tools")
+	}
+	scopedASPHeader := listToolNames(st.URL, aspSite.ID)
+	if scopedASPHeader["file_list"] || scopedASPHeader["upgrade_site_transport"] {
+		t.Fatalf("header-scoped ASP site should hide file and transport tools")
+	}
+
+	// 4. Handshaking a resident Java site with stream capability unlocks transport tools for workspace union and that site.
+	var javaKeys envelope.DerivedKeys
+	var javaEpID [envelope.EndpointIDSize]byte
+	javaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		hdr, _, unpackErr := envelope.UnpackFrame(javaKeys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		respPlain, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+			Status:         "ok",
+			BootInstanceID: "boot-java-mcp",
+			Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17", WorkerModel: "resident"},
+			Capabilities: handshake.Capabilities{
+				MemoryResident:   true,
+				WebSocketUpgrade: true,
+				ChunkedStreaming: true,
+				HostTrack:        "java_servlet",
+			},
+			BuiltinAPIs: []string{"fs.stat_read", "log.tail"},
+		})
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		wire, _ := envelope.PackFrame(javaKeys, envelope.Header{
+			Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: javaEpID, Nonce: nonce, TraceID: hdr.TraceID,
+		}, respPlain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wire)
+	}))
+	defer javaSrv.Close()
+
+	javaSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "Java-Resident",
+		Runtime:  "java",
+		Endpoint: javaSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(java): %v", err)
+	}
+	javaPSK, err := sec.Get(javaSite.CredentialRef)
+	if err != nil {
+		t.Fatalf("sec.Get: %v", err)
+	}
+	javaSiteBaseID, err := envelope.DefaultSiteBaseID(javaPSK)
+	if err != nil {
+		t.Fatalf("DefaultSiteBaseID: %v", err)
+	}
+	javaKeys, err = envelope.DeriveKeys(javaPSK, javaSiteBaseID)
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+	javaEpID = envelope.MakeEndpointID(javaSiteBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 7})
+
+	if _, err := svc.CheckConnection(ctx, app.Actor{Type: "ui"}, javaSite.ID); err != nil {
+		t.Fatalf("CheckConnection(java): %v", err)
+	}
+
+	wsUnionAfterJava := listToolNames(st.URL, "")
+	if !wsUnionAfterJava["upgrade_site_transport"] || !wsUnionAfterJava["downgrade_site_transport"] {
+		t.Fatalf("workspace with resident Java stream site should expose transport tools")
+	}
+	scopedJava := listToolNames(st.URL+"?site_id="+javaSite.ID, "")
+	if !scopedJava["file_list"] || !scopedJava["upgrade_site_transport"] || !scopedJava["downgrade_site_transport"] {
+		t.Fatalf("scoped Java resident site missing expected tools")
+	}
+	scopedPHP := listToolNames(st.URL+"?site_id="+phpSite.ID, "")
+	if !scopedPHP["file_list"] || scopedPHP["upgrade_site_transport"] || scopedPHP["downgrade_site_transport"] {
+		t.Fatalf("scoped PHP site should expose file tools and hide transport tools")
+	}
+
+	// 5. Native WebSocket site (ws://) exposes file tools but hides upgrade/downgrade transport tools.
+	rawWSSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "Java-Raw-WS",
+		Runtime:  "java",
+		Endpoint: "ws://127.0.0.1:19003/ws",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(ws): %v", err)
+	}
+	scopedWS := listToolNames(st.URL+"?site_id="+rawWSSite.ID, "")
+	if !scopedWS["file_list"] || scopedWS["upgrade_site_transport"] || scopedWS["downgrade_site_transport"] {
+		t.Fatalf("native WebSocket site should expose file tools and hide transport upgrade/downgrade tools")
+	}
+
+	// 6. Unknown site_id scope exposes only base platform tools.
+	scopedUnknown := listToolNames(st.URL+"?site_id=site_unknown_scope", "")
+	if scopedUnknown["file_list"] || scopedUnknown["upgrade_site_transport"] || !scopedUnknown["list_sites"] {
+		t.Fatalf("unknown site_id scope should expose only base platform tools")
 	}
 }

@@ -5,7 +5,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
-public class NoOneSpringWebFluxHandlerMethodAdapter extends NoOneAdapterBase {
+public class NoOneSpringWebFluxHandlerMethodAdapter extends NoOneWebFluxAdapterBase {
 
     public NoOneSpringWebFluxHandlerMethodAdapter() {
         super();

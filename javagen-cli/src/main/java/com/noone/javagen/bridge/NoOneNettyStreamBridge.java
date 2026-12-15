@@ -1,0 +1,931 @@
+package com.noone.javagen.bridge;
+
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpRequest;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpVersion;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public final class NoOneNettyStreamBridge implements InvocationHandler {
+    private static final int MIN_FRAME = 72;
+    private static final int MAX_FRAME = 1048648;
+    private static final int MODE_UPGRADE = 1;
+    private static final int MODE_DUPLEX = 2;
+    private static final int MODE_GRPC = 3;
+    private static final int FMT_CARRIER = 0;
+    private static final int FMT_ENCODING = 1;
+    private static final int FMT_PREFIX = 2;
+    private static final int FMT_SUFFIX = 3;
+    private static final int FMT_HEADERS = 4;
+    private static final int FMT_STATUS = 5;
+    private static final int ST_SESSION_ID = 0;
+    private static final int ST_CONTEXT = 1;
+    private static final int ST_MODE = 2;
+    private static final int ST_FINISHED = 3;
+    private static final int ST_GRPC_WEB = 4;
+    private static final int ST_LAST_ACTIVE = 5;
+    private static final int ST_PROXY = 6;
+    private static final int ST_CLOSED = 7;
+    private static final int ST_WEBSOCKET_BUFFER = 8;
+    private static final int ST_CHANNEL = 9;
+    private static final int ST_GRPC_STATUS = 10;
+    private static final int ST_DUPLEX_STARTED = 11;
+    private static final int ST_FORMAT = 12;
+    private static final int ST_PENDING = 13;
+    private static final int ST_DUPLEX_LENGTH = 14;
+    private static final int CTX_MUX = 0;
+    private static final int CTX_BUFFER = 1;
+    private static final int CTX_READY = 2;
+    private static final int CTX_LAST = 3;
+    private static final int CTX_DRAINING = 4;
+    private static final int CTX_CLOSED = 5;
+
+    private volatile Object connector;
+    private volatile boolean shutdown;
+    private final Map webSockets = Collections.synchronizedMap(new IdentityHashMap());
+    private final Map httpStreams = Collections.synchronizedMap(new IdentityHashMap());
+    private final Map channels = Collections.synchronizedMap(new HashMap());
+    private final Map muxStates = Collections.synchronizedMap(new IdentityHashMap());
+    private volatile java.util.concurrent.ExecutorService worker;
+
+    @Override
+    public boolean equals(Object value) {
+        if (!(value instanceof Object[])) return super.equals(value);
+        Object[] command = (Object[]) value;
+        if (command.length == 0 || !(command[0] instanceof String)) return false;
+        String action = (String) command[0];
+        if ("init".equals(action)) return command.length == 2 && init(command[1]);
+        if ("is_stream".equals(action)) return command.length == 2 && isStream(command[1]);
+        if ("is_stream_start".equals(action)) return command.length == 2 && isStreamStart(command[1]);
+        if ("handle_http".equals(action)) return command.length == 4 && handleHttp(command[1], command[2], command[3]);
+        if ("handle_http_start".equals(action)) return command.length == 3 && handleHttpStart(command[1], command[2]);
+        if ("handle_frame".equals(action)) return command.length == 3 && handleFrame(command[1], command[2]);
+        if ("handle_duplex".equals(action)) return command.length == 6 && handleDuplex(
+                (byte[]) command[1], command[2], command[3], (Object[]) command[4], (byte[][]) command[5]);
+        if ("handle_inactive".equals(action)) return command.length == 2 && handleInactive(command[1]);
+        if ("shutdown".equals(action)) {
+            shutdown();
+            return true;
+        }
+        return false;
+    }
+
+    private boolean init(Object value) {
+        if (value == null) return false;
+        connector = value;
+        shutdown = false;
+        return true;
+    }
+
+    private boolean isStream(Object value) {
+        if (shutdown || !(value instanceof HttpRequest)) return false;
+        HttpRequest request = (HttpRequest) value;
+        String upgrade = request.headers().get("X-NNEP-Upgrade");
+        String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
+        return (upgrade != null && upgrade.length() >= 96)
+                || (contentType != null && (contentType.startsWith("application/grpc+nnep")
+                || contentType.startsWith("application/grpc-web+nnep")));
+    }
+
+    private boolean isStreamStart(Object value) {
+        if (!isStream(value)) return false;
+        HttpRequest request = (HttpRequest) value;
+        return !isWebSocket(request);
+    }
+
+    private boolean handleHttpStart(Object context, Object requestValue) {
+        if (shutdown || !(context instanceof ChannelHandlerContext) || !(requestValue instanceof HttpRequest)) return false;
+        final ChannelHandlerContext ctx = (ChannelHandlerContext) context;
+        final HttpRequest request = (HttpRequest) requestValue;
+        final Object[] streamCtx = new Object[]{null, new ByteArrayOutputStream(), Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE};
+        httpStreams.put(ctx, streamCtx);
+        executor().execute(() -> startChunkedStream(ctx, request, streamCtx));
+        return true;
+    }
+
+    private void startChunkedStream(ChannelHandlerContext ctx, HttpRequest request, Object[] streamCtx) {
+        byte[] upgrade = decodeBase64Url(request.headers().get("X-NNEP-Upgrade"));
+        byte[][] holder = new byte[1][];
+        boolean responseStarted = false;
+        Object[] state = null;
+        try {
+            if (!validUpgrade(upgrade) || !connector.equals(new Object[]{"frame", upgrade, holder,
+                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))})
+                    || holder[0] == null || (holder[0][2] & 15) != MODE_UPGRADE) {
+                httpStreams.remove(ctx);
+                writeResponse(ctx, request, 403, null);
+                return;
+            }
+            String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
+            boolean grpc = contentType != null && (contentType.startsWith("application/grpc+nnep")
+                    || contentType.startsWith("application/grpc-web+nnep"));
+            boolean grpcWeb = contentType != null && contentType.startsWith("application/grpc-web+nnep");
+            if (!grpc) {
+                httpStreams.remove(ctx);
+                writeResponse(ctx, request, 400, null);
+                return;
+            }
+            io.netty.handler.codec.http.DefaultHttpResponse response = new io.netty.handler.codec.http.DefaultHttpResponse(
+                    HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+            response.headers().set(HttpHeaderNames.CONTENT_TYPE, grpc ? contentType : "text/event-stream");
+            response.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store, no-transform");
+            response.headers().set("X-Accel-Buffering", "no");
+            if (!ctx.channel().getClass().getName().contains("Http2StreamChannel")
+                    && !request.headers().contains("x-http2-stream-id")) {
+                response.headers().set(HttpHeaderNames.TRANSFER_ENCODING, "chunked");
+            }
+            if (grpc) response.headers().set("Trailer", "grpc-status");
+            responseStarted = true;
+            ctx.writeAndFlush(response).sync();
+            state = openMux(ctx, "grpc", MODE_GRPC, grpcWeb, null);
+            if (state == null) {
+                httpStreams.remove(ctx);
+                ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultLastHttpContent());
+                return;
+            }
+            boolean shouldDrain;
+            synchronized (streamCtx) {
+                if (streamClosed(streamCtx)) {
+                    httpStreams.remove(ctx);
+                    closeMux(state);
+                    return;
+                }
+                streamCtx[CTX_MUX] = state;
+                streamCtx[CTX_READY] = Boolean.TRUE;
+                shouldDrain = streamBuffer(streamCtx).size() > 0 || streamLast(streamCtx);
+                if (shouldDrain) streamCtx[CTX_DRAINING] = Boolean.TRUE;
+            }
+            if (shouldDrain) drainGrpcChunks(ctx, streamCtx);
+        } catch (Throwable error) {
+            httpStreams.remove(ctx);
+            if (state != null) closeMux(state);
+            if (responseStarted) ctx.close();
+            else writeResponse(ctx, request, 500, null);
+        } finally {
+            io.netty.util.ReferenceCountUtil.release(request);
+        }
+    }
+
+    private void drainGrpcChunks(ChannelHandlerContext ctx, Object[] streamCtx) {
+        while (true) {
+            Object[] state;
+            byte[] data;
+            boolean last;
+            synchronized (streamCtx) {
+                if (streamClosed(streamCtx)) {
+                    streamCtx[CTX_DRAINING] = Boolean.FALSE;
+                    return;
+                }
+                state = streamMux(streamCtx);
+                ByteArrayOutputStream buf = streamBuffer(streamCtx);
+                data = buf.toByteArray();
+                last = streamLast(streamCtx);
+                int offset = 0;
+                int completeEnd = 0;
+                int errCode = 0;
+                while (offset + 5 <= data.length) {
+                    if (data[offset] != 0) { errCode = -1; break; }
+                    int len = ((data[offset + 1] & 255) << 24) | ((data[offset + 2] & 255) << 16)
+                            | ((data[offset + 3] & 255) << 8) | (data[offset + 4] & 255);
+                    if (len < MIN_FRAME || len > MAX_FRAME) { errCode = -1; break; }
+                    if (offset + 5 + len > data.length) break;
+                    offset += 5 + len;
+                    completeEnd = offset;
+                }
+                if (errCode == 0 && completeEnd > 0) {
+                    buf.reset();
+                    if (completeEnd < data.length) buf.write(data, completeEnd, data.length - completeEnd);
+                } else if (errCode == 0 && !last) {
+                    streamCtx[CTX_DRAINING] = Boolean.FALSE;
+                    return;
+                }
+                if (errCode != 0) {
+                    streamCtx[CTX_CLOSED] = Boolean.TRUE;
+                    streamCtx[CTX_DRAINING] = Boolean.FALSE;
+                    httpStreams.remove(ctx);
+                    synchronized (state) { state[ST_GRPC_STATUS] = "3"; }
+                    closeMux(state);
+                    return;
+                }
+                if (completeEnd == 0 && last) {
+                    boolean trailingPartial = data.length > 0;
+                    streamCtx[CTX_CLOSED] = Boolean.TRUE;
+                    streamCtx[CTX_DRAINING] = Boolean.FALSE;
+                    httpStreams.remove(ctx);
+                    if (trailingPartial) synchronized (state) { state[ST_GRPC_STATUS] = "3"; }
+                    closeMux(state);
+                    return;
+                }
+                byte[] chunk = new byte[completeEnd];
+                System.arraycopy(data, 0, chunk, 0, completeEnd);
+                data = chunk;
+            }
+            int rc = feedRecords(state, data, true);
+            if (rc < 0) {
+                synchronized (streamCtx) {
+                    streamCtx[CTX_CLOSED] = Boolean.TRUE;
+                    streamCtx[CTX_DRAINING] = Boolean.FALSE;
+                }
+                httpStreams.remove(ctx);
+                synchronized (state) { state[ST_GRPC_STATUS] = rc == -2 ? "13" : "3"; }
+                closeMux(state);
+                return;
+            }
+        }
+    }
+
+    private boolean handleHttp(Object context, Object requestValue, Object bodyValue) {
+        if (shutdown || !(context instanceof ChannelHandlerContext) || !(requestValue instanceof HttpRequest)) return false;
+        if (!(bodyValue instanceof byte[]) && bodyValue != null) return false;
+        executor().execute(() -> handleStream((ChannelHandlerContext) context, (HttpRequest) requestValue, (byte[]) bodyValue));
+        return true;
+    }
+
+    private void handleStream(ChannelHandlerContext ctx, HttpRequest request, byte[] body) {
+        byte[] upgrade = decodeBase64Url(request.headers().get("X-NNEP-Upgrade"));
+        byte[][] holder = new byte[1][];
+        boolean responseStarted = false;
+        try {
+            if (!validUpgrade(upgrade) || !connector.equals(new Object[]{"frame", upgrade, holder,
+                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))})
+                    || holder[0] == null || (holder[0][2] & 15) != MODE_UPGRADE) {
+                writeResponse(ctx, request, 403, null);
+                return;
+            }
+            if (isWebSocket(request)) {
+                handleWebSocketUpgrade(ctx, request);
+                return;
+            }
+            String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
+            boolean grpc = contentType != null && (contentType.startsWith("application/grpc+nnep")
+                    || contentType.startsWith("application/grpc-web+nnep"));
+            boolean grpcWeb = contentType != null && contentType.startsWith("application/grpc-web+nnep");
+            if (!grpc) {
+                writeResponse(ctx, request, 400, null);
+                return;
+            }
+            Object[] state = null;
+            try {
+                io.netty.handler.codec.http.DefaultHttpResponse response = new io.netty.handler.codec.http.DefaultHttpResponse(
+                        HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+                response.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
+                response.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store, no-transform");
+                response.headers().set("X-Accel-Buffering", "no");
+                if (!ctx.channel().getClass().getName().contains("Http2StreamChannel")
+                        && !request.headers().contains("x-http2-stream-id")) {
+                    response.headers().set(HttpHeaderNames.TRANSFER_ENCODING, "chunked");
+                }
+                response.headers().set("Trailer", "grpc-status");
+                responseStarted = true;
+                ctx.writeAndFlush(response).sync();
+                state = openMux(ctx, "grpc", MODE_GRPC, grpcWeb, null);
+                if (state == null) {
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultLastHttpContent());
+                    return;
+                }
+                int rc = feedRecords(state, body, true);
+                if (rc < 0) {
+                    synchronized (state) {
+                        state[ST_GRPC_STATUS] = rc == -2 ? "13" : "3";
+                    }
+                }
+                finishMux(state);
+            } finally {
+                closeMux(state);
+            }
+        } catch (Throwable error) {
+            if (responseStarted || isWebSocket(request)) ctx.close();
+            else writeResponse(ctx, request, 500, null);
+        }
+    }
+
+    private boolean handleDuplex(byte[] wire, Object context, Object requestValue, Object[] format, byte[][] ack) {
+        if (shutdown || !(context instanceof ChannelHandlerContext) || !(requestValue instanceof HttpRequest)
+                || format == null || format.length < 6 || ack == null || ack.length == 0) return false;
+        try {
+            int now = (int) (System.currentTimeMillis() / 1000L);
+            Object[] unpacked = new Object[1];
+            if (!connector.equals(new Object[]{"_unpack", wire, Boolean.FALSE, Integer.valueOf(now), null, unpacked})
+                    || !(unpacked[0] instanceof Object[])) return false;
+            Object[] frame = (Object[]) unpacked[0];
+            if (((Integer) frame[0]).intValue() != 0 || ((Long) frame[4]).longValue() != 0L
+                    || (((Integer) frame[1]).intValue() & 0x41) != 0x40) return false;
+            Object[] decoded = new Object[1];
+            if (!connector.equals(new Object[]{"_decode_ntlv", frame[2], decoded}) || !(decoded[0] instanceof Map)) return false;
+            Map plain = (Map) decoded[0];
+            String operation = plain.get("op") instanceof String ? (String) plain.get("op") : null;
+            String channel = plain.get("channel") instanceof String ? (String) plain.get("channel") : null;
+            if (!validChannel(channel)) return false;
+            if ("duplex_down".equals(operation)) {
+                openDuplex((ChannelHandlerContext) context, (HttpRequest) requestValue, channel, format);
+                return true;
+            }
+            if (!"duplex_up".equals(operation) || !(plain.get("frames") instanceof List)) return false;
+            Object[] state = (Object[]) channels.get(channel);
+            if (state == null || !(state[ST_SESSION_ID] instanceof String)
+                    || state.length <= ST_FORMAT || state[ST_FORMAT] == null) return false;
+            List frames = (List) plain.get("frames");
+            for (int i = 0; i < frames.size(); i++) {
+                if (!(frames.get(i) instanceof byte[]) || !feedFrame(state, (byte[]) frames.get(i))) {
+                    closeMux(state);
+                    return false;
+                }
+            }
+            Map status = new HashMap();
+            status.put("status", "ok");
+            Object[] encoded = new Object[1];
+            Object[] nonce = new Object[1];
+            if (!connector.equals(new Object[]{"_encode_ntlv", status, encoded}) || !(encoded[0] instanceof byte[])
+                    || !connector.equals(new Object[]{"_nonce", Integer.valueOf(now), nonce}) || !(nonce[0] instanceof byte[])) return false;
+            if (!connector.equals(new Object[]{"_pack", Integer.valueOf(0), Integer.valueOf(0x41), Long.valueOf(0L),
+                    frame[3], nonce[0], encoded[0], (Object) ack}) || ack[0] == null) return false;
+            return true;
+        } catch (Throwable error) {
+            ack[0] = null;
+            return false;
+        }
+    }
+
+    private static String sessionId(Object[] state) { return (String) state[ST_SESSION_ID]; }
+    private static ChannelHandlerContext context(Object[] state) { return (ChannelHandlerContext) state[ST_CONTEXT]; }
+    private static int mode(Object[] state) { return ((Integer) state[ST_MODE]).intValue(); }
+    private static boolean finished(Object[] state) { return ((Boolean) state[ST_FINISHED]).booleanValue(); }
+    private static boolean grpcWeb(Object[] state) { return ((Boolean) state[ST_GRPC_WEB]).booleanValue(); }
+    private static boolean closed(Object[] state) { return ((Boolean) state[ST_CLOSED]).booleanValue(); }
+    private static Object proxy(Object[] state) { return state[ST_PROXY]; }
+    private static String channel(Object[] state) { return (String) state[ST_CHANNEL]; }
+    private static String status(Object[] state) {
+        return state[ST_GRPC_STATUS] instanceof String ? (String) state[ST_GRPC_STATUS] : "0";
+    }
+    private static long lastActive(Object[] state) { return ((Long) state[ST_LAST_ACTIVE]).longValue(); }
+    private static Object[] format(Object[] state) { return (Object[]) state[ST_FORMAT]; }
+    private static boolean duplexStarted(Object[] state) { return ((Boolean) state[ST_DUPLEX_STARTED]).booleanValue(); }
+    private static Object pending(Object[] state) { return state[ST_PENDING]; }
+    private static Object[] streamMux(Object[] streamCtx) { return (Object[]) streamCtx[CTX_MUX]; }
+    private static ByteArrayOutputStream streamBuffer(Object[] streamCtx) { return (ByteArrayOutputStream) streamCtx[CTX_BUFFER]; }
+    private static boolean streamReady(Object[] streamCtx) { return ((Boolean) streamCtx[CTX_READY]).booleanValue(); }
+    private static boolean streamLast(Object[] streamCtx) { return ((Boolean) streamCtx[CTX_LAST]).booleanValue(); }
+    private static boolean streamDraining(Object[] streamCtx) { return ((Boolean) streamCtx[CTX_DRAINING]).booleanValue(); }
+    private static boolean streamClosed(Object[] streamCtx) { return ((Boolean) streamCtx[CTX_CLOSED]).booleanValue(); }
+    private static String carrier(Object[] format) { return String.valueOf(format[FMT_CARRIER]); }
+    private static String encoding(Object[] format) { return String.valueOf(format[FMT_ENCODING]); }
+    private static String prefix(Object[] format) { return String.valueOf(format[FMT_PREFIX]); }
+    private static String suffix(Object[] format) { return String.valueOf(format[FMT_SUFFIX]); }
+    private static String[] headers(Object[] format) { return (String[]) format[FMT_HEADERS]; }
+    private static int formatStatus(Object[] format) { return ((Number) format[FMT_STATUS]).intValue(); }
+
+    private void openDuplex(ChannelHandlerContext ctx, HttpRequest request, String channel, Object[] format) throws Exception {
+        if (!reserveChannel(channel)) {
+            writeResponse(ctx, request, 409, null);
+            return;
+        }
+        Object[] state = openMux(ctx, "http_duplex", MODE_DUPLEX, false, channel, format);
+        if (state == null) {
+            releaseChannel(channel, null);
+            writeResponse(ctx, request, 403, null);
+            return;
+        }
+        synchronized (channels) {
+            if (channels.get(channel) != null) {
+                closeMux(state);
+                writeResponse(ctx, request, 409, null);
+                return;
+            }
+            channels.put(channel, state);
+        }
+        int status = formatStatus(format);
+        io.netty.handler.codec.http.DefaultHttpResponse response = new io.netty.handler.codec.http.DefaultHttpResponse(
+                HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(status <= 0 ? 200 : status));
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/event-stream");
+        response.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store, no-transform");
+        response.headers().set("X-Accel-Buffering", "no");
+        if (!ctx.channel().getClass().getName().contains("Http2StreamChannel")
+                && !request.headers().contains("x-http2-stream-id")) response.headers().set(HttpHeaderNames.TRANSFER_ENCODING, "chunked");
+        String[] headers = headers(format);
+        for (int i = 0; headers != null && i + 1 < headers.length; i += 2) {
+            if (!reservedStreamHeader(headers[i])) response.headers().set(headers[i], headers[i + 1]);
+        }
+        try {
+            ctx.writeAndFlush(response).sync();
+            synchronized (state) {
+                state[ST_DUPLEX_STARTED] = Boolean.TRUE;
+                List pending = (List) pending(state);
+                for (int i = 0; i < pending.size(); i++) {
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(
+                            Unpooled.wrappedBuffer(sseRecord((byte[]) pending.get(i), format))));
+                }
+                state[ST_PENDING] = null;
+            }
+            awaitMux(state);
+        } finally {
+            closeMux(state);
+        }
+    }
+
+    private static boolean reservedStreamHeader(String name) {
+        if (name == null) return true;
+        String normalized = name.toLowerCase(Locale.ENGLISH);
+        return "content-type".equals(normalized) || "content-length".equals(normalized)
+                || "transfer-encoding".equals(normalized) || "cache-control".equals(normalized)
+                || "connection".equals(normalized);
+    }
+
+    private static byte[] ssePayload(byte[] frame, Object[] format) {
+        String encoding = encoding(format);
+        String carrier = carrier(format);
+        boolean encodedCarrier = "template".equalsIgnoreCase(carrier)
+                || ("raw_body".equalsIgnoreCase(carrier) && !"raw".equalsIgnoreCase(encoding));
+        byte[] encoded = encodeBase64Url(frame);
+        if (encodedCarrier && "base64".equalsIgnoreCase(encoding)) encoded = encodeBase64(frame, false);
+        else if (encodedCarrier && "hex".equalsIgnoreCase(encoding)) {
+            char[] digits = "0123456789abcdef".toCharArray();
+            char[] hex = new char[frame.length * 2];
+            for (int i = 0; i < frame.length; i++) {
+                hex[i * 2] = digits[(frame[i] >>> 4) & 15];
+                hex[i * 2 + 1] = digits[frame[i] & 15];
+            }
+            encoded = new String(hex).getBytes(java.nio.charset.Charset.forName("UTF-8"));
+        }
+        if (!"template".equalsIgnoreCase(carrier)) return encoded;
+        try {
+            byte[] prefix = prefix(format).getBytes("UTF-8");
+            byte[] suffix = suffix(format).getBytes("UTF-8");
+            ByteArrayOutputStream output = new ByteArrayOutputStream(prefix.length + encoded.length + suffix.length);
+            output.write(prefix);
+            output.write(encoded);
+            output.write(suffix);
+            return output.toByteArray();
+        } catch (IOException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static byte[] encodeBase64Url(byte[] value) {
+        return encodeBase64(value, true);
+    }
+
+    private static byte[] encodeBase64(byte[] value, boolean url) {
+        String alphabet = url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        StringBuilder output = new StringBuilder((value.length + 2) / 3 * 4);
+        for (int i = 0; i < value.length; i += 3) {
+            int remaining = value.length - i;
+            int first = value[i] & 255;
+            int second = remaining > 1 ? value[i + 1] & 255 : 0;
+            int third = remaining > 2 ? value[i + 2] & 255 : 0;
+            output.append(alphabet.charAt(first >>> 2)).append(alphabet.charAt(((first & 3) << 4) | (second >>> 4)));
+            if (remaining > 1) output.append(alphabet.charAt(((second & 15) << 2) | (third >>> 6)));
+            else if (!url) output.append('=');
+            if (remaining > 2) output.append(alphabet.charAt(third & 63));
+            else if (!url) output.append('=');
+        }
+        return output.toString().getBytes(java.nio.charset.Charset.forName("UTF-8"));
+    }
+
+    private static byte[] sseRecord(byte[] frame, Object[] format) {
+        byte[] payload = ssePayload(frame, format);
+        ByteArrayOutputStream output = new ByteArrayOutputStream(payload.length + 12);
+        int start = 0;
+        while (start <= payload.length) {
+            int end = start;
+            while (end < payload.length && payload[end] != '\r' && payload[end] != '\n') end++;
+            output.write('d'); output.write('a'); output.write('t'); output.write('a'); output.write(':'); output.write(' ');
+            output.write(payload, start, end - start);
+            output.write('\n');
+            if (end == payload.length) break;
+            if (payload[end] == '\r' && end + 1 < payload.length && payload[end + 1] == '\n') end++;
+            start = end + 1;
+        }
+        output.write('\n');
+        return output.toByteArray();
+    }
+
+    private void handleWebSocketUpgrade(ChannelHandlerContext ctx, HttpRequest request) throws Exception {
+        if (!(request instanceof io.netty.handler.codec.http.FullHttpRequest)) {
+            writeResponse(ctx, request, 400, null);
+            return;
+        }
+        io.netty.handler.codec.http.websocketx.WebSocketServerHandshakerFactory factory =
+                new io.netty.handler.codec.http.websocketx.WebSocketServerHandshakerFactory(
+                        request.uri(), null, true, MAX_FRAME);
+        io.netty.handler.codec.http.websocketx.WebSocketServerHandshaker handshaker = factory.newHandshaker(request);
+        if (handshaker == null) {
+            writeResponse(ctx, request, 400, null);
+            return;
+        }
+        handshaker.handshake(ctx.channel(), (io.netty.handler.codec.http.FullHttpRequest) request).sync();
+        Object[] state = openMux(ctx, "websocket", MODE_UPGRADE, false, null);
+        if (state == null) {
+            ctx.close();
+            return;
+        }
+        webSockets.put(ctx, state);
+    }
+
+    private boolean handleFrame(Object context, Object message) {
+        if (shutdown || !(context instanceof ChannelHandlerContext)) return false;
+        ChannelHandlerContext ctx = (ChannelHandlerContext) context;
+        if (message instanceof io.netty.handler.codec.http.HttpContent) {
+            Object[] streamCtx = (Object[]) httpStreams.get(ctx);
+            if (streamCtx == null) return false;
+            try {
+                io.netty.handler.codec.http.HttpContent content = (io.netty.handler.codec.http.HttpContent) message;
+                io.netty.buffer.ByteBuf buf = content.content();
+                byte[] bytes = new byte[buf.readableBytes()];
+                buf.getBytes(buf.readerIndex(), bytes);
+                boolean last = message instanceof io.netty.handler.codec.http.LastHttpContent;
+                boolean scheduleDrain = false;
+                synchronized (streamCtx) {
+                    if (!streamClosed(streamCtx)) {
+                        if (bytes.length > 0) streamBuffer(streamCtx).write(bytes, 0, bytes.length);
+                        if (last) streamCtx[CTX_LAST] = Boolean.TRUE;
+                        if (streamReady(streamCtx) && !streamDraining(streamCtx)) {
+                            streamCtx[CTX_DRAINING] = Boolean.TRUE;
+                            scheduleDrain = true;
+                        }
+                    }
+                }
+                if (scheduleDrain) executor().execute(() -> drainGrpcChunks(ctx, streamCtx));
+                return true;
+            } finally {
+                io.netty.util.ReferenceCountUtil.release(message);
+            }
+        }
+        Object[] state = (Object[]) webSockets.get(context);
+        if (state == null || !(message instanceof io.netty.handler.codec.http.websocketx.WebSocketFrame)) return false;
+        try {
+            if (message instanceof io.netty.handler.codec.http.websocketx.PingWebSocketFrame) {
+                io.netty.handler.codec.http.websocketx.WebSocketFrame frame =
+                        (io.netty.handler.codec.http.websocketx.WebSocketFrame) message;
+                ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.PongWebSocketFrame(frame.content().retain()));
+                return true;
+            }
+            if (message instanceof io.netty.handler.codec.http.websocketx.CloseWebSocketFrame) {
+                closeMux(state);
+                ctx.close();
+                return true;
+            }
+            if (!(message instanceof io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame)
+                    && !(message instanceof io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame)) return true;
+            io.netty.handler.codec.http.websocketx.WebSocketFrame frame =
+                    (io.netty.handler.codec.http.websocketx.WebSocketFrame) message;
+            byte[] bytes = new byte[frame.content().readableBytes()];
+            frame.content().getBytes(frame.content().readerIndex(), bytes);
+            final byte[] wire;
+            synchronized (state) {
+                if (state[ST_WEBSOCKET_BUFFER] == null) state[ST_WEBSOCKET_BUFFER] = new ByteArrayOutputStream();
+                ((ByteArrayOutputStream) state[ST_WEBSOCKET_BUFFER]).write(bytes, 0, bytes.length);
+                if (!frame.isFinalFragment()) return true;
+                wire = ((ByteArrayOutputStream) state[ST_WEBSOCKET_BUFFER]).toByteArray();
+                state[ST_WEBSOCKET_BUFFER] = null;
+            }
+            if (wire.length < MIN_FRAME || wire.length > MAX_FRAME) {
+                executor().execute(() -> closeMux(state));
+                return true;
+            }
+            executor().execute(() -> {
+                if (!feedFrame(state, wire)) closeMux(state);
+            });
+            return true;
+        } finally {
+            io.netty.util.ReferenceCountUtil.release(message);
+        }
+    }
+
+    private boolean handleInactive(Object context) {
+        if (!(context instanceof ChannelHandlerContext)) return false;
+        Object[] streamCtx = (Object[]) httpStreams.remove(context);
+        if (streamCtx != null) {
+            Object[] grpcState;
+            synchronized (streamCtx) {
+                streamCtx[CTX_CLOSED] = Boolean.TRUE;
+                grpcState = streamMux(streamCtx);
+            }
+            if (grpcState != null) closeMux(grpcState);
+        }
+        closeMux((Object[]) webSockets.remove(context));
+        Object[] states = channels.values().toArray();
+        for (int i = 0; i < states.length; i++) {
+            Object[] state = (Object[]) states[i];
+            if (state != null && state[ST_CONTEXT] == context) closeMux(state);
+        }
+        return true;
+    }
+
+    private static boolean validUpgrade(byte[] wire) {
+        return wire != null && wire.length >= MIN_FRAME && wire.length <= MAX_FRAME
+                && (wire[2] & 15) == MODE_UPGRADE && (wire[3] & 1) == 0
+                && (wire[48] | wire[49] | wire[50] | wire[51]) == 0;
+    }
+
+    private static boolean isWebSocket(HttpRequest request) {
+        String upgrade = request.headers().get(HttpHeaderNames.UPGRADE);
+        String connection = request.headers().get(HttpHeaderNames.CONNECTION);
+        return upgrade != null && "websocket".equalsIgnoreCase(upgrade.trim())
+                && connection != null && connection.toLowerCase(Locale.ENGLISH).contains("upgrade");
+    }
+
+    private static boolean validChannel(String value) {
+        if (value == null || value.length() != 32) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            if (!((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    private Object[] openMux(ChannelHandlerContext ctx, String transport, int mode, boolean grpcWeb, String channel) {
+        return openMux(ctx, transport, mode, grpcWeb, channel, null);
+    }
+
+    private Object[] openMux(ChannelHandlerContext ctx, String transport, int mode, boolean grpcWeb, String channel,
+                             Object[] format) {
+        if (shutdown) return null;
+        Object[] state = new Object[format == null ? ST_DUPLEX_STARTED : ST_DUPLEX_LENGTH];
+        if (format != null) {
+            state[ST_DUPLEX_STARTED] = Boolean.FALSE;
+            state[ST_FORMAT] = format;
+            state[ST_PENDING] = new ArrayList();
+        }
+        state[ST_CONTEXT] = ctx;
+        state[ST_MODE] = Integer.valueOf(mode);
+        state[ST_FINISHED] = Boolean.FALSE;
+        state[ST_GRPC_WEB] = Boolean.valueOf(grpcWeb);
+        state[ST_LAST_ACTIVE] = Long.valueOf(System.currentTimeMillis());
+        state[ST_CLOSED] = Boolean.FALSE;
+        state[ST_CHANNEL] = channel;
+        state[ST_GRPC_STATUS] = "0";
+        Object proxy = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{Runnable.class}, this);
+        state[ST_PROXY] = proxy;
+        muxStates.put(proxy, state);
+        Object[] idHolder = new Object[1];
+        try {
+            if (!connector.equals(new Object[]{"mux_open", transport, idHolder, proxy}) || !(idHolder[0] instanceof String)) {
+                muxStates.remove(proxy);
+                return null;
+            }
+            state[ST_SESSION_ID] = idHolder[0];
+            return state;
+        } catch (Throwable error) {
+            muxStates.remove(proxy);
+            return null;
+        }
+    }
+
+    private int feedRecords(Object[] state, byte[] bytes, boolean grpc) {
+        if (bytes == null) return 0;
+        int offset = 0;
+        int prefix = grpc ? 5 : 4;
+        while (offset < bytes.length) {
+            if (offset + prefix > bytes.length || (grpc && bytes[offset] != 0)) return -1;
+            int start = offset + prefix - 4;
+            int length = ((bytes[start] & 255) << 24) | ((bytes[start + 1] & 255) << 16)
+                    | ((bytes[start + 2] & 255) << 8) | (bytes[start + 3] & 255);
+            if (length < MIN_FRAME || length > MAX_FRAME || offset + prefix + length > bytes.length) return -1;
+            byte[] frame = new byte[length];
+            System.arraycopy(bytes, offset + prefix, frame, 0, length);
+            if (!feedFrame(state, frame)) return -2;
+            offset += prefix + length;
+        }
+        return offset;
+    }
+
+    private boolean feedFrame(Object[] state, byte[] frame) {
+        synchronized (state) {
+            if (finished(state) || closed(state) || !(state[ST_SESSION_ID] instanceof String)) return false;
+            state[ST_LAST_ACTIVE] = Long.valueOf(System.currentTimeMillis());
+        }
+        try {
+            return connector.equals(new Object[]{"mux_feed", sessionId(state), frame,
+                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    private boolean writeMux(Object[] state, byte[] frame) {
+        try { return writeMuxFrame(state, frame); }
+        catch (Throwable error) { return false; }
+    }
+
+    private boolean writeMuxFrame(Object[] state, byte[] frame) {
+        synchronized (state) {
+            if (finished(state) || closed(state)) return false;
+            state[ST_LAST_ACTIVE] = Long.valueOf(System.currentTimeMillis());
+            ChannelHandlerContext ctx = context(state);
+            int mode = mode(state);
+            if (mode == MODE_UPGRADE) {
+                ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame(Unpooled.wrappedBuffer(frame)));
+            } else if (state.length >= ST_DUPLEX_LENGTH && format(state) instanceof Object[]) {
+                if (!duplexStarted(state)) {
+                    ((List) pending(state)).add(frame);
+                } else {
+                    byte[] record = sseRecord(frame, format(state));
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(
+                            Unpooled.wrappedBuffer(record)));
+                }
+            } else {
+                ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(
+                        Unpooled.wrappedBuffer(lengthRecord(frame, mode == MODE_GRPC))));
+            }
+            return true;
+        }
+    }
+
+    private void finishMux(Object[] state) {
+        if (state == null) return;
+        synchronized (state) {
+            if (finished(state)) return;
+            state[ST_FINISHED] = Boolean.TRUE;
+            ChannelHandlerContext ctx = context(state);
+            int mode = mode(state);
+            String grpcStatus = status(state);
+            if (mode == MODE_UPGRADE) {
+                ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.CloseWebSocketFrame());
+            } else if (mode == MODE_GRPC && grpcWeb(state)) {
+                try {
+                    byte[] trailer = ("grpc-status: " + grpcStatus + "\r\n\r\n").getBytes("US-ASCII");
+                    ByteArrayOutputStream output = new ByteArrayOutputStream();
+                    output.write(128);
+                    output.write(new byte[]{0, 0, 0, (byte) trailer.length});
+                    output.write(trailer, 0, trailer.length);
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(Unpooled.wrappedBuffer(output.toByteArray())));
+                } catch (IOException ignored) {
+                }
+                ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultLastHttpContent());
+            } else {
+                io.netty.handler.codec.http.DefaultLastHttpContent last = new io.netty.handler.codec.http.DefaultLastHttpContent();
+                if (mode == MODE_GRPC) last.trailingHeaders().set("grpc-status", grpcStatus);
+                ctx.writeAndFlush(last);
+            }
+            state.notifyAll();
+        }
+    }
+
+    private void closeMux(Object[] state) {
+        if (state == null) return;
+        synchronized (state) {
+            if (closed(state)) return;
+            state[ST_CLOSED] = Boolean.TRUE;
+        }
+        finishMux(state);
+        muxStates.remove(proxy(state));
+        if (channel(state) != null) releaseChannel(channel(state), state);
+        webSockets.values().remove(state);
+        if (state[ST_SESSION_ID] instanceof String && !shutdown) {
+            try { connector.equals(new Object[]{"mux_close", sessionId(state)}); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void awaitMux(Object[] state) throws InterruptedException {
+        synchronized (state) {
+            while (!finished(state) && !shutdown) {
+                long remaining = 60000L - (System.currentTimeMillis() - lastActive(state));
+                if (remaining <= 0L) {
+                    finishMux(state);
+                    return;
+                }
+                state.wait(Math.min(1000L, remaining));
+            }
+        }
+    }
+
+    private static byte[] lengthRecord(byte[] frame, boolean grpc) {
+        byte[] record = new byte[frame.length + (grpc ? 5 : 4)];
+        int offset = grpc ? 1 : 0;
+        record[offset] = (byte) (frame.length >>> 24);
+        record[offset + 1] = (byte) (frame.length >>> 16);
+        record[offset + 2] = (byte) (frame.length >>> 8);
+        record[offset + 3] = (byte) frame.length;
+        System.arraycopy(frame, 0, record, offset + 4, frame.length);
+        return record;
+    }
+
+    private boolean reserveChannel(String channel) {
+        synchronized (channels) {
+            if (channels.containsKey(channel)) return false;
+            channels.put(channel, null);
+            return true;
+        }
+    }
+
+    private void releaseChannel(String channel, Object[] state) {
+        synchronized (channels) {
+            if (channels.get(channel) == state) channels.remove(channel);
+        }
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) {
+        Object[] state = (Object[]) muxStates.get(proxy);
+        if ("equals".equals(method.getName()) && args != null && args.length == 1) {
+            if (state != null && args[0] instanceof Object[]) {
+                Object[] command = (Object[]) args[0];
+                if (command.length >= 2 && "mux_write".equals(command[0]) && command[1] instanceof byte[]) {
+                    return Boolean.valueOf(writeMux(state, (byte[]) command[1]));
+                }
+                if (command.length >= 1 && "mux_eof".equals(command[0])) {
+                    finishMux(state);
+                    return Boolean.TRUE;
+                }
+                return Boolean.FALSE;
+            }
+            return Boolean.valueOf(proxy == args[0]);
+        }
+        if ("hashCode".equals(method.getName())) return Integer.valueOf(System.identityHashCode(proxy));
+        if ("toString".equals(method.getName())) return "NoOneNettyMux";
+        return null;
+    }
+
+    private java.util.concurrent.ExecutorService executor() {
+        if (worker == null) {
+            synchronized (this) {
+                if (worker == null) {
+                    worker = java.util.concurrent.Executors.newCachedThreadPool(task -> {
+                        Thread thread = new Thread(task, "noone-netty-worker");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+                }
+            }
+        }
+        return worker;
+    }
+
+    private void shutdown() {
+        shutdown = true;
+        for (Object state : muxStates.values()) {
+            synchronized (state) { state.notifyAll(); }
+        }
+        List states = new ArrayList(muxStates.values());
+        for (int i = 0; i < states.size(); i++) closeMux((Object[]) states.get(i));
+        channels.clear();
+        httpStreams.clear();
+        webSockets.clear();
+        muxStates.clear();
+        connector = null;
+        java.util.concurrent.ExecutorService current = worker;
+        worker = null;
+        if (current != null) current.shutdownNow();
+    }
+
+    private static void writeResponse(ChannelHandlerContext ctx, HttpRequest request, int status, byte[] body) {
+        byte[] value = body == null ? new byte[0] : body;
+        FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                HttpResponseStatus.valueOf(status), Unpooled.wrappedBuffer(value));
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/octet-stream");
+        response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, value.length);
+        response.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store");
+        ctx.writeAndFlush(response);
+    }
+
+    private static byte[] decodeBase64Url(String s) {
+        if (s == null || s.length() == 0) return new byte[0];
+        int padding = 0;
+        int firstPadding = s.indexOf('=');
+        if (firstPadding >= 0) {
+            padding = s.length() - firstPadding;
+            if (padding > 2) return null;
+            for (int i = firstPadding; i < s.length(); i++) if (s.charAt(i) != '=') return null;
+            if ((s.length() % 4) != 0) return null;
+        } else if ((s.length() % 4) == 1) return null;
+        StringBuilder normalized = new StringBuilder(s);
+        while ((normalized.length() % 4) != 0) normalized.append('=');
+        ByteArrayOutputStream out = new ByteArrayOutputStream((normalized.length() * 3) / 4);
+        int buf = 0;
+        int bits = 0;
+        for (int i = 0; i < normalized.length(); i++) {
+            char c = normalized.charAt(i);
+            if (c == '=') break;
+            int v;
+            if (c >= 'A' && c <= 'Z') v = c - 'A';
+            else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+            else if (c >= '0' && c <= '9') v = c - '0' + 52;
+            else if (c == '-') v = 62;
+            else if (c == '_') v = 63;
+            else return null;
+            buf = (buf << 6) | v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((buf >>> bits) & 0xFF);
+            }
+        }
+        return out.toByteArray();
+    }
+}

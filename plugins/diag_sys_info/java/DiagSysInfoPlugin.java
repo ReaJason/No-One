@@ -13,6 +13,7 @@ import java.security.Signature;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.Hashtable;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -39,9 +40,38 @@ public final class DiagSysInfoPlugin {
         String action = (String) ctx[0];
         if ("close".equals(action)) return true;
         if (!"exec".equals(action) || ctx.length < 3) return false;
+        if (ctx[1] instanceof Map && ctx[2] instanceof Map) {
+            Hashtable legacyArgs = flattenArgs((Map) ctx[1]);
+            Hashtable legacyOut = new Hashtable();
+            runProbe(legacyArgs, legacyOut);
+            for (Iterator it = legacyOut.entrySet().iterator(); it.hasNext();) {
+                Map.Entry entry = (Map.Entry) it.next();
+                ((Map) ctx[2]).put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            return true;
+        }
         if (!(ctx[1] instanceof Hashtable) || !(ctx[2] instanceof Hashtable)) return false;
         runProbe((Hashtable) ctx[1], (Hashtable) ctx[2]);
         return true;
+    }
+
+    private static Hashtable flattenArgs(Map args) {
+        Hashtable out = new Hashtable();
+        for (Iterator it = args.entrySet().iterator(); it.hasNext();) {
+            Map.Entry entry = (Map.Entry) it.next();
+            Object value = entry.getValue();
+            if (value instanceof List) {
+                StringBuffer text = new StringBuffer();
+                for (int i = 0; i < ((List) value).size(); i++) {
+                    if (i > 0) text.append(',');
+                    text.append(String.valueOf(((List) value).get(i)));
+                }
+                out.put(entry.getKey(), utf8(text.toString()));
+            } else if (value instanceof Boolean) out.put(entry.getKey(), utf8(((Boolean) value).booleanValue() ? "1" : "0"));
+            else if (value instanceof byte[]) out.put(entry.getKey(), value);
+            else if (value != null) out.put(entry.getKey(), utf8(String.valueOf(value)));
+        }
+        return out;
     }
 
     private static void runProbe(Hashtable args, Hashtable out) {

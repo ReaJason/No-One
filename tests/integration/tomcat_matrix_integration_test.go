@@ -30,6 +30,7 @@ var tomcatComponents = []javaMatrixComponent{
 	{name: "filter"},
 	{name: "valve"},
 	{name: "servlet", standalone: true},
+	{name: "raw_websocket", rawWS: true},
 }
 
 func startTomcatMatrixContainer(t *testing.T, ctx context.Context, target javaMatrixTarget) *javaMatrixContainer {

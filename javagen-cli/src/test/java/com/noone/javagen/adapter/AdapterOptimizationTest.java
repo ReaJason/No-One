@@ -105,7 +105,6 @@ class AdapterOptimizationTest {
         tool.setTrafficMode(mode);
         tool.setTrafficName(gateName);
         tool.setTrafficValue(gateValue);
-        tool.setConnectorBase64(Base64.getEncoder().encodeToString(connectorBytes));
         MemShellResult result = Main.generateConnector(config, injector, tool);
         return result.getShellBytes();
     }
@@ -139,6 +138,62 @@ class AdapterOptimizationTest {
                     "header", "X-Gate", "secret", connectorBytes
             );
             auditClassBytecode(jakartaBytes, 44 + 17, true, spec.label + " Jakarta JDK 17");
+        }
+    }
+
+    @Test
+    void representativeFlattenedAdaptersFitBootstrapBudget() throws Exception {
+        byte[] connectorBytes = loadEmbeddedConnector();
+        String[][] cases = new String[][]{
+                {"tomcat/filter", "Tomcat", ShellType.FILTER},
+                {"spring_webflux/spring_webflux_web_filter", "SpringWebFlux", ShellType.SPRING_WEBFLUX_WEB_FILTER},
+                {"spring_webflux/spring_webflux_handler_function", "SpringWebFlux", ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION},
+                {"spring_webflux/spring_webflux_handler_method", "SpringWebFlux", ShellType.SPRING_WEBFLUX_HANDLER_METHOD},
+                {"spring_webflux/spring_webflux_netty_handler", "SpringWebFlux", ShellType.NETTY_HANDLER}
+        };
+        java.util.List<org.junit.jupiter.api.function.Executable> assertions = new java.util.ArrayList<>();
+        for (String[] testCase : cases) {
+            int generatedLength = -1;
+            try {
+                byte[] generated = generateAdapterBytes(testCase[1], testCase[2], false, 8,
+                        "test.budget." + testCase[0].replace('/', '.'), "header", "X-Gate", "secret", connectorBytes);
+                System.out.println("BOOTSTRAP_STUB_BYTES " + testCase[0] + " " + generated.length);
+                generatedLength = generated.length;
+            } catch (Throwable error) {
+                System.out.println("BOOTSTRAP_STUB_ERROR " + testCase[0] + " " + error);
+            }
+            final int measuredLength = generatedLength;
+            assertions.add(() -> assertTrue(measuredLength >= 0 && measuredLength <= 20480,
+                    testCase[0] + " bootstrap stub size = " + measuredLength));
+        }
+        org.junit.jupiter.api.Assertions.assertAll(assertions);
+    }
+
+    @Test
+    void servletAdapterTemplateUsesJava6BytecodeAndApis() throws Exception {
+        byte[] bytes;
+        try (InputStream in = NoOneAdapterBase.class.getResourceAsStream("NoOneAdapterBase.class")) {
+            assertNotNull(in);
+            bytes = in.readAllBytes();
+        }
+        int major = ((bytes[6] & 0xff) << 8) | (bytes[7] & 0xff);
+        assertTrue(major <= 50, "NoOneAdapterBase.class must run on Java 6");
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        for (org.objectweb.asm.tree.MethodNode method : node.methods) {
+            for (org.objectweb.asm.tree.AbstractInsnNode instruction : method.instructions) {
+                assertFalse(instruction instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode,
+                        method.name + " must not use invokedynamic");
+                if (!(instruction instanceof org.objectweb.asm.tree.MethodInsnNode)) continue;
+                org.objectweb.asm.tree.MethodInsnNode call =
+                        (org.objectweb.asm.tree.MethodInsnNode) instruction;
+                assertFalse(call.owner.equals("java/util/Base64")
+                                || call.owner.equals("java/nio/charset/StandardCharsets")
+                                || call.name.equals("addSuppressed")
+                                || call.name.equals("getContentLengthLong")
+                                || call.name.equals("setTrailerFields"),
+                        method.name + " uses a post-Java-6 API: " + call.owner + "." + call.name);
+            }
         }
     }
 
@@ -291,31 +346,32 @@ class AdapterOptimizationTest {
                     "req_param", "nn_gate", "sec+ret 1", connectorBytes
             );
             Class<?> cls = defineGenerated(bytes);
+            Object adapter = cls.getConstructor().newInstance();
             Method matches = cls.getDeclaredMethod("matchesTraffic", HttpServletRequest.class);
             matches.setAccessible(true);
 
             // Preceding malformed percent-encoding must NOT short-circuit valid subsequent nn_gate
-            assertTrue((Boolean) matches.invoke(null, mockRequest("POST", "bad=%ZZ&nn_gate=sec%2Bret%201", null, -1, null)),
+            assertTrue((Boolean) matches.invoke(adapter, mockRequest("POST", "bad=%ZZ&nn_gate=sec%2Bret%201", null, -1, null)),
                     spec.label + ": malformed preceding %ZZ should continue");
-            assertTrue((Boolean) matches.invoke(null, mockRequest("POST", "broken=%2&other=1&nn_gate=sec%2Bret%201", null, -1, null)),
+            assertTrue((Boolean) matches.invoke(adapter, mockRequest("POST", "broken=%2&other=1&nn_gate=sec%2Bret%201", null, -1, null)),
                     spec.label + ": truncated preceding %2 should continue");
 
             // Multi-value same-name param: first value mismatches, second value matches
-            assertTrue((Boolean) matches.invoke(null, mockRequest("POST", "nn_gate=foo&nn_gate=sec%2Bret%201", null, -1, null)),
+            assertTrue((Boolean) matches.invoke(adapter, mockRequest("POST", "nn_gate=foo&nn_gate=sec%2Bret%201", null, -1, null)),
                     spec.label + ": multi-value same-name param should match later occurrence");
-            assertTrue((Boolean) matches.invoke(null, mockRequest("POST", "nn_gate=%ZZ&nn_gate=sec%2Bret%201", null, -1, null)),
+            assertTrue((Boolean) matches.invoke(adapter, mockRequest("POST", "nn_gate=%ZZ&nn_gate=sec%2Bret%201", null, -1, null)),
                     spec.label + ": malformed first target value should continue to second valid occurrence");
 
             // Multi-value where none match -> false
-            assertFalse((Boolean) matches.invoke(null, mockRequest("POST", "nn_gate=foo&nn_gate=bar", null, -1, null)),
+            assertFalse((Boolean) matches.invoke(adapter, mockRequest("POST", "nn_gate=foo&nn_gate=bar", null, -1, null)),
                     spec.label + ": mismatched multi-value params must return false");
 
             // Encoded parameter key & empty segments
-            assertTrue((Boolean) matches.invoke(null, mockRequest("POST", "&&nn%5Fgate=sec%2Bret%201&tail=1", null, -1, null)),
+            assertTrue((Boolean) matches.invoke(adapter, mockRequest("POST", "&&nn%5Fgate=sec%2Bret%201&tail=1", null, -1, null)),
                     spec.label + ": URL-encoded key and empty segments should match");
 
             // Non-POST must always be rejected
-            assertFalse((Boolean) matches.invoke(null, mockRequest("GET", "nn_gate=sec%2Bret%201", null, -1, null)),
+            assertFalse((Boolean) matches.invoke(adapter, mockRequest("GET", "nn_gate=sec%2Bret%201", null, -1, null)),
                     spec.label + ": GET must never match");
 
             // Header mode multi-value headers
@@ -325,12 +381,13 @@ class AdapterOptimizationTest {
                     "header", "X-Gate", "secret", connectorBytes
             );
             Class<?> hdrCls = defineGenerated(hdrBytes);
+            Object hdrAdapter = hdrCls.getConstructor().newInstance();
             Method hdrMatches = hdrCls.getDeclaredMethod("matchesTraffic", HttpServletRequest.class);
             hdrMatches.setAccessible(true);
 
             Map<String, List<String>> multiHeaders = new LinkedHashMap<>();
             multiHeaders.put("X-Gate", Arrays.asList("wrong", "secret"));
-            assertTrue((Boolean) hdrMatches.invoke(null, mockRequest("POST", null, multiHeaders, -1, null)),
+            assertTrue((Boolean) hdrMatches.invoke(hdrAdapter, mockRequest("POST", null, multiHeaders, -1, null)),
                     spec.label + ": multi-value header should match later value");
 
             // Header mode substring match inside realistic User-Agent
@@ -340,6 +397,7 @@ class AdapterOptimizationTest {
                     "header", "User-Agent", "aBcDeF", connectorBytes
             );
             Class<?> uaCls = defineGenerated(uaBytes);
+            Object uaAdapter = uaCls.getConstructor().newInstance();
             Method uaMatches = uaCls.getDeclaredMethod("matchesTraffic", HttpServletRequest.class);
             uaMatches.setAccessible(true);
 
@@ -347,21 +405,21 @@ class AdapterOptimizationTest {
             fakeUaHeaders.put("User-Agent", Arrays.asList(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko; aBcDeF) Version/18.2 Safari/605.1.15"
             ));
-            assertTrue((Boolean) uaMatches.invoke(null, mockRequest("POST", null, fakeUaHeaders, -1, null)),
+            assertTrue((Boolean) uaMatches.invoke(uaAdapter, mockRequest("POST", null, fakeUaHeaders, -1, null)),
                     spec.label + ": User-Agent containing gate token should match");
 
             Map<String, List<String>> wrongCaseUaHeaders = new LinkedHashMap<>();
             wrongCaseUaHeaders.put("User-Agent", Arrays.asList(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko; abcdef) Version/18.2 Safari/605.1.15"
             ));
-            assertFalse((Boolean) uaMatches.invoke(null, mockRequest("POST", null, wrongCaseUaHeaders, -1, null)),
+            assertFalse((Boolean) uaMatches.invoke(uaAdapter, mockRequest("POST", null, wrongCaseUaHeaders, -1, null)),
                     spec.label + ": User-Agent with wrong-case token must not match");
 
             Map<String, List<String>> plainUaHeaders = new LinkedHashMap<>();
             plainUaHeaders.put("User-Agent", Arrays.asList(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
             ));
-            assertFalse((Boolean) uaMatches.invoke(null, mockRequest("POST", null, plainUaHeaders, -1, null)),
+            assertFalse((Boolean) uaMatches.invoke(uaAdapter, mockRequest("POST", null, plainUaHeaders, -1, null)),
                     spec.label + ": plain User-Agent without gate token must not match");
         }
     }
@@ -371,7 +429,7 @@ class AdapterOptimizationTest {
     // ------------------------------------------------------------------------
 
     @Test
-    void generatedAdapterUsesContextClassLoaderAsParent() throws Exception {
+    void generatedAdapterUsesDefiningClassLoaderAsParent() throws Exception {
         byte[] connectorBytes = loadEmbeddedConnector();
         byte[] bytes = generateAdapterBytes(
                 "Tomcat", ShellType.FILTER, false, 8,
@@ -379,69 +437,61 @@ class AdapterOptimizationTest {
         );
         Class<?> cls = defineGenerated(bytes);
 
+        ClassLoader definingLoader = cls.getClassLoader();
         ClassLoader sentinelTccl = new ClassLoader(AdapterOptimizationTest.class.getClassLoader()) {};
         ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
         try {
             Thread.currentThread().setContextClassLoader(sentinelTccl);
             Object instance = cls.getConstructor().newInstance();
-            assertSame(sentinelTccl, ((ClassLoader) instance).getParent(),
-                    "Adapter ClassLoader parent must prefer Thread context ClassLoader");
+            assertSame(definingLoader, ((ClassLoader) instance).getParent(),
+                    "Adapter ClassLoader parent must prefer its defining ClassLoader");
         } finally {
             Thread.currentThread().setContextClassLoader(prevTccl);
         }
     }
 
     @Test
-    void getConnectorDoesNotThrowLinkageErrorAfterConstructorFailure() throws Exception {
-        // Synthesize a minimal NoOneConnector class whose constructor fails on the 1st call and succeeds on the 2nd
-        FlakyConnectorTrigger.failFirst.set(true);
-        byte[] flakyConnectorBytes = buildFlakyNoOneConnectorClassBytes();
-
-        byte[] adapterBytes = generateAdapterBytes(
-                "Tomcat", ShellType.FILTER, false, 8,
-                "test.cl.NoLinkageErrorFilter", "header", "X-Gate", "secret", flakyConnectorBytes
-        );
-        Class<?> adapterCls = defineGenerated(adapterBytes);
-        Object adapter = adapterCls.getConstructor().newInstance();
-        Method getConnector = adapterCls.getDeclaredMethod("getConnector");
-        getConnector.setAccessible(true);
-
-        // 1st call: defineClass("NoOneConnector") succeeds, constructor throws RuntimeException
-        InvocationTargetException firstErr = assertThrows(InvocationTargetException.class, () -> getConnector.invoke(adapter));
-        assertTrue(firstErr.getCause() instanceof InvocationTargetException);
-        assertEquals("transient-init-failure", firstErr.getCause().getCause().getMessage());
-
-        // 2nd call: must reuse already-defined NoOneConnector class without LinkageError and succeed!
-        Object connector = assertDoesNotThrow(() -> getConnector.invoke(adapter));
-        assertNotNull(connector);
-        assertEquals("NoOneConnector", connector.getClass().getName());
-        assertSame(connector, getConnector.invoke(adapter));
+    void stagedConnectorFailureDoesNotInstallConnector() throws Exception {
+        byte[] adapterBytes = generateAdapterBytes("Tomcat", ShellType.FILTER, false, 8,
+                "test.cl.StageFailureFilter", "header", "X-Gate", "secret", new byte[0]);
+        Object adapter = defineGenerated(adapterBytes).getConstructor().newInstance();
+        byte[] psk = decodeTestPsk();
+        byte[] siteBaseId = com.noone.javagen.Nnep2TestVectors.defaultSiteBaseId(psk);
+        byte[] invalid = new byte[]{(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe};
+        String className = com.noone.javagen.ClassNameRandomizer.sampleConnectorClassName();
+        byte[] response = NoOneBootstrapFixture.invoke(adapter, NoOneBootstrapFixture.stageFrame(
+                psk, siteBaseId, invalid, className, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
+                0, 1, invalid, invalid.length, false));
+        assertEquals("load_failed", NoOneBootstrapFixture.error(response, psk, siteBaseId));
+        assertNull(NoOneBootstrapFixture.connector(adapter));
+        Object connector = NoOneBootstrapFixture.stage(adapter, psk, siteBaseId);
+        assertSame(connector, NoOneBootstrapFixture.connector(adapter));
     }
 
-    public static final class FlakyConnectorTrigger {
-        public static final AtomicBoolean failFirst = new AtomicBoolean(true);
-
-        public static void check() {
-            if (failFirst.compareAndSet(true, false)) {
-                throw new IllegalStateException("transient-init-failure");
-            }
+    private static byte[] decodeTestPsk() {
+        byte[] result = new byte[TEST_PSK.length() / 2];
+        for (int index = 0; index < result.length; index++) {
+            result[index] = (byte) Integer.parseInt(TEST_PSK.substring(index * 2, index * 2 + 2), 16);
         }
+        return result;
     }
 
-    private static byte[] buildFlakyNoOneConnectorClassBytes() {
-        String triggerInternal = FlakyConnectorTrigger.class.getName().replace('.', '/');
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES);
-        cw.visit(Opcodes.V1_6, Opcodes.ACC_PUBLIC, "NoOneConnector", null, "java/lang/Object", null);
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "([B)V", null, null);
-        mv.visitCode();
-        mv.visitVarInsn(Opcodes.ALOAD, 0);
-        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, triggerInternal, "check", "()V", false);
-        mv.visitInsn(Opcodes.RETURN);
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
-        cw.visitEnd();
-        return cw.toByteArray();
+    private static byte[] withPaddingAttribute(byte[] classBytes, int targetLength) {
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        new ClassReader(classBytes).accept(node, 0);
+        final byte[] padding = new byte[Math.max(1, targetLength - classBytes.length)];
+        node.attrs = new ArrayList<>();
+        node.attrs.add(new org.objectweb.asm.Attribute("NoOnePadding") {
+            @Override
+            protected org.objectweb.asm.ByteVector write(ClassWriter writer, byte[] code, int codeLength,
+                                                          int maxStack, int maxLocals) {
+                writer.newUTF8("NoOnePadding");
+                return new org.objectweb.asm.ByteVector().putByteArray(padding, 0, padding.length);
+            }
+        });
+        ClassWriter writer = new ClassWriter(0);
+        node.accept(writer);
+        return writer.toByteArray();
     }
 
     // ------------------------------------------------------------------------
@@ -461,11 +511,11 @@ class AdapterOptimizationTest {
             Method readBody = cls.getDeclaredMethod("readBody", HttpServletRequest.class);
             readBody.setAccessible(true);
 
-            // Below minimum frame size (10 < 31): must reject WITHOUT calling getInputStream()
+            // Below the NNEP/2.0 72-byte minimum: reject before touching the request stream.
             assertNull(readBody.invoke(null, mockRequest("POST", null, null, 10, null)),
                     spec.label + ": short Content-Length must short-circuit before stream read");
 
-            // Above maximum frame size (6 MiB > 5 MiB): must reject WITHOUT calling getInputStream()
+            // Above the NNEP/2.0 maximum frame size: reject before reading the request stream.
             assertNull(readBody.invoke(null, mockRequest("POST", null, null, 6 * 1024 * 1024, null)),
                     spec.label + ": oversized Content-Length must short-circuit before stream read");
 
@@ -479,8 +529,8 @@ class AdapterOptimizationTest {
             assertNull(readBody.invoke(null, mockRequest("POST", null, badHeader, -1, null)),
                     spec.label + ": invalid Content-Length header must short-circuit before stream read");
 
-            // Valid chunked transfer (getContentLength == -1, no header) with 48 bytes -> succeeds
-            byte[] payload = new byte[48];
+            // A chunked 72-byte empty-payload envelope satisfies the encoded-body bounds.
+            byte[] payload = new byte[72];
             Arrays.fill(payload, (byte) 0x5A);
             byte[] read = (byte[]) readBody.invoke(null, mockRequest("POST", null, null, -1, payload));
             assertArrayEquals(payload, read, spec.label + ": chunked valid body must be read");
@@ -492,65 +542,32 @@ class AdapterOptimizationTest {
     // ------------------------------------------------------------------------
 
     @Test
-    void largeConnectorPayloadExceeding64KBConstantPoolLimitRoundtripsCleanly() throws Exception {
-        // 6a. 96KB incompressible random payload directly through NoOneConnectorGenerator:
-        // proves multi-chunk cfgConnectorChunks() splits >65,535-byte Base64 safely.
-        byte[] incompressiblePayload = new byte[96 * 1024];
-        new Random(42L).nextBytes(incompressiblePayload);
-
-        ShellConfig rawCfg = ShellConfig.builder()
-                .server("Tomcat")
-                .shellTool("NoOne")
-                .shellType(ShellType.FILTER)
-                .targetJreVersion(50) // JDK 6
-                .jakarta(false)
-                .shrink(true)
-                .debug(false)
-                .build();
-        NoOneConnectorToolConfig rawTool = new NoOneConnectorToolConfig();
-        rawTool.setShellClassName("test.large.HugeIncompressibleFilter");
-        rawTool.setShellTemplateClassName(NoOneFilterAdapter.class.getName());
-        rawTool.setPskHex(TEST_PSK);
-        rawTool.setTrafficMode("header");
-        rawTool.setTrafficName("X-Gate");
-        rawTool.setTrafficValue("secret");
-        rawTool.setConnectorBase64(Base64.getEncoder().encodeToString(incompressiblePayload));
-
-        byte[] adapterBytes = new com.noone.javagen.NoOneConnectorGenerator(rawCfg, rawTool).getBytes();
-        auditClassBytecode(adapterBytes, 50, false, "HugeIncompressibleFilter");
-
-        Class<?> cls = defineGenerated(adapterBytes);
-        Method chunksMethod = cls.getDeclaredMethod("cfgConnectorChunks");
-        chunksMethod.setAccessible(true);
-        String[] chunks = (String[]) chunksMethod.invoke(null);
-        assertTrue(chunks.length > 4, "96KB random payload should split into multiple <=16KB chunks, got " + chunks.length);
-        for (String chunk : chunks) {
-            assertTrue(chunk.length() <= 16384, "chunk exceeded 16384 chars: " + chunk.length());
-        }
-
-        Method loadMethod = cls.getDeclaredMethod("loadConnectorBytes");
-        loadMethod.setAccessible(true);
-        byte[] restored = (byte[]) loadMethod.invoke(null);
-        assertArrayEquals(incompressiblePayload, restored, "GZIP + chunked Base64 roundtrip must preserve exact bytes");
-
-        // 6b. 72KB realistic bytecode-like payload (>96KB raw Base64, previously crashed FixedValue with UTF8 string too large)
-        // end-to-end through full MemShellGenerator (Connector + Injector).
-        byte[] realConnector = loadEmbeddedConnector();
-        byte[] expandedBytecode = new byte[72 * 1024];
-        for (int off = 0; off < expandedBytecode.length; off += realConnector.length) {
-            int copy = Math.min(realConnector.length, expandedBytecode.length - off);
-            System.arraycopy(realConnector, 0, expandedBytecode, off, copy);
-        }
-        byte[] fullGenerated = generateAdapterBytes(
-                "Tomcat", ShellType.FILTER, false, 6,
-                "test.large.ExpandedConnectorFilter", "header", "X-Gate", "secret", expandedBytecode
-        );
-        auditClassBytecode(fullGenerated, 50, false, "ExpandedConnectorFilter");
-        Class<?> fullCls = defineGenerated(fullGenerated);
-        Method fullLoad = fullCls.getDeclaredMethod("loadConnectorBytes");
-        fullLoad.setAccessible(true);
-        assertArrayEquals(expandedBytecode, (byte[]) fullLoad.invoke(null),
-                "Full generator pipeline must roundtrip 72KB bytecode payload via GZIP + chunks");
+    void largeConnectorPayloadExceeding64KBTransfersOverNetworkChunks() throws Exception {
+        byte[] adapterBytes = generateAdapterBytes("Tomcat", ShellType.FILTER, false, 6,
+                "test.large.NetworkChunkFilter", "header", "X-Gate", "secret", new byte[0]);
+        auditClassBytecode(adapterBytes, 50, false, "NetworkChunkFilter");
+        Object adapter = defineGenerated(adapterBytes).getConstructor().newInstance();
+        byte[] psk = decodeTestPsk();
+        byte[] siteBaseId = com.noone.javagen.Nnep2TestVectors.defaultSiteBaseId(psk);
+        String className = com.noone.javagen.ClassNameRandomizer.sampleConnectorClassName();
+        byte[] renamed = com.noone.javagen.ClassNameRandomizer.renameClass(
+                NoOneConnectorSourceFixture.compileCurrentConnector(), className);
+        byte[] compressed = withPaddingAttribute(renamed, 72 * 1024);
+        assertTrue(compressed.length > 64 * 1024, "real connector must exercise a payload larger than 64 KiB");
+        byte[] transferId = new byte[]{8, 7, 6, 5, 4, 3, 2, 1};
+        int split = compressed.length / 2;
+        byte[] acknowledgement = NoOneBootstrapFixture.invoke(adapter, NoOneBootstrapFixture.stageFrame(
+                psk, siteBaseId, compressed, className, transferId, 0, 2,
+                Arrays.copyOf(compressed, split), compressed.length, false));
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 0, 0, 1},
+                NoOneBootstrapFixture.decryptResponse(acknowledgement, psk, siteBaseId));
+        byte[] completed = NoOneBootstrapFixture.invoke(adapter, NoOneBootstrapFixture.stageFrame(
+                psk, siteBaseId, compressed, className, transferId, 1, 2,
+                Arrays.copyOfRange(compressed, split, compressed.length), compressed.length, false));
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+                NoOneBootstrapFixture.decryptResponse(completed, psk, siteBaseId));
+        assertEquals(className, NoOneBootstrapFixture.connector(adapter).getClass().getName());
+        assertEquals("1", String.valueOf(NoOneBootstrapFixture.pingAfterStage(adapter, psk, siteBaseId).get("pong")));
     }
 
     // ------------------------------------------------------------------------

@@ -7,18 +7,18 @@ import (
 	"strings"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/traffic"
 	"noone/internal/store"
 )
 
-func (s *Service) ListTrafficProfiles(ctx context.Context) ([]nnep.TrafficProfile, error) {
+func (s *Service) ListTrafficProfiles(ctx context.Context) ([]traffic.TrafficProfile, error) {
 	records, err := s.store.ListTrafficProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	profiles := make([]nnep.TrafficProfile, 0, len(records))
+	profiles := make([]traffic.TrafficProfile, 0, len(records))
 	for _, record := range records {
-		var profile nnep.TrafficProfile
+		var profile traffic.TrafficProfile
 		if err := json.Unmarshal([]byte(record.SpecJSON), &profile); err != nil {
 			return nil, fmt.Errorf("decode traffic profile %s: %w", record.ID, err)
 		}
@@ -32,11 +32,11 @@ func (s *Service) ListTrafficProfiles(ctx context.Context) ([]nnep.TrafficProfil
 	return profiles, nil
 }
 
-func (s *Service) GetTrafficProfile(ctx context.Context, id string) (*nnep.TrafficProfile, error) {
+func (s *Service) GetTrafficProfile(ctx context.Context, id string) (*traffic.TrafficProfile, error) {
 	return s.resolveTrafficProfile(ctx, id)
 }
 
-func (s *Service) CreateTrafficProfile(ctx context.Context, profile nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
+func (s *Service) CreateTrafficProfile(ctx context.Context, profile traffic.TrafficProfile) (*traffic.TrafficProfile, error) {
 	if strings.TrimSpace(profile.Name) == "" {
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
@@ -63,7 +63,7 @@ func (s *Service) CreateTrafficProfile(ctx context.Context, profile nnep.Traffic
 	return &withHash, nil
 }
 
-func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
+func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile traffic.TrafficProfile) (*traffic.TrafficProfile, error) {
 	record, err := s.store.GetTrafficProfile(ctx, id)
 	if err != nil {
 		return nil, err
@@ -109,10 +109,10 @@ func (s *Service) DeleteTrafficProfile(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Service) PreviewTrafficProfile(profile nnep.TrafficProfile, sample []byte, now time.Time) (nnep.HTTPExchangePreview, error) {
-	preview, err := nnep.PreviewHTTPExchange(profile, sample, now)
+func (s *Service) PreviewTrafficProfile(profile traffic.TrafficProfile, sample []byte, now time.Time) (traffic.HTTPExchangePreview, error) {
+	preview, err := traffic.PreviewHTTPExchange(profile, sample, now)
 	if err != nil {
-		return nnep.HTTPExchangePreview{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return traffic.HTTPExchangePreview{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	return preview, nil
 }

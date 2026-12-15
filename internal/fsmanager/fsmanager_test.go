@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,10 +16,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/mux"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/sessiontest"
 )
 
 func TestCheckAllowedRootsRejectsTraversalAndMixedSeparators(t *testing.T) {
@@ -87,56 +96,31 @@ func TestEnsureWithinLocalDirRejectsSymlinkEscape(t *testing.T) {
 
 func newLocalNNEPFSServer(t *testing.T, handler func(args map[string][]byte) map[string][]byte) *Client {
 	t.Helper()
-	psk := bytes.Repeat([]byte{0x55}, nnep.KeySize)
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x55}, 32), func(_ context.Context, request map[string]any) map[string]any {
+		args, ok := request["args"].(map[string]any)
+		if !ok {
+			return map[string]any{"status": "error", "error_code": "invalid_args"}
 		}
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		legacyArgs := make(map[string][]byte, len(args))
+		for key, value := range args {
+			if list, isList := value.([]any); isList {
+				var parts []string
+				for _, item := range list {
+					parts = append(parts, ntlv.ScalarString(item))
+				}
+				legacyArgs[key] = []byte(strings.Join(parts, "\n"))
+			} else {
+				legacyArgs[key] = []byte(ntlv.ScalarString(value))
+			}
 		}
-		args, err := nnep.DecodeKV(reqKV["args"])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		legacyResult := handler(legacyArgs)
+		data := make(map[string]any, len(legacyResult))
+		for key, value := range legacyResult {
+			data[key] = value
 		}
-		resBytes, err := nnep.EncodeKV(handler(args))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		wire, err := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("4"),
-			"result":      resBytes,
-		}, uint32(time.Now().Unix()), nil)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	t.Cleanup(ts.Close)
-
-	tr, err := nnep.NewHTTPTransport(context.Background(), nnep.HTTPTransportOptions{
-		Endpoint: ts.URL,
-		Timeout:  5 * time.Second,
+		return map[string]any{"status": "ok", "runtime": "node", "data": data, "duration_ms": int64(4), "cache_hit": true}
 	})
-	if err != nil {
-		t.Fatalf("NewHTTPTransport: %v", err)
-	}
-	return NewClient(nnep.NewPluginClient(keys, tr), []byte("fs-plugin-bytes"), "")
+	return NewClient(sess, []byte("fs-plugin-bytes"), "")
 }
 
 func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
@@ -414,31 +398,14 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 }
 
 func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
-	psk := bytes.Repeat([]byte{0x66}, nnep.KeySize)
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
-
 	var blockCh chan struct{}
 	var inFlightCh chan struct{}
 	var chunkDelay time.Duration
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		args, err := nnep.DecodeKV(reqKV["args"])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x66}, 32), func(ctx context.Context, request map[string]any) map[string]any {
+		args, ok := request["args"].(map[string]any)
+		if !ok {
+			return map[string]any{"status": "error", "error_code": "invalid_args"}
 		}
 		if blockCh != nil {
 			select {
@@ -446,51 +413,33 @@ func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
 			default:
 			}
 			select {
-			case <-r.Context().Done():
-				return
+			case <-ctx.Done():
+				return nil
 			case <-blockCh:
 			}
 		}
 		if chunkDelay > 0 {
 			select {
-			case <-r.Context().Done():
-				return
+			case <-ctx.Done():
+				return nil
 			case <-time.After(chunkDelay):
 			}
 		}
-		resMap := map[string][]byte{
-			"ok":            []byte("1"),
+		data := map[string]any{
+			"ok":            true,
 			"resolved_path": args["path"],
 		}
-		if string(args["is_last"]) == "1" {
-			resMap["sha256"] = args["expected_sha256"]
+		if ntlv.ScalarString(args["is_last"]) == "1" {
+			data["sha256"] = args["expected_sha256"]
 		}
-		resBytes, _ := nnep.EncodeKV(resMap)
-		wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("4"),
-			"result":      resBytes,
-		}, uint32(time.Now().Unix()), nil)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	defer ts.Close()
-
-	// Bind a long-lived HTTPTransport with a large client timeout; per-call ctx controls cancellation and chunk timeout.
-	tr, err := nnep.NewHTTPTransport(context.Background(), nnep.HTTPTransportOptions{
-		Endpoint: ts.URL,
-		Timeout:  5 * time.Second,
+		return map[string]any{
+			"status": "ok", "runtime": "node", "cache_mode": "vm_context",
+			"duration_ms": int64(4), "data": data,
+		}
 	})
-	if err != nil {
-		t.Fatalf("NewHTTPTransport: %v", err)
-	}
 
-	// 1. Multi-chunk upload whose total time (4 chunks * 70ms = 280ms) exceeds chunkTimeout (180ms),
-	//    while each individual chunk completes well under 180ms -> must succeed.
 	chunkDelay = 70 * time.Millisecond
-	client := NewClientWithTimeout(nnep.NewPluginClient(keys, tr), []byte("fs-plugin"), "", 180*time.Millisecond)
+	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 180*time.Millisecond)
 	payload := bytes.Repeat([]byte("a"), 4096)
 	up, err := client.UploadReaderContext(context.Background(), "/sandbox/large.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, nil, nil)
 	if err != nil {
@@ -518,8 +467,8 @@ func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
 		t.Fatal("expected canceled ListContext to fail")
 	}
 	if !errors.Is(err, context.Canceled) {
-		var te *nnep.TransportError
-		if !errors.As(err, &te) || !errors.Is(te.Cause, context.Canceled) {
+		var te *carrier.TransportError
+		if !errors.As(err, &te) || !errors.Is(te.Err, context.Canceled) {
 			t.Fatalf("expected context.Canceled error, got %T: %v", err, err)
 		}
 	}
@@ -1102,5 +1051,1123 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 	}
 	if len(downloadWithShaFlags) != 5 || downloadWithShaFlags[4] != "1" {
 		t.Fatalf("expected 4 data chunks + 1 fallback checksum query, got %+v", downloadWithShaFlags)
+	}
+}
+
+func TestOneMiBChunkTransferClampsFrameAndDowngradesDownload(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789abcdef"), 80*1024) // 1.25 MiB
+	var stored []byte
+	var maxUploadChunkSeen int
+	var downloadChunkSizes []int
+
+	client := newLocalNNEPFSServer(t, func(args map[string][]byte) map[string][]byte {
+		action := string(args["action"])
+		switch action {
+		case "upload":
+			chunk := args["chunk"]
+			if len(chunk) > maxUploadChunkSeen {
+				maxUploadChunkSeen = len(chunk)
+			}
+			stored = append(stored, chunk...)
+			out := map[string][]byte{
+				"ok":             []byte("1"),
+				"resolved_path":  []byte("/sandbox/big.bin"),
+				"received_bytes": []byte(strconv.Itoa(len(stored))),
+			}
+			if string(args["is_last"]) == "1" {
+				sum := sha256.Sum256(stored)
+				out["sha256"] = []byte(hex.EncodeToString(sum[:]))
+			}
+			return out
+		case "download":
+			cs, _ := strconv.Atoi(string(args["chunk_size"]))
+			downloadChunkSizes = append(downloadChunkSizes, cs)
+			// Simulate legacy double-encoded endpoint rejecting chunks > 512 KiB.
+			if cs > 512*1024 {
+				return map[string][]byte{
+					"ok":            []byte("0"),
+					"error_code":    []byte("payload_too_large"),
+					"error_message": []byte("response exceeds 1 MiB frame limit"),
+				}
+			}
+			off, _ := strconv.Atoi(string(args["offset"]))
+			end := off + cs
+			if end > len(stored) {
+				end = len(stored)
+			}
+			chunk := stored[off:end]
+			eof := end >= len(stored)
+			out := map[string][]byte{
+				"ok":            []byte("1"),
+				"resolved_path": []byte("/sandbox/big.bin"),
+				"file_size":     []byte(strconv.Itoa(len(stored))),
+				"mtime":         []byte("1700000000"),
+				"offset":        []byte(strconv.Itoa(off)),
+				"next_offset":   []byte(strconv.Itoa(end)),
+				"eof":           []byte("0"),
+				"chunk":         chunk,
+			}
+			if eof {
+				out["eof"] = []byte("1")
+				sum := sha256.Sum256(stored)
+				out["sha256"] = []byte(hex.EncodeToString(sum[:]))
+			}
+			return out
+		}
+		return map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+	})
+
+	// 1. 1 MiB upload must clamp chunk size below NNEP/2.0 1 MiB frame payload limit and succeed.
+	upRes, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/big.bin", bytes.NewReader(data), int64(len(data)), true, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil || !upRes.ChecksumVerified || !bytes.Equal(stored, data) {
+		t.Fatalf("1 MiB chunk upload failed: res=%+v err=%v", upRes, err)
+	}
+	if maxUploadChunkSeen >= MaxChunkSize {
+		t.Fatalf("expected upload chunk size clamped below 1 MiB frame ceiling, saw %d", maxUploadChunkSeen)
+	}
+
+	// 2. 1 MiB download clamps below 1 MiB and automatically downgrades to 256 KiB on payload_too_large.
+	dlDest := filepath.Join(t.TempDir(), "big.bin")
+	dlRes, err := client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/big.bin", dlDest, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil || !dlRes.ChecksumVerified {
+		t.Fatalf("1 MiB chunk download failed: res=%+v err=%v", dlRes, err)
+	}
+	got, err := os.ReadFile(dlDest)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("downloaded payload mismatch: len=%d err=%v", len(got), err)
+	}
+	if len(downloadChunkSizes) < 2 || downloadChunkSizes[0] >= MaxChunkSize || downloadChunkSizes[1] != DefaultChunkSize {
+		t.Fatalf("unexpected download chunk progression: %+v", downloadChunkSizes)
+	}
+}
+
+type testDuplexServerTransport struct {
+	upCh    chan []byte
+	w       io.Writer
+	flusher http.Flusher
+	done    chan struct{}
+	mu      sync.Mutex
+	closed  bool
+}
+
+func (s *testDuplexServerTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case frame := <-s.upCh:
+		return frame, nil
+	case <-s.done:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *testDuplexServerTransport) WriteFrame(_ context.Context, wire []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return io.ErrClosedPipe
+	}
+	if _, err := io.WriteString(s.w, "data: "+base64.RawURLEncoding.EncodeToString(wire)+"\n\n"); err != nil {
+		return err
+	}
+	if s.flusher != nil {
+		s.flusher.Flush()
+	}
+	return nil
+}
+
+func (s *testDuplexServerTransport) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
+func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x44}, envelope.KeySize)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 9})
+
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 192*1024) // 3 MiB
+	sumBytes := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sumBytes[:])
+
+	var (
+		streamOpens        atomic.Int32
+		unaryDownloadCalls atomic.Int32
+		rejectStream       atomic.Bool
+		mutateMtimeOnPost  atomic.Bool
+		currentMtime       atomic.Int64
+	)
+	currentMtime.Store(1700000100)
+
+	handleUnary := func(req map[string]any) map[string]any {
+		op, _ := ntlv.GetString(req, "op")
+		switch op {
+		case "":
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "boot-duplex-1",
+				"runtime": map[string]any{
+					"language":     "java",
+					"worker_model": "resident",
+				},
+				"capabilities": map[string]any{
+					"memory_resident":   true,
+					"chunked_streaming": true,
+					"stream_staged":     true,
+					"host_track":        "java_servlet",
+				},
+				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
+				"cached_plugins": []any{"fs.manager@1.1.0"},
+				"builtin_apis":   []any{"fs.stat_read", "log.tail"},
+			}
+		case "api.call":
+			method, _ := ntlv.GetString(req, "method")
+			if method == "fs.stat_read" {
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-duplex-1",
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": "/sandbox/stream.bin",
+						"type":          "file",
+						"file_size":     int64(len(payload)),
+						"mtime":         currentMtime.Load(),
+					},
+				}
+			}
+		case "plugin_load":
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "boot-duplex-1",
+				"runtime":          "java",
+				"plugin_id":        PluginID,
+				"plugin_ver":       PluginVer,
+			}
+		case "plugin_exec":
+			args, _ := ntlv.GetMap(req, "args")
+			action := stringValue(args, "action")
+			switch action {
+			case "hash":
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-duplex-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": "/sandbox/stream.bin",
+						"file_size":     strconv.Itoa(len(payload)),
+						"mtime":         strconv.FormatInt(currentMtime.Load(), 10),
+						"checksum_algo": "sha256",
+						"checksum":      wantSHA,
+						"sha256":        wantSHA,
+					},
+				}
+			case "download":
+				unaryDownloadCalls.Add(1)
+				off, _ := strconv.Atoi(stringValue(args, "offset"))
+				cs, _ := strconv.Atoi(stringValue(args, "chunk_size"))
+				end := off + cs
+				if end > len(payload) {
+					end = len(payload)
+				}
+				chunk := payload[off:end]
+				eof := end >= len(payload)
+				data := map[string]any{
+					"ok":            "1",
+					"resolved_path": "/sandbox/stream.bin",
+					"file_size":     strconv.Itoa(len(payload)),
+					"mtime":         strconv.FormatInt(currentMtime.Load(), 10),
+					"offset":        strconv.Itoa(off),
+					"next_offset":   strconv.Itoa(end),
+					"eof":           "0",
+					"chunk":         chunk,
+				}
+				if eof {
+					data["eof"] = "1"
+					data["sha256"] = wantSHA
+				}
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-duplex-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data":             data,
+				}
+			}
+		}
+		return map[string]any{"status": "error", "error_code": "unknown_op"}
+	}
+
+	var channels sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, readErr := io.ReadAll(io.LimitReader(r.Body, envelope.MinFrameSize+envelope.MaxFramePayloadBytes+1))
+		if readErr != nil || len(raw) > envelope.MinFrameSize+envelope.MaxFramePayloadBytes {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		control, decodeErr := ntlv.DecodeMap(plain)
+		if decodeErr == nil && hdr.Mode == envelope.ModeUnaryRPC && hdr.StreamID == 0 && hdr.Flags == envelope.FlagDuplex {
+			op, _ := ntlv.GetString(control, "op")
+			channelID, channelOK := ntlv.GetString(control, "channel")
+			switch op {
+			case "duplex_down":
+				if !channelOK || len(channelID) != 32 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				upCh := make(chan []byte, 256)
+				channels.Store(channelID, upCh)
+				defer channels.Delete(channelID)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Cache-Control", "no-store, no-transform")
+				w.Header().Set("X-Accel-Buffering", "no")
+				w.WriteHeader(http.StatusOK)
+				flusher, _ := w.(http.Flusher)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				done := make(chan struct{})
+				srvTr := &testDuplexServerTransport{upCh: upCh, w: w, flusher: flusher, done: done}
+				ms, sessionErr := mux.NewSession(srvTr, mux.Config{
+					Role:       mux.RoleServer,
+					Keys:       keys,
+					EndpointID: epID,
+					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+						return handleUnary(req), 0, nil
+					},
+				})
+				if sessionErr != nil {
+					return
+				}
+				go func() {
+					for {
+						st, acceptErr := ms.AcceptStream(r.Context())
+						if acceptErr != nil {
+							return
+						}
+						go func(s *mux.Stream) {
+							streamOpens.Add(1)
+							if rejectStream.Load() {
+								_ = s.Reset("stream_unsupported", "not supported")
+								return
+							}
+							_, _ = s.Write(payload)
+							if mutateMtimeOnPost.Load() {
+								currentMtime.Add(10)
+							}
+							_ = s.Close()
+						}(st)
+					}
+				}()
+				<-r.Context().Done()
+				_ = srvTr.Close()
+				close(done)
+				_ = ms.Close()
+				return
+			case "duplex_up":
+				value, ok := channels.Load(channelID)
+				if !channelOK || !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				upCh := value.(chan []byte)
+				frames, ok := control["frames"].([]any)
+				if !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				for _, value := range frames {
+					frame, ok := value.([]byte)
+					if !ok {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					select {
+					case upCh <- frame:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				ackPlain, encodeErr := ntlv.EncodeMap(map[string]any{"status": "ok"})
+				nonce, nonceErr := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				if encodeErr != nil || nonceErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				ack, packErr := envelope.PackFrame(keys, envelope.Header{
+					Mode:       envelope.ModeUnaryRPC,
+					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
+					EndpointID: epID,
+					Nonce:      nonce,
+					TraceID:    hdr.TraceID,
+				}, ackPlain)
+				if packErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(ack)
+				return
+			}
+		}
+
+		reqMap := control
+		respBytes, _ := ntlv.EncodeMap(handleUnary(reqMap))
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		wire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:       hdr.Mode,
+			Flags:      envelope.FlagResponse,
+			EndpointID: epID,
+			Nonce:      nonce,
+			TraceID:    hdr.TraceID,
+		}, respBytes)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wire)
+	}))
+	defer srv.Close()
+
+	mgr := session.NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(session.SiteSpec{
+		SiteID:     "site-stream-dl",
+		SiteBaseID: siteBaseID,
+		PSK:        psk,
+		Endpoint:   srv.URL,
+		Timeout:    10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
+		t.Fatalf("UpgradeTransport: %v", err)
+	}
+
+	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 10*time.Second)
+
+	// 1. Stream download with SHA-256 verification uses OpenStream and zero unary download chunks.
+	dest1 := filepath.Join(t.TempDir(), "stream-sha.bin")
+	var lastProgress TransferProgress
+	res1, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/stream.bin", dest1, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, func(p TransferProgress) { lastProgress = p })
+	if err != nil {
+		t.Fatalf("stream download (sha256) failed: %v", err)
+	}
+	if !res1.ChecksumVerified || res1.SHA256 != wantSHA || res1.FileSize != int64(len(payload)) {
+		t.Fatalf("unexpected stream download response: %+v", res1)
+	}
+	if streamOpens.Load() != 1 || unaryDownloadCalls.Load() != 0 {
+		t.Fatalf("expected 1 stream open and 0 unary download calls, got streams=%d unary=%d", streamOpens.Load(), unaryDownloadCalls.Load())
+	}
+	if lastProgress.TransferredBytes != int64(len(payload)) || lastProgress.TotalBytes != int64(len(payload)) {
+		t.Fatalf("unexpected final progress: %+v", lastProgress)
+	}
+	got1, err := os.ReadFile(dest1)
+	if err != nil || !bytes.Equal(got1, payload) {
+		t.Fatalf("downloaded file mismatch: err=%v len=%d", err, len(got1))
+	}
+
+	// 2. Stream download with checksum disabled verifies mtime via post-stat and detects mid-download changes.
+	dest2 := filepath.Join(t.TempDir(), "stream-none.bin")
+	res2, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/stream.bin", dest2, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumNone,
+	}, []string{"/sandbox"}, nil)
+	if err != nil || res2.ChecksumVerified {
+		t.Fatalf("stream download (none) failed: res=%+v err=%v", res2, err)
+	}
+	mutateMtimeOnPost.Store(true)
+	destMut := filepath.Join(t.TempDir(), "stream-mutated.bin")
+	if _, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/stream.bin", destMut, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumNone,
+	}, []string{"/sandbox"}, nil); err == nil {
+		t.Fatal("expected mid-download mtime mutation to fail")
+	}
+	mutateMtimeOnPost.Store(false)
+
+	// 3. Stream unsupported falls back seamlessly to unary chunked download.
+	rejectStream.Store(true)
+	dest3 := filepath.Join(t.TempDir(), "fallback.bin")
+	res3, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/stream.bin", dest3, TransferOptions{
+		ChunkSize:         MaxChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil || !res3.ChecksumVerified || res3.SHA256 != wantSHA {
+		t.Fatalf("fallback download failed: res=%+v err=%v", res3, err)
+	}
+	if unaryDownloadCalls.Load() == 0 {
+		t.Fatal("expected unary chunked fallback calls when stream was rejected")
+	}
+}
+
+func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x45}, envelope.KeySize)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 11})
+
+	textData := []byte("alpha\nbeta\ngamma\n")
+	binData := []byte{0x00, 0x01, 0xFE, 0xFF, 0x42}
+	textSHA := sha256.Sum256(textData)
+	textSHAHex := hex.EncodeToString(textSHA[:])
+	textMD5 := md5.Sum(textData)
+	textMD5Hex := hex.EncodeToString(textMD5[:])
+
+	var (
+		apiCalls        atomic.Int32
+		pluginExecCalls atomic.Int32
+		omitAPIHashMD5  atomic.Bool
+	)
+
+	handleUnary := func(req map[string]any) map[string]any {
+		op, _ := ntlv.GetString(req, "op")
+		switch op {
+		case "":
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "boot-decl-1",
+				"runtime":          map[string]any{"language": "java"},
+				"capabilities":     map[string]any{"memory_resident": true},
+				"limits":           map[string]any{"max_payload_bytes": int32(262144)},
+				"cached_plugins":   []any{"fs.manager@1.1.0"},
+				"builtin_apis":     []any{"fs.stat_read"},
+			}
+		case "api.call":
+			apiCalls.Add(1)
+			method, _ := ntlv.GetString(req, "method")
+			if method != "fs.stat_read" {
+				return map[string]any{"status": "error", "error_code": "unknown_api"}
+			}
+			args, _ := ntlv.GetMap(req, "args")
+			action := stringValue(args, "action")
+			target := stringValue(args, "path")
+			switch action {
+			case "list":
+				entriesJSON, _ := json.Marshal([]Entry{
+					{Name: "z.txt", Path: "/sandbox/z.txt", Type: "file", Size: 20},
+					{Name: "a.txt", Path: "/sandbox/a.txt", Type: "file", Size: 10},
+				})
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-decl-1",
+					"data": map[string]any{
+						"resolved_path": target,
+						"total":         int64(2),
+						"page":          int64(1),
+						"page_size":     int64(100),
+						"has_more":      false,
+						"entries":       string(entriesJSON),
+					},
+				}
+			case "read":
+				switch target {
+				case "/sandbox/text.txt":
+					return map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-decl-1",
+						"data": map[string]any{
+							"resolved_path": target,
+							"file_size":     int64(len(textData)),
+							"offset":        int64(0),
+							"next_offset":   int64(len(textData)),
+							"eof":           true,
+							"content":       textData,
+						},
+					}
+				case "/sandbox/bin.dat":
+					return map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-decl-1",
+						"data": map[string]any{
+							"resolved_path": target,
+							"file_size":     int64(len(binData)),
+							"offset":        int64(0),
+							"next_offset":   int64(len(binData)),
+							"eof":           true,
+							"content":       binData,
+						},
+					}
+				case "/sandbox":
+					return map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-decl-1",
+						"data": map[string]any{
+							"resolved_path": target,
+							"entries":       "[]",
+						},
+					}
+				default:
+					return map[string]any{
+						"status":           "error",
+						"boot_instance_id": "boot-decl-1",
+						"error_code":       "path_not_found",
+						"error_message":    "not found",
+					}
+				}
+			case "hash":
+				data := map[string]any{
+					"resolved_path": target,
+					"file_size":     int64(len(textData)),
+					"mtime":         int64(1700000200),
+					"sha256":        textSHAHex,
+				}
+				if !omitAPIHashMD5.Load() {
+					data["md5"] = textMD5Hex
+				}
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-decl-1",
+					"data":             data,
+				}
+			}
+		case "plugin_exec":
+			pluginExecCalls.Add(1)
+			args, _ := ntlv.GetMap(req, "args")
+			action := stringValue(args, "action")
+			target := stringValue(args, "path")
+			switch action {
+			case "list":
+				entriesJSON, _ := json.Marshal([]Entry{
+					{Name: "z.txt", Path: "/sandbox/z.txt", Type: "file", Size: 20},
+					{Name: "a.txt", Path: "/sandbox/a.txt", Type: "file", Size: 10},
+				})
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-decl-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": target,
+						"parent_path":   "/",
+						"total":         "2",
+						"page":          "1",
+						"page_size":     "100",
+						"has_more":      "0",
+						"entries":       entriesJSON,
+					},
+				}
+			case "read":
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-decl-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": target,
+						"file_size":     strconv.Itoa(len(textData)),
+						"offset":        "0",
+						"next_offset":   strconv.Itoa(len("beta\n")),
+						"eof":           "1",
+						"is_binary":     "0",
+						"encoding":      "utf-8",
+						"content":       []byte("beta\n"),
+					},
+				}
+			case "hash":
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-decl-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": target,
+						"file_size":     strconv.Itoa(len(textData)),
+						"mtime":         "1700000200",
+						"checksum_algo": "md5",
+						"checksum":      textMD5Hex,
+						"md5":           textMD5Hex,
+					},
+				}
+			}
+		}
+		return map[string]any{"status": "error", "error_code": "unknown_op"}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		hdr, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reqMap, err := ntlv.DecodeMap(plain)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		respBytes, _ := ntlv.EncodeMap(handleUnary(reqMap))
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		wire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:       hdr.Mode,
+			Flags:      envelope.FlagResponse,
+			EndpointID: epID,
+			Nonce:      nonce,
+			TraceID:    hdr.TraceID,
+		}, respBytes)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wire)
+	}))
+	defer srv.Close()
+
+	mgr := session.NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(session.SiteSpec{
+		SiteID:     "site-decl-fs",
+		SiteBaseID: siteBaseID,
+		PSK:        psk,
+		Endpoint:   srv.URL,
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 5*time.Second)
+
+	// 1. Default list uses declarative fs.stat_read, sorts entries by name asc, and derives ParentPath.
+	listResp, err := client.ListContext(ctx, ListRequest{Path: "/sandbox", AllowedRoots: []string{"/sandbox"}})
+	if err != nil {
+		t.Fatalf("declarative ListContext: %v", err)
+	}
+	if listResp.ParentPath != "/" || len(listResp.Entries) != 2 || listResp.Entries[0].Name != "a.txt" || listResp.Entries[1].Name != "z.txt" {
+		t.Fatalf("unexpected declarative list response: %+v", listResp)
+	}
+	if apiCalls.Load() != 1 || pluginExecCalls.Load() != 0 {
+		t.Fatalf("expected 1 api.call and 0 plugin_exec, got api=%d plugin=%d", apiCalls.Load(), pluginExecCalls.Load())
+	}
+
+	// 2. Non-default sort falls back to fs.manager plugin.
+	if _, err := client.ListContext(ctx, ListRequest{Path: "/sandbox", Sort: "size", Order: "desc", AllowedRoots: []string{"/sandbox"}}); err != nil {
+		t.Fatalf("fallback ListContext(sort=size): %v", err)
+	}
+	if pluginExecCalls.Load() != 1 {
+		t.Fatalf("expected plugin_exec fallback for sort=size, got %d", pluginExecCalls.Load())
+	}
+
+	// 3. Bytes read <= 256 KiB uses declarative fs.stat_read (text, binary hex preview, directory -> not_a_file).
+	txtResp, err := client.ReadContext(ctx, ReadRequest{Path: "/sandbox/text.txt", Mode: "bytes", Limit: 1024, AllowedRoots: []string{"/sandbox"}})
+	if err != nil || txtResp.IsBinary || txtResp.ContentText != string(textData) {
+		t.Fatalf("declarative text ReadContext: res=%+v err=%v", txtResp, err)
+	}
+	binResp, err := client.ReadContext(ctx, ReadRequest{Path: "/sandbox/bin.dat", Mode: "bytes", Limit: 1024, AllowedRoots: []string{"/sandbox"}})
+	if err != nil || !binResp.IsBinary || binResp.ContentHex != hex.EncodeToString(binData) {
+		t.Fatalf("declarative binary ReadContext: res=%+v err=%v", binResp, err)
+	}
+	if _, err := client.ReadContext(ctx, ReadRequest{Path: "/sandbox", Mode: "bytes", Limit: 1024, AllowedRoots: []string{"/sandbox"}}); err == nil {
+		t.Fatal("expected not_a_file when reading a directory")
+	} else {
+		var fsErr *Error
+		if !errors.As(err, &fsErr) || fsErr.Code != "not_a_file" {
+			t.Fatalf("expected not_a_file error, got %v", err)
+		}
+	}
+	if pluginExecCalls.Load() != 1 {
+		t.Fatalf("declarative reads should not invoke plugin_exec, got %d", pluginExecCalls.Load())
+	}
+
+	// 4. Lines mode falls back to fs.manager plugin.
+	lineResp, err := client.ReadContext(ctx, ReadRequest{Path: "/sandbox/text.txt", Mode: "lines", StartLine: 2, Limit: 1, AllowedRoots: []string{"/sandbox"}})
+	if err != nil || lineResp.ContentText != "beta\n" {
+		t.Fatalf("fallback lines ReadContext: res=%+v err=%v", lineResp, err)
+	}
+	if pluginExecCalls.Load() != 2 {
+		t.Fatalf("expected plugin_exec fallback for lines mode, got %d", pluginExecCalls.Load())
+	}
+
+	// 5. Hash uses declarative fs.stat_read and falls back when requested digest field is absent.
+	hashSHA, err := client.HashFileContext(ctx, "/sandbox/text.txt", ChecksumSHA256, []string{"/sandbox"})
+	if err != nil || hashSHA.SHA256 != textSHAHex || hashSHA.FileSize != int64(len(textData)) {
+		t.Fatalf("declarative HashFileContext(sha256): res=%+v err=%v", hashSHA, err)
+	}
+	if pluginExecCalls.Load() != 2 {
+		t.Fatalf("declarative sha256 hash should not invoke plugin_exec, got %d", pluginExecCalls.Load())
+	}
+	omitAPIHashMD5.Store(true)
+	hashMD5, err := client.HashFileContext(ctx, "/sandbox/text.txt", ChecksumMD5, []string{"/sandbox"})
+	if err != nil || hashMD5.MD5 != textMD5Hex {
+		t.Fatalf("fallback HashFileContext(md5): res=%+v err=%v", hashMD5, err)
+	}
+	if pluginExecCalls.Load() != 3 {
+		t.Fatalf("expected plugin_exec fallback when declarative hash lacks md5, got %d", pluginExecCalls.Load())
+	}
+}
+
+func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x46}, envelope.KeySize)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 12})
+
+	payload := bytes.Repeat([]byte("upload-stream-block-"), 32*1024) // 640 KiB
+	sumBytes := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sumBytes[:])
+
+	var (
+		mu               sync.Mutex
+		storedFiles      = map[string][]byte{}
+		uploadChunks     = map[string]*bytes.Buffer{}
+		streamOpens      atomic.Int32
+		unaryUploadCalls atomic.Int32
+		rejectStream     atomic.Bool
+	)
+
+	handleUnary := func(req map[string]any) map[string]any {
+		op, _ := ntlv.GetString(req, "op")
+		switch op {
+		case "":
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "boot-up-1",
+				"runtime":          map[string]any{"language": "java", "worker_model": "resident"},
+				"capabilities": map[string]any{
+					"memory_resident":   true,
+					"chunked_streaming": true,
+					"stream_staged":     true,
+					"host_track":        "java_servlet",
+				},
+				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
+				"cached_plugins": []any{"fs.manager@1.1.0"},
+				"builtin_apis":   []any{"fs.stat_read"},
+			}
+		case "api.call":
+			method, _ := ntlv.GetString(req, "method")
+			if method == "fs.stat_read" {
+				args, _ := ntlv.GetMap(req, "args")
+				target := stringValue(args, "path")
+				mu.Lock()
+				data, ok := storedFiles[target]
+				mu.Unlock()
+				if !ok {
+					return map[string]any{"status": "error", "error_code": "path_not_found"}
+				}
+				sum := sha256.Sum256(data)
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-up-1",
+					"data": map[string]any{
+						"resolved_path": target,
+						"file_size":     int64(len(data)),
+						"mtime":         int64(1700000300),
+						"sha256":        hex.EncodeToString(sum[:]),
+					},
+				}
+			}
+		case "plugin_exec":
+			args, _ := ntlv.GetMap(req, "args")
+			action := stringValue(args, "action")
+			target := stringValue(args, "path")
+			if action == "upload" {
+				unaryUploadCalls.Add(1)
+				uid := stringValue(args, "upload_id")
+				chunk := bytesValue(args, "chunk")
+				mu.Lock()
+				buf, ok := uploadChunks[uid]
+				if !ok {
+					buf = &bytes.Buffer{}
+					uploadChunks[uid] = buf
+				}
+				buf.Write(chunk)
+				isLast := stringValue(args, "is_last") == "1"
+				var out map[string]any
+				if isLast {
+					finalBytes := append([]byte(nil), buf.Bytes()...)
+					storedFiles[target] = finalBytes
+					delete(uploadChunks, uid)
+					sum := sha256.Sum256(finalBytes)
+					out = map[string]any{
+						"ok":             "1",
+						"resolved_path":  target,
+						"received_bytes": strconv.Itoa(len(finalBytes)),
+						"sha256":         hex.EncodeToString(sum[:]),
+					}
+				} else {
+					out = map[string]any{
+						"ok":            "1",
+						"resolved_path": target,
+					}
+				}
+				mu.Unlock()
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-up-1",
+					"runtime":          "java",
+					"plugin_id":        PluginID,
+					"plugin_ver":       PluginVer,
+					"cache_hit":        true,
+					"data":             out,
+				}
+			}
+		}
+		return map[string]any{"status": "error", "error_code": "unknown_op"}
+	}
+
+	var channels sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, readErr := io.ReadAll(io.LimitReader(r.Body, envelope.MinFrameSize+envelope.MaxFramePayloadBytes+1))
+		if readErr != nil || len(raw) > envelope.MinFrameSize+envelope.MaxFramePayloadBytes {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		control, decodeErr := ntlv.DecodeMap(plain)
+		if decodeErr == nil && hdr.Mode == envelope.ModeUnaryRPC && hdr.StreamID == 0 && hdr.Flags == envelope.FlagDuplex {
+			op, _ := ntlv.GetString(control, "op")
+			channelID, channelOK := ntlv.GetString(control, "channel")
+			switch op {
+			case "duplex_down":
+				upCh := make(chan []byte, 256)
+				channels.Store(channelID, upCh)
+				defer channels.Delete(channelID)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Cache-Control", "no-store, no-transform")
+				w.WriteHeader(http.StatusOK)
+				flusher, _ := w.(http.Flusher)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				done := make(chan struct{})
+				srvTr := &testDuplexServerTransport{upCh: upCh, w: w, flusher: flusher, done: done}
+				ms, sessionErr := mux.NewSession(srvTr, mux.Config{
+					Role:       mux.RoleServer,
+					Keys:       keys,
+					EndpointID: epID,
+					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+						return handleUnary(req), 0, nil
+					},
+				})
+				if sessionErr != nil {
+					return
+				}
+				go func() {
+					for {
+						st, acceptErr := ms.AcceptStream(r.Context())
+						if acceptErr != nil {
+							return
+						}
+						go func(s *mux.Stream) {
+							streamOpens.Add(1)
+							if rejectStream.Load() {
+								_ = s.Reset("stream_unsupported", "upload stream unsupported")
+								return
+							}
+							args := s.Args()
+							target := stringValue(args, "path")
+							overwrite := boolValue(args, "overwrite")
+							mu.Lock()
+							_, exists := storedFiles[target]
+							mu.Unlock()
+							if exists && !overwrite {
+								_ = s.Reset("file_exists", "file already exists")
+								return
+							}
+							received, readAllErr := io.ReadAll(s)
+							if readAllErr != nil {
+								_ = s.Reset("io_error", readAllErr.Error())
+								return
+							}
+							mu.Lock()
+							storedFiles[target] = received
+							mu.Unlock()
+							_ = s.Close()
+						}(st)
+					}
+				}()
+				<-r.Context().Done()
+				_ = srvTr.Close()
+				close(done)
+				_ = ms.Close()
+				return
+			case "duplex_up":
+				value, ok := channels.Load(channelID)
+				if !channelOK || !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				upCh := value.(chan []byte)
+				frames, _ := control["frames"].([]any)
+				for _, item := range frames {
+					frame, ok := item.([]byte)
+					if !ok {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					select {
+					case upCh <- frame:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				ackPlain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
+				nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				ack, _ := envelope.PackFrame(keys, envelope.Header{
+					Mode:       envelope.ModeUnaryRPC,
+					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
+					EndpointID: epID,
+					Nonce:      nonce,
+					TraceID:    hdr.TraceID,
+				}, ackPlain)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(ack)
+				return
+			}
+		}
+
+		respBytes, _ := ntlv.EncodeMap(handleUnary(control))
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		wire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:       hdr.Mode,
+			Flags:      envelope.FlagResponse,
+			EndpointID: epID,
+			Nonce:      nonce,
+			TraceID:    hdr.TraceID,
+		}, respBytes)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wire)
+	}))
+	defer srv.Close()
+
+	mgr := session.NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(session.SiteSpec{
+		SiteID:     "site-stream-up",
+		SiteBaseID: siteBaseID,
+		PSK:        psk,
+		Endpoint:   srv.URL,
+		Timeout:    10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
+		t.Fatalf("UpgradeTransport: %v", err)
+	}
+	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 10*time.Second)
+
+	// 1. Stream upload with SHA-256 verification uses OpenStream and zero unary upload calls.
+	var lastProgress TransferProgress
+	res1, err := client.UploadReaderWithOptionsContext(ctx, "/sandbox/up.bin", bytes.NewReader(payload), int64(len(payload)), false, TransferOptions{
+		ChunkSize:         DefaultChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, func(p TransferProgress) { lastProgress = p })
+	if err != nil {
+		t.Fatalf("stream upload failed: %v", err)
+	}
+	if !res1.ChecksumVerified || res1.SHA256 != wantSHA || res1.ReceivedBytes != int64(len(payload)) {
+		t.Fatalf("unexpected stream upload response: %+v", res1)
+	}
+	if streamOpens.Load() != 1 || unaryUploadCalls.Load() != 0 {
+		t.Fatalf("expected 1 stream open and 0 unary uploads, got streams=%d unary=%d", streamOpens.Load(), unaryUploadCalls.Load())
+	}
+	if lastProgress.TransferredBytes != int64(len(payload)) || lastProgress.TotalBytes != int64(len(payload)) {
+		t.Fatalf("unexpected final upload progress: %+v", lastProgress)
+	}
+	mu.Lock()
+	gotStored := append([]byte(nil), storedFiles["/sandbox/up.bin"]...)
+	mu.Unlock()
+	if !bytes.Equal(gotStored, payload) {
+		t.Fatalf("uploaded payload mismatch: len=%d", len(gotStored))
+	}
+
+	// 2. Zero-byte stream upload succeeds cleanly.
+	resEmpty, err := client.UploadReaderWithOptionsContext(ctx, "/sandbox/empty.bin", bytes.NewReader(nil), 0, false, TransferOptions{
+		ChunkSize:         DefaultChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil || !resEmpty.ChecksumVerified || resEmpty.ReceivedBytes != 0 {
+		t.Fatalf("empty stream upload failed: res=%+v err=%v", resEmpty, err)
+	}
+
+	// 3. overwrite=false maps StreamReset(file_exists) to already_exists without falling back to unary.
+	overwriteFalse := false
+	_, err = client.UploadReaderWithOptionsContext(ctx, "/sandbox/up.bin", bytes.NewReader([]byte("x")), 1, false, TransferOptions{
+		ChunkSize:         DefaultChunkSize,
+		ChecksumAlgorithm: ChecksumNone,
+		Overwrite:         &overwriteFalse,
+	}, []string{"/sandbox"}, nil)
+	var fsErr *Error
+	if !errors.As(err, &fsErr) || fsErr.Code != "already_exists" {
+		t.Fatalf("expected already_exists from stream reset, got %v", err)
+	}
+	if unaryUploadCalls.Load() != 0 {
+		t.Fatalf("already_exists must not fall back to unary upload, got %d calls", unaryUploadCalls.Load())
+	}
+
+	// 4. createParents=true uses unary chunked upload directly.
+	if _, err := client.UploadReaderWithOptionsContext(ctx, "/sandbox/sub/new.bin", bytes.NewReader([]byte("hello")), 5, true, TransferOptions{
+		ChunkSize:         DefaultChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil); err != nil {
+		t.Fatalf("createParents unary upload failed: %v", err)
+	}
+	if unaryUploadCalls.Load() == 0 {
+		t.Fatal("expected createParents=true to use unary upload")
+	}
+
+	// 5. StreamReset(stream_unsupported) rewinds seekable reader and falls back seamlessly to unary upload.
+	unaryBefore := unaryUploadCalls.Load()
+	rejectStream.Store(true)
+	resFallback, err := client.UploadReaderWithOptionsContext(ctx, "/sandbox/fallback.bin", bytes.NewReader(payload), int64(len(payload)), false, TransferOptions{
+		ChunkSize:         DefaultChunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+	}, []string{"/sandbox"}, nil)
+	if err != nil || !resFallback.ChecksumVerified || resFallback.SHA256 != wantSHA {
+		t.Fatalf("fallback upload failed: res=%+v err=%v", resFallback, err)
+	}
+	if unaryUploadCalls.Load() <= unaryBefore {
+		t.Fatal("expected unary fallback upload calls after stream_unsupported")
 	}
 }

@@ -1,117 +1,188 @@
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.util.Vector;
+import java.util.Hashtable;
+import java.util.Map;
 
-/**
- * Loads single dist/NoOneConnector.class via ClassLoader.defineClass(),
- * runs all P0 plugin & diag.sys_info wire frames from plugin_fixture_java.json
- * strictly through Object#equals(Object[]), and writes plugin_out_java*.json.
- */
 public final class PluginHarness extends ClassLoader {
-
     private static byte[] readAllBytes(String path) throws Exception {
-        FileInputStream fis = new FileInputStream(path);
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        FileInputStream in = new FileInputStream(path);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
         int n;
-        while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
-        fis.close();
-        return bos.toByteArray();
+        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        in.close();
+        return out.toByteArray();
     }
 
-    private static byte[] hexDecode(String s) {
-        int len = s.length() / 2;
-        byte[] out = new byte[len];
-        for (int i = 0; i < len; i++) {
-            out[i] = (byte) ((Character.digit(s.charAt(i * 2), 16) << 4) | Character.digit(s.charAt(i * 2 + 1), 16));
-        }
-        return out;
+    private Class loadSingle(byte[] bytes) {
+        return defineClass("NoOneConnector", bytes, 0, bytes.length);
     }
 
-    private static String hexEncode(byte[] b) {
-        String d = "0123456789abcdef";
-        StringBuffer sb = new StringBuffer(b.length * 2);
-        for (int i = 0; i < b.length; i++) {
-            int v = b[i] & 0xff;
-            sb.append(d.charAt(v >>> 4)).append(d.charAt(v & 0x0f));
-        }
-        return sb.toString();
+    private static int requestSequence;
+
+    private static byte[] pack(byte[] enc, byte[] mac, byte[] endpoint, byte[] magic, byte[] plain) throws Exception {
+        byte[] wire = new byte[72 + plain.length];
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x20;
+        System.arraycopy(endpoint, 0, wire, 4, 16);
+        long now = System.currentTimeMillis() / 1000L;
+        wire[20] = (byte) (now >>> 24); wire[21] = (byte) (now >>> 16); wire[22] = (byte) (now >>> 8); wire[23] = (byte) now;
+        for (int i = 24; i < 32; i++) wire[i] = (byte) (i * 7 + ++requestSequence);
+        wire[32] = 1;
+        wire[52] = (byte) (plain.length >>> 24); wire[53] = (byte) (plain.length >>> 16); wire[54] = (byte) (plain.length >>> 8); wire[55] = (byte) plain.length;
+        byte[] nonce = new byte[12]; System.arraycopy(wire, 20, nonce, 0, 12);
+        byte[] encrypted = NoOneConnector.chacha20Xor(enc, 1, nonce, plain);
+        System.arraycopy(encrypted, 0, wire, 56, encrypted.length);
+        byte[] signed = new byte[wire.length - 16]; System.arraycopy(wire, 0, signed, 0, signed.length);
+        byte[] tag = NoOneConnector.hmacSha256(mac, signed);
+        System.arraycopy(tag, 0, wire, wire.length - 16, 16);
+        return wire;
     }
 
-    private static int extractJsonInt(String json, String key) {
-        String pat = "\"" + key + "\"";
-        int idx = json.indexOf(pat);
-        int colon = json.indexOf(':', idx + pat.length());
-        int i = colon + 1;
-        while (i < json.length() && !Character.isDigit(json.charAt(i))) i++;
-        int start = i;
-        while (i < json.length() && Character.isDigit(json.charAt(i))) i++;
-        return (int) Long.parseLong(json.substring(start, i));
+    private static byte[] slice(byte[] data, int offset, int length) {
+        byte[] result = new byte[length];
+        System.arraycopy(data, offset, result, 0, length);
+        return result;
     }
 
-    private static Vector parseSteps(String json) {
-        Vector steps = new Vector();
-        int arrStart = json.indexOf("\"steps\"");
-        int pos = json.indexOf('[', arrStart);
-        while (true) {
-            int nameKey = json.indexOf("\"name\"", pos);
-            if (nameKey < 0) break;
-            int nq1 = json.indexOf('"', json.indexOf(':', nameKey) + 1);
-            int nq2 = json.indexOf('"', nq1 + 1);
-            String name = json.substring(nq1 + 1, nq2);
-
-            int wireKey = json.indexOf("\"wire_hex\"", nq2);
-            int wq1 = json.indexOf('"', json.indexOf(':', wireKey) + 1);
-            int wq2 = json.indexOf('"', wq1 + 1);
-            String wireHex = json.substring(wq1 + 1, wq2);
-            steps.addElement(new String[]{name, wireHex});
-            pos = wq2 + 1;
-        }
-        return steps;
-    }
-
-    private Class loadSingle(byte[] b) {
-        return defineClass("NoOneConnector", b, 0, b.length);
+    private static byte[] decrypt(byte[] enc, byte[] wire) {
+        byte[] nonce = new byte[12]; System.arraycopy(wire, 20, nonce, 0, 12);
+        byte[] encrypted = new byte[wire.length - 72]; System.arraycopy(wire, 56, encrypted, 0, encrypted.length);
+        return NoOneConnector.chacha20Xor(enc, 1, nonce, encrypted);
     }
 
     public static void main(String[] args) throws Exception {
-        String classFilePath = args[0];
-        String fixturePath = args[1];
-        String outPath = args[2];
-
-        byte[] classBytes = readAllBytes(classFilePath);
-        Class cls = new PluginHarness().loadSingle(classBytes);
-
-        String json = new String(readAllBytes(fixturePath), "UTF8");
-        java.util.regex.Matcher key = java.util.regex.Pattern.compile("\"psk_hex\"\\s*:\\s*\"([0-9a-fA-F]{64})\"").matcher(json);
-        if (!key.find()) throw new IllegalArgumentException("missing fixture PSK");
-        Object connector = cls.getConstructor(byte[].class).newInstance(new Object[]{hexDecode(key.group(1))});
-        int nowUnix = extractJsonInt(json, "timestamp_unix");
-        Integer nowObj = new Integer(nowUnix);
-        Vector steps = parseSteps(json);
-
-        StringBuffer out = new StringBuffer();
-        String rtName = "Java " + System.getProperty("java.version", "1.5") + " (NoOneConnector.class=" + classBytes.length + "B)";
-        out.append("{\n  \"runtime_name\": \"").append(rtName).append("\",\n  \"responses\": {\n");
-
+        Class cls = new PluginHarness().loadSingle(readAllBytes(args[0]));
+        Object connector = cls.getConstructor(new Class[]{byte[].class}).newInstance(new Object[]{new byte[32]});
+        byte[] plugin = readAllBytes(args[1]);
+        Map request = new java.util.LinkedHashMap();
+        request.put("op", "plugin_exec");
+        request.put("plugin_id", "test.kv_echo");
+        request.put("plugin_ver", "1.0");
+        request.put("payload", plugin);
+        request.put("cache", Boolean.TRUE);
+        Map arguments = new java.util.LinkedHashMap();
+        arguments.put("msg", new byte[]{0, 1, 2, (byte) 255});
+        arguments.put("nested", new java.util.LinkedHashMap());
+        request.put("args", arguments);
+        java.lang.reflect.Method encode = cls.getMethod("encodeNTLV", new Class[]{Map.class});
+        byte[] plain = (byte[]) encode.invoke(null, new Object[]{request});
+        if (plain.length > 262144) throw new RuntimeException("unexpected fixture size");
+        Map decoded = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{plain});
+        if (!(decoded.get("args") instanceof Map)) throw new RuntimeException("nested plugin args lost");
+        java.lang.reflect.Field c2eEnc = cls.getDeclaredField("c2eEncKey");
+        java.lang.reflect.Field e2cEnc = cls.getDeclaredField("e2cEncKey");
+        java.lang.reflect.Field c2eMac = cls.getDeclaredField("c2eMacKey");
+        java.lang.reflect.Field endpoint = cls.getDeclaredField("endpointId");
+        java.lang.reflect.Field magic = cls.getDeclaredField("magic");
+        c2eEnc.setAccessible(true);
+        e2cEnc.setAccessible(true);
+        c2eMac.setAccessible(true);
+        endpoint.setAccessible(true);
+        magic.setAccessible(true);
+        byte[] wire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), plain);
         byte[][] holder = new byte[1][];
-        for (int i = 0; i < steps.size(); i++) {
-            String[] st = (String[]) steps.elementAt(i);
-            byte[] reqWire = hexDecode(st[1]);
-            holder[0] = null;
-            boolean ok = connector.equals(new Object[]{reqWire, holder, nowObj});
-            if (!ok || holder[0] == null) {
-                throw new RuntimeException("Connector returned null for step " + st[0]);
-            }
-            if (i > 0) out.append(",\n");
-            out.append("    \"").append(st[0]).append("\": \"").append(hexEncode(holder[0])).append("\"");
+        if (!connector.equals((Object) new Object[]{"frame", wire, holder, new Integer(0)})) throw new RuntimeException("plugin_exec rejected");
+        byte[] responsePlain = decrypt((byte[]) e2cEnc.get(connector), holder[0]);
+        Map response = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{responsePlain});
+        if (!"ok".equals(response.get("status")) || !(response.get("data") instanceof Map)) throw new RuntimeException("dynamic plugin load/exec failed: " + response);
+        Map result = (Map) response.get("data");
+        if (!java.util.Arrays.equals(new byte[]{0, 1, 2, (byte) 255}, (byte[]) result.get("echo_msg"))) throw new RuntimeException("plugin argument mismatch");
+        System.out.println("Verified dynamic single-class plugin loading and nested plugin NTLV ABI");
+        Map invalidCall = new java.util.LinkedHashMap();
+        invalidCall.put("op", "invalid.test");
+        byte[] invalidWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector),
+                (byte[]) encode.invoke(null, new Object[]{invalidCall}));
+        if (!connector.equals((Object) new Object[]{"frame", invalidWire, holder, new Integer(0)})) throw new RuntimeException("error response rejected");
+        if ((holder[0][3] & NoOneConnector.FLAG_RESPONSE) == 0 || (holder[0][3] & NoOneConnector.FLAG_ERROR) == 0) {
+            throw new RuntimeException("error response flags missing");
         }
-        out.append("\n  }\n}\n");
+        Map error = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+        if (!"error".equals(error.get("status")) || !"unknown_op".equals(error.get("error_code"))) throw new RuntimeException("unexpected error response: " + error);
+        System.out.println("Verified encrypted error response direction and error flags");
+        String[] methods = new String[]{"sys.env_probe", "fs.stat_read", "log.tail"};
+        for (int i = 0; i < methods.length; i++) {
+            Map call = new java.util.LinkedHashMap();
+            call.put("op", "api.call");
+            call.put("method", methods[i]);
+            Map apiArgs = new java.util.LinkedHashMap();
+            if (i > 0) {
+                apiArgs.put("path", args[1]);
+                apiArgs.put("length", new Integer(37));
+            }
+            call.put("args", apiArgs);
+            byte[] callPlain = (byte[]) encode.invoke(null, new Object[]{call});
+            for (int n = 24; n < 32; n++) callPlain[callPlain.length - 1] ^= (byte) i;
+            byte[] callWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), callPlain);
+            callWire[24] ^= (byte) (i + 1);
+            // Repack with a new deterministic nonce for each request.
+            java.lang.reflect.Field rng = cls.getDeclaredField("rng");
+            rng.setAccessible(true);
+            byte[] nonce = new byte[8];
+            ((java.security.SecureRandom) rng.get(connector)).nextBytes(nonce);
+            long now = System.currentTimeMillis() / 1000L;
+            callWire[20] = (byte) (now >>> 24); callWire[21] = (byte) (now >>> 16); callWire[22] = (byte) (now >>> 8); callWire[23] = (byte) now;
+            System.arraycopy(nonce, 0, callWire, 24, 8);
+            byte[] cipher = NoOneConnector.chacha20Xor((byte[]) c2eEnc.get(connector), 1, slice(callWire, 20, 12), callPlain);
+            System.arraycopy(cipher, 0, callWire, 56, cipher.length);
+            byte[] tag = NoOneConnector.hmacSha256((byte[]) c2eMac.get(connector), slice(callWire, 0, callWire.length - 16));
+            System.arraycopy(tag, 0, callWire, callWire.length - 16, 16);
+            if (!connector.equals((Object) new Object[]{"frame", callWire, holder, new Integer(0)})) throw new RuntimeException(methods[i] + " rejected");
+            Map apiResponse = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+            if (!"ok".equals(apiResponse.get("status")) || !(apiResponse.get("data") instanceof Map)) throw new RuntimeException(methods[i] + " failed: " + apiResponse);
+        }
+        System.out.println("Verified all three declarative APIs through encrypted requests");
+        if (args.length == 6) verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5]);
+    }
 
-        FileOutputStream fos = new FileOutputStream(outPath);
-        fos.write(out.toString().getBytes("UTF8"));
-        fos.close();
-        System.out.println("Verified P0 plugin suite on " + rtName + " (" + steps.size() + " steps)");
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath) throws Exception {
+        String source = "二维 Map 参数";
+        java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
+        file.write(source.getBytes("UTF-8"));
+        file.close();
+        Object fs = Class.forName("FsManagerPlugin").newInstance();
+        Map args = new java.util.LinkedHashMap();
+        args.put("action", "read");
+        args.put("path", tempPath);
+        args.put("mode", "bytes");
+        args.put("limit", new Integer(512));
+        args.put("allowed_roots", java.util.Arrays.asList(new String[]{new java.io.File(tempPath).getParent()}));
+        Map out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager Map ABI rejected");
+        if (!source.equals(new String((byte[]) out.get("content"), "UTF-8"))) throw new RuntimeException("fs.manager Map UTF-8 mismatch");
+
+        args = new java.util.LinkedHashMap();
+        args.put("action", "write");
+        args.put("path", tempPath);
+        args.put("content", "replacement".getBytes("UTF-8"));
+        args.put("overwrite", Boolean.FALSE);
+        args.put("allowed_roots", java.util.Arrays.asList(new String[]{new java.io.File(tempPath).getParent()}));
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager overwrite guard ABI rejected");
+        if (!"0".equals(new String((byte[]) out.get("ok"), "UTF-8")) || !"already_exists".equals(new String((byte[]) out.get("error_code"), "UTF-8"))) {
+            throw new RuntimeException("fs.manager Boolean overwrite option mismatch: " + out);
+        }
+        if (!source.equals(new String(readAllBytes(tempPath), "UTF-8"))) throw new RuntimeException("fs.manager overwrite=false changed existing content");
+
+        Object cmd = Class.forName("CmdExecPlugin").newInstance();
+        args = new java.util.LinkedHashMap();
+        args.put("cmd", "printf 二维");
+        args.put("timeout_ms", new Integer(2000));
+        out = new java.util.LinkedHashMap();
+        if (!cmd.equals(new Object[]{"exec", args, out})) throw new RuntimeException("cmd.exec Map ABI rejected");
+        if (!"二维".equals(new String((byte[]) out.get("stdout"), "UTF-8"))) throw new RuntimeException("cmd.exec Map UTF-8 mismatch");
+
+        Object diag = Class.forName("DiagSysInfoPlugin").newInstance();
+        args = new java.util.LinkedHashMap();
+        args.put("scope", "basic");
+        args.put("include_env", Boolean.FALSE);
+        args.put("include_properties", Boolean.FALSE);
+        args.put("sections", java.util.Arrays.asList(new String[]{"memory", "process"}));
+        out = new java.util.LinkedHashMap();
+        if (!diag.equals(new Object[]{"exec", args, out})) throw new RuntimeException("diag.sys_info Map ABI rejected");
+        String snapshot = new String((byte[]) out.get("data"), "UTF-8");
+        if (snapshot.indexOf("\"language\":\"java\"") < 0 || snapshot.indexOf("\"env\"") >= 0 || snapshot.indexOf("\"properties\"") >= 0) {
+            throw new RuntimeException("diag.sys_info Map options mismatch");
+        }
+        System.out.println("Verified fs.manager, cmd.exec and diag.sys_info Map ABI with UTF-8 and boolean options");
     }
 }

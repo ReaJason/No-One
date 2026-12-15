@@ -3,18 +3,17 @@ package com.noone.javagen.adapter;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
-import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.util.ReferenceCountUtil;
 
-import java.net.SocketAddress;
-public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneAdapterBase implements ChannelInboundHandler {
+public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneNettyAdapterBase implements ChannelInboundHandler {
 
     private HttpRequest pendingRequest;
     private java.io.ByteArrayOutputStream pendingBody;
+    private boolean streamingHttp;
 
     public NoOneSpringWebFluxNettyHandlerAdapter() {
         super();
@@ -31,7 +30,9 @@ public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneAdapterBase impl
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        streamingHttp = false;
         releasePendingRequest();
+        callStreamBridge(new Object[]{"handle_inactive", ctx});
         ctx.fireChannelInactive();
     }
 
@@ -63,8 +64,19 @@ public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneAdapterBase impl
                 ctx.fireChannelRead(msg);
                 return;
             }
+            if (callStreamBridge(new Object[]{"is_stream_start", request})
+                    && callStreamBridge(new Object[]{"handle_http_start", ctx, request})) {
+                streamingHttp = true;
+                return;
+            }
             pendingRequest = request;
             pendingBody = new java.io.ByteArrayOutputStream();
+            return;
+        }
+        if (msg instanceof HttpContent && streamingHttp) {
+            boolean last = msg instanceof LastHttpContent;
+            if (last) streamingHttp = false;
+            if (!callStreamBridge(new Object[]{"handle_frame", ctx, msg})) ReferenceCountUtil.release(msg);
             return;
         }
         if (msg instanceof HttpContent && pendingRequest != null) {
@@ -94,6 +106,7 @@ public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneAdapterBase impl
             }
             return;
         }
+        if (callStreamBridge(new Object[]{"handle_frame", ctx, msg})) return;
         ctx.fireChannelRead(msg);
     }
 
@@ -113,21 +126,10 @@ public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneAdapterBase impl
     public void handlerAdded(ChannelHandlerContext ctx) throws Exception { }
 
     @Override
-    public void handlerRemoved(ChannelHandlerContext ctx) throws Exception { releasePendingRequest(); }
-
-    public void bind(ChannelHandlerContext ctx, SocketAddress localAddress, ChannelPromise promise) throws Exception { ctx.bind(localAddress, promise); }
-
-    public void connect(ChannelHandlerContext ctx, SocketAddress remoteAddress, SocketAddress localAddress, ChannelPromise promise) throws Exception { ctx.connect(remoteAddress, localAddress, promise); }
-
-    public void disconnect(ChannelHandlerContext ctx, ChannelPromise promise) throws Exception { ctx.disconnect(promise); }
-
-    public void close(ChannelHandlerContext ctx, ChannelPromise promise) throws Exception { ctx.close(promise); }
-
-    public void deregister(ChannelHandlerContext ctx, ChannelPromise promise) throws Exception { ctx.deregister(promise); }
-
-    public void read(ChannelHandlerContext ctx) throws Exception { ctx.read(); }
-
-    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception { ctx.write(msg, promise); }
+    public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
+        streamingHttp = false;
+        releasePendingRequest();
+    }
 
     private void releasePendingRequest() {
         HttpRequest request = pendingRequest;

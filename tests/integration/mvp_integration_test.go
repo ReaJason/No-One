@@ -29,9 +29,13 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/cmdexec"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/session"
+	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/mcpserver"
-	"noone/internal/nnep"
 	"noone/internal/scriptgen"
 	"noone/internal/secrets"
 	"noone/internal/store"
@@ -333,6 +337,52 @@ func TestFullMVPLifecycle(t *testing.T) {
 			st.Name, res.RuntimeReported, res.InitialSnapshot.RunID, len(res.InitialSnapshot.SummaryText))
 	}
 
+	t.Run("A03_BufferingProxyHTTPDuplex", func(t *testing.T) {
+		nodePSK, err := secStore.Get(siteN.CredentialRef)
+		if err != nil {
+			t.Fatalf("get Node PSK: %v", err)
+		}
+		baseIDRaw, err := hex.DecodeString(genN1.SiteBaseIDHex)
+		if err != nil || len(baseIDRaw) != envelope.SiteBaseIDSize {
+			t.Fatalf("decode Node site base ID: %v", err)
+		}
+		var baseID [envelope.SiteBaseIDSize]byte
+		copy(baseID[:], baseIDRaw)
+		manager := session.NewManager()
+		defer manager.Close()
+		endpoint, err := manager.RegisterSite(session.SiteSpec{
+			SiteID: "lab-buffered-proxy", SiteBaseID: baseID, PSK: nodePSK,
+			Endpoint: "http://127.0.0.1:28090/", Timeout: 10 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("register buffering proxy endpoint: %v", err)
+		}
+		streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		echo, err := endpoint.OpenStream(streamCtx, "echo", map[string]any{})
+		if err != nil {
+			t.Fatalf("open echo through buffering proxy: %v", err)
+		}
+		defer echo.Close()
+		payload := bytes.Repeat([]byte{0x5a}, 300*1024)
+		if _, err := echo.Write(payload); err != nil {
+			t.Fatalf("write echo through buffering proxy: %v", err)
+		}
+		if err := echo.CloseWrite(); err != nil {
+			t.Fatalf("close echo upload through buffering proxy: %v", err)
+		}
+		received, err := io.ReadAll(echo)
+		if err != nil {
+			t.Fatalf("read echo through buffering proxy: %v", err)
+		}
+		if !bytes.Equal(received, payload) {
+			t.Fatalf("buffering proxy echo mismatch: got %d bytes, want %d", len(received), len(payload))
+		}
+		if got := endpoint.ActiveTransport(); got != handshake.TransportHTTPDuplex {
+			t.Fatalf("buffering proxy active transport = %q, want %q", got, handshake.TransportHTTPDuplex)
+		}
+	})
+
 	// A03 negative: wrong PSK fails without producing a snapshot
 	t.Run("A03_WrongPSK", func(t *testing.T) {
 		wrongSite, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Wrong-PSK", Runtime: "php", Endpoint: epP})
@@ -354,8 +404,8 @@ func TestFullMVPLifecycle(t *testing.T) {
 		bizEp := "http://127.0.0.1:28089/business-only"
 		sBiz, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "BizOnly", Runtime: "php", Endpoint: bizEp})
 		_, err := svc.CheckConnection(ctx, app.AdminActor(), sBiz.ID)
-		var te *nnep.TransportError
-		if !errors.As(err, &te) || te.Code != nnep.TransportErrUnauthenticated {
+		var te *carrier.TransportError
+		if !errors.As(err, &te) || te.Code != carrier.TransportErrUnauthenticated {
 			t.Fatalf("expected unauthenticated_response for plain HTTP 200, got %v", err)
 		}
 
@@ -368,7 +418,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		jPSK, _ := secStore.Get(siteJ.CredentialRef)
 		_ = svc.SetSitePSKHex(ctx, sBadCA.ID, hex.EncodeToString(jPSK))
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sBadCA.ID)
-		if !errors.As(err, &te) || te.Code != nnep.TransportErrTLSVerifyFailed {
+		if !errors.As(err, &te) || te.Code != carrier.TransportErrTLSVerifyFailed {
 			t.Fatalf("expected tls_verify_failed with mismatched CA, got %v", err)
 		}
 		// Switch to matching Lab Root CA -> passes!
@@ -390,7 +440,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		defer redirSrv.Close()
 		sRedir, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Redir", Runtime: "php", Endpoint: redirSrv.URL})
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sRedir.ID)
-		if !errors.As(err, &te) || te.Code != nnep.TransportErrRedirectBlocked {
+		if !errors.As(err, &te) || te.Code != carrier.TransportErrRedirectBlocked {
 			t.Fatalf("expected redirect_blocked, got %v", err)
 		}
 		if targetHits.Load() != 0 {
@@ -410,7 +460,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		defer fastSvc.Close()
 		sSlow, _ := fastSvc.CreateSite(ctx, app.CreateSiteInput{Name: "Slow", Runtime: "php", Endpoint: slowSrv.URL})
 		_, _, err = fastSvc.CollectSnapshot(ctx, app.AdminActor(), sSlow.ID, "")
-		if !errors.As(err, &te) || te.Code != nnep.TransportErrTimeout {
+		if !errors.As(err, &te) || te.Code != carrier.TransportErrTimeout {
 			t.Fatalf("expected timeout error, got %v", err)
 		}
 		runs, _ := fastSvc.ListRuns(ctx, sSlow.ID, 5)
@@ -485,7 +535,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			if err != nil || len(snaps) < 2 {
 				t.Fatalf("expected >= 2 snapshots for %s (auto + manual), got %d", st.Name, len(snaps))
 			}
-			var body nnep.SysInfoSnapshot
+			var body diag.SysInfoSnapshot
 			if err := json.Unmarshal([]byte(snap.BodyJSON), &body); err != nil {
 				t.Fatalf("unmarshal snapshot body for %s: %v", st.Name, err)
 			}
@@ -493,11 +543,11 @@ func TestFullMVPLifecycle(t *testing.T) {
 				t.Fatalf("%s expected runtime %s, got %s", st.Name, st.Runtime, body.Runtime.Language)
 			}
 			if st.Runtime == "php" {
-				if body.Memory == nil || body.Memory.Model != nnep.MemoryModelRequestScoped {
+				if body.Memory == nil || body.Memory.Model != diag.MemoryModelRequestScoped {
 					t.Fatalf("PHP expected request_scoped memory model, got %+v", body.Memory)
 				}
 			} else {
-				if body.Memory == nil || body.Memory.Model != nnep.MemoryModelProcessHeap {
+				if body.Memory == nil || body.Memory.Model != diag.MemoryModelProcessHeap {
 					t.Fatalf("%s expected process_heap memory model, got %+v", st.Name, body.Memory)
 				}
 			}

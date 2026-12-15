@@ -5,9 +5,14 @@ set positional-arguments
 default:
     @just --list --unsorted
 
-# 日常桌面开发（React HMR + Go 自动重建重启）
+# 确保开发态 build/javagen 运行时就绪并与当前连接器同步
 [group('dev')]
-dev *args:
+ensure-dev-javagen:
+    ./scripts/ensure-dev-javagen.sh
+
+# 日常桌面开发（同步 JavaGen 运行时 + React HMR + Go 自动重建重启）
+[group('dev')]
+dev *args: ensure-dev-javagen
     go tool mygo dev "$@"
 
 # 单独启动前端 Vite 开发服务器
@@ -116,7 +121,7 @@ test-race *args:
 # 运行 Go 集成测试（需先启动四语言靶场）
 [group('test')]
 test-integration *args:
-    go test -v "$@" ./tests/integration/...
+    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- go test -v "$@" ./tests/integration/...
 
 # 运行五语言互通测试（支持 --skip-build）
 [group('test')]
@@ -147,12 +152,12 @@ e2e-javagen *args:
 # 启动四语言 Docker 靶场（默认 --up-only，可传 full 同时构建产物）
 [group('lab')]
 lab-up mode="--up-only":
-    ./scripts/deploy-lab.sh "$1"
+    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- ./scripts/deploy-lab.sh "$1"
 
 # 停止并移除四语言 Docker 靶场容器
 [group('lab')]
 lab-down:
-    docker compose -f lab/compose.yaml down
+    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- docker compose -f lab/compose.yaml down
 
 # 重置四语言靶场沙箱数据
 [group('lab')]

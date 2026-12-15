@@ -6,18 +6,20 @@
 
 | 组件 | 职责 | 源码与配置入口 |
 | --- | --- | --- |
-| 内置脚本生成入口 | 五语言部署 profile 定义、单文件脚本生成、预览脱敏（`RedactedPSKPlaceholder`）、高级 Java 路由分发（`GenerateWithOptions`） | [`scriptgen.go`](../../internal/scriptgen/scriptgen.go)、[`javagen.go`](../../internal/scriptgen/javagen.go)、[`types.go`](../../internal/scriptgen/types.go) |
-| 多语言流量模板注入 | 将 `TrafficProfile` 编解码、门控、载体与 Fallback 注入 PHP、Node.js、Java JSP、.NET 与 Classic ASP 脚本 | [`traffic_emit.go`](../../internal/scriptgen/traffic_emit.go) |
+| 兼容脚本生成门面 | 保留 `scriptgen.Generate*` 与 `GenerateWithOptions` 调用契约、五语言 profile 查询与预览脱敏（`RedactedPSKPlaceholder`），将内置生成委托给 `internal/builder`，将高级 Java 请求委托给 JavaGen Runner | [`scriptgen.go`](../../internal/scriptgen/scriptgen.go)、[`javagen.go`](../../internal/scriptgen/javagen.go)、[`types.go`](../../internal/scriptgen/types.go) |
+| 内置脚本构建器 | 校验构建参数、派生或接收 `SiteBaseID`、为 Java 计算 `ConnectorSHA256` 元数据、生成五语言引导部署产物与非敏感连接建议 | [`builder.go`](../../internal/builder/builder.go)、[`contract.go`](../../internal/builder/contract.go) |
+| 多语言宿主钩子 | 将 `TrafficProfile` 编解码、门控、载体、Fallback 与 PSK/`SiteBaseID` 注入五种宿主脚本，并生成不含连接器核心的认证引导加载器 | [`hooks`](../../internal/builder/hooks) |
+| 无状态源码裁剪 | 运行期按需下发 PHP 与 Classic ASP 核心时移除 `@mux:begin` 至 `@mux:end` 的持久流实现，并拒绝未配对标记 | [`prune.go`](../../internal/assets/prune.go)、[`bootstrap.go`](../../internal/comm/bootstrap/bootstrap.go) |
 | JavaGen Runner | 运行时目录发现、manifest 与依赖闭包完整性校验、前置能力矩阵校验（`ValidateOptions`）、进程组隔离与超时清理、响应与产物哈希复核 | [`runner.go`](../../internal/javagen/runner.go)、[`types.go`](../../internal/javagen/types.go)、[`proc_unix.go`](../../internal/javagen/proc_unix.go)、[`proc_windows.go`](../../internal/javagen/proc_windows.go) |
 | 动态目录查询 | 通过 `--list-servers` 与 `--list-packers` 查询并缓存运行时容器目录与 Packer 分组目录 | [`servers.go`](../../internal/javagen/servers.go)、[`packers.go`](../../internal/javagen/packers.go) |
-| Java CLI 与适配器 | 一次性 stdin/stdout JSON 协议、矩阵与 `TrafficProfile` 复核、内置 `NoOneConnector.class` 哈希核对与随机类名重映射、自包含 NNEP 适配器字节码生成 | [`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java)、[`ClassNameRandomizer.java`](../../javagen-cli/src/main/java/com/noone/javagen/ClassNameRandomizer.java)、[`NoOneConnectorToolProvider.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorToolProvider.java)、[`NoOneConnectorGenerator.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorGenerator.java)、[`NoOneAdapterBase.java`](../../javagen-cli/src/main/java/com/noone/javagen/adapter/NoOneAdapterBase.java) |
-| 打包与离线 JRE | 构建并校验 `javagen-cli.jar`、`lib/*.jar`、`manifest.json`、`sbom.json`、`licenses/` 与交叉 `jlink` 精简 JRE | [`build-assets.sh`](../../scripts/build-assets.sh)、[`build-javagen.sh`](../../scripts/build-javagen.sh)、[`javagen_distribution.py`](../../scripts/javagen_distribution.py)、[`build-jre.sh`](../../scripts/build-jre.sh) |
+| Java CLI 与适配器 | 一次性 stdin/stdout JSON 协议、矩阵与 `TrafficProfile` 复核、内置 `NoOneConnector.class` 哈希核对与随机类名重映射、自包含 NNEP 适配器字节码生成 | [`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java)、[`ClassNameRandomizer.java`](../../javagen-cli/src/main/java/com/noone/javagen/ClassNameRandomizer.java)、[`NoOneConnectorToolProvider.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorToolProvider.java)、[`NoOneConnectorGenerator.java`](../../javagen-cli/src/main/java/com/noone/javagen/NoOneConnectorGenerator.java)、[`NoOneAdapterBase.java`](../../javagen-cli/src/main/java/com/noone/javagen/adapter/NoOneAdapterBase.java)、[`NoOneWebFluxAdapterBase.java`](../../javagen-cli/src/main/java/com/noone/javagen/adapter/NoOneWebFluxAdapterBase.java)、[`NoOneNettyAdapterBase.java`](../../javagen-cli/src/main/java/com/noone/javagen/adapter/NoOneNettyAdapterBase.java)、[`bridge`](../../javagen-cli/src/main/java/com/noone/javagen/bridge) |
+| 打包与离线 JRE | 构建并校验 `javagen-cli.jar`、`lib/*.jar`、`manifest.json`、`sbom.json`、`licenses/`、开发态增量同步与交叉 `jlink` 精简 JRE | [`build-assets.sh`](../../scripts/build-assets.sh)、[`build-javagen.sh`](../../scripts/build-javagen.sh)、[`ensure-dev-javagen.sh`](../../scripts/ensure-dev-javagen.sh)、[`javagen_distribution.py`](../../scripts/javagen_distribution.py)、[`build-jre.sh`](../../scripts/build-jre.sh) |
 
 ## 主运行路径与状态流转
 
 ### 1. 内置五语言生成路径
 
-`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦：
+`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展，PHP 与 Classic ASP 始终仅支持 Unary HTTP。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`PreviewContent` 使用 `<SITE_PSK_REDACTED>` 替换 PSK。
 
 | 运行时 | 支持 profile | 默认产物文件 |
 | --- | --- | --- |
@@ -27,17 +29,20 @@
 | `nodejs` | `cjs`、`esm` | `noone-middleware.js`、`noone-middleware.mjs` |
 | `asp` | `standalone` | `noone.asp` |
 
+内置 JSP 与 ASP.NET Core、IIS `.ashx`、Node.js 宿主仅保留轻量请求门控、Unary 编解码和动态桥接槽。未 Stage 时请求入口不产生 `X-NNEP-Upgrade`、`X-NNEP-Duplex`、`Upgrade: websocket` 或 `application/grpc+nnep` 特征。显式升级后，JSP 与 Servlet 宿主委托对应 Servlet 桥接器，ASP.NET Core 使用可回收 `AssemblyLoadContext` 安装 `DotNetCoreStreamBridge`，IIS `.ashx` 使用 `NoOneMuxEngine.dll` 内置 BCL Stream 桥接，Node.js 编译 `node_mux_ext.js` 并注册可卸载的 `upgrade` 监听器。未通过 NoOne 认证的宿主升级请求继续执行原业务中间件或监听器。
+
 ### 2. JavaGen CLI 调用与发现路径
 
-1. **运行时发现（`discoverRuntimeWith`）**：按顺序查找 `NOONE_JAVAGEN_DIR` 环境变量（允许回退系统 `java`）、可执行文件同级 `javagen/`、macOS bundle `../Resources/javagen/`（发布路径仅使用随包 `jre/bin/java`）；开发态（`MYGO_DEV` / `.mygo/dev/`）额外探测 `build/javagen` 与 `javagen-cli/build/javagen-dist` 并允许回退 `JAVA_HOME` 或 `PATH` 中的 `java`。未找到时返回 `ErrUnavailable`，控制面平滑降级为仅内置模式。
+1. **运行时发现（`discoverRuntimeWith`）**：按顺序查找 `NOONE_JAVAGEN_DIR` 环境变量（允许回退系统 `java`）、可执行文件同级 `javagen/`、macOS bundle `../Resources/javagen/`（发布路径仅使用随包 `jre/bin/java`）；开发态（`MYGO_DEV` / `.mygo/dev/`）额外探测 `build/javagen` 与 `javagen-cli/build/javagen-dist`，在缺少 `build/javagen/jre` 时依次回退 `build/jre/<os>-<arch>/jre/bin/java`、`JAVA_HOME` 或 `PATH` 中的 `java`。`just dev` 启动前先运行 `ensure-dev-javagen.sh`（调用 `javagen_distribution.py check-fresh`），当 `build/javagen` 缺失、`connector_sha256` 落后于 `NoOneConnector.class` 或 `javagen-cli` 主源码变更时自动增量执行 `stageDist` 并原子发布，未设置外部 `NOONE_JAVAGEN_DIR` 时确保开发态开箱可用；未找到时返回 `ErrUnavailable`，控制面平滑降级为仅内置模式。
 2. **启动前完整性校验（`verifyRuntimeIntegrity` / `verifyIntegrityCached`）**：校验 `manifest.json` 的 `schema_version`（`noone.javagen.v1`）、`connector_sha256` 与内置 `internal/assets/dist/NoOneConnector.class` 一致、`cli_jar_sha256` 匹配 `javagen-cli.jar`，并对 `lib/*.jar` 与 `dependency_lock` 做双向 SHA-256 核对（拒绝缺失或未声明 JAR）。目录指纹未变化时复用内存缓存。
 3. **请求校验与子进程执行（`ValidateOptions` → `runCLI`）**：
    - Go 侧与 Java 侧分别校验容器/组件/JDK/Packer 组合、`TrafficProfile` 规则和独立入口必填项；非法组合返回 `unsupported_combination`。
    - 受信号量并发上限（`maxConcurrency = 2`）、单次超时（`defaultTimeout = 15s`）、stdout 上限（16 MiB）和 stderr 上限（64 KiB）保护；超时或取消时通过进程组（Unix `Setpgid` / Windows Job Object）终止整棵进程树。
    - 清理子进程环境变量中的 `MEMSHELL_PLUGINS_DIR` 并设置 JVM 属性 `memshell.plugins.dir=/nonexistent-noone-disabled`，禁止外部插件目录扫描。
    - 请求以单行 JSON 通过 `stdin` 发送（含 `psk_hex`），`stdout` 返回单行 JSON，`stderr` 脱敏过滤 `psk_hex` 后仅用于诊断。
-4. **响应复核（`validateResponse`）**：逐项校验 `schema_version`、`protocol`（`noone-nnep-1`）、`connector_sha256`、`traffic_profile_id`、`traffic_profile_hash` 以及每个 artifact 的编码（`utf8` / `base64`）与 SHA-256。
-5. **动态能力目录（`StatusWithCatalogs`）**：WebAPI `GET /api/javagen/status` 通过 `PackerCatalog`（`--list-packers`）与 `ServerCatalog`（`--list-servers`）向前端透出当前运行时支持的容器、最低目标 JRE 版本、组件类型与 Packer 分组。
+4. **响应复核（`validateResponse`）**：逐项校验 `schema_version`、`protocol`（`noone-nnep-2`）、`connector_sha256`、`traffic_profile_id`、`traffic_profile_hash` 以及每个 artifact 的编码（`utf8` / `base64`）与 SHA-256。
+5. **动态能力目录（`StatusWithCatalogs`）**：WebAPI `GET /api/javagen/status` 并行调用 `PackerCatalog`（`--list-packers`）与 `ServerCatalog`（`--list-servers`）向前端透出当前运行时支持的容器、最低目标 JRE 版本、组件类型与 Packer 分组，目录缓存绑定运行时完整性指纹（`runtimeIntegrityFingerprint`）并在桌面控制面启动时于后台非阻塞预热。
+6. **适配器展平与动态流桥接**：`flattenAdapterTemplate` 合并父类及引导协议接口，以子类入口和 Host ABI `equals` 为可达性根裁剪方法，移除 `InvocationHandler.invoke` 根与全部流宿主实现，并通过 `ClassWriter.COMPUTE_FRAMES` 重算栈映射帧。三个默认基类不再包含 `cfgConnectorChunks`、`cfgConnectorClassName` 或 `loadConnectorBytes`，仅保留流量门控、认证引导、共享连接器引用与动态桥接槽；连接器核心在首次通信时由控制面下发，经独立子 `ClassLoader` 定义随机类名并绑定宿主钩子。`exportStreamBridges` 导出 Servlet/Jakarta Servlet（major 50）和 WebFlux/Netty（major 52）四个产物，Jakarta 版本通过 ASM 重映射 `javax/servlet/` 引用。WebSocket、HTTPDuplex、gRPC、gRPC-Web、会话隔离与 60 秒空闲回收均位于动态桥接器；`NoOneRawWebSocketAdapter` 采用纯 WebSocket 引导架构：仅匹配 `GET` + `Upgrade: websocket` + 有效 `X-NNEP-Upgrade` 的升级请求，非 WebSocket 请求（含 HTTP `POST`）直接交由 `chain.doFilter` 透传；`onStart` 在未引导连接器或未装载 `NoOneMuxEngine` 时保持连接开放以通过二进制帧完成 `OpStageChunk` 引导、握手与 `transport_stage`，装载完成后升级为全双工 `mux_open`/`mux_feed` 会话；字节码生成阶段对 `NoOneRawWebSocketAdapter` 跳过全部 HTTP 载体与响应方法特化并裁剪不可达方法与未引用字段（目标 JDK 11+ 同时切换为 JDK 内置 `ChaCha20`）。Servlet、WebFlux、Netty 适配器在请求载体解码后识别 `FlagDuplex`，将响应载体、编码、模板前后缀、响应头与状态码传给桥接器；桥接器验证带内控制帧后建立 SSE 下行或生成上行认证 ACK。Listener 适配器保持 Servlet 2.5 接口兼容。
 
 ### 3. 能力矩阵与参数归一化
 
@@ -45,12 +50,12 @@ Go `supportedContainerComponents` 与 `Main.java` 共同维护允许生成的容
 
 | 维度 | 当前支持范围 |
 | --- | --- |
-| 容器（18 类） | `tomcat`、`jetty`、`jetty5`、`undertow`、`spring_mvc`、`spring_webflux`、`struts2`、`jboss`、`resin`、`resin2`、`weblogic`、`websphere`、`glassfish`、`tongweb`、`bes`、`inforsuite`、`apusic`、`xxljob` |
-| 核心组件类别 | Servlet/Jakarta Servlet 系列的 `filter`、`valve`、`listener`、`servlet`、`upgrade`、`customizer`、`raw_websocket` 与 Agent 挂载点；Spring MVC 的 `spring_interceptor`、`spring_controller`、`spring_agent_framework_servlet`；Spring WebFlux 的 `spring_webflux_filter`、`spring_webflux_netty_handler`、`spring_webflux_handler_method`、`spring_webflux_handler_function`；`struts2_action`；`xxljob_netty_handler` |
+| 容器（17 类） | `tomcat`、`jetty`、`jetty5`、`undertow`、`spring_mvc`、`spring_webflux`、`jboss`、`resin`、`resin2`、`weblogic`、`websphere`、`glassfish`、`tongweb`、`bes`、`inforsuite`、`apusic`、`xxljob` |
+| 核心组件类别 | Servlet/Jakarta Servlet 系列的 `filter`、`valve`、`listener`、`servlet`、`customizer`、`raw_websocket` 与 Agent 挂载点；Spring MVC 的 `spring_interceptor`、`spring_controller`、`spring_agent_framework_servlet`；Spring WebFlux 的 `spring_webflux_filter`、`spring_webflux_netty_handler`、`spring_webflux_handler_method`、`spring_webflux_handler_function`；`xxljob_netty_handler`（已移除 `struts2_action` 与 `upgrade` 适配器） |
 | 目标 JDK | `6`、`8`、`11`、`17`、`21`；省略时 Jakarta 组件默认 `17`，其余默认 `8` |
 | Packer | 由 `PackerRegistry` 动态提供，支持合法标识符与 `class`（原始注入器字节码）；缺省或 `base64` 归一化为 `DefaultBase64`，`jsp` 归一化为 `ClassLoaderJSP` |
 | 门控与流量契约 | 完整支持 `TrafficProfile`（规则、载体、编码、响应头、Fallback 见 [HTTP 流量模板](traffic-profile.md)）；独立入口组件（`servlet`、`jakarta_servlet`、`spring_controller`、`spring_jakarta_controller`）要求非空 `url_pattern`；非独立入口组件要求提供 `TrafficMatch` 或包含非 Body 规则的 `TrafficProfile` |
-| 类名生成策略 | 省略 `class_name` 时容器适配器类与注册类均走上游 `MemShellGenerator` 默认随机类名生成（SpEL 约束 Packer 自动生成 `org.springframework.expression.*` 注册类）；传入 `class_name` 时精确覆盖适配器类名；内嵌核心 Connector 类在生成期由 `ClassNameRandomizer` 调用 `NameSampler.sample("Connector")` 随机命名并通过 ASM `ClassRemapper` 重写后打入适配器（内置 JSP 路径由 Go `internal/javaclass` 执行同源采样与重写） |
+| 类名生成策略 | 省略 `class_name` 时容器适配器类与注册类均走上游 `MemShellGenerator` 默认随机类名生成（SpEL 约束 Packer 自动生成 `org.springframework.expression.*` 注册类）；传入 `class_name` 时精确覆盖适配器类名；连接器核心在控制面每次下发时由 Go `internal/javaclass` 采样随机 FQCN 并重写字节码，适配器从 Stage `Meta` 读取类名后动态定义 |
 
 ### 4. 生成事务、密钥轮换与回滚
 
@@ -60,10 +65,12 @@ Go `supportedContainerComponents` 与 `Main.java` 共同维护允许生成的容
 
 ## 约束与失败行为
 
-1. **单一协议源**：`internal/assets/dist/NoOneConnector.class`（由 `./scripts/build-assets.sh` 编译 `connectors/java/NoOneConnector.java` 产出，Java 1.5 / major 49.0 单类）是唯一内置来源。CLI 构建期将其打入 `META-INF/noone/NoOneConnector.class` 与 `connector.sha256`，运行期不从 Go 接收字节码，由 Go 与 Java 双向校验 SHA-256。
+1. **单一协议源**：`internal/assets/dist/NoOneConnector.class`（由 `./scripts/build-assets.sh` 编译 `connectors/java/NoOneConnector.java` 产出，Java 1.5 / major 49.0 单类）是唯一内置来源。CLI 构建期将其打入 `META-INF/noone/NoOneConnector.class` 与 `connector.sha256`，用于分发完整性校验；生成适配器不接收或嵌入核心字节码，运行时由 Go 控制面读取同一事实源、重写随机类名并下发，端点校验原始 SHA-256 后装载。
 2. **上游依赖全量保留与许可证门槛**：`memshell-party-core`、对应 `server` 与 `packer` 模块及其全部直接/传递依赖（含 `class-obf`、Byte Buddy、ASM）按原始 JAR 保留在独立 `lib/*.jar` classpath 中，禁止精简 fat JAR、排除依赖或删改字节码。`jlink` 仅用于裁剪平台 JRE 模块。`manifest.json`、`sbom.json` 与 `licenses/` 随构建生成；许可证审查状态为 `pending` 时仅允许本地调试产物，发布打包拒绝。
 3. **凭据零泄漏**：`psk_hex` 只允许出现在 `stdin` JSON 中，禁止通过 `argv`、环境变量、URL、文件名、预览内容（`PreviewContent` 替换为 `<SITE_PSK_REDACTED>`）或日志输出；`sanitizeLog` 与 `Main.redactSecrets` 在异常路径上额外抹除 64 位十六进制密钥。
 4. **严格拒绝语义**：不支持的容器/组件/JDK/Packer/载体/编码/规则组合在启动生成器前直接失败，不回退到相近组件或截取第一条规则；生成失败不替换旧产物、不改写站点生效配置与密钥。
+5. **适配器字节码版本**：`compileJava` 后将 `NoOneAdapterBase.class` 重写为 Java 6 / major 50，并禁用该任务输出缓存；WebFlux 与 Netty 基类及其桥接器保持 major 52。按需下发的 Connector 与 `NoOneMuxEngine` 保持 major 49，Servlet 与 Jakarta Servlet 桥接器保持 major 50。每个动态桥接产物必须恰好包含一个顶层 `.class`，禁止 `$` 附属类。
+6. **首包体积与可读性**：生成脚本与 JavaGen 扁平化适配器的首包体积上限和反混淆边界统一维护于 [连接器与内置插件](connectors-plugins.md)。Go 架构护栏测量五语言真实生成产物并拒绝旧嵌入标记和连接器核心主体；JavaGen 的 `AdapterOptimizationTest` 测量 Tomcat Filter、WebFlux WebFilter、HandlerFunction、HandlerMethod 与 NettyHandler 五个代表扁平化适配器。
 
 ## 验证命令
 

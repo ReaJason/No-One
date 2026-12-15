@@ -32,8 +32,18 @@ public static class PluginHarnessProgram
         Assembly asm = Assembly.Load(dllBytes);
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(fixturePath, Encoding.UTF8));
         JsonElement root = doc.RootElement;
-        object connector = Activator.CreateInstance(asm.GetType("NoOneConnector", true), new object[] { HexDecode(root.GetProperty("psk_hex").GetString()) });
-        int nowUnix = (int)root.GetProperty("timestamp_unix").GetUInt32();
+        JsonElement identity = root;
+        if (root.TryGetProperty("keys", out JsonElement keyObject)) identity = keyObject;
+        byte[] psk = HexDecode(identity.GetProperty("psk_hex").GetString());
+        object connector;
+        if (identity.TryGetProperty("site_base_id_hex", out JsonElement siteBase))
+        {
+            connector = Activator.CreateInstance(asm.GetType("NoOneConnector", true), new object[] { psk, HexDecode(siteBase.GetString()), 0 });
+        }
+        else connector = Activator.CreateInstance(asm.GetType("NoOneConnector", true), new object[] { psk });
+        JsonElement timeElement = root;
+        if (root.TryGetProperty("frames", out JsonElement frames)) timeElement = frames;
+        int nowUnix = (int)timeElement.GetProperty("timestamp_unix").GetUInt32();
 
         var responses = new Dictionary<string, string>();
         byte[][] holder = new byte[1][];

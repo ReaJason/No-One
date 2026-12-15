@@ -7,7 +7,14 @@ return function ($action, $args) {
     if ($action === 'close') return null;
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);
 
-    $arg = function ($k, $d) use ($args) { return (isset($args[$k]) && $args[$k] !== '') ? (string) $args[$k] : $d; };
+    $options = $args; if (isset($args['options']) && is_array($args['options'])) $options = array_merge($args, $args['options']);
+    $arg = function ($k, $d) use ($options) {
+        if (!isset($options[$k]) || $options[$k] === '') return $d;
+        $v = $options[$k];
+        if (is_object($v) && isset($v->data)) $v = $v->data;
+        if (is_array($v)) return implode(',', $v);
+        return is_scalar($v) ? (string) $v : $d;
+    };
     $ov = function ($k, $d) use ($arg) { $v = $arg($k, ''); return ($v === '1' || $v === 'true') ? true : (($v === '0' || $v === 'false') ? false : $d); };
     $hasSec = function ($csv, $n) { return strpos(',' . $csv . ',', ',' . $n . ',') !== false; };
 
@@ -125,7 +132,7 @@ return function ($action, $args) {
     if ($okFn('php_uname')) $host['os_version'] = (string) @php_uname('r');
     if (!$isHs && $okFn('sys_getloadavg')) {
         $la = @sys_getloadavg();
-        if (is_array($la) && count($la) >= 3) $host['load_avg'] = array((float) $la[0], (float) $la[1], (float) $la[2]);
+        if (is_array($la) && count($la) >= 3) $host['load_avg'] = array(round((float) $la[0], 2), round((float) $la[1], 2), round((float) $la[2], 2));
     }
 
     $caps = array(

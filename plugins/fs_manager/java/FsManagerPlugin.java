@@ -10,6 +10,9 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Iterator;
 
 /**
  * NoOne Official File Manager Plugin (fs.manager v1.1.0) for Java 5+ (bytecode 49.0).
@@ -145,10 +148,155 @@ public final class FsManagerPlugin {
         if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
         String action = (String) ctx[0];
         if ("close".equals(action)) return true;
+        if ("stream".equals(action) && ctx.length >= 4 && ctx[2] instanceof Map) return runStream((String) ctx[1], (Map) ctx[2], ctx[3]);
         if (!"exec".equals(action) || ctx.length < 3) return false;
+        if (ctx[1] instanceof Map && ctx[2] instanceof Map) {
+            Hashtable legacyArgs = flattenArgs((Map) ctx[1]);
+            Hashtable legacyOut = new Hashtable();
+            runExec(legacyArgs, legacyOut);
+            expandResult(legacyOut, (Map) ctx[2]);
+            return true;
+        }
         if (!(ctx[1] instanceof Hashtable) || !(ctx[2] instanceof Hashtable)) return false;
         runExec((Hashtable) ctx[1], (Hashtable) ctx[2]);
         return true;
+    }
+
+    private static Hashtable flattenArgs(Map args) {
+        Hashtable out = new Hashtable();
+        for (Iterator it = args.entrySet().iterator(); it.hasNext();) {
+            Map.Entry entry = (Map.Entry) it.next();
+            Object value = entry.getValue();
+            String key = String.valueOf(entry.getKey());
+            if (value instanceof Boolean) out.put(key, utf8(((Boolean) value).booleanValue() ? "1" : "0"));
+            else if (value instanceof Map) out.put(key, value);
+            else if (value instanceof List) out.put(key, utf8(joinList((List) value, "allowed_roots".equals(key) ? "\n" : ",")));
+            else if (value instanceof byte[]) out.put(key, value);
+            else if (value != null) out.put(key, utf8(String.valueOf(value)));
+        }
+        return out;
+    }
+
+    private static String joinList(List list, String separator) {
+        StringBuffer out = new StringBuffer();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) out.append(separator);
+            Object value = list.get(i);
+            if (value instanceof byte[]) {
+                try { out.append(new String((byte[]) value, "UTF-8")); }
+                catch (Throwable t) { out.append(new String((byte[]) value)); }
+            } else out.append(String.valueOf(value));
+        }
+        return out.toString();
+    }
+
+    private static void expandResult(Hashtable legacy, Map out) {
+        for (Iterator it = legacy.entrySet().iterator(); it.hasNext();) {
+            Map.Entry entry = (Map.Entry) it.next();
+            out.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        Object entries = legacy.get("entries");
+        if (entries instanceof String) out.put("entries_json", entries);
+    }
+
+    private static byte[] utf8(String value) {
+        try { return value.getBytes("UTF-8"); } catch (Throwable t) { return value.getBytes(); }
+    }
+
+    private static boolean runStream(String target, Map args, Object sink) {
+        if (!"fs.download".equals(target) && !"fs.upload".equals(target) && !"log.tail".equals(target)) return false;
+        Hashtable flat = flattenArgs(args);
+        String path = argStr(flat, "path", "");
+        if (path.length() == 0 || isDanglingSymlink(path)) return false;
+        try {
+            if ("fs.upload".equals(target)) return streamUpload(path, flat, sink);
+            return streamRead(target, path, flat, sink);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean streamRead(String target, String path, Hashtable args, Object sink) throws Exception {
+        String resolved = resolveRealOrParent(path);
+        if (!isWithinAllowedRoots(resolved, argStr(args, "allowed_roots", ""))) return false;
+        File file = new File(resolved);
+        if (!file.isFile() || !nioIsReadable(file)) return false;
+        long offset = argLong(args, "offset", 0L);
+        if (offset < 0L || offset > file.length()) return false;
+        boolean follow = "log.tail".equals(target);
+        int idleMs = Math.max(0, Math.min(25000, argInt(args, "idle_ms", 1000)));
+        long deadline = System.currentTimeMillis() + idleMs;
+        RandomAccessFile input = new RandomAccessFile(file, "r");
+        try {
+            input.seek(offset);
+            byte[] buffer = new byte[262144];
+            while (true) {
+                int count = input.read(buffer);
+                if (count < 0) {
+                    if (follow && System.currentTimeMillis() < deadline) {
+                        try { Thread.sleep(100L); } catch (InterruptedException e) { return false; }
+                        continue;
+                    }
+                    break;
+                }
+                if (count == 0) continue;
+                byte[] data;
+                if (count == buffer.length) {
+                    data = buffer;
+                } else {
+                    data = new byte[count];
+                    System.arraycopy(buffer, 0, data, 0, count);
+                }
+                if (!sink.equals(new Object[]{"write", data})) return false;
+            }
+        } finally {
+            input.close();
+        }
+        return sink.equals(new Object[]{"end"});
+    }
+
+    private static boolean streamUpload(String path, Hashtable args, Object sink) throws Exception {
+        String resolved = resolveRealOrParent(path);
+        if (!isWithinAllowedRoots(resolved, argStr(args, "allowed_roots", ""))) return false;
+        boolean overwrite = !"0".equals(argStr(args, "overwrite", "1"));
+        boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+        File target = new File(resolved);
+        if (target.exists() && (!target.isFile() || !overwrite)) return false;
+        File parent = target.getParentFile();
+        if (parent != null && !parent.isDirectory()) {
+            if (!createParents || !parent.mkdirs()) return false;
+        }
+        File temporary = File.createTempFile(".noone-stream-", ".part", parent);
+        restrictPrivateFile(temporary);
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        FileOutputStream output = null;
+        boolean committed = false;
+        try {
+            output = new FileOutputStream(temporary, false);
+            while (true) {
+                byte[][] holder = new byte[1][];
+                if (!sink.equals(new Object[]{"read", holder, new Integer(262144)})) return false;
+                byte[] data = holder[0];
+                if (data == null) return false;
+                if (data.length == 0) break;
+                output.write(data);
+                digest.update(data);
+            }
+            output.flush();
+            output.close();
+            output = null;
+            String actual = hexEncode(digest.digest());
+            String expected = argStr(args, "sha256", argStr(args, "expected_sha256", "")).toLowerCase();
+            if (expected.length() > 0 && !expected.equals(actual)) return false;
+            if (target.exists() && !overwrite) return false;
+            nioMove(temporary, target, false, overwrite);
+            restoreCommittedFileMode(target);
+            committed = true;
+        } finally {
+            if (output != null) try { output.close(); } catch (Throwable ignored) {}
+            if (!committed) temporary.delete();
+        }
+        return sink.equals(new Object[]{"end"});
     }
 
     private static void runExec(Hashtable args, Hashtable out) {
@@ -1507,11 +1655,14 @@ public final class FsManagerPlugin {
         } finally {
             fis.close();
         }
-        byte[] d = md.digest();
+        return hexEncode(md.digest());
+    }
+
+    private static String hexEncode(byte[] digest) {
         char[] hex = "0123456789abcdef".toCharArray();
-        char[] out = new char[d.length * 2];
-        for (int i = 0; i < d.length; i++) {
-            int v = d[i] & 0xff;
+        char[] out = new char[digest.length * 2];
+        for (int i = 0; i < digest.length; i++) {
+            int v = digest[i] & 0xff;
             out[i * 2] = hex[v >>> 4];
             out[i * 2 + 1] = hex[v & 0x0f];
         }

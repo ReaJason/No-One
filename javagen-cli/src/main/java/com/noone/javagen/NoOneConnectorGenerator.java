@@ -1,6 +1,8 @@
 package com.noone.javagen;
 
 import com.noone.javagen.adapter.NoOneAdapterBase;
+import com.noone.javagen.adapter.NoOneWebFluxAdapterBase;
+import com.noone.javagen.adapter.NoOneNettyAdapterBase;
 import com.reajason.javaweb.memshell.config.ShellConfig;
 import com.reajason.javaweb.memshell.generator.ByteBuddyShellGenerator;
 import net.bytebuddy.ByteBuddy;
@@ -22,6 +24,7 @@ import org.objectweb.asm.commons.SimpleRemapper;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
@@ -32,23 +35,26 @@ import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.tree.VarInsnNode;
+import org.objectweb.asm.tree.TypeInsnNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
-import java.util.zip.GZIPOutputStream;
 
 public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnectorToolConfig> {
 
     private static final String BASE_INTERNAL = NoOneAdapterBase.class.getName().replace('.', '/');
-    static final int MAX_CHUNK_CHARS = 16384;
+    private static final String WEBFLUX_INTERNAL = NoOneWebFluxAdapterBase.class.getName().replace('.', '/');
+    private static final String NETTY_INTERNAL = NoOneNettyAdapterBase.class.getName().replace('.', '/');
 
     public NoOneConnectorGenerator(ShellConfig config, NoOneConnectorToolConfig toolConfig) {
         super(config, toolConfig);
@@ -60,11 +66,6 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         String mode = shellToolConfig.getTrafficMode() == null ? "header" : shellToolConfig.getTrafficMode();
         String name = shellToolConfig.getTrafficName() == null ? "" : shellToolConfig.getTrafficName();
         String value = shellToolConfig.getTrafficValue() == null ? "" : shellToolConfig.getTrafficValue();
-        String connectorClassName = shellToolConfig.getConnectorClassName();
-        String resolvedConnectorClassName = (connectorClassName == null || connectorClassName.trim().isEmpty())
-                ? "NoOneConnector"
-                : connectorClassName.trim();
-        String[] chunks = encodeConnectorChunks(shellToolConfig.getConnectorBase64(), connectorClassName);
         String[] reqMatchRules = shellToolConfig.getReqMatchRules() == null ? new String[0] : shellToolConfig.getReqMatchRules();
         String[] reqHeaders = shellToolConfig.getReqHeaders() == null ? new String[0] : shellToolConfig.getReqHeaders();
         String[] reqQueryParams = shellToolConfig.getReqQueryParams() == null ? new String[0] : shellToolConfig.getReqQueryParams();
@@ -73,13 +74,15 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         String[] respHeaders = shellToolConfig.getRespHeaders() == null ? new String[0] : shellToolConfig.getRespHeaders();
         String[] respExtraFields = shellToolConfig.getRespExtraFields() == null ? new String[0] : shellToolConfig.getRespExtraFields();
         int maxEncodedBody = shellToolConfig.getMaxEncodedBodyBytes() <= 0
-                ? (5 * 1024 * 1024)
+                ? 1048648
                 : shellToolConfig.getMaxEncodedBodyBytes();
         int respStatus = shellToolConfig.getRespStatus() <= 0 ? 200 : shellToolConfig.getRespStatus();
         int fbStatus = shellToolConfig.getFallbackStatus() <= 0 ? 200 : shellToolConfig.getFallbackStatus();
 
         return redefineFlattenedTemplate()
                 .method(ElementMatchers.named("cfgPskHex")).intercept(FixedValue.value(pskHex))
+                .method(ElementMatchers.named("cfgSiteBaseIdHex")).intercept(FixedValue.value(shellToolConfig.getSiteBaseIdHex() == null ? "" : shellToolConfig.getSiteBaseIdHex()))
+                .method(ElementMatchers.named("cfgRuntimeFlags")).intercept(FixedValue.value(runtimeFlags(shellToolConfig.getShellTemplateClassName())))
                 .method(ElementMatchers.named("cfgTrafficMode")).intercept(FixedValue.value(mode))
                 .method(ElementMatchers.named("cfgTrafficName")).intercept(FixedValue.value(name))
                 .method(ElementMatchers.named("cfgTrafficValue")).intercept(FixedValue.value(value))
@@ -137,9 +140,26 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 .method(ElementMatchers.named("cfgFallbackContentType")).intercept(FixedValue.value(
                         shellToolConfig.getFallbackContentType() == null ? "application/json" : shellToolConfig.getFallbackContentType()))
                 .method(ElementMatchers.named("cfgFallbackBody")).intercept(FixedValue.value(
-                        shellToolConfig.getFallbackBody() == null ? "{\"status\":\"ok\"}" : shellToolConfig.getFallbackBody()))
-                .method(ElementMatchers.named("cfgConnectorClassName")).intercept(FixedValue.value(resolvedConnectorClassName))
-                .method(ElementMatchers.named("cfgConnectorChunks")).intercept(new StringArrayImplementation(chunks));
+                        shellToolConfig.getFallbackBody() == null ? "{\"status\":\"ok\"}" : shellToolConfig.getFallbackBody()));
+    }
+
+    private static final int RUNTIME_FLAG_REACTIVE = 1;
+    private static final int RUNTIME_FLAG_SERVLET = 2;
+    private static final int RUNTIME_FLAG_JAKARTA_SERVLET = 4;
+    private static final int RUNTIME_FLAG_WEBFLUX = 8;
+    private static final int RUNTIME_FLAG_NETTY = 16;
+    private static final int RUNTIME_FLAG_RAW_WS = 32;
+
+    private int runtimeFlags(String templateClassName) {
+        if (templateClassName == null) throw new IllegalArgumentException("shellTemplateClassName is required");
+        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) return RUNTIME_FLAG_RAW_WS;
+        if (templateClassName.endsWith("NoOneSpringWebFluxNettyHandlerAdapter")) return RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_NETTY;
+        if (templateClassName.endsWith("NoOneSpringWebFluxWebFilterAdapter")
+                || templateClassName.endsWith("NoOneSpringWebFluxHandlerMethodAdapter")
+                || templateClassName.endsWith("NoOneSpringWebFluxHandlerFunctionAdapter")) return RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_WEBFLUX;
+        boolean jakarta = shellConfig.isJakarta()
+                || (shellConfig.getShellType() != null && shellConfig.getShellType().toLowerCase().contains("jakarta"));
+        return jakarta ? RUNTIME_FLAG_JAKARTA_SERVLET : RUNTIME_FLAG_SERVLET;
     }
 
     private DynamicType.Builder<?> redefineFlattenedTemplate() {
@@ -148,7 +168,8 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             throw new IllegalStateException("shellTemplateClassName is required");
         }
         ClassLoader cl = NoOneConnectorGenerator.class.getClassLoader();
-        byte[] flattenedBytes = flattenAdapterTemplate(templateClassName, cl, shellToolConfig);
+        boolean preferJdkChacha = shellConfig != null && shellConfig.getTargetJreVersion() >= Opcodes.V11;
+        byte[] flattenedBytes = flattenAdapterTemplate(templateClassName, cl, shellToolConfig, preferJdkChacha);
 
         ClassFileLocator locator = new ClassFileLocator.Compound(
                 ClassFileLocator.Simple.of(templateClassName, flattenedBytes),
@@ -162,16 +183,21 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
     }
 
     static byte[] flattenAdapterTemplate(String templateClassName, ClassLoader cl, NoOneConnectorToolConfig config) {
+        return flattenAdapterTemplate(templateClassName, cl, config, false);
+    }
+
+    static byte[] flattenAdapterTemplate(String templateClassName, ClassLoader cl, NoOneConnectorToolConfig config, boolean preferJdkChacha) {
         String childInternal = templateClassName.replace('.', '/');
         byte[] childRaw = readClassBytes(cl, childInternal);
         ClassNode childNode = new ClassNode();
         new ClassReader(childRaw).accept(childNode, 0);
 
-        if (!BASE_INTERNAL.equals(childNode.superName)) {
+        String baseInternal = childNode.superName;
+        if (!BASE_INTERNAL.equals(baseInternal) && !WEBFLUX_INTERNAL.equals(baseInternal) && !NETTY_INTERNAL.equals(baseInternal)) {
             return childRaw;
         }
 
-        byte[] baseRaw = readClassBytes(cl, BASE_INTERNAL);
+        byte[] baseRaw = readClassBytes(cl, baseInternal);
         ClassNode baseNode = new ClassNode();
         new ClassReader(baseRaw).accept(baseNode, 0);
 
@@ -179,6 +205,9 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         // The signature attribute still names the template superclass; remapping would make it self-referential.
         childNode.signature = null;
         childNode.superName = baseNode.superName;
+        for (String interfaceName : baseNode.interfaces) {
+            if (!childNode.interfaces.contains(interfaceName)) childNode.interfaces.add(interfaceName);
+        }
 
         Set<String> existingFields = new HashSet<String>();
         for (FieldNode f : childNode.fields) {
@@ -197,16 +226,32 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             childMethods.add(m.name + m.desc);
         }
         for (MethodNode m : baseNode.methods) {
-            if ("<init>".equals(m.name) || "<clinit>".equals(m.name)) {
+            if ("<init>".equals(m.name)) continue;
+            if ("<clinit>".equals(m.name)) {
+                MethodNode initializer = findMethodByNameAndDesc(childNode, "<clinit>", "()V");
+                if (initializer == null) {
+                    initializer = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+                    childNode.methods.add(initializer);
+                }
+                initializer.instructions.add(m.instructions);
+                initializer.instructions.add(new InsnNode(Opcodes.RETURN));
                 continue;
             }
             if (existingMethods.add(m.name + m.desc)) {
                 childNode.methods.add(m);
             }
         }
-
-        specializeAdapterMethods(childNode, baseNode, templateClassName, config);
+        specializeAdapterMethods(childNode, baseNode, templateClassName, config, baseInternal);
+        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
+            specializeRawWebSocketCommands(childNode);
+        }
+        if (!BASE_INTERNAL.equals(baseInternal) || (preferJdkChacha && templateClassName.endsWith("NoOneRawWebSocketAdapter"))) {
+            useJdkChacha(childNode, baseInternal);
+        }
         pruneUnreachableMethods(childNode, childMethods);
+        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
+            pruneUnusedFields(childNode);
+        }
 
         // Rewrite super() call in concrete adapter constructor:
         //   INVOKESPECIAL NoOneAdapterBase.<init>()V
@@ -221,7 +266,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             for (AbstractInsnNode insn = insns.getFirst(); insn != null; insn = insn.getNext()) {
                 if (insn.getOpcode() == Opcodes.INVOKESPECIAL && insn instanceof MethodInsnNode) {
                     MethodInsnNode call = (MethodInsnNode) insn;
-                    if (BASE_INTERNAL.equals(call.owner) && "<init>".equals(call.name) && "()V".equals(call.desc)) {
+                    if (baseInternal.equals(call.owner) && "<init>".equals(call.name) && "()V".equals(call.desc)) {
                         MethodInsnNode loadParent = new MethodInsnNode(
                                 Opcodes.INVOKESTATIC,
                                 childInternal,
@@ -244,10 +289,10 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             }
         }
 
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
         ClassRemapper remapper = new ClassRemapper(
                 cw,
-                new SimpleRemapper(Opcodes.ASM9, Collections.singletonMap(BASE_INTERNAL, childInternal))
+                new SimpleRemapper(Opcodes.ASM9, Collections.singletonMap(baseInternal, childInternal))
         );
         childNode.accept(remapper);
         return cw.toByteArray();
@@ -261,9 +306,10 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             ClassNode childNode,
             ClassNode baseNode,
             String templateClassName,
-            NoOneConnectorToolConfig config
+            NoOneConnectorToolConfig config,
+            String baseInternal
     ) {
-        boolean webFlux = templateClassName.endsWith("NoOneSpringWebFluxWebFilterAdapter")
+        boolean webFlux = WEBFLUX_INTERNAL.equals(baseInternal) || NETTY_INTERNAL.equals(baseInternal)
                 || templateClassName.endsWith("NoOneSpringWebFluxNettyHandlerAdapter")
                 || templateClassName.endsWith("NoOneSpringWebFluxHandlerMethodAdapter")
                 || templateClassName.endsWith("NoOneSpringWebFluxHandlerFunctionAdapter");
@@ -291,7 +337,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 replaceMethod(childNode, baseNode, "matchesNettyRequestShape", "matchesNettyRequestShape" + requestShape.substring("matchesRequestShape".length()));
                 replaceMethod(childNode, baseNode, "matchesNettyRequest", matchMethod);
                 if ("matchesNettyRequestRules".equals(matchMethod)) {
-                    specializeNettyMatchRules(childNode, config.getReqMatchRules());
+                    specializeNettyMatchRules(childNode, config.getReqMatchRules(), baseInternal);
                 }
                 replaceMethod(childNode, baseNode, "decodeNettyBody", "decodeNettyBody" + carrierMethodSuffix(carrier));
                 replaceMethod(childNode, baseNode, "encodeNettyResponse", "encodeNettyResponse" + responseCarrierMethodSuffix(responseCarrier));
@@ -300,12 +346,13 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 replaceMethod(childNode, baseNode, "matchesRequestShapeWebFlux", "matchesRequestShapeWebFlux" + requestShape.substring("matchesRequestShape".length()));
                 replaceMethod(childNode, baseNode, "matchesTrafficWebFlux", matchMethod);
                 if ("matchesTrafficWebFluxRules".equals(matchMethod)) {
-                    specializeWebFluxMatchRules(childNode, config.getReqMatchRules());
+                    specializeWebFluxMatchRules(childNode, config.getReqMatchRules(), baseInternal);
                 }
                 replaceMethod(childNode, baseNode, "readBodyWebFlux", "readBodyWebFlux" + carrierMethodSuffix(carrier));
                 replaceMethod(childNode, baseNode, "buildWebFluxEntity", "buildWebFluxEntity" + responseCarrierMethodSuffix(responseCarrier));
                 replaceMethod(childNode, baseNode, "writeWebFluxConfigured", "writeWebFluxConfigured" + responseCarrierMethodSuffix(responseCarrier));
             }
+            specializeDuplexFormat(childNode, config);
             return;
         }
         String mode = valueOrDefault(config.getTrafficMode(), "header");
@@ -343,20 +390,93 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         else if ("header".equals(responseCarrier)) responseMethod = "writeConfiguredResponseHeader";
         else if ("cookie".equals(responseCarrier)) responseMethod = "writeConfiguredResponseCookie";
 
+        boolean rawWebSocket = templateClassName.endsWith("NoOneRawWebSocketAdapter");
+        if (rawWebSocket) {
+            replaceMethod(childNode, baseNode, "matchesTraffic", matchMethod);
+            if ("matchesTrafficRules".equals(matchMethod)) {
+                specializeMatchRules(childNode, config.getReqMatchRules(), baseInternal);
+            }
+            return;
+        }
         boolean standalone = templateClassName.endsWith("NoOneServletAdapter")
                 || templateClassName.endsWith("NoOneSpringControllerAdapter");
-        String handleMethod = standalone ? "handleNnepStandalone" : "handleNnepPipeline";
-
+        replaceMethod(childNode, baseNode, "handleNnepPipeline", standalone ? "handleNnepStandalone" : "handleNnepPipeline");
         replaceMethod(childNode, baseNode, "matchesRequestShape", requestShapeMethod(requestMethod, requestContentType));
         replaceMethod(childNode, baseNode, "matchesTraffic", matchMethod);
         if ("matchesTrafficRules".equals(matchMethod)) {
-            specializeMatchRules(childNode, config.getReqMatchRules());
+            specializeMatchRules(childNode, config.getReqMatchRules(), baseInternal);
         }
         replaceMethod(childNode, baseNode, "readBody", readMethod);
         replaceMethod(childNode, baseNode, "decodeConfiguredPayload", decodeMethod);
         replaceMethod(childNode, baseNode, "encodeConfiguredPayload", encodeMethod);
         replaceMethod(childNode, baseNode, "writeConfiguredResponse", responseMethod);
-        replaceMethod(childNode, baseNode, "handleNnep", handleMethod);
+        specializeDuplexFormat(childNode, config);
+    }
+
+    private static void specializeDuplexFormat(ClassNode node, NoOneConnectorToolConfig config) {
+        MethodNode method = null;
+        for (MethodNode candidate : node.methods) {
+            if ("duplexFormat".equals(candidate.name) && "()[Ljava/lang/Object;".equals(candidate.desc)) {
+                method = candidate;
+                break;
+            }
+        }
+        if (method == null) return;
+        String respCarrier = valueOrDefault(config.getRespCarrierType(), "raw_body");
+        String respEncoding = valueOrDefault(config.getRespEncoding(), "raw");
+        String respPrefix = config.getRespTemplatePrefix() == null ? "" : config.getRespTemplatePrefix();
+        String respSuffix = config.getRespTemplateSuffix() == null ? "" : config.getRespTemplateSuffix();
+        String[] respHeaders = config.getRespHeaders() == null ? new String[0] : config.getRespHeaders();
+        int respStatus = config.getRespStatus() <= 0 ? 200 : config.getRespStatus();
+
+        InsnList insns = new InsnList();
+        insns.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.BIPUSH, 6));
+        insns.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
+
+        String[] strings = new String[]{respCarrier, respEncoding, respPrefix, respSuffix};
+        for (int i = 0; i < strings.length; i++) {
+            insns.add(new InsnNode(Opcodes.DUP));
+            insns.add(new InsnNode(Opcodes.ICONST_0 + i));
+            insns.add(new LdcInsnNode(strings[i]));
+            insns.add(new InsnNode(Opcodes.AASTORE));
+        }
+
+        insns.add(new InsnNode(Opcodes.DUP));
+        insns.add(new InsnNode(Opcodes.ICONST_4));
+        pushAsmInt(insns, respHeaders.length);
+        insns.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
+        for (int i = 0; i < respHeaders.length; i++) {
+            insns.add(new InsnNode(Opcodes.DUP));
+            pushAsmInt(insns, i);
+            insns.add(new LdcInsnNode(respHeaders[i]));
+            insns.add(new InsnNode(Opcodes.AASTORE));
+        }
+        insns.add(new InsnNode(Opcodes.AASTORE));
+
+        insns.add(new InsnNode(Opcodes.DUP));
+        insns.add(new InsnNode(Opcodes.ICONST_5));
+        pushAsmInt(insns, respStatus);
+        insns.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false));
+        insns.add(new InsnNode(Opcodes.AASTORE));
+
+        insns.add(new InsnNode(Opcodes.ARETURN));
+        method.instructions = insns;
+        method.tryCatchBlocks = new ArrayList<>();
+        method.localVariables = null;
+        method.maxStack = 6;
+        method.maxLocals = 0;
+    }
+
+    private static void pushAsmInt(InsnList insns, int value) {
+        if (value >= -1 && value <= 5) {
+            insns.add(new InsnNode(Opcodes.ICONST_0 + value));
+        } else if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
+            insns.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.BIPUSH, value));
+        } else if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+            insns.add(new org.objectweb.asm.tree.IntInsnNode(Opcodes.SIPUSH, value));
+        } else {
+            insns.add(new LdcInsnNode(Integer.valueOf(value)));
+        }
     }
 
     private static String configuredMethod(String prefix, String encoding) {
@@ -392,7 +512,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         return "matchesRequestShapeAny";
     }
 
-    private static void specializeMatchRules(ClassNode node, String[] rules) {
+    private static void specializeMatchRules(ClassNode node, String[] rules, String baseInternal) {
         MethodNode method = null;
         for (MethodNode candidate : node.methods) {
             if ("matchesTraffic".equals(candidate.name)
@@ -405,18 +525,20 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         InsnList instructions = new InsnList();
         LabelNode reject = new LabelNode();
         instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
         instructions.add(new MethodInsnNode(
-                Opcodes.INVOKESTATIC, BASE_INTERNAL, "matchesRequestShape",
+                Opcodes.INVOKEVIRTUAL, baseInternal, "matchesRequestShape",
                 "(Ljavax/servlet/http/HttpServletRequest;)Z", false));
         instructions.add(new JumpInsnNode(Opcodes.IFEQ, reject));
         for (int i = 0; i + 3 < rules.length; i += 4) {
             instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
             instructions.add(new LdcInsnNode(rules[i] == null ? "" : rules[i].toLowerCase()));
             instructions.add(new LdcInsnNode(rules[i + 1] == null ? "" : rules[i + 1]));
             instructions.add(new LdcInsnNode(rules[i + 2] == null ? "exact" : rules[i + 2].toLowerCase()));
             instructions.add(new LdcInsnNode(rules[i + 3] == null ? "" : rules[i + 3]));
             instructions.add(new MethodInsnNode(
-                    Opcodes.INVOKESTATIC, BASE_INTERNAL, "matchRule",
+                    Opcodes.INVOKEVIRTUAL, baseInternal, "matchRule",
                     "(Ljavax/servlet/http/HttpServletRequest;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
                     false));
             instructions.add(new JumpInsnNode(Opcodes.IFEQ, reject));
@@ -431,25 +553,27 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         method.localVariables = null;
     }
 
-    private static void specializeWebFluxMatchRules(ClassNode node, String[] rules) {
+    private static void specializeWebFluxMatchRules(ClassNode node, String[] rules, String baseInternal) {
         MethodNode method = findMethodByNameAndDesc(node, "matchesTrafficWebFlux",
                 "(Lorg/springframework/web/server/ServerWebExchange;)Z");
         if (method == null) throw new IllegalStateException("Missing generated WebFlux traffic matcher");
         InsnList instructions = new InsnList();
         LabelNode reject = new LabelNode();
         instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
         instructions.add(new MethodInsnNode(
-                Opcodes.INVOKESTATIC, BASE_INTERNAL, "matchesRequestShapeWebFlux",
+                Opcodes.INVOKEVIRTUAL, baseInternal, "matchesRequestShapeWebFlux",
                 "(Lorg/springframework/web/server/ServerWebExchange;)Z", false));
         instructions.add(new JumpInsnNode(Opcodes.IFEQ, reject));
         for (int i = 0; i + 3 < rules.length; i += 4) {
             instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
             instructions.add(new LdcInsnNode(rules[i] == null ? "" : rules[i].toLowerCase()));
             instructions.add(new LdcInsnNode(rules[i + 1] == null ? "" : rules[i + 1]));
             instructions.add(new LdcInsnNode(rules[i + 2] == null ? "exact" : rules[i + 2].toLowerCase()));
             instructions.add(new LdcInsnNode(rules[i + 3] == null ? "" : rules[i + 3]));
             instructions.add(new MethodInsnNode(
-                    Opcodes.INVOKESTATIC, BASE_INTERNAL, "matchRuleWebFlux",
+                    Opcodes.INVOKEVIRTUAL, baseInternal, "matchRuleWebFlux",
                     "(Lorg/springframework/web/server/ServerWebExchange;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
                     false));
             instructions.add(new JumpInsnNode(Opcodes.IFEQ, reject));
@@ -464,25 +588,27 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         method.localVariables = null;
     }
 
-    private static void specializeNettyMatchRules(ClassNode node, String[] rules) {
+    private static void specializeNettyMatchRules(ClassNode node, String[] rules, String baseInternal) {
         MethodNode method = findMethodByNameAndDesc(node, "matchesNettyRequest",
                 "(Lio/netty/handler/codec/http/HttpRequest;)Z");
         if (method == null) throw new IllegalStateException("Missing generated Netty traffic matcher");
         InsnList instructions = new InsnList();
         LabelNode reject = new LabelNode();
         instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
         instructions.add(new MethodInsnNode(
-                Opcodes.INVOKEVIRTUAL, BASE_INTERNAL, "matchesNettyRequestShape",
+                Opcodes.INVOKEVIRTUAL, baseInternal, "matchesNettyRequestShape",
                 "(Lio/netty/handler/codec/http/HttpRequest;)Z", false));
         instructions.add(new JumpInsnNode(Opcodes.IFEQ, reject));
         for (int i = 0; i + 3 < rules.length; i += 4) {
             instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
             instructions.add(new LdcInsnNode(rules[i] == null ? "" : rules[i].toLowerCase()));
             instructions.add(new LdcInsnNode(rules[i + 1] == null ? "" : rules[i + 1]));
             instructions.add(new LdcInsnNode(rules[i + 2] == null ? "exact" : rules[i + 2].toLowerCase()));
             instructions.add(new LdcInsnNode(rules[i + 3] == null ? "" : rules[i + 3]));
             instructions.add(new MethodInsnNode(
-                    Opcodes.INVOKESTATIC, BASE_INTERNAL, "matchNettyRule",
+                    Opcodes.INVOKEVIRTUAL, baseInternal, "matchNettyRule",
                     "(Lio/netty/handler/codec/http/HttpRequest;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
                     false));
             instructions.add(new JumpInsnNode(Opcodes.IFEQ, reject));
@@ -527,11 +653,79 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         throw new IllegalStateException("Missing adapter method to specialize: " + targetName);
     }
 
+    private static void useJdkChacha(ClassNode node, String owner) {
+        MethodNode method = findMethodByNameAndDesc(node, "chacha20Xor", "([BI[B[BII)[B");
+        if (method == null) return;
+        InsnList instructions = new InsnList();
+        LabelNode start = new LabelNode();
+        LabelNode failure = new LabelNode();
+        method.tryCatchBlocks.clear();
+        method.tryCatchBlocks.add(new TryCatchBlockNode(start, failure, failure, "java/lang/Exception"));
+        instructions.add(start);
+        instructions.add(new TypeInsnNode(Opcodes.NEW, "javax/crypto/spec/ChaCha20ParameterSpec"));
+        instructions.add(new InsnNode(Opcodes.DUP));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 2));
+        instructions.add(new VarInsnNode(Opcodes.ILOAD, 1));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, "javax/crypto/spec/ChaCha20ParameterSpec", "<init>", "([BI)V", false));
+        instructions.add(new VarInsnNode(Opcodes.ASTORE, 6));
+        instructions.add(new TypeInsnNode(Opcodes.NEW, "javax/crypto/spec/SecretKeySpec"));
+        instructions.add(new InsnNode(Opcodes.DUP));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        instructions.add(new LdcInsnNode("ChaCha20"));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, "javax/crypto/spec/SecretKeySpec", "<init>", "([BLjava/lang/String;)V", false));
+        instructions.add(new VarInsnNode(Opcodes.ASTORE, 7));
+        instructions.add(new LdcInsnNode("ChaCha20"));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "javax/crypto/Cipher", "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;", false));
+        instructions.add(new VarInsnNode(Opcodes.ASTORE, 8));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 8));
+        instructions.add(new InsnNode(Opcodes.ICONST_2));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 7));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 6));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "javax/crypto/Cipher", "init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V", false));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 8));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 3));
+        instructions.add(new VarInsnNode(Opcodes.ILOAD, 4));
+        instructions.add(new VarInsnNode(Opcodes.ILOAD, 5));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "javax/crypto/Cipher", "doFinal", "([BII)[B", false));
+        instructions.add(new InsnNode(Opcodes.ARETURN));
+        instructions.add(failure);
+        instructions.add(new TypeInsnNode(Opcodes.NEW, "java/lang/IllegalStateException"));
+        instructions.add(new InsnNode(Opcodes.DUP_X1));
+        instructions.add(new InsnNode(Opcodes.SWAP));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, "java/lang/IllegalStateException", "<init>", "(Ljava/lang/Throwable;)V", false));
+        instructions.add(new InsnNode(Opcodes.ATHROW));
+        method.instructions = instructions;
+        method.localVariables = null;
+    }
+
     private static MethodNode copyMethod(MethodNode source, String name) {
         MethodNode copy = new MethodNode(source.access, name, source.desc, source.signature,
                 source.exceptions == null ? null : source.exceptions.toArray(new String[0]));
         source.accept(copy);
         return copy;
+    }
+
+    static byte[] pruneUnreachableMethods(byte[] bytes, Set<String> childMethods) {
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        pruneUnreachableMethods(node, childMethods);
+        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        node.accept(writer);
+        return writer.toByteArray();
+    }
+
+    private static void specializeRawWebSocketCommands(ClassNode node) {
+        MethodNode target = findMethodByNameAndDesc(node, "bridgeCommand", "(Ljava/lang/Object;)Z");
+        if (target == null) return;
+        InsnList instructions = new InsnList();
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, node.name,
+                "bootstrapConnectorCommand", "(Ljava/lang/Object;)Z", false));
+        instructions.add(new InsnNode(Opcodes.IRETURN));
+        target.instructions = instructions;
+        target.tryCatchBlocks.clear();
+        target.localVariables = null;
     }
 
     private static void pruneUnreachableMethods(ClassNode node, Set<String> childMethods) {
@@ -541,7 +735,10 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         ArrayDeque<String> pending = new ArrayDeque<String>();
         for (MethodNode method : node.methods) {
             String key = method.name + method.desc;
-            if (childMethods.contains(key) || "resolveParentLoader".equals(method.name)) pending.add(key);
+            if (childMethods.contains(key) || "resolveParentLoader".equals(method.name)
+                    || "equals".equals(method.name)) {
+                pending.add(key);
+            }
         }
         while (!pending.isEmpty()) {
             String key = pending.removeFirst();
@@ -549,21 +746,21 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             MethodNode method = findMethod(node, key);
             if (method == null || method.instructions == null) continue;
             for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                String called = null;
                 if (insn instanceof MethodInsnNode) {
                     MethodInsnNode call = (MethodInsnNode) insn;
-                    called = call.name + call.desc;
+                    if (!isAdapterOwner(node, call.owner)) continue;
+                    String called = call.name + call.desc;
+                    if (available.contains(called) && !reachable.contains(called)) pending.add(called);
                 } else if (insn instanceof InvokeDynamicInsnNode) {
                     InvokeDynamicInsnNode dynamic = (InvokeDynamicInsnNode) insn;
                     for (Object argument : dynamic.bsmArgs) {
-                        if (argument instanceof Handle) {
-                            Handle handle = (Handle) argument;
-                            String candidate = handle.getName() + handle.getDesc();
-                            if (available.contains(candidate) && !reachable.contains(candidate)) pending.add(candidate);
-                        }
+                        if (!(argument instanceof Handle)) continue;
+                        Handle handle = (Handle) argument;
+                        if (!isAdapterOwner(node, handle.getOwner())) continue;
+                        String candidate = handle.getName() + handle.getDesc();
+                        if (available.contains(candidate) && !reachable.contains(candidate)) pending.add(candidate);
                     }
                 }
-                if (called != null && available.contains(called) && !reachable.contains(called)) pending.add(called);
             }
         }
         List<MethodNode> kept = new ArrayList<MethodNode>();
@@ -574,6 +771,35 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             }
         }
         node.methods = kept;
+    }
+
+    private static void pruneUnusedFields(ClassNode node) {
+        Set<String> used = new HashSet<String>();
+        used.add("connector");
+        used.add("sharedConnector");
+        for (MethodNode method : node.methods) {
+            if (method.instructions == null) continue;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof FieldInsnNode) {
+                    FieldInsnNode field = (FieldInsnNode) insn;
+                    if (isAdapterOwner(node, field.owner)) {
+                        used.add(field.name);
+                    }
+                }
+            }
+        }
+        List<FieldNode> kept = new ArrayList<FieldNode>();
+        for (FieldNode field : node.fields) {
+            if (used.contains(field.name)) {
+                kept.add(field);
+            }
+        }
+        node.fields = kept;
+    }
+
+    private static boolean isAdapterOwner(ClassNode node, String owner) {
+        return node.name.equals(owner) || BASE_INTERNAL.equals(owner)
+                || WEBFLUX_INTERNAL.equals(owner) || NETTY_INTERNAL.equals(owner);
     }
 
     private static MethodNode findMethod(ClassNode node, String key) {
@@ -605,46 +831,6 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             } catch (IOException ignored) {
                 // ignore close error
             }
-        }
-    }
-
-    static String[] encodeConnectorChunks(String rawBase64) {
-        return encodeConnectorChunks(rawBase64, null);
-    }
-
-    static String[] encodeConnectorChunks(String rawBase64, String targetConnectorClassName) {
-        byte[] raw = Base64.getDecoder().decode(rawBase64);
-        if (targetConnectorClassName != null && !targetConnectorClassName.trim().isEmpty()) {
-            raw = ClassNameRandomizer.renameClass(raw, targetConnectorClassName.trim());
-        }
-        byte[] gzipped = gzip(raw);
-        String encoded = Base64.getEncoder().encodeToString(gzipped);
-        int len = encoded.length();
-        int count = (len + MAX_CHUNK_CHARS - 1) / MAX_CHUNK_CHARS;
-        if (count == 0) {
-            return new String[]{""};
-        }
-        String[] chunks = new String[count];
-        for (int i = 0; i < count; i++) {
-            int start = i * MAX_CHUNK_CHARS;
-            int end = Math.min(len, start + MAX_CHUNK_CHARS);
-            chunks[i] = encoded.substring(start, end);
-        }
-        return chunks;
-    }
-
-    private static byte[] gzip(byte[] raw) {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(raw.length / 2);
-        try {
-            GZIPOutputStream gos = new GZIPOutputStream(bos);
-            try {
-                gos.write(raw);
-            } finally {
-                gos.close();
-            }
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to gzip connector bytecode", e);
         }
     }
 

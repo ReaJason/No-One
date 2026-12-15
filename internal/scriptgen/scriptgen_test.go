@@ -2,62 +2,31 @@ package scriptgen
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
-	"regexp"
 	"strings"
 	"testing"
 
-	"noone/internal/javaclass"
+	"noone/internal/comm/traffic"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 )
 
-func TestGenerateJavaJSPRandomizesCoreConnectorClassName(t *testing.T) {
-	psk := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	g1, err := GenerateWithProfile("java", "jsp", psk)
+func TestGenerateJavaJSPOmitsEmbeddedConnector(t *testing.T) {
+	generated, err := GenerateWithProfile("java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	if err != nil {
-		t.Fatalf("GenerateWithProfile #1: %v", err)
+		t.Fatalf("GenerateWithProfile: %v", err)
 	}
-	g2, err := GenerateWithProfile("java", "jsp", psk)
-	if err != nil {
-		t.Fatalf("GenerateWithProfile #2: %v", err)
+	for _, forbidden := range []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepInstalledCollector", "encodeNTLV", "ReplayCache", "pluginLoad"} {
+		if strings.Contains(generated.Content, forbidden) {
+			t.Errorf("generated JSP contains connector core symbol %q", forbidden)
+		}
 	}
-	reClass := regexp.MustCompile(`NN_CONNECTOR_CLASS\s*=\s*"([^"]+)"`)
-	m1 := reClass.FindStringSubmatch(g1.Content)
-	m2 := reClass.FindStringSubmatch(g2.Content)
-	if len(m1) != 2 || len(m2) != 2 {
-		t.Fatalf("missing NN_CONNECTOR_CLASS in generated JSP")
+	for _, required := range []string{"nnBootstrapProcess", "nnTransfers", "nnChaCha20", "nnBootID"} {
+		if !strings.Contains(generated.Content, required) {
+			t.Errorf("generated JSP lacks bootstrap symbol %q", required)
+		}
 	}
-	if strings.Contains(g1.Content, `"NoOneConnector"`) {
-		t.Fatalf("generated JSP still hardcodes NoOneConnector class name")
-	}
-	if !strings.HasSuffix(m1[1], "Connector") || !strings.Contains(m1[1], ".") {
-		t.Fatalf("unexpected JSP connector class %q", m1[1])
-	}
-	if m1[1] == m2[1] {
-		t.Fatalf("consecutive JSP generations reused identical connector class %q", m1[1])
-	}
-	reB64 := regexp.MustCompile(`(?s)NN_CONNECTOR_B64\s*=\s*(.*?);`)
-	bm := reB64.FindStringSubmatch(g1.Content)
-	if len(bm) != 2 {
-		t.Fatalf("missing NN_CONNECTOR_B64 in generated JSP")
-	}
-	reLit := regexp.MustCompile(`"([^"]+)"`)
-	var b64 strings.Builder
-	for _, seg := range reLit.FindAllStringSubmatch(bm[1], -1) {
-		b64.WriteString(seg[1])
-	}
-	raw, err := base64.StdEncoding.DecodeString(b64.String())
-	if err != nil {
-		t.Fatalf("decode embedded connector base64: %v", err)
-	}
-	gotClass, err := javaclass.ReadClassName(raw)
-	if err != nil {
-		t.Fatalf("ReadClassName: %v", err)
-	}
-	if gotClass != m1[1] {
-		t.Fatalf("embedded connector class = %q, JSP NN_CONNECTOR_CLASS = %q", gotClass, m1[1])
+	if generated.ConnectorSHA256 == "" {
+		t.Fatal("generated JSP omitted connector artifact digest metadata")
 	}
 }
 
@@ -70,13 +39,13 @@ func TestGenerateAllRuntimeProfiles(t *testing.T) {
 		wantFilename string
 		wantMarker   string
 	}{
-		{"php", "", "standalone", "noone.php", "class NoOneConnector"},
-		{"php", "prepend", "prepend", "noone-prepend.php", "Silent prepend mode"},
-		{"java", "", "jsp", "noone.jsp", "NN_CONNECTOR_B64"},
-		{"java", "jsp", "jsp", "noone.jsp", "NN_CONNECTOR_B64"},
+		{"php", "", "standalone", "noone.php", "nooneBootstrapRequest"},
+		{"php", "prepend", "prepend", "noone-prepend.php", "unmatched prepend request"},
+		{"java", "", "jsp", "noone.jsp", "nnBootstrapProcess"},
+		{"java", "jsp", "jsp", "noone.jsp", "nnBootstrapProcess"},
 		{"dotnet", "", "aspnet-core", "NoOneMiddleware.cs", "UseNoOneManagement"},
 		{"dotnet", "iis-ashx", "iis-ashx", "noone.ashx", "NoOneAspNetHandler"},
-		{"nodejs", "", "cjs", "noone-middleware.js", "module.exports = nooneMiddleware"},
+		{"nodejs", "", "cjs", "noone-middleware.js", "module.exports=nooneMiddleware"},
 		{"nodejs", "esm", "esm", "noone-middleware.mjs", "export default nooneMiddleware"},
 		{"asp", "", "standalone", "noone.asp", "NoOneConnector"},
 	}
@@ -137,13 +106,13 @@ func TestGenerateWithProfileCompilesDefaultHTTPTraffic(t *testing.T) {
 		profile string
 		marker  string
 	}{
-		{"java", "jsp", "NN_REQ_METHOD"},
-		{"php", "standalone", "'req_method'"},
-		{"php", "prepend", "'req_method'"},
+		{"java", "jsp", "NN_Q_ENC"},
+		{"php", "standalone", "'method'"},
+		{"php", "prepend", "'method'"},
 		{"dotnet", "aspnet-core", "CfgReqMethod"},
 		{"dotnet", "iis-ashx", "CfgReqMethod"},
-		{"nodejs", "cjs", "reqMethod"},
-		{"nodejs", "esm", "reqMethod"},
+		{"nodejs", "cjs", "const method="},
+		{"nodejs", "esm", "const method="},
 		{"asp", "standalone", "NN_REQ_METHOD"},
 	}
 	for _, tc := range cases {
@@ -155,7 +124,7 @@ func TestGenerateWithProfileCompilesDefaultHTTPTraffic(t *testing.T) {
 			if !strings.Contains(generated.Content, tc.marker) {
 				t.Fatalf("generated builtin script does not contain compiled HTTP traffic marker %q", tc.marker)
 			}
-			defaultProfile := nnep.DefaultTrafficProfile()
+			defaultProfile := traffic.DefaultTrafficProfile()
 			if generated.TrafficProfileID != defaultProfile.ID || generated.TrafficProfileHash != defaultProfile.Hash {
 				t.Fatalf("default traffic metadata = %q/%q, want %q/%q", generated.TrafficProfileID, generated.TrafficProfileHash, defaultProfile.ID, defaultProfile.Hash)
 			}
@@ -165,7 +134,7 @@ func TestGenerateWithProfileCompilesDefaultHTTPTraffic(t *testing.T) {
 
 func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 	psk := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	presets := nnep.BuiltinTrafficProfiles()
+	presets := traffic.BuiltinTrafficProfiles()
 	targets := []struct {
 		runtime string
 		profile string
@@ -197,20 +166,20 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 	}
 
 	// Hook deployment profiles must reject custom body-carrier profiles without a non-body MatchRule.
-	noGateBody := nnep.TrafficProfile{
+	noGateBody := traffic.TrafficProfile{
 		ID:   "custom-no-gate",
 		Name: "No Gate JSON",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      "POST",
 			ContentType: "application/json",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  200,
 			ContentType: "application/json",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
 	}
 	for _, hook := range []struct{ runtime, profile string }{
@@ -240,7 +209,7 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 	}
 
 	// Phase 2 targets compile non-default custom profiles.
-	var jsonProfile nnep.TrafficProfile
+	var jsonProfile traffic.TrafficProfile
 	for _, p := range presets {
 		if p.ID == "nnep-json-api-v1" {
 			jsonProfile = p

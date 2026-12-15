@@ -21,7 +21,8 @@ import (
 	"time"
 
 	"noone/internal/assets"
-	"noone/internal/nnep"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/traffic"
 )
 
 const (
@@ -64,10 +65,10 @@ type Runner struct {
 	integrityCache map[string]string
 
 	packerMu  sync.Mutex
-	packerDir string
+	packerKey string
 	packers   []PackerCategory
 	serverMu  sync.Mutex
-	serverDir string
+	serverKey string
 	servers   []ServerCatalogEntry
 }
 
@@ -184,12 +185,27 @@ func (r *Runner) StatusWithCatalogs(ctx context.Context) Status {
 	if !st.Available {
 		return st
 	}
-	if packers, err := r.PackerCatalog(ctx); err == nil {
-		st.Packers = packers
-	}
-	if servers, err := r.ServerCatalog(ctx); err == nil {
-		st.Servers = servers
-	}
+	var (
+		wg      sync.WaitGroup
+		packers []PackerCategory
+		servers []ServerCatalogEntry
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if p, err := r.PackerCatalog(ctx); err == nil {
+			packers = p
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if s, err := r.ServerCatalog(ctx); err == nil {
+			servers = s
+		}
+	}()
+	wg.Wait()
+	st.Packers = packers
+	st.Servers = servers
 	return st
 }
 
@@ -264,6 +280,15 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	if !rePSKHex.MatchString(pskHex) {
 		return nil, fmt.Errorf("%w: invalid psk_hex: must be 64 hex characters", ErrInvalidInput)
 	}
+	psk, err := hex.DecodeString(pskHex)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid psk_hex", ErrInvalidInput)
+	}
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid site identity: %v", ErrInvalidInput, err)
+	}
+	siteBaseIDHex := hex.EncodeToString(siteBaseID[:])
 	if opts.TrafficProfile != nil {
 		withHash, hashErr := opts.TrafficProfile.WithHash()
 		if hashErr != nil {
@@ -315,6 +340,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		TrafficMatch:            opts.TrafficMatch,
 		TrafficProfile:          opts.TrafficProfile,
 		PSKHex:                  pskHex,
+		SiteBaseIDHex:           siteBaseIDHex,
 	}
 	reqBytes, err := json.Marshal(req)
 	if err != nil {
@@ -374,7 +400,7 @@ func ValidateOptions(opts JavaOptions) error {
 		if err := opts.TrafficProfile.Validate(); err != nil {
 			return fmt.Errorf("%w: traffic_profile: %v", ErrInvalidInput, err)
 		}
-		if err := validateJavaTrafficProfile(*opts.TrafficProfile); err != nil {
+		if err := validateJavaTrafficProfile(*opts.TrafficProfile, comp); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 	}
@@ -421,7 +447,16 @@ func canonicalContainer(value string) string {
 	}
 }
 
-func validateJavaTrafficProfile(profile nnep.TrafficProfile) error {
+func validateJavaTrafficProfile(profile traffic.TrafficProfile, component string) error {
+	isRawWS := component == "raw_websocket" || component == "jakarta_raw_websocket"
+	if isRawWS {
+		p := profile.Normalized()
+		p.Protocol = traffic.ProtocolWS
+		p.Hash = ""
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("unsupported_combination raw_websocket: %v", err)
+		}
+	}
 	for _, rule := range profile.Request.Match {
 		location := strings.ToLower(strings.TrimSpace(rule.Location))
 		if location != "header" && location != "query" && location != "cookie" && location != "content_type" && location != "path" {
@@ -430,13 +465,13 @@ func validateJavaTrafficProfile(profile nnep.TrafficProfile) error {
 	}
 	requestCarrier := strings.ToLower(strings.TrimSpace(profile.Request.Carrier.Type))
 	responseCarrier := strings.ToLower(strings.TrimSpace(profile.Response.Carrier.Type))
-	if responseCarrier != nnep.CarrierRawBody && responseCarrier != nnep.CarrierTemplate && responseCarrier != nnep.CarrierHeader && responseCarrier != nnep.CarrierCookie {
+	if responseCarrier != traffic.CarrierRawBody && responseCarrier != traffic.CarrierTemplate && responseCarrier != traffic.CarrierHeader && responseCarrier != traffic.CarrierCookie {
 		return fmt.Errorf("unsupported_combination response.carrier.type=%s", responseCarrier)
 	}
-	if requestCarrier != nnep.CarrierRawBody && requestCarrier != nnep.CarrierTemplate && requestCarrier != nnep.CarrierFormField && requestCarrier != nnep.CarrierMultipartField && requestCarrier != nnep.CarrierHeader && requestCarrier != nnep.CarrierCookie && requestCarrier != nnep.CarrierQuery {
+	if requestCarrier != traffic.CarrierRawBody && requestCarrier != traffic.CarrierTemplate && requestCarrier != traffic.CarrierFormField && requestCarrier != traffic.CarrierMultipartField && requestCarrier != traffic.CarrierHeader && requestCarrier != traffic.CarrierCookie && requestCarrier != traffic.CarrierQuery {
 		return fmt.Errorf("unsupported_combination request.carrier.type=%s", requestCarrier)
 	}
-	if profile.Response.Carrier.Type == nnep.CarrierTemplate {
+	if profile.Response.Carrier.Type == traffic.CarrierTemplate {
 		template := profile.Response.Carrier.Template
 		for _, token := range []string{"{{timestamp}}", "{{timestamp_ms}}", "{{uuid}}", "{{rand_hex:"} {
 			if strings.Contains(template, token) {
@@ -503,7 +538,6 @@ var componentAliases = map[string]string{
 	"servlet_handler_agent":      "undertow_agent_servlet_handler",
 	"agentframeworkservlet":      "spring_agent_framework_servlet",
 	"framework_servlet":          "spring_agent_framework_servlet",
-	"action":                     "struts2_action",
 	"rawwebsocket":               "raw_websocket",
 	"jakartarawwebsocket":        "jakarta_raw_websocket",
 }
@@ -518,7 +552,6 @@ var supportedContainerComponents = map[string]map[string]bool{
 		"jakarta_listener":             true,
 		"servlet":                      true,
 		"jakarta_servlet":              true,
-		"upgrade":                      true,
 		"agent_filter_chain":           true,
 		"catalina_agent_context_valve": true,
 		"raw_websocket":                true,
@@ -559,9 +592,6 @@ var supportedContainerComponents = map[string]map[string]bool{
 		"spring_webflux_netty_handler":    true,
 		"spring_webflux_handler_method":   true,
 		"spring_webflux_handler_function": true,
-	},
-	"struts2": {
-		"struts2_action": true,
 	},
 	"jetty5": {"filter": true, "listener": true, "servlet": true},
 	"jboss": {
@@ -630,7 +660,7 @@ func validateCapabilityCombination(container, component string, targetJDK int, p
 	return nil
 }
 
-func trafficProfileHasNonBodyMatch(profile *nnep.TrafficProfile) bool {
+func trafficProfileHasNonBodyMatch(profile *traffic.TrafficProfile) bool {
 	if profile == nil {
 		return false
 	}
@@ -810,6 +840,7 @@ func expectedConnectorSHA256() (string, error) {
 
 type runtimeCandidate struct {
 	dir             string
+	fallbackJavaBin string
 	allowSystemJava bool
 }
 
@@ -831,7 +862,7 @@ func discoverRuntimeWith(exePath, wd string) (dir, javaBin, jarPath string, err 
 
 	var candidates []runtimeCandidate
 	seen := make(map[string]struct{})
-	addCandidate := func(c string, allowSystemJava bool) {
+	addCandidate := func(c, fallbackJavaBin string, allowSystemJava bool) {
 		c = strings.TrimSpace(c)
 		if c == "" {
 			return
@@ -841,19 +872,25 @@ func discoverRuntimeWith(exePath, wd string) (dir, javaBin, jarPath string, err 
 			return
 		}
 		seen[clean] = struct{}{}
-		candidates = append(candidates, runtimeCandidate{dir: clean, allowSystemJava: allowSystemJava})
+		candidates = append(candidates, runtimeCandidate{
+			dir:             clean,
+			fallbackJavaBin: strings.TrimSpace(fallbackJavaBin),
+			allowSystemJava: allowSystemJava,
+		})
 	}
 
 	if exePath != "" {
 		exeDir := filepath.Dir(exePath)
-		addCandidate(filepath.Join(exeDir, "javagen"), false)
-		addCandidate(filepath.Join(exeDir, "..", "Resources", "javagen"), false)
+		addCandidate(filepath.Join(exeDir, "javagen"), "", false)
+		addCandidate(filepath.Join(exeDir, "..", "Resources", "javagen"), "", false)
 	}
 
 	if isDevMode(exePath) {
+		hostPlatform := runtime.GOOS + "-" + runtime.GOARCH
 		for _, root := range devProjectRoots(exePath, wd) {
-			addCandidate(filepath.Join(root, "build", "javagen"), true)
-			addCandidate(filepath.Join(root, "javagen-cli", "build", "javagen-dist"), true)
+			hostJREJava := filepath.Join(root, "build", "jre", hostPlatform, "jre", "bin", javaExe)
+			addCandidate(filepath.Join(root, "build", "javagen"), hostJREJava, true)
+			addCandidate(filepath.Join(root, "javagen-cli", "build", "javagen-dist"), hostJREJava, true)
 		}
 	}
 
@@ -873,6 +910,11 @@ func resolveCandidate(c runtimeCandidate, javaExe string) (dir, javaBin, jarPath
 	bundledJava := filepath.Join(c.dir, "jre", "bin", javaExe)
 	if info, statErr := os.Stat(bundledJava); statErr == nil && !info.IsDir() {
 		return c.dir, bundledJava, jar, nil
+	}
+	if c.fallbackJavaBin != "" {
+		if info, statErr := os.Stat(c.fallbackJavaBin); statErr == nil && !info.IsDir() {
+			return c.dir, c.fallbackJavaBin, jar, nil
+		}
 	}
 	if c.allowSystemJava {
 		if sysJava, ok := findSystemJava(javaExe); ok {

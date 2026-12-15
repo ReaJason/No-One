@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
-	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
 )
 
 type recordedExecCall struct {
@@ -23,66 +20,27 @@ func newLocalNNEPExecServer(
 	handler func(args map[string][]byte) map[string][]byte,
 ) (*Client, *[]recordedExecCall) {
 	t.Helper()
-	psk := bytes.Repeat([]byte{0x42}, nnep.KeySize)
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 	var calls []recordedExecCall
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x42}, 32), func(_ context.Context, request map[string]any) map[string]any {
+		args, ok := request["args"].(map[string]any)
+		if !ok {
+			return map[string]any{"status": "error", "error_code": "invalid_args"}
 		}
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var args map[string][]byte
-		if len(reqKV["args"]) > 0 {
-			args, err = nnep.DecodeKV(reqKV["args"])
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
+		legacyArgs := make(map[string][]byte, len(args))
+		for key, value := range args {
+			legacyArgs[key] = []byte(ntlv.ScalarString(value))
 		}
 		calls = append(calls, recordedExecCall{
-			args:      args,
-			timeoutMS: string(reqKV["timeout_ms"]),
+			args:      legacyArgs,
+			timeoutMS: ntlv.ScalarString(request["timeout_ms"]),
 		})
-		resKV := handler(args)
-		resBytes, err := nnep.EncodeKV(resKV)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		result := ntlv.LegacyArgs(handler(legacyArgs))
+		return map[string]any{
+			"status": "ok", "runtime": "node", "cache_mode": "vm_context",
+			"duration_ms": int64(12), "data": result,
 		}
-		wire, err := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("12"),
-			"result":      resBytes,
-		}, uint32(time.Now().Unix()), nil)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	t.Cleanup(ts.Close)
-
-	tr, err := nnep.NewHTTPTransport(context.Background(), nnep.HTTPTransportOptions{
-		Endpoint: ts.URL,
-		Timeout:  5 * time.Second,
 	})
-	if err != nil {
-		t.Fatalf("NewHTTPTransport: %v", err)
-	}
-	pc := nnep.NewPluginClient(keys, tr)
-	return NewClient(pc, []byte("cmd-exec-plugin-bytes"), ""), &calls
+	return NewClient(sess, []byte("cmd-exec-plugin-bytes"), ""), &calls
 }
 
 func TestExecRejectsEmptyCommand(t *testing.T) {

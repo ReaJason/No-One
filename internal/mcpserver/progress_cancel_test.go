@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,9 +18,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/sessiontest"
+	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/mcpserver"
-	"noone/internal/nnep"
 	"noone/internal/secrets"
 )
 
@@ -46,34 +48,32 @@ func openTestAppWithSecrets(t *testing.T) (*app.Service, secrets.Store) {
 	return svc, sec
 }
 
-func startFakeNNEPServer(t *testing.T, keys nnep.DerivedKeys, handler func(r *http.Request, kv map[string][]byte) (map[string][]byte, bool)) *httptest.Server {
+func startFakeNNEPServer(t *testing.T, psk []byte, handler func(ctx context.Context, kv map[string][]byte) (map[string][]byte, bool)) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "read body", http.StatusBadRequest)
-			return
+	srv, _ := sessiontest.NewServer(t, psk, func(ctx context.Context, request map[string]any) map[string]any {
+		kv := make(map[string][]byte, len(request))
+		for key, value := range request {
+			kv[key] = []byte(ntlv.ScalarString(value))
 		}
-		now := uint32(time.Now().Unix())
-		_, kv, err := nnep.UnpackFrame(keys, false, body, now)
-		if err != nil {
-			http.Error(w, "bad frame", http.StatusBadRequest)
-			return
+		if args, ok := request["args"].(map[string]any); ok {
+			legacyArgs := make(map[string][]byte, len(args))
+			for key, value := range args {
+				legacyArgs[key] = []byte(ntlv.ScalarString(value))
+			}
+			kv["args"], _ = ntlv.EncodeLegacyMap(legacyArgs)
 		}
-		respKV, ok := handler(r, kv)
+		respKV, ok := handler(ctx, kv)
 		if !ok {
-			return
+			return nil
 		}
-		respWire, err := nnep.PackFrame(keys, true, respKV, now, nil)
-		if err != nil {
-			http.Error(w, "pack error", http.StatusInternalServerError)
-			return
+		resp := ntlv.LegacyArgs(respKV)
+		if result, ok := respKV["result"]; ok {
+			if decoded, err := ntlv.DecodeLegacyMap(result); err == nil {
+				resp["data"] = ntlv.LegacyArgs(decoded)
+			}
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(respWire)
-	}))
-	t.Cleanup(srv.Close)
+		return resp
+	})
 	return srv
 }
 
@@ -130,10 +130,6 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sec.Get: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 
 	var uploadMu sync.Mutex
 	var uploadedBuf bytes.Buffer
@@ -141,27 +137,27 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	downloadSum := sha256.Sum256(downloadData)
 	downloadSHA := hex.EncodeToString(downloadSum[:])
 
-	fakeTarget := startFakeNNEPServer(t, keys, func(_ *http.Request, kv map[string][]byte) (map[string][]byte, bool) {
+	fakeTarget := startFakeNNEPServer(t, psk, func(_ context.Context, kv map[string][]byte) (map[string][]byte, bool) {
 		switch string(kv["op"]) {
-		case nnep.OpPluginExec:
+		case session.OpPluginExec:
 			pid := string(kv["plugin_id"])
 			switch pid {
 			case "diag.sys_info":
 				reqAlloc := int64(1048576)
-				snapBody, _ := json.Marshal(&nnep.SysInfoSnapshot{
+				snapBody, _ := json.Marshal(&diag.SysInfoSnapshot{
 					SchemaVersion: "1.0",
-					Runtime: nnep.RuntimeInfo{
+					Runtime: diag.RuntimeInfo{
 						Language:        "php",
 						LanguageVersion: "8.3.0",
 						SAPIOrHost:      "fpm-fcgi",
 					},
-					Host: nnep.HostInfo{
+					Host: diag.HostInfo{
 						OSFamily: "linux",
 						Arch:     "amd64",
 						Hostname: "fake-host",
 					},
-					Memory: &nnep.MemoryInfo{
-						Model:                 nnep.MemoryModelRequestScoped,
+					Memory: &diag.MemoryInfo{
+						Model:                 diag.MemoryModelRequestScoped,
 						RequestAllocatedBytes: &reqAlloc,
 					},
 				})
@@ -169,7 +165,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 					"schema": []byte("1.0"),
 					"data":   snapBody,
 				}
-				encRes, _ := nnep.EncodeKV(resKV)
+				encRes, _ := ntlv.EncodeLegacyMap(resKV)
 				return map[string][]byte{
 					"status":      []byte("ok"),
 					"runtime":     []byte("php"),
@@ -179,7 +175,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 					"result":      encRes,
 				}, true
 			case fsmanager.PluginID:
-				args, _ := nnep.DecodeKV(kv["args"])
+				args, _ := ntlv.DecodeLegacyMap(kv["args"])
 				action := string(args["action"])
 				switch action {
 				case "upload":
@@ -196,7 +192,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 						"resolved_path": args["path"],
 						"sha256":        []byte(shaHex),
 					}
-					encRes, _ := nnep.EncodeKV(resKV)
+					encRes, _ := ntlv.EncodeLegacyMap(resKV)
 					return map[string][]byte{
 						"status":     []byte("ok"),
 						"runtime":    []byte("php"),
@@ -228,7 +224,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 					if eof == "1" {
 						resKV["sha256"] = []byte(downloadSHA)
 					}
-					encRes, _ := nnep.EncodeKV(resKV)
+					encRes, _ := ntlv.EncodeLegacyMap(resKV)
 					return map[string][]byte{
 						"status":     []byte("ok"),
 						"runtime":    []byte("php"),
@@ -403,21 +399,17 @@ func TestMCPClientDisconnectCancelsDownstreamRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sec.Get: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 
 	started := make(chan struct{})
 	canceled := make(chan struct{})
-	slowTarget := startFakeNNEPServer(t, keys, func(r *http.Request, _ map[string][]byte) (map[string][]byte, bool) {
+	slowTarget := startFakeNNEPServer(t, psk, func(rctx context.Context, _ map[string][]byte) (map[string][]byte, bool) {
 		select {
 		case <-started:
 		default:
 			close(started)
 		}
 		select {
-		case <-r.Context().Done():
+		case <-rctx.Done():
 			select {
 			case <-canceled:
 			default:

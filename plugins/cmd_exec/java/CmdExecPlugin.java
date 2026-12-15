@@ -5,6 +5,8 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
+import java.util.Iterator;
 
 /**
  * NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for Java 5+ (bytecode 49.0).
@@ -24,10 +26,46 @@ public final class CmdExecPlugin {
         if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
         String action = (String) ctx[0];
         if ("close".equals(action)) return true;
+        if ("stream".equals(action) && ctx.length >= 4 && ctx[2] instanceof Map) return streamExec((Map) ctx[2], ctx[3]);
         if (!"exec".equals(action) || ctx.length < 3) return false;
+        if (ctx[1] instanceof Map && ctx[2] instanceof Map) {
+            Hashtable legacyArgs = flattenArgs((Map) ctx[1]);
+            Hashtable legacyOut = new Hashtable();
+            runExec(legacyArgs, legacyOut);
+            for (Iterator it = legacyOut.entrySet().iterator(); it.hasNext();) {
+                Map.Entry entry = (Map.Entry) it.next();
+                ((Map) ctx[2]).put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            return true;
+        }
         if (!(ctx[1] instanceof Hashtable) || !(ctx[2] instanceof Hashtable)) return false;
         runExec((Hashtable) ctx[1], (Hashtable) ctx[2]);
         return true;
+    }
+
+    private static Hashtable flattenArgs(Map args) {
+        Hashtable out = new Hashtable();
+        for (Iterator it = args.entrySet().iterator(); it.hasNext();) {
+            Map.Entry entry = (Map.Entry) it.next();
+            Object value = entry.getValue();
+            if (value instanceof byte[]) out.put(entry.getKey(), value);
+            else if (value != null) putStr(out, String.valueOf(entry.getKey()), String.valueOf(value));
+        }
+        return out;
+    }
+
+    private static boolean streamExec(Map args, Object sink) {
+        try {
+            Hashtable out = new Hashtable();
+            runExec(flattenArgs(args), out);
+            if (out.get("stdout") instanceof byte[]) {
+                if (!sink.equals(new Object[]{"stdout", out.get("stdout")})) return false;
+            }
+            if (out.get("stderr") instanceof byte[]) {
+                if (!sink.equals(new Object[]{"stderr", out.get("stderr")})) return false;
+            }
+            return sink.equals(new Object[]{"fin", out.get("exit_code")});
+        } catch (Throwable t) { return false; }
     }
 
     private static void runExec(Hashtable args, Hashtable out) {

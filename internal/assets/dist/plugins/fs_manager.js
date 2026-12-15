@@ -21,15 +21,19 @@ const DEFAULT_PAGE_SIZE = 100;
 const RE_UPLOAD_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 function argStr(args, k, def) {
-  if (!args || !args[k] || args[k].length === 0) return def;
-  return args[k].toString('utf8');
+  if (!args || args[k] === undefined || args[k] === null) return def;
+  if (Buffer.isBuffer(args[k])) return args[k].length === 0 ? def : args[k].toString('utf8');
+  return String(args[k]);
 }
 
 function argInt(args, k, def) {
+  const v = args && args[k];
+  if (typeof v === 'number') return Number.isSafeInteger(v) ? v : def;
+  if (typeof v === 'bigint') return Number(v);
   const s = argStr(args, k, '');
   if (s === '') return def;
-  const v = parseInt(s, 10);
-  return Number.isFinite(v) ? v : def;
+  const parsed = parseInt(s, 10);
+  return Number.isFinite(parsed) ? parsed : def;
 }
 
 function errOut(code, msg) {
@@ -968,6 +972,92 @@ function handleRename(args, allowedRoots) {
   }
 }
 
+async function stream(target, args, sink) {
+  const roots = argStr(args, 'allowed_roots', '');
+  if (target === 'fs.upload') {
+    const targetPath = argStr(args, 'path', '');
+    if (!targetPath || isDanglingSymlink(targetPath)) throw new Error('invalid upload path');
+    const resolved = resolveRealOrParent(targetPath);
+    if (!isWithinAllowedRoots(resolved, roots)) throw new Error('path outside allowed_roots');
+    const parent = path.dirname(resolved);
+    if (!fs.existsSync(parent)) {
+      if (argStr(args, 'create_parents', '0') !== '1') throw new Error('parent directory does not exist');
+      fs.mkdirSync(parent, { recursive: true });
+    }
+    const overwrite = argStr(args, 'overwrite', '1') !== '0';
+    let mode = 0o644;
+    try {
+      const stat = fs.lstatSync(resolved);
+      if (!stat.isFile() || !overwrite) throw new Error('invalid upload target');
+      mode = stat.mode & 0o777;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    const temporary = path.join(parent, '.noone-stream-' + crypto.randomBytes(16).toString('hex') + '.part');
+    const noFollow = fs.constants.O_NOFOLLOW || 0;
+    const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);
+    const hash = crypto.createHash('sha256');
+    let offset = 0;
+    let committed = false;
+    try {
+      for (;;) {
+        const chunk = await sink.read(256 * 1024);
+        if (!chunk.length) break;
+        writeBufferAll(fd, chunk);
+        hash.update(chunk);
+        offset += chunk.length;
+      }
+      fs.closeSync(fd);
+      const actual = hash.digest('hex');
+      const expected = argStr(args, 'sha256', argStr(args, 'expected_sha256', '')).toLowerCase();
+      if (expected && expected !== actual) throw new Error('checksum_mismatch');
+      if (!overwrite && fs.existsSync(resolved)) throw new Error('file already exists');
+      fs.renameSync(temporary, resolved);
+      committed = true;
+      fs.chmodSync(resolved, mode);
+      await sink.end();
+      return { eof: true, offset, received_bytes: String(offset), finished: '1', sha256: actual };
+    } finally {
+      if (!committed) {
+        try { fs.closeSync(fd); } catch (_) {}
+        try { fs.unlinkSync(temporary); } catch (_) {}
+      }
+    }
+  }
+  if (target === 'log.tail') {
+    let offset = Math.max(0, argInt(args, 'offset', 0));
+    const idleMs = Math.max(0, Math.min(25000, argInt(args, 'idle_ms', 1000)));
+    const deadline = Date.now() + idleMs;
+    const streamArgs = Object.assign({}, args, { action: 'read', mode: 'bytes', limit: 64 * 1024 });
+    for (;;) {
+      streamArgs.offset = offset;
+      const result = handleRead(streamArgs, roots);
+      if (result.ok !== '1') throw new Error(result.error_message || result.error_code || 'log stream failed');
+      const chunk = result.content || Buffer.alloc(0);
+      if (chunk.length) await sink.write(Buffer.from(chunk));
+      offset = Number(result.next_offset);
+      if (Date.now() >= deadline || offset > Number(result.file_size)) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await sink.end();
+    return { eof: true, offset };
+  }
+  const streamArgs = Object.assign({}, args, { action: target === 'fs.download' ? 'download' : 'read' });
+  streamArgs.offset = Math.max(0, argInt(args, 'offset', 0));
+  streamArgs.chunk_size = 256 * 1024;
+  streamArgs.limit = 256 * 1024;
+  for (;;) {
+    const result = target === 'fs.download' ? handleDownload(streamArgs, roots) : handleRead(streamArgs, roots);
+    if (result.ok !== '1') throw new Error(result.error_message || result.error_code || 'file stream failed');
+    const chunk = result.chunk || result.content || Buffer.alloc(0);
+    if (chunk.length > 0) await sink.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    if (result.eof === '1' || chunk.length === 0) break;
+    streamArgs.offset = result.next_offset;
+  }
+  await sink.end();
+  return { eof: true, offset: Number(streamArgs.offset) };
+}
+
 module.exports = {
   exec(args) {
     const action = argStr(args, 'action', '');
@@ -983,5 +1073,6 @@ module.exports = {
     if (action === 'rename') return handleRename(args, allowedRoots);
     return errOut('invalid_argument', 'unknown action: ' + action);
   },
+  stream,
   close() {},
 };

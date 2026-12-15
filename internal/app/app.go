@@ -13,21 +13,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
+	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/javaclass"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 	"noone/internal/scriptgen"
 	"noone/internal/secrets"
 	"noone/internal/store"
@@ -74,7 +78,8 @@ const secretCacheTTL = 60 * time.Second
 
 type cachedSiteSecrets struct {
 	credRef            string
-	keys               nnep.DerivedKeys
+	keys               envelope.DerivedKeys
+	psk                []byte
 	proxyUser          string
 	proxyPass          string
 	hasProxyAuth       bool
@@ -83,13 +88,8 @@ type cachedSiteSecrets struct {
 	trafficProfileHash string
 	customHeaders      map[string]string
 	customQueryParams  map[string]string
-	trafficProfile     *nnep.TrafficProfile
+	trafficProfile     *traffic.TrafficProfile
 	expiresAt          time.Time
-}
-
-type pooledSiteTransport struct {
-	cfgHash string
-	tr      *http.Transport
 }
 
 type proxyAuthPayload struct {
@@ -119,14 +119,14 @@ type Service struct {
 	collectTimeout time.Duration
 	fileTimeout    time.Duration
 
-	mu             sync.Mutex
-	rotateMu       sync.Mutex
-	pluginClients  map[string]*cachedPluginClient
-	secretCache    map[string]cachedSiteSecrets
-	transportPools map[string]*pooledSiteTransport
-	draftPSKs      map[string]draftPSKEntry
-	draftPSKSeq    uint64
-	transfers      *transferManager
+	mu            sync.Mutex
+	rotateMu      sync.Mutex
+	pluginClients map[string]*cachedPluginClient
+	sessions      *session.Manager
+	secretCache   map[string]cachedSiteSecrets
+	draftPSKs     map[string]draftPSKEntry
+	draftPSKSeq   uint64
+	transfers     *transferManager
 }
 
 const (
@@ -221,16 +221,14 @@ func (s *Service) deleteDraftPSK(draftID string) {
 type cachedPluginClient struct {
 	keyHash      string
 	ep           string
-	mode         string
-	staged       map[string]string
 	javaPayloads map[string][]byte
 }
 
-func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys nnep.DerivedKeys, pluginID string) (payload []byte, entry string, pluginVer string, err error) {
+func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys envelope.DerivedKeys, pluginID string) (payload []byte, entry string, pluginVer string, err error) {
 	switch pluginID {
-	case nnep.DiagPluginID:
+	case diag.DiagPluginID:
 		payload, entry, err = assets.DiagPluginArtifact(site.Runtime)
-		pluginVer = nnep.DiagPluginVersion
+		pluginVer = diag.DiagPluginVersion
 	case fsmanager.PluginID:
 		payload, entry, err = assets.FsManagerPluginArtifact(site.Runtime)
 		pluginVer = fsmanager.PluginVer
@@ -269,7 +267,6 @@ func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys nnep.Deriv
 		cur = &cachedPluginClient{
 			keyHash:      kh,
 			ep:           site.Endpoint,
-			staged:       make(map[string]string),
 			javaPayloads: make(map[string][]byte),
 		}
 		s.pluginClients[site.ID] = cur
@@ -287,59 +284,23 @@ func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys nnep.Deriv
 	return renamed, entry, pluginVer, nil
 }
 
-func (s *Service) newPluginClient(site *store.Site, keys nnep.DerivedKeys, tr nnep.FrameTransport) (*nnep.PluginClient, func()) {
-	pc := nnep.NewPluginClient(keys, tr)
-	kh := hex.EncodeToString(keys.Magic[:])
-	s.mu.Lock()
-	st, ok := s.pluginClients[site.ID]
-	if ok && st.keyHash == kh && st.ep == site.Endpoint {
-		pc.RestoreState(st.mode, st.staged)
-	}
-	s.mu.Unlock()
-	save := func() {
-		delta := pc.ExportDelta()
-		if !delta.HasChanges() {
-			return
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		cur := s.pluginClients[site.ID]
-		if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
-			cur = &cachedPluginClient{
-				keyHash: kh,
-				ep:      site.Endpoint,
-				staged:  make(map[string]string),
-			}
-			s.pluginClients[site.ID] = cur
-		}
-		if delta.ModeUpdated {
-			cur.mode = delta.CacheMode
-		}
-		if delta.ReplacedAll {
-			next := make(map[string]string, len(delta.StagedSet))
-			for k, v := range delta.StagedSet {
-				next[k] = v
-			}
-			cur.staged = next
-			for k := range cur.javaPayloads {
-				if _, stillStaged := next[k]; !stillStaged {
-					delete(cur.javaPayloads, k)
-				}
-			}
-			return
-		}
-		if cur.staged == nil {
-			cur.staged = make(map[string]string)
-		}
-		for k := range delta.StagedDel {
-			delete(cur.staged, k)
-			delete(cur.javaPayloads, k)
-		}
-		for k, v := range delta.StagedSet {
-			cur.staged[k] = v
-		}
-	}
-	return pc, save
+func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time.Duration) (session.EndpointSession, error) {
+	site := resolved.Site
+	sess, err := s.sessions.RegisterSite(session.SiteSpec{
+		SiteID:            site.ID,
+		SiteBaseID:        resolved.Keys.SiteBaseID,
+		PSK:               resolved.PSK,
+		Endpoint:          site.Endpoint,
+		ProxyURL:          resolved.FullProxy,
+		TLSVerify:         site.TLSVerify,
+		CACertPEM:         strings.TrimSpace(site.CACertPEM),
+		CustomHeaders:     resolved.CustomHeaders,
+		CustomQueryParams: resolved.CustomQueryParams,
+		TrafficProfile:    resolved.TrafficProfile,
+		Timeout:           timeout,
+		Revoked:           site.ArchivedAt != nil,
+	})
+	return sess, err
 }
 
 func Open(opts Options) (*Service, error) {
@@ -412,8 +373,8 @@ func Open(opts Options) (*Service, error) {
 		collectTimeout: collectT,
 		fileTimeout:    fileT,
 		pluginClients:  make(map[string]*cachedPluginClient),
+		sessions:       session.NewManager(),
 		secretCache:    make(map[string]cachedSiteSecrets),
-		transportPools: make(map[string]*pooledSiteTransport),
 		draftPSKs:      make(map[string]draftPSKEntry),
 	}
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
@@ -439,7 +400,7 @@ func Open(opts Options) (*Service, error) {
 
 func (s *Service) syncBuiltinTrafficProfiles(ctx context.Context) error {
 	now := nowRFC3339()
-	for _, profile := range nnep.BuiltinTrafficProfiles() {
+	for _, profile := range traffic.BuiltinTrafficProfiles() {
 		withHash, err := profile.WithHash()
 		if err != nil {
 			return err
@@ -456,12 +417,12 @@ func (s *Service) syncBuiltinTrafficProfiles(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*nnep.TrafficProfile, error) {
+func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*traffic.TrafficProfile, error) {
 	record, err := s.store.GetTrafficProfile(ctx, strings.TrimSpace(id))
 	if err != nil {
 		return nil, err
 	}
-	var profile nnep.TrafficProfile
+	var profile traffic.TrafficProfile
 	if err := json.Unmarshal([]byte(record.SpecJSON), &profile); err != nil {
 		return nil, fmt.Errorf("invalid traffic profile %q: %w", id, err)
 	}
@@ -477,13 +438,10 @@ func (s *Service) Close() error {
 	if s.transfers != nil {
 		s.transfers.close()
 	}
-	s.mu.Lock()
-	for id, p := range s.transportPools {
-		if p != nil && p.tr != nil {
-			p.tr.CloseIdleConnections()
-		}
-		delete(s.transportPools, id)
+	if s.sessions != nil {
+		s.sessions.Close()
 	}
+	s.mu.Lock()
 	clear(s.secretCache)
 	clear(s.pluginClients)
 	s.mu.Unlock()
@@ -502,13 +460,10 @@ func (s *Service) Close() error {
 func (s *Service) invalidateSiteCache(siteID string, closeTransport bool) {
 	s.mu.Lock()
 	delete(s.secretCache, siteID)
-	if closeTransport {
-		if p := s.transportPools[siteID]; p != nil && p.tr != nil {
-			p.tr.CloseIdleConnections()
-		}
-		delete(s.transportPools, siteID)
-	}
 	s.mu.Unlock()
+	if closeTransport {
+		s.sessions.RevokeSite(siteID)
+	}
 }
 
 func (s *Service) putProxyAuth(siteID, username, password string) error {
@@ -654,7 +609,7 @@ func (s *Service) GetSiteCustomQueryParams(ctx context.Context, siteID string) (
 }
 
 // GetSiteTrafficProfile loads the site's versioned HTTP traffic contract from SQLite.
-func (s *Service) GetSiteTrafficProfile(ctx context.Context, siteID string) (*nnep.TrafficProfile, error) {
+func (s *Service) GetSiteTrafficProfile(ctx context.Context, siteID string) (*traffic.TrafficProfile, error) {
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		return nil, err
@@ -663,7 +618,7 @@ func (s *Service) GetSiteTrafficProfile(ctx context.Context, siteID string) (*nn
 		profile := site.TrafficProfile.Normalized()
 		return &profile, nil
 	}
-	defaultProfile := nnep.DefaultTrafficProfile()
+	defaultProfile := traffic.DefaultTrafficProfile()
 	return &defaultProfile, nil
 }
 
@@ -699,7 +654,7 @@ func (s *Service) recoverLegacyQueryParamNames(ctx context.Context) error {
 				return fmt.Errorf("site %s: %w", id, err)
 			}
 		}
-		names := nnep.SortedQueryParamNames(raw)
+		names := carrier.SortedQueryParamNames(raw)
 		if err := s.store.RecoverQueryParamMetadata(ctx, id, names); err != nil {
 			return err
 		}
@@ -717,7 +672,7 @@ func (s *Service) migrateLegacyPlaintextProxyAuth(ctx context.Context) {
 		if st.ProxyURL == "" {
 			continue
 		}
-		baseURL, user, pass, hasAuth, err := nnep.SplitProxyURL(st.ProxyURL)
+		baseURL, user, pass, hasAuth, err := carrier.SplitProxyURL(st.ProxyURL)
 		if err != nil || !hasAuth {
 			continue
 		}
@@ -740,19 +695,19 @@ func (s *Service) UserVersion() (int, error) { return s.store.UserVersion() }
 // ==================== Sites ====================
 
 type CreateSiteInput struct {
-	GroupID           string               `json:"group_id,omitempty"`
-	Name              string               `json:"name"`
-	Runtime           string               `json:"runtime"`
-	Endpoint          string               `json:"endpoint"`
-	ProxyURL          string               `json:"proxy_url"`
-	TLSVerify         bool                 `json:"tls_verify"`
-	CACertPEM         string               `json:"ca_cert_pem"`
-	CustomHeaders     map[string]string    `json:"custom_headers,omitempty"`
-	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty"`
-	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-	TrafficProfileID  string               `json:"traffic_profile_id,omitempty"`
-	DraftID           string               `json:"draft_id,omitempty"`
-	PSKHex            string               `json:"psk_hex,omitempty"`
+	GroupID           string                  `json:"group_id,omitempty"`
+	Name              string                  `json:"name"`
+	Runtime           string                  `json:"runtime"`
+	Endpoint          string                  `json:"endpoint"`
+	ProxyURL          string                  `json:"proxy_url"`
+	TLSVerify         bool                    `json:"tls_verify"`
+	CACertPEM         string                  `json:"ca_cert_pem"`
+	CustomHeaders     map[string]string       `json:"custom_headers,omitempty"`
+	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty"`
+	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty"`
+	DraftID           string                  `json:"draft_id,omitempty"`
+	PSKHex            string                  `json:"psk_hex,omitempty"`
 }
 
 func validateEndpointURL(raw string) (string, error) {
@@ -761,8 +716,17 @@ func validateEndpointURL(raw string) (string, error) {
 		return "", nil
 	}
 	u, err := url.Parse(ep)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%w: endpoint must be a valid http:// or https:// URL", ErrInvalidInput)
+	if err != nil {
+		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, or wss:// URL", ErrInvalidInput)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "ws", "wss":
+	default:
+		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, or wss:// URL", ErrInvalidInput)
+	}
+	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, or wss:// URL", ErrInvalidInput)
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: endpoint URL must not embed credentials", ErrInvalidInput)
@@ -770,7 +734,8 @@ func validateEndpointURL(raw string) (string, error) {
 	if u.RawQuery != "" {
 		return "", fmt.Errorf("%w: endpoint URL must not include query parameters", ErrInvalidInput)
 	}
-	return ep, nil
+	u.Scheme = scheme
+	return u.String(), nil
 }
 
 func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (*store.Site, error) {
@@ -795,15 +760,15 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	if err != nil {
 		return nil, err
 	}
-	proxyBase, proxyUser, proxyPass, proxyHasAuth, err := nnep.SplitProxyURL(in.ProxyURL)
+	proxyBase, proxyUser, proxyPass, proxyHasAuth, err := carrier.SplitProxyURL(in.ProxyURL)
 	if err != nil {
 		return nil, err
 	}
-	validHeaders, err := nnep.ValidateCustomHeaders(in.CustomHeaders)
+	validHeaders, err := carrier.ValidateCustomHeaders(in.CustomHeaders)
 	if err != nil {
 		return nil, err
 	}
-	validQueryParams, err := nnep.ValidateCustomQueryParams(in.CustomQueryParams)
+	validQueryParams, err := carrier.ValidateCustomQueryParams(in.CustomQueryParams)
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +792,7 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		}
 		in.TrafficProfile = profile
 	}
-	headerNames := nnep.SortedHeaderNames(validHeaders)
+	headerNames := carrier.SortedHeaderNames(validHeaders)
 	id := newID("site")
 	credRef := "noone:site:" + id
 	var psk []byte
@@ -892,7 +857,7 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		TLSVerify:             in.TLSVerify,
 		CACertPEM:             strings.TrimSpace(in.CACertPEM),
 		CustomHeaderNames:     headerNames,
-		CustomQueryParamNames: nnep.SortedQueryParamNames(validQueryParams),
+		CustomQueryParamNames: carrier.SortedQueryParamNames(validQueryParams),
 		CredentialRef:         credRef,
 		CredentialBound:       true,
 		CreatedAt:             nowRFC3339(),
@@ -924,17 +889,17 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 }
 
 type UpdateSiteInput struct {
-	GroupID           *string              `json:"group_id,omitempty"`
-	Name              *string              `json:"name,omitempty"`
-	Runtime           *string              `json:"runtime,omitempty"`
-	Endpoint          *string              `json:"endpoint,omitempty"`
-	ProxyURL          *string              `json:"proxy_url,omitempty"`
-	TLSVerify         *bool                `json:"tls_verify,omitempty"`
-	CACertPEM         *string              `json:"ca_cert_pem,omitempty"`
-	CustomHeaders     *map[string]string   `json:"custom_headers,omitempty"`
-	CustomQueryParams *map[string]string   `json:"custom_query_params,omitempty"`
-	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-	TrafficProfileID  *string              `json:"traffic_profile_id,omitempty"`
+	GroupID           *string                 `json:"group_id,omitempty"`
+	Name              *string                 `json:"name,omitempty"`
+	Runtime           *string                 `json:"runtime,omitempty"`
+	Endpoint          *string                 `json:"endpoint,omitempty"`
+	ProxyURL          *string                 `json:"proxy_url,omitempty"`
+	TLSVerify         *bool                   `json:"tls_verify,omitempty"`
+	CACertPEM         *string                 `json:"ca_cert_pem,omitempty"`
+	CustomHeaders     *map[string]string      `json:"custom_headers,omitempty"`
+	CustomQueryParams *map[string]string      `json:"custom_query_params,omitempty"`
+	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID  *string                 `json:"traffic_profile_id,omitempty"`
 }
 
 func (s *Service) UpdateSite(ctx context.Context, id string, in UpdateSiteInput) (*store.Site, error) {
@@ -981,7 +946,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.Endpoint = newEP
 	}
 	if in.ProxyURL != nil {
-		newBase, newUser, newPass, newHasAuth, err := nnep.SplitProxyURL(*in.ProxyURL)
+		newBase, newUser, newPass, newHasAuth, err := carrier.SplitProxyURL(*in.ProxyURL)
 		if err != nil {
 			return nil, err
 		}
@@ -1011,24 +976,24 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.CACertPEM = strings.TrimSpace(*in.CACertPEM)
 	}
 	if in.CustomHeaders != nil {
-		validHeaders, err := nnep.ValidateCustomHeaders(*in.CustomHeaders)
+		validHeaders, err := carrier.ValidateCustomHeaders(*in.CustomHeaders)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.putCustomHeaders(site.ID, validHeaders); err != nil {
 			return nil, fmt.Errorf("store site custom headers: %w", err)
 		}
-		site.CustomHeaderNames = nnep.SortedHeaderNames(validHeaders)
+		site.CustomHeaderNames = carrier.SortedHeaderNames(validHeaders)
 	}
 	if in.CustomQueryParams != nil {
-		validQueryParams, err := nnep.ValidateCustomQueryParams(*in.CustomQueryParams)
+		validQueryParams, err := carrier.ValidateCustomQueryParams(*in.CustomQueryParams)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.putCustomQueryParams(site.ID, validQueryParams); err != nil {
 			return nil, fmt.Errorf("store site custom query params: %w", err)
 		}
-		site.CustomQueryParamNames = nnep.SortedQueryParamNames(validQueryParams)
+		site.CustomQueryParamNames = carrier.SortedQueryParamNames(validQueryParams)
 	}
 	if in.TrafficProfile != nil {
 		if err := in.TrafficProfile.ValidateForStorage(); err != nil {
@@ -1154,11 +1119,8 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	s.mu.Lock()
 	delete(s.pluginClients, site.ID)
 	delete(s.secretCache, site.ID)
-	if p := s.transportPools[site.ID]; p != nil && p.tr != nil {
-		p.tr.CloseIdleConnections()
-	}
-	delete(s.transportPools, site.ID)
 	s.mu.Unlock()
+	s.sessions.RemoveSite(site.ID)
 
 	if s.transfers != nil {
 		s.transfers.pruneSite(site.ID)
@@ -1200,14 +1162,14 @@ func (s *Service) PreviewScriptWithProfile(runtime, profile, draftID string) (*P
 }
 
 func (s *Service) PreviewScriptWithOptions(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions) (*PreviewScriptResult, error) {
-	var tp *nnep.TrafficProfile
+	var tp *traffic.TrafficProfile
 	if javaOpts != nil {
 		tp = javaOpts.TrafficProfile
 	}
 	return s.PreviewScriptWithTrafficProfile(ctx, runtime, profile, draftID, javaOpts, tp)
 }
 
-func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, trafficProfile *nnep.TrafficProfile) (*PreviewScriptResult, error) {
+func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, trafficProfile *traffic.TrafficProfile) (*PreviewScriptResult, error) {
 	rt := strings.TrimSpace(runtime)
 	switch rt {
 	case "java", "php", "dotnet", "nodejs", "asp":
@@ -1237,7 +1199,7 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 		if trafficProfile != nil {
 			options.TrafficProfile = trafficProfile
 		} else if options.TrafficProfile == nil {
-			defaultProfile := nnep.DefaultTrafficProfile()
+			defaultProfile := traffic.DefaultTrafficProfile()
 			options.TrafficProfile = &defaultProfile
 		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, rt, profile, hexStr, &options)
@@ -1256,7 +1218,7 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 	}, nil
 }
 
-func isDefaultTrafficProfile(tp *nnep.TrafficProfile) bool {
+func isDefaultTrafficProfile(tp *traffic.TrafficProfile) bool {
 	if tp == nil {
 		return true
 	}
@@ -1264,7 +1226,7 @@ func isDefaultTrafficProfile(tp *nnep.TrafficProfile) bool {
 	if err != nil {
 		return false
 	}
-	def := nnep.DefaultTrafficProfile()
+	def := traffic.DefaultTrafficProfile()
 	if withHash.Hash != def.Hash {
 		return false
 	}
@@ -1288,17 +1250,17 @@ func wrapScriptGenError(err error) error {
 }
 
 type DraftConnectionInput struct {
-	Runtime           string               `json:"runtime"`
-	Endpoint          string               `json:"endpoint"`
-	ProxyURL          string               `json:"proxy_url"`
-	TLSVerify         bool                 `json:"tls_verify"`
-	CACertPEM         string               `json:"ca_cert_pem"`
-	CustomHeaders     map[string]string    `json:"custom_headers,omitempty"`
-	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty"`
-	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-	TrafficProfileID  string               `json:"traffic_profile_id,omitempty"`
-	DraftID           string               `json:"draft_id"`
-	PSKHex            string               `json:"psk_hex,omitempty"`
+	Runtime           string                  `json:"runtime"`
+	Endpoint          string                  `json:"endpoint"`
+	ProxyURL          string                  `json:"proxy_url"`
+	TLSVerify         bool                    `json:"tls_verify"`
+	CACertPEM         string                  `json:"ca_cert_pem"`
+	CustomHeaders     map[string]string       `json:"custom_headers,omitempty"`
+	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty"`
+	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty"`
+	DraftID           string                  `json:"draft_id"`
+	PSKHex            string                  `json:"psk_hex,omitempty"`
 }
 
 type DraftConnectionResult struct {
@@ -1363,7 +1325,7 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		return nil, err
 	}
 	if ep == "" {
-		return nil, &nnep.TransportError{Code: nnep.TransportErrInvalidEndpoint, Message: "endpoint URL is required"}
+		return nil, &carrier.TransportError{Code: carrier.TransportErrInvalidEndpoint, Message: "endpoint URL is required"}
 	}
 	var pskRaw []byte
 	if strings.TrimSpace(in.PSKHex) != "" {
@@ -1377,56 +1339,60 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 			return nil, err
 		}
 	}
-	keys, err := nnep.DeriveKeys(pskRaw)
-	if err != nil {
-		return nil, err
-	}
-	proxyBase, proxyUser, proxyPass, proxyHasAuth, err := nnep.SplitProxyURL(in.ProxyURL)
+	proxyBase, proxyUser, proxyPass, proxyHasAuth, err := carrier.SplitProxyURL(in.ProxyURL)
 	if err != nil {
 		return nil, err
 	}
 	fullProxy := proxyBase
 	if proxyHasAuth && fullProxy != "" {
-		fullProxy = nnep.ComposeProxyURL(fullProxy, proxyUser, proxyPass)
+		fullProxy = carrier.ComposeProxyURL(fullProxy, proxyUser, proxyPass)
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, s.pingTimeout)
 	defer cancel()
 
-	pool, err := nnep.NewHTTPTransportPool(nnep.HTTPTransportOptions{
-		Endpoint:       ep,
-		ProxyURL:       fullProxy,
-		TLSVerify:      in.TLSVerify,
-		CACertPEM:      strings.TrimSpace(in.CACertPEM),
-		Timeout:        s.pingTimeout,
-		TrafficProfile: in.TrafficProfile,
-	})
+	siteBaseID, err := envelope.DefaultSiteBaseID(pskRaw)
 	if err != nil {
 		return nil, err
 	}
-	defer pool.CloseIdleConnections()
-
-	var tr *nnep.HTTPTransport
-	if in.TrafficProfile != nil {
-		tr, err = nnep.BindHTTPTransportWithProfile(pctx, ep, pool, s.pingTimeout, in.CustomHeaders, in.CustomQueryParams, *in.TrafficProfile)
-	} else {
-		tr, err = nnep.BindHTTPTransportWithOptions(pctx, ep, pool, s.pingTimeout, in.CustomHeaders, in.CustomQueryParams)
-	}
+	mgr := session.NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(session.SiteSpec{
+		SiteID:            "draft",
+		SiteBaseID:        siteBaseID,
+		PSK:               pskRaw,
+		Endpoint:          ep,
+		ProxyURL:          fullProxy,
+		TLSVerify:         in.TLSVerify,
+		CACertPEM:         strings.TrimSpace(in.CACertPEM),
+		CustomHeaders:     in.CustomHeaders,
+		CustomQueryParams: in.CustomQueryParams,
+		TrafficProfile:    in.TrafficProfile,
+		Timeout:           s.pingTimeout,
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	start := time.Now()
-	rt, err := nnep.PingWithTransport(pctx, keys, tr)
+	capabilities, err := sess.Capabilities(pctx)
 	if err != nil {
 		return nil, err
+	}
+	if isNativeWebSocketSite(ep, capabilities) &&
+		capabilities != nil &&
+		capabilities.Capabilities.MemoryResident &&
+		capabilities.Capabilities.WebSocketUpgrade {
+		if _, err := sess.UpgradeTransport(pctx, handshake.TransportWebSocket); err != nil {
+			return nil, err
+		}
 	}
 	rtt := time.Since(start).Milliseconds()
 	return &DraftConnectionResult{
 		OK:              true,
-		RuntimeReported: rt,
+		RuntimeReported: runtimeLabel(capabilities),
 		RTTMS:           rtt,
-		RuntimeMatch:    runtimesMatch(in.Runtime, rt),
+		RuntimeMatch:    runtimesMatch(in.Runtime, capabilities.Runtime.Language),
 	}, nil
 }
 
@@ -1447,17 +1413,17 @@ func (s *Service) GenerateScriptWithOptions(ctx context.Context, actor Actor, si
 	return s.GenerateScriptWithTrafficProfile(ctx, actor, siteID, profile, javaOpts, nil)
 }
 
-func (s *Service) GenerateScriptWithTrafficProfile(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+func (s *Service) GenerateScriptWithTrafficProfile(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile, "")
 }
 
 // GenerateScriptWithRuntime compiles with a requested runtime and persists that
 // runtime only after generation has completed successfully.
-func (s *Service) GenerateScriptWithRuntime(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+func (s *Service) GenerateScriptWithRuntime(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile, runtime)
 }
 
-func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile, runtimeOverride string) (*scriptgen.GeneratedScript, error) {
+func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile, runtimeOverride string) (*scriptgen.GeneratedScript, error) {
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		return nil, err
@@ -1579,7 +1545,7 @@ func (s *Service) preserveExistingUserAgentPatch(siteID string, javaOpts *javage
 	}
 }
 
-func (s *Service) resolveSiteScriptTrafficProfile(ctx context.Context, siteID string, override *nnep.TrafficProfile) (*nnep.TrafficProfile, error) {
+func (s *Service) resolveSiteScriptTrafficProfile(ctx context.Context, siteID string, override *traffic.TrafficProfile) (*traffic.TrafficProfile, error) {
 	if override != nil {
 		withHash, err := override.WithHash()
 		if err != nil {
@@ -1613,7 +1579,7 @@ func (s *Service) DownloadScriptToWorkspaceWithOptions(ctx context.Context, acto
 }
 
 // DownloadScriptToWorkspaceWithTrafficProfile generates the site's script for an optional target traffic profile without mutating the site's active traffic profile.
-func (s *Service) DownloadScriptToWorkspaceWithTrafficProfile(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*DownloadedScript, error) {
+func (s *Service) DownloadScriptToWorkspaceWithTrafficProfile(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*DownloadedScript, error) {
 	gen, err := s.GenerateScriptWithTrafficProfile(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile)
 	if err != nil {
 		return nil, err
@@ -1878,15 +1844,15 @@ func (s *Service) RotateSiteKeyWithOptions(ctx context.Context, siteID, profile 
 	return s.RotateSiteKeyWithTrafficProfile(ctx, siteID, profile, javaOpts, nil)
 }
 
-func (s *Service) RotateSiteKeyWithTrafficProfile(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+func (s *Service) RotateSiteKeyWithTrafficProfile(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	return s.rotateSiteKeyWithRuntime(ctx, siteID, "", profile, javaOpts, targetTrafficProfile)
 }
 
-func (s *Service) RotateSiteKeyWithRuntime(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+func (s *Service) RotateSiteKeyWithRuntime(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, targetTrafficProfile)
 }
 
-func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeOverride, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *nnep.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeOverride, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	s.rotateMu.Lock()
 	defer s.rotateMu.Unlock()
 	site, err := s.store.GetSite(ctx, siteID)
@@ -2012,11 +1978,12 @@ type ConnectResult struct {
 
 type resolvedSiteContext struct {
 	Site              *store.Site
-	Keys              nnep.DerivedKeys
+	Keys              envelope.DerivedKeys
+	PSK               []byte
 	FullProxy         string
 	CustomHeaders     map[string]string
 	CustomQueryParams map[string]string
-	TrafficProfile    *nnep.TrafficProfile
+	TrafficProfile    *traffic.TrafficProfile
 }
 
 func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (*resolvedSiteContext, error) {
@@ -2027,11 +1994,14 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 	if site.ArchivedAt != nil {
 		return nil, ErrSiteArchived
 	}
+	if site.LifecycleStatus == "revoked" {
+		return nil, ErrSiteRevoked
+	}
 	if !site.CredentialBound {
 		return nil, ErrCredentialUnbound
 	}
 	if strings.TrimSpace(site.Endpoint) == "" {
-		return nil, &nnep.TransportError{Code: nnep.TransportErrInvalidEndpoint, Message: "site endpoint not configured"}
+		return nil, &carrier.TransportError{Code: carrier.TransportErrInvalidEndpoint, Message: "site endpoint not configured"}
 	}
 
 	headerNamesKey := strings.Join(site.CustomHeaderNames, "\x00")
@@ -2043,16 +2013,20 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 	if ok && now.Before(cached.expiresAt) && cached.credRef == site.CredentialRef && cached.hasProxyAuth == site.ProxyHasAuth && cached.headerNamesKey == headerNamesKey && cached.queryNamesKey == queryNamesKey && cached.trafficProfileHash == site.TrafficProfileHash {
 		fullProxy := site.ProxyURL
 		if site.ProxyHasAuth && fullProxy != "" {
-			fullProxy = nnep.ComposeProxyURL(fullProxy, cached.proxyUser, cached.proxyPass)
+			fullProxy = carrier.ComposeProxyURL(fullProxy, cached.proxyUser, cached.proxyPass)
 		}
-		return &resolvedSiteContext{Site: site, Keys: cached.keys, FullProxy: fullProxy, CustomHeaders: cached.customHeaders, CustomQueryParams: cached.customQueryParams, TrafficProfile: cached.trafficProfile}, nil
+		return &resolvedSiteContext{Site: site, Keys: cached.keys, PSK: append([]byte(nil), cached.psk...), FullProxy: fullProxy, CustomHeaders: cached.customHeaders, CustomQueryParams: cached.customQueryParams, TrafficProfile: cached.trafficProfile}, nil
 	}
 
 	psk, err := s.secrets.Get(site.CredentialRef)
 	if err != nil {
 		return nil, ErrCredentialMissing
 	}
-	keys, err := nnep.DeriveKeys(psk)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -2065,7 +2039,7 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 			return nil, fmt.Errorf("load site proxy credentials: %w", gerr)
 		}
 		pUser, pPass = u, p
-		fullProxy = nnep.ComposeProxyURL(fullProxy, pUser, pPass)
+		fullProxy = carrier.ComposeProxyURL(fullProxy, pUser, pPass)
 	}
 
 	var customHeaders map[string]string
@@ -2092,6 +2066,7 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 	s.secretCache[site.ID] = cachedSiteSecrets{
 		credRef:            site.CredentialRef,
 		keys:               keys,
+		psk:                append([]byte(nil), psk...),
 		proxyUser:          pUser,
 		proxyPass:          pPass,
 		hasProxyAuth:       site.ProxyHasAuth,
@@ -2105,55 +2080,17 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 	}
 	s.mu.Unlock()
 
-	return &resolvedSiteContext{Site: site, Keys: keys, FullProxy: fullProxy, CustomHeaders: customHeaders, CustomQueryParams: customQueryParams, TrafficProfile: trafficProfile}, nil
-}
-
-func (s *Service) acquireSiteTransport(ctx context.Context, resolved *resolvedSiteContext, timeout time.Duration) (*nnep.HTTPTransport, error) {
-	site := resolved.Site
-	fullProxy := resolved.FullProxy
-	customHeaders := resolved.CustomHeaders
-	cfgHash := sha256Hex(fullProxy + "|" + strconv.FormatBool(site.TLSVerify) + "|" + strings.TrimSpace(site.CACertPEM))
-
-	s.mu.Lock()
-	pooled := s.transportPools[site.ID]
-	var tr *http.Transport
-	if pooled != nil && pooled.cfgHash == cfgHash {
-		tr = pooled.tr
-	}
-	s.mu.Unlock()
-
-	if tr == nil {
-		newTr, err := nnep.NewHTTPTransportPool(nnep.HTTPTransportOptions{
-			Endpoint:  site.Endpoint,
-			ProxyURL:  fullProxy,
-			TLSVerify: site.TLSVerify,
-			CACertPEM: site.CACertPEM,
-			Timeout:   timeout,
-		})
-		if err != nil {
-			return nil, err
-		}
-		s.mu.Lock()
-		if prev := s.transportPools[site.ID]; prev != nil && prev.cfgHash == cfgHash {
-			newTr.CloseIdleConnections()
-			tr = prev.tr
-		} else {
-			if prev != nil && prev.tr != nil {
-				prev.tr.CloseIdleConnections()
-			}
-			s.transportPools[site.ID] = &pooledSiteTransport{cfgHash: cfgHash, tr: newTr}
-			tr = newTr
-		}
-		s.mu.Unlock()
-	}
-
-	if resolved.TrafficProfile != nil {
-		return nnep.BindHTTPTransportWithProfile(ctx, site.Endpoint, tr, timeout, customHeaders, resolved.CustomQueryParams, *resolved.TrafficProfile)
-	}
-	return nnep.BindHTTPTransportWithOptions(ctx, site.Endpoint, tr, timeout, customHeaders, resolved.CustomQueryParams)
+	return &resolvedSiteContext{Site: site, Keys: keys, PSK: append([]byte(nil), psk...), FullProxy: fullProxy, CustomHeaders: customHeaders, CustomQueryParams: customQueryParams, TrafficProfile: trafficProfile}, nil
 }
 
 // CheckConnection performs an authenticated ping with 10s hard timeout without triggering auto-collect.
+func runtimeLabel(capabilities *handshake.EndpointCapabilities) string {
+	if capabilities == nil {
+		return ""
+	}
+	return strings.TrimSpace(capabilities.Runtime.Language + " " + capabilities.Runtime.Version)
+}
+
 func (s *Service) CheckConnection(ctx context.Context, actor Actor, siteID string) (string, error) {
 	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
 	if err != nil {
@@ -2162,14 +2099,14 @@ func (s *Service) CheckConnection(ctx context.Context, actor Actor, siteID strin
 	}
 	pctx, cancel := context.WithTimeout(ctx, s.pingTimeout)
 	defer cancel()
-	tr, err := s.acquireSiteTransport(pctx, resolved, s.pingTimeout)
+	sess, err := s.acquireSiteSession(resolved, s.pingTimeout)
 	if err != nil {
 		code := errorCodeOf(err)
 		_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, nil, code)
 		s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
 		return "", err
 	}
-	rt, err := nnep.PingWithTransport(pctx, resolved.Keys, tr)
+	capabilities, err := sess.Handshake(pctx)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return "", ctx.Err()
@@ -2179,10 +2116,31 @@ func (s *Service) CheckConnection(ctx context.Context, actor Actor, siteID strin
 		s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
 		return "", err
 	}
+	if isNativeWebSocketSite(resolved.Site.Endpoint, capabilities) &&
+		capabilities != nil &&
+		capabilities.Capabilities.MemoryResident &&
+		capabilities.Capabilities.WebSocketUpgrade &&
+		sess.ActiveTransport() != handshake.TransportWebSocket {
+		if _, err := sess.UpgradeTransport(pctx, handshake.TransportWebSocket); err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return "", ctx.Err()
+			}
+			code := errorCodeOf(err)
+			_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, nil, code)
+			s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", code)
+			return "", err
+		}
+		if refreshed, capsErr := sess.Capabilities(pctx); capsErr == nil && refreshed != nil {
+			capabilities = refreshed
+		}
+	}
 	now := nowRFC3339()
 	_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, &now, "")
+	if capabilities != nil {
+		_ = s.store.UpdateSiteCapabilities(context.Background(), resolved.Site.ID, capabilities)
+	}
 	s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", "ok")
-	return rt, nil
+	return runtimeLabel(capabilities), nil
 }
 
 // ConnectSite performs ping and, on first successful connection (no prior snapshot), automatically runs diag.sys_info.
@@ -2273,13 +2231,13 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 		return nil, startedRun, err
 	}
 
-	tr, err := s.acquireSiteTransport(cctx, resolved, s.collectTimeout)
+	sess, err := s.acquireSiteSession(resolved, s.collectTimeout)
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
 		return nil, startedRun, err
 	}
 
-	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, resolved.Keys, nnep.DiagPluginID)
+	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, resolved.Keys, diag.DiagPluginID)
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
 		return nil, startedRun, err
@@ -2287,18 +2245,16 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 
 	ReportProgress(ctx, 1, 3, "invoking diag.sys_info plugin on target")
 
-	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
-	defer savePC()
-	execResp, err := pc.InvokePluginContext(cctx, nnep.PluginExecRequest{
+	execResp, err := sess.InvokePlugin(cctx, session.PluginExecRequest{
 		PluginID:  "diag.sys_info",
 		PluginVer: "1.0.0",
 		Payload:   payload,
 		Entry:     entry,
-		Args: map[string][]byte{
-			"scope": []byte("full"),
+		Args: map[string]any{
+			"scope": "full",
 		},
 		TimeoutMS: uint32(minInt64(s.collectTimeout.Milliseconds(), 30000)),
-	}, uint32(time.Now().Unix()))
+	})
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
 		return nil, startedRun, err
@@ -2306,9 +2262,19 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 
 	ReportProgress(ctx, 2, 3, "normalizing and persisting snapshot")
 
-	diagRes, err := nnep.ParseAndValidateSysInfo(execResp.Result, nnep.ParseDiagOptions{
+	if !execResp.OK {
+		err = &session.SessionError{Code: execResp.ErrorCode, Message: execResp.ErrorMessage}
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+	result, err := ntlv.LegacyResult(execResp.Data)
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+	diagRes, err := diag.ParseAndValidateSysInfo(result, diag.ParseDiagOptions{
 		Now:        time.Now().UTC(),
-		Scope:      nnep.ProbeScopeFull,
+		Scope:      diag.ProbeScopeFull,
 		DurationMS: execResp.DurationMS,
 	})
 	if err != nil {
@@ -2319,6 +2285,12 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 
 	receivedAt := nowRFC3339()
 	summary := buildCompactSummary(startedRun.ID, receivedAt, norm)
+	san, err := s.SanitizeEndpointText(ctx, summary)
+	if err != nil {
+		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
+		return nil, startedRun, err
+	}
+	summary = san.Output
 	bodyBytes, err := json.Marshal(norm)
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
@@ -2384,7 +2356,7 @@ func (s *Service) failRun(ctx context.Context, actor Actor, runID, siteID string
 	_ = s.store.FailCollectionRun(context.Background(), runID, siteID, code, detail, act)
 }
 
-func buildCompactSummary(runID, collectedAt string, snap *nnep.SysInfoSnapshot) string {
+func buildCompactSummary(runID, collectedAt string, snap *diag.SysInfoSnapshot) string {
 	header := fmt.Sprintf("run_id=%s collected_at=%s\n", runID, collectedAt)
 	if snap == nil {
 		return header
@@ -2393,7 +2365,7 @@ func buildCompactSummary(runID, collectedAt string, snap *nnep.SysInfoSnapshot) 
 	if budget < 256 {
 		budget = 256
 	}
-	compact, err := nnep.BuildLLMCompactView(snap, budget)
+	compact, err := diag.BuildLLMCompactView(snap, budget)
 	if err != nil {
 		return header
 	}
@@ -2446,7 +2418,7 @@ func (s *Service) newFSClient(ctx context.Context, siteID string) (*store.Site, 
 		return nil, nil, nil, err
 	}
 	// Bind per-request timeout on transport/chunk rather than clamping an entire multi-chunk transfer to one timeout.
-	tr, err := s.acquireSiteTransport(ctx, resolved, s.fileTimeout)
+	sess, err := s.acquireSiteSession(resolved, s.fileTimeout)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -2455,11 +2427,8 @@ func (s *Service) newFSClient(ctx context.Context, siteID string) (*store.Site, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
-	cleanup := func() {
-		savePC()
-	}
-	return site, fsmanager.NewClientWithTimeout(pc, payload, entry, s.fileTimeout), cleanup, nil
+	cleanup := func() {}
+	return site, fsmanager.NewClientWithTimeout(sess, payload, entry, s.fileTimeout), cleanup, nil
 }
 
 func decisionForFileErr(err error) string {
@@ -3113,27 +3082,22 @@ func (s *Service) FileRename(ctx context.Context, actor Actor, siteID string, re
 
 // ==================== Command Execution & Remote Plugin Manager ====================
 
-func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, timeout time.Duration) (*store.Site, nnep.DerivedKeys, *nnep.PluginClient, func(), error) {
+func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, timeout time.Duration) (*store.Site, envelope.DerivedKeys, session.EndpointSession, context.CancelFunc, error) {
 	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
 	if err != nil {
-		return nil, nnep.DerivedKeys{}, nil, nil, err
+		return nil, envelope.DerivedKeys{}, nil, nil, err
 	}
 	if timeout <= 0 {
 		timeout = s.fileTimeout
 	}
-	pctx, cancel := context.WithTimeout(ctx, timeout)
-	tr, err := s.acquireSiteTransport(pctx, resolved, timeout)
+	_, cancel := context.WithTimeout(ctx, timeout)
+	sess, err := s.acquireSiteSession(resolved, timeout)
 	if err != nil {
 		cancel()
-		return nil, nnep.DerivedKeys{}, nil, nil, err
+		return nil, envelope.DerivedKeys{}, nil, nil, err
 	}
 	site := resolved.Site
-	pc, savePC := s.newPluginClient(site, resolved.Keys, tr)
-	cleanup := func() {
-		savePC()
-		cancel()
-	}
-	return site, resolved.Keys, pc, cleanup, nil
+	return site, resolved.Keys, sess, cancel, nil
 }
 
 func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, req cmdexec.ExecRequest) (*cmdexec.ExecResponse, error) {
@@ -3232,15 +3196,15 @@ type BuiltinPluginDescriptor struct {
 }
 
 type SitePluginsResponse struct {
-	Runtime         string                    `json:"runtime"`
-	CacheMode       string                    `json:"cache_mode"`
-	CacheCount      int                       `json:"cache_count"`
-	CacheCap        int                       `json:"cache_cap"`
-	CacheBytes      int64                     `json:"cache_bytes"`
-	CacheMaxBytes   int64                     `json:"cache_max_bytes"`
-	MaxPayloadBytes int64                     `json:"max_payload_bytes"`
-	Plugins         []nnep.CachedPluginInfo   `json:"plugins"`
-	Builtins        []BuiltinPluginDescriptor `json:"builtins"`
+	Runtime         string                     `json:"runtime"`
+	CacheMode       string                     `json:"cache_mode"`
+	CacheCount      int                        `json:"cache_count"`
+	CacheCap        int                        `json:"cache_cap"`
+	CacheBytes      int64                      `json:"cache_bytes"`
+	CacheMaxBytes   int64                      `json:"cache_max_bytes"`
+	MaxPayloadBytes int64                      `json:"max_payload_bytes"`
+	Plugins         []session.CachedPluginInfo `json:"plugins"`
+	Builtins        []BuiltinPluginDescriptor  `json:"builtins"`
 }
 
 type LoadSitePluginInput struct {
@@ -3278,7 +3242,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	}
 	defer cleanup()
 
-	resp, err := pc.ListPluginsContext(ctx, uint32(time.Now().Unix()))
+	resp, err := pc.PluginList(ctx)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(err))
 		return nil, err
@@ -3296,7 +3260,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		load func(string) ([]byte, string, error)
 	}
 	specs := []bSpec{
-		{nnep.DiagPluginID, nnep.DiagPluginVersion, "Cross-language host, runtime, memory, network, and environment telemetry", assets.DiagPluginArtifact},
+		{diag.DiagPluginID, diag.DiagPluginVersion, "Cross-language host, runtime, memory, network, and environment telemetry", assets.DiagPluginArtifact},
 		{fsmanager.PluginID, fsmanager.PluginVer, "Remote directory listing, chunked upload/download, text/binary read & write", assets.FsManagerPluginArtifact},
 		{cmdexec.PluginID, cmdexec.PluginVer, "Remote command execution with working directory tracking and timeout enforcement", assets.CmdExecPluginArtifact},
 	}
@@ -3314,7 +3278,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 
 	plugins := resp.Plugins
 	if plugins == nil {
-		plugins = []nnep.CachedPluginInfo{}
+		plugins = []session.CachedPluginInfo{}
 	}
 	s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", "ok")
 	return &SitePluginsResponse{
@@ -3330,7 +3294,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	}, nil
 }
 
-func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string, in LoadSitePluginInput) (*nnep.PluginLoadResponse, error) {
+func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string, in LoadSitePluginInput) (*session.PluginLoadResponse, error) {
 	site, keys, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.load", siteID, "", "deny", errorCodeOf(err))
@@ -3367,12 +3331,12 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		}
 	}
 
-	resp, err := pc.LoadPluginContext(ctx, nnep.PluginLoadRequest{
+	resp, err := pc.PluginLoad(ctx, session.PluginLoadRequest{
 		PluginID:  pluginID,
 		PluginVer: pluginVer,
 		Payload:   payload,
 		Entry:     entry,
-	}, uint32(time.Now().Unix()))
+	})
 	loadParams := map[string]any{
 		"plugin_id":     pluginID,
 		"plugin_ver":    pluginVer,
@@ -3404,7 +3368,7 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	return resp, nil
 }
 
-func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, pluginID string) (*nnep.PluginUnloadResponse, error) {
+func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, pluginID string) (*session.PluginUnloadResponse, error) {
 	pid := strings.TrimSpace(pluginID)
 	if pid == "" {
 		return nil, fmt.Errorf("%w: plugin_id is required (or '*' to unload all)", ErrInvalidInput)
@@ -3422,7 +3386,18 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	}
 	defer cleanup()
 
-	resp, err := pc.UnloadPluginContext(ctx, pid, uint32(time.Now().Unix()))
+	resp, err := pc.PluginUnload(ctx, pid)
+	if err == nil {
+		s.mu.Lock()
+		if cached := s.pluginClients[site.ID]; cached != nil {
+			if pid == "*" {
+				clear(cached.javaPayloads)
+			} else {
+				delete(cached.javaPayloads, pid)
+			}
+		}
+		s.mu.Unlock()
+	}
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin unload failed",
@@ -3479,7 +3454,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	}
 	defer cleanup()
 
-	args := make(map[string][]byte, len(in.Args))
+	args := make(map[string]any, len(in.Args))
 	for k, v := range in.Args {
 		if strings.TrimSpace(k) != "" {
 			args[k] = []byte(v)
@@ -3489,19 +3464,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if timeoutMS == 0 {
 		timeoutMS = 10000
 	}
-	if timeoutMS > nnep.MaxTimeoutMS {
-		timeoutMS = nnep.MaxTimeoutMS
+	if timeoutMS > session.MaxTimeoutMS {
+		timeoutMS = session.MaxTimeoutMS
 	}
 
-	resp, err := pc.InvokePluginContext(ctx, nnep.PluginExecRequest{
-		PluginID:  pid,
-		PluginVer: strings.TrimSpace(in.PluginVer),
-		Payload:   payload,
-		Cache:     in.Cache,
-		Entry:     strings.TrimSpace(in.Entry),
-		Args:      args,
-		TimeoutMS: timeoutMS,
-	}, uint32(time.Now().Unix()))
+	resp, err := pc.InvokePlugin(ctx, session.PluginExecRequest{
+		PluginID:    pid,
+		PluginVer:   strings.TrimSpace(in.PluginVer),
+		Payload:     payload,
+		ForceInline: !in.Cache,
+		Entry:       strings.TrimSpace(in.Entry),
+		Args:        args,
+		TimeoutMS:   timeoutMS,
+	})
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution failed",
@@ -3513,9 +3488,22 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, err
 	}
 
-	outMap := make(map[string]string, len(resp.Result))
-	for k, v := range resp.Result {
-		outMap[k] = string(v)
+	if !resp.OK {
+		err = &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{Summary: "Plugin execution failed", Params: execParams, TargetPath: pid, Result: errorResultDetails(err), HighRisk: true})
+		return nil, err
+	}
+	outMap := make(map[string]string, len(resp.Data))
+	for key, value := range resp.Data {
+		outMap[key] = ntlv.ScalarString(value)
+		switch value.(type) {
+		case map[string]any, []any:
+			raw, marshalErr := json.Marshal(value)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+			outMap[key] = string(raw)
+		}
 	}
 	s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Executed remote plugin",
@@ -3811,6 +3799,9 @@ func (s *Service) AuthorizeMCPPlugin(ctx context.Context, siteID, requiredScope 
 	if site.ArchivedAt != nil {
 		return nil, ErrSiteArchived
 	}
+	if site.LifecycleStatus == "revoked" {
+		return nil, ErrSiteRevoked
+	}
 	perm, err := s.store.GetMCPSitePermission(ctx, siteID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -3954,7 +3945,7 @@ func errorCodeOf(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}
-	var te *nnep.TransportError
+	var te *carrier.TransportError
 	if errors.As(err, &te) {
 		return string(te.Code)
 	}
@@ -3966,7 +3957,7 @@ func errorCodeOf(err error) string {
 	if errors.As(err, &ce) {
 		return ce.Code
 	}
-	var pe *nnep.PluginError
+	var pe *session.PluginError
 	if errors.As(err, &pe) {
 		return pe.Code
 	}

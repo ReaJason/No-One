@@ -2,11 +2,14 @@ package scriptgen
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
+	"noone/internal/builder/hooks"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/traffic"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 )
 
 // GenerateWithOptions generates a script/artifact set, routing advanced Java options to javagen CLI when provided.
@@ -18,7 +21,7 @@ func GenerateWithOptions(ctx context.Context, runtime, profile, pskHex string, j
 }
 
 func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOptions) (*GeneratedScript, error) {
-	trafficProfile := nnep.DefaultTrafficProfile()
+	trafficProfile := traffic.DefaultTrafficProfile()
 	if opts.TrafficProfile != nil {
 		withHash, err := opts.TrafficProfile.WithHash()
 		if err != nil {
@@ -56,7 +59,7 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 			switch mode {
 			case "header":
 				if strings.EqualFold(name, "User-Agent") {
-					val = embedTokenInFakeUserAgent(val)
+					val = hooks.EmbedTokenInFakeUserAgent(val)
 				}
 				patch = &ConnectionPatch{
 					SuggestedHeaders: map[string]string{name: val},
@@ -100,6 +103,15 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 		strings.ToLower(strings.TrimSpace(opts.Packer)),
 	)
 
+	psk, err := hex.DecodeString(strings.TrimSpace(pskHex))
+	if err != nil {
+		return nil, err
+	}
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		return nil, err
+	}
+
 	return &GeneratedScript{
 		Runtime:            "java",
 		Profile:            profileID,
@@ -111,6 +123,7 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 		RollbackGuide:      resp.RollbackGuide,
 		SHA256:             primary.SHA256,
 		ConnectorSHA256:    resp.ConnectorSHA256,
+		SiteBaseIDHex:      hex.EncodeToString(siteBaseID[:]),
 		Artifacts:          artifacts,
 		ConnectionPatch:    patch,
 		AvailableProfiles:  ProfilesForRuntime("java"),

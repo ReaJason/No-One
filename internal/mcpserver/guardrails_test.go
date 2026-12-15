@@ -287,11 +287,13 @@ func TestPluginToolAuthorizationMatrixAndArchivedSiteGuardrail(t *testing.T) {
 	}
 
 	archivedSiteTools := map[string]map[string]any{
-		"update_site":      {"site_id": site.ID, "name": "Should-Fail"},
-		"download_script":  {"site_id": site.ID},
-		"connect_site":     {"site_id": site.ID},
-		"check_connection": {"site_id": site.ID},
-		"collect_snapshot": {"site_id": site.ID},
+		"update_site":              {"site_id": site.ID, "name": "Should-Fail"},
+		"download_script":          {"site_id": site.ID},
+		"connect_site":             {"site_id": site.ID},
+		"check_connection":         {"site_id": site.ID},
+		"upgrade_site_transport":   {"site_id": site.ID},
+		"downgrade_site_transport": {"site_id": site.ID},
+		"collect_snapshot":         {"site_id": site.ID},
 	}
 	for name, args := range archivedSiteTools {
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
@@ -604,14 +606,16 @@ func TestMCPUnknownSiteDeniesUniformlyGuardrail(t *testing.T) {
 	missingID := "site_nonexistent_guardrail"
 
 	siteTools := map[string]map[string]any{
-		"get_site":         {"site_id": missingID},
-		"update_site":      {"site_id": missingID, "name": "x"},
-		"download_script":  {"site_id": missingID},
-		"connect_site":     {"site_id": missingID},
-		"check_connection": {"site_id": missingID},
-		"collect_snapshot": {"site_id": missingID},
-		"list_snapshots":   {"site_id": missingID},
-		"get_snapshot":     {"site_id": missingID},
+		"get_site":                 {"site_id": missingID},
+		"update_site":              {"site_id": missingID, "name": "x"},
+		"download_script":          {"site_id": missingID},
+		"connect_site":             {"site_id": missingID},
+		"check_connection":         {"site_id": missingID},
+		"upgrade_site_transport":   {"site_id": missingID},
+		"downgrade_site_transport": {"site_id": missingID},
+		"collect_snapshot":         {"site_id": missingID},
+		"list_snapshots":           {"site_id": missingID},
+		"get_snapshot":             {"site_id": missingID},
 	}
 	for name, args := range siteTools {
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{

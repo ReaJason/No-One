@@ -14,11 +14,17 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/mux"
+	"noone/internal/comm/session"
 )
 
 const (
@@ -27,6 +33,8 @@ const (
 	MinChunkSize                 = 1024
 	DefaultChunkSize             = 256 * 1024
 	MaxChunkSize                 = 1024 * 1024
+	maxUnaryFrameOverheadBytes   = 64 * 1024
+	maxUnaryUploadHeadroomBytes  = 16 * 1024
 	MaxWriteBytes                = 512 * 1024
 	MaxReadBytes                 = 512 * 1024
 	DefaultBinaryHexPreviewBytes = 256
@@ -258,43 +266,43 @@ type RenameResponse struct {
 	ResolvedPath string `json:"resolved_path"`
 }
 
-// Client invokes fs.manager v1.1.0 over an nnep.PluginClient.
+// Client invokes fs.manager v1.1.0 over an NNEP/2.0 endpoint session.
 type Client struct {
-	pc           *nnep.PluginClient
+	pc           session.EndpointSession
 	payload      []byte
 	sha256       []byte
 	entry        string
 	chunkTimeout time.Duration
 }
 
-func NewClient(pc *nnep.PluginClient, payload []byte, entry string) *Client {
+func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return NewClientWithTimeout(pc, payload, entry, 0)
 }
 
 // NewClientWithTimeout binds a per-request/per-chunk timeout so multi-chunk transfers are not bounded by a single request timeout.
-func NewClientWithTimeout(pc *nnep.PluginClient, payload []byte, entry string, chunkTimeout time.Duration) *Client {
+func NewClientWithTimeout(pc session.EndpointSession, payload []byte, entry string, chunkTimeout time.Duration) *Client {
 	return &Client{
 		pc:           pc,
 		payload:      payload,
-		sha256:       nnep.ComputePluginSHA256(payload),
+		sha256:       session.ComputePluginSHA256(payload),
 		entry:        entry,
 		chunkTimeout: chunkTimeout,
 	}
 }
 
-func (c *Client) execContext(ctx context.Context, args map[string][]byte, allowedRoots []string) (map[string][]byte, error) {
+func (c *Client) execContext(ctx context.Context, args map[string]any, allowedRoots []string) (map[string]any, error) {
 	return c.execContextWithTimeout(ctx, args, allowedRoots, 25000)
 }
 
-func (c *Client) execContextWithTimeout(ctx context.Context, args map[string][]byte, allowedRoots []string, pluginTimeoutMS uint32) (map[string][]byte, error) {
+func (c *Client) execContextWithTimeout(ctx context.Context, args map[string]any, allowedRoots []string, pluginTimeoutMS uint32) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if pluginTimeoutMS == 0 || pluginTimeoutMS > nnep.MaxTimeoutMS {
-		pluginTimeoutMS = nnep.MaxTimeoutMS
+	if pluginTimeoutMS == 0 || pluginTimeoutMS > session.MaxTimeoutMS {
+		pluginTimeoutMS = session.MaxTimeoutMS
 	}
 	callCtx := ctx
 	var cancel context.CancelFunc
@@ -308,9 +316,13 @@ func (c *Client) execContextWithTimeout(ctx context.Context, args map[string][]b
 		defer cancel()
 	}
 	if len(allowedRoots) > 0 {
-		args["allowed_roots"] = []byte(strings.Join(allowedRoots, "\n"))
+		roots := make([]any, len(allowedRoots))
+		for i, root := range allowedRoots {
+			roots[i] = root
+		}
+		args["allowed_roots"] = roots
 	}
-	resp, err := c.pc.InvokePluginContext(callCtx, nnep.PluginExecRequest{
+	resp, err := c.pc.InvokePlugin(callCtx, session.PluginExecRequest{
 		PluginID:  PluginID,
 		PluginVer: PluginVer,
 		Payload:   c.payload,
@@ -318,21 +330,25 @@ func (c *Client) execContextWithTimeout(ctx context.Context, args map[string][]b
 		Entry:     c.entry,
 		Args:      args,
 		TimeoutMS: pluginTimeoutMS,
-	}, uint32(time.Now().Unix()))
+	})
 	if err != nil {
 		return nil, err
 	}
-	if string(resp.Result["ok"]) != "1" {
-		code := string(resp.Result["error_code"])
+	if !resp.OK {
+		code := resp.ErrorCode
+		if code == "" {
+			code = "plugin_error"
+		}
+		return nil, &Error{Code: code, Message: resp.ErrorMessage}
+	}
+	if stringValue(resp.Data, "ok") != "1" {
+		code := stringValue(resp.Data, "error_code")
 		if code == "" {
 			code = "io_error"
 		}
-		return nil, &Error{
-			Code:    code,
-			Message: string(resp.Result["error_message"]),
-		}
+		return nil, &Error{Code: code, Message: stringValue(resp.Data, "error_message")}
 	}
-	return resp.Result, nil
+	return resp.Data, nil
 }
 
 func isWindowsDrivePath(p string) bool {
@@ -496,7 +512,7 @@ func (c *Client) ListContext(ctx context.Context, req ListRequest) (*ListRespons
 	if order == "" {
 		order = "asc"
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"action":    []byte("list"),
 		"page":      []byte(strconv.Itoa(page)),
 		"page_size": []byte(strconv.Itoa(pageSize)),
@@ -506,16 +522,21 @@ func (c *Client) ListContext(ctx context.Context, req ListRequest) (*ListRespons
 	if req.Path != "" {
 		args["path"] = []byte(req.Path)
 	}
+	if sortBy == "name" && order == "asc" {
+		if resp, handled, err := c.listViaDeclarativeAPI(ctx, req, page, pageSize); handled {
+			return resp, err
+		}
+	}
 	res, err := c.execContext(ctx, args, req.AllowedRoots)
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
 	var entries []Entry
-	if raw := res["entries"]; len(raw) > 0 {
+	if raw := entriesJSON(res, "entries"); len(raw) > 0 {
 		if err := json.Unmarshal(raw, &entries); err != nil {
 			return nil, fmt.Errorf("decode entries: %w", err)
 		}
@@ -523,16 +544,16 @@ func (c *Client) ListContext(ctx context.Context, req ListRequest) (*ListRespons
 	if entries == nil {
 		entries = []Entry{}
 	}
-	total, _ := strconv.Atoi(string(res["total"]))
-	rp, _ := strconv.Atoi(string(res["page"]))
-	rps, _ := strconv.Atoi(string(res["page_size"]))
+	total := int(intValue(res, "total"))
+	rp := int(intValue(res, "page"))
+	rps := int(intValue(res, "page_size"))
 	return &ListResponse{
 		ResolvedPath: resolvedPath,
-		ParentPath:   string(res["parent_path"]),
+		ParentPath:   stringValue(res, "parent_path"),
 		Total:        total,
 		Page:         rp,
 		PageSize:     rps,
-		HasMore:      string(res["has_more"]) == "1",
+		HasMore:      boolValue(res, "has_more"),
 		Entries:      entries,
 	}, nil
 }
@@ -549,7 +570,7 @@ func (c *Client) ReadContext(ctx context.Context, req ReadRequest) (*ReadRespons
 	if mode == "" {
 		mode = "bytes"
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"action": []byte("read"),
 		"path":   []byte(req.Path),
 		"mode":   []byte(mode),
@@ -564,27 +585,32 @@ func (c *Client) ReadContext(ctx context.Context, req ReadRequest) (*ReadRespons
 	if req.Limit > 0 {
 		args["limit"] = []byte(strconv.Itoa(req.Limit))
 	}
+	if mode == "bytes" && req.Offset >= 0 && req.Limit <= 262144 {
+		if resp, handled, err := c.readViaDeclarativeAPI(ctx, req); handled {
+			return resp, err
+		}
+	}
 	res, err := c.execContext(ctx, args, req.AllowedRoots)
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
-	fileSize, _ := strconv.ParseInt(string(res["file_size"]), 10, 64)
-	off, _ := strconv.ParseInt(string(res["offset"]), 10, 64)
-	nextOff, _ := strconv.ParseInt(string(res["next_offset"]), 10, 64)
-	isBin := string(res["is_binary"]) == "1"
-	content := res["content"]
+	fileSize, _ := strconv.ParseInt(stringValue(res, "file_size"), 10, 64)
+	off, _ := strconv.ParseInt(stringValue(res, "offset"), 10, 64)
+	nextOff, _ := strconv.ParseInt(stringValue(res, "next_offset"), 10, 64)
+	isBin := boolValue(res, "is_binary")
+	content := bytesValue(res, "content")
 	out := &ReadResponse{
 		ResolvedPath: resolvedPath,
 		FileSize:     fileSize,
 		Offset:       off,
 		NextOffset:   nextOff,
-		EOF:          string(res["eof"]) == "1",
+		EOF:          boolValue(res, "eof"),
 		IsBinary:     isBin,
-		Encoding:     string(res["encoding"]),
+		Encoding:     stringValue(res, "encoding"),
 		Content:      content,
 		BytesRead:    len(content),
 	}
@@ -617,7 +643,7 @@ func (c *Client) WriteContext(ctx context.Context, req WriteRequest) (*WriteResp
 	if len(req.Content) > MaxWriteBytes {
 		return nil, &Error{Code: "payload_too_large", Message: "content exceeds 512 KiB; use chunked upload"}
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"action":         []byte("write"),
 		"path":           []byte(req.Path),
 		"content":        req.Content,
@@ -628,12 +654,12 @@ func (c *Client) WriteContext(ctx context.Context, req WriteRequest) (*WriteResp
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
-	bw, _ := strconv.ParseInt(string(res["bytes_written"]), 10, 64)
-	mt, _ := strconv.ParseInt(string(res["mtime"]), 10, 64)
+	bw, _ := strconv.ParseInt(stringValue(res, "bytes_written"), 10, 64)
+	mt, _ := strconv.ParseInt(stringValue(res, "mtime"), 10, 64)
 	return &WriteResponse{
 		ResolvedPath: resolvedPath,
 		BytesWritten: bw,
@@ -656,7 +682,7 @@ func (c *Client) AbortUploadContext(ctx context.Context, uploadID string, allowe
 	if strings.TrimSpace(uploadID) == "" {
 		return nil
 	}
-	_, err := c.execContext(ctx, map[string][]byte{
+	_, err := c.execContext(ctx, map[string]any{
 		"action":    []byte("upload"),
 		"upload_id": []byte(uploadID),
 		"abort":     []byte("1"),
@@ -699,23 +725,26 @@ func (c *Client) HashFileContext(ctx context.Context, remotePath string, algo Ch
 	if algo != ChecksumSHA256 && algo != ChecksumMD5 {
 		return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported checksum_algorithm %q for hash", algo)}
 	}
-	res, err := c.execContextWithTimeout(ctx, map[string][]byte{
+	if resp, handled, err := c.hashViaDeclarativeAPI(ctx, remotePath, algo, allowedRoots); handled {
+		return resp, err
+	}
+	res, err := c.execContextWithTimeout(ctx, map[string]any{
 		"action": []byte("hash"),
 		"path":   []byte(remotePath),
 		"algo":   []byte(algo),
-	}, allowedRoots, nnep.MaxTimeoutMS)
+	}, allowedRoots, session.MaxTimeoutMS)
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
 		return nil, err
 	}
-	fileSize, err := strconv.ParseInt(strings.TrimSpace(string(res["file_size"])), 10, 64)
+	fileSize, err := strconv.ParseInt(strings.TrimSpace(stringValue(res, "file_size")), 10, 64)
 	if err != nil || fileSize < 0 {
 		return nil, &Error{Code: "io_error", Message: "remote plugin returned invalid file_size"}
 	}
-	mtime, err := strconv.ParseInt(strings.TrimSpace(string(res["mtime"])), 10, 64)
+	mtime, err := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
 	if err != nil {
 		return nil, &Error{Code: "io_error", Message: "remote plugin returned invalid mtime"}
 	}
@@ -727,9 +756,9 @@ func (c *Client) HashFileContext(ctx context.Context, remotePath string, algo Ch
 	}
 	switch algo {
 	case ChecksumSHA256:
-		sum := strings.ToLower(strings.TrimSpace(string(res["sha256"])))
+		sum := strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
 		if sum == "" {
-			sum = strings.ToLower(strings.TrimSpace(string(res["checksum"])))
+			sum = strings.ToLower(strings.TrimSpace(stringValue(res, "checksum")))
 		}
 		if sum == "" {
 			return nil, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
@@ -737,9 +766,9 @@ func (c *Client) HashFileContext(ctx context.Context, remotePath string, algo Ch
 		out.SHA256 = sum
 		out.Checksum = sum
 	case ChecksumMD5:
-		sum := strings.ToLower(strings.TrimSpace(string(res["md5"])))
+		sum := strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
 		if sum == "" {
-			sum = strings.ToLower(strings.TrimSpace(string(res["checksum"])))
+			sum = strings.ToLower(strings.TrimSpace(stringValue(res, "checksum")))
 		}
 		if sum == "" {
 			return nil, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
@@ -763,16 +792,22 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 	if err := ValidateTransferOptions(opts); err != nil {
 		return nil, err
 	}
+	if !createParents {
+		if resp, handled, err := c.uploadReaderStream(ctx, remotePath, r, totalSize, opts, allowedRoots, onProgress); handled {
+			return resp, err
+		}
+	}
 	uploadID := strings.TrimSpace(opts.UploadID)
 	if uploadID == "" {
 		uploadID = randomHex(12)
 	}
 	overwriteFlag := boolFlag(opts.overwriteEnabled())
 	hasher := newTransferHasher(opts.ChecksumAlgorithm)
-	buf := make([]byte, opts.ChunkSize)
+	effectiveChunkSize := c.effectiveUploadChunkSize(opts.ChunkSize)
+	buf := make([]byte, effectiveChunkSize)
 	totalChunks := 0
 	if totalSize >= 0 {
-		totalChunks = calcTotalChunks(totalSize, opts.ChunkSize)
+		totalChunks = calcTotalChunks(totalSize, effectiveChunkSize)
 	}
 	var offset int64
 	chunks := 0
@@ -806,8 +841,8 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		return cp, false, nil
 	}
 
-	buildUploadResponse := func(res map[string][]byte, receivedBytes int64, sentChunks int, localSum string) (*UploadResponse, error) {
-		resolvedPath := string(res["resolved_path"])
+	buildUploadResponse := func(res map[string]any, receivedBytes int64, sentChunks int, localSum string) (*UploadResponse, error) {
+		resolvedPath := stringValue(res, "resolved_path")
 		if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
 			return nil, err
 		}
@@ -819,7 +854,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		}
 		switch opts.ChecksumAlgorithm {
 		case ChecksumSHA256:
-			remoteSha := strings.ToLower(strings.TrimSpace(string(res["sha256"])))
+			remoteSha := strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
 			if remoteSha == "" {
 				return nil, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
 			}
@@ -830,7 +865,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 			out.Checksum = remoteSha
 			out.ChecksumVerified = true
 		case ChecksumMD5:
-			remoteMd5 := strings.ToLower(strings.TrimSpace(string(res["md5"])))
+			remoteMd5 := strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
 			if remoteMd5 == "" {
 				return nil, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
 			}
@@ -846,7 +881,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		return out, nil
 	}
 
-	applyFinalChecksumArgs := func(args map[string][]byte) string {
+	applyFinalChecksumArgs := func(args map[string]any) string {
 		args["checksum_algo"] = []byte(opts.ChecksumAlgorithm)
 		if hasher == nil {
 			return ""
@@ -869,7 +904,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		args := map[string][]byte{
+		args := map[string]any{
 			"action":         []byte("upload"),
 			"path":           []byte(remotePath),
 			"upload_id":      []byte(uploadID),
@@ -881,7 +916,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		}
 		localSum := applyFinalChecksumArgs(args)
 		remoteStarted = true
-		res, err := c.execContextWithTimeout(ctx, args, allowedRoots, nnep.MaxTimeoutMS)
+		res, err := c.execContextWithTimeout(ctx, args, allowedRoots, session.MaxTimeoutMS)
 		if err != nil {
 			return nil, err
 		}
@@ -897,7 +932,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		return buildUploadResponse(res, 0, 1, localSum)
 	}
 
-	var lastRes map[string][]byte
+	var lastRes map[string]any
 	var finalLocalSum string
 	for {
 		if err := ctx.Err(); err != nil {
@@ -921,7 +956,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		// Separate final checksum+commit into a dedicated frame for large files so chunk transfer time
 		// does not eat into the remote hashing and cross-device commit timeout budget.
 		separateFinalize := isLast && offset >= largeTransferSeparateHashThreshold
-		args := map[string][]byte{
+		args := map[string]any{
 			"action":         []byte("upload"),
 			"path":           []byte(remotePath),
 			"upload_id":      []byte(uploadID),
@@ -934,21 +969,21 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		timeoutMS := uint32(25000)
 		if isLast && !separateFinalize {
 			finalLocalSum = applyFinalChecksumArgs(args)
-			timeoutMS = nnep.MaxTimeoutMS
+			timeoutMS = session.MaxTimeoutMS
 		}
 		remoteStarted = true
 		res, err := c.execContextWithTimeout(ctx, args, allowedRoots, timeoutMS)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkResolvedAllowedRoots(string(res["resolved_path"]), allowedRoots); err != nil {
+		if err := checkResolvedAllowedRoots(stringValue(res, "resolved_path"), allowedRoots); err != nil {
 			return nil, err
 		}
 		offset += int64(len(cur))
 		chunks++
 		lastRes = res
 		if separateFinalize {
-			finArgs := map[string][]byte{
+			finArgs := map[string]any{
 				"action":         []byte("upload"),
 				"path":           []byte(remotePath),
 				"upload_id":      []byte(uploadID),
@@ -959,7 +994,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 				"overwrite":      overwriteFlag,
 			}
 			finalLocalSum = applyFinalChecksumArgs(finArgs)
-			finRes, err := c.execContextWithTimeout(ctx, finArgs, allowedRoots, nnep.MaxTimeoutMS)
+			finRes, err := c.execContextWithTimeout(ctx, finArgs, allowedRoots, session.MaxTimeoutMS)
 			if err != nil {
 				return nil, err
 			}
@@ -1058,6 +1093,9 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 	if err := ValidateTransferOptions(opts); err != nil {
 		return nil, err
 	}
+	if resp, handled, err := c.downloadToFileStream(ctx, remotePath, localDest, opts, allowedRoots, onProgress); handled {
+		return resp, err
+	}
 	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
 		return nil, err
 	}
@@ -1080,17 +1118,18 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 	var remoteMd5 string
 	chunks := 0
 
+	effectiveChunkSize := effectiveDownloadChunkSize(opts.ChunkSize)
 	deferSeparateHash := false
 	for {
 		if err := ctx.Err(); err != nil {
 			cleanup()
 			return nil, err
 		}
-		args := map[string][]byte{
+		args := map[string]any{
 			"action":     []byte("download"),
 			"path":       []byte(remotePath),
 			"offset":     []byte(strconv.FormatInt(offset, 10)),
-			"chunk_size": []byte(strconv.Itoa(opts.ChunkSize)),
+			"chunk_size": []byte(strconv.Itoa(effectiveChunkSize)),
 		}
 		if !deferSeparateHash {
 			switch opts.ChecksumAlgorithm {
@@ -1102,15 +1141,19 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		}
 		res, err := c.execContext(ctx, args, allowedRoots)
 		if err != nil {
+			if ctx.Err() == nil && effectiveChunkSize > DefaultChunkSize && shouldDowngradeDownloadChunkSize(err) {
+				effectiveChunkSize = DefaultChunkSize
+				continue
+			}
 			cleanup()
 			return nil, err
 		}
-		fSize, parseErr := strconv.ParseInt(strings.TrimSpace(string(res["file_size"])), 10, 64)
+		fSize, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "file_size")), 10, 64)
 		if parseErr != nil || fSize < 0 {
 			cleanup()
 			return nil, &Error{Code: "io_error", Message: "remote plugin returned invalid file_size"}
 		}
-		fMtime, parseErr := strconv.ParseInt(strings.TrimSpace(string(res["mtime"])), 10, 64)
+		fMtime, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
 		if parseErr != nil {
 			cleanup()
 			return nil, &Error{Code: "io_error", Message: "remote plugin returned invalid mtime"}
@@ -1118,7 +1161,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		if expectedSize < 0 {
 			expectedSize = fSize
 			expectedMtime = fMtime
-			resolvedPath = string(res["resolved_path"])
+			resolvedPath = stringValue(res, "resolved_path")
 			if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
 				cleanup()
 				return nil, err
@@ -1131,7 +1174,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 			return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 		}
 
-		chunk := res["chunk"]
+		chunk := bytesValue(res, "chunk")
 		if len(chunk) > 0 {
 			if _, err := pf.Write(chunk); err != nil {
 				cleanup()
@@ -1144,7 +1187,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		}
 		chunks++
 		if onProgress != nil {
-			totalChunks := calcTotalChunks(expectedSize, opts.ChunkSize)
+			totalChunks := calcTotalChunks(expectedSize, effectiveChunkSize)
 			if totalChunks < chunks {
 				totalChunks = chunks
 			}
@@ -1155,9 +1198,9 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 				TotalChunks:      totalChunks,
 			})
 		}
-		if string(res["eof"]) == "1" {
-			remoteSha = strings.ToLower(strings.TrimSpace(string(res["sha256"])))
-			remoteMd5 = strings.ToLower(strings.TrimSpace(string(res["md5"])))
+		if boolValue(res, "eof") {
+			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
+			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
 			break
 		}
 		if len(chunk) == 0 {
@@ -1186,7 +1229,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 			var fe *Error
 			if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
 				// Fallback for older plugins without dedicated hash action: request trailing 0-byte EOF chunk with digest.
-				fbArgs := map[string][]byte{
+				fbArgs := map[string]any{
 					"action":     []byte("download"),
 					"path":       []byte(remotePath),
 					"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
@@ -1197,19 +1240,19 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 				} else {
 					fbArgs["with_md5"] = []byte("1")
 				}
-				fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, nnep.MaxTimeoutMS)
+				fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
 				if fbErr != nil {
 					_ = os.Remove(partPath)
 					return nil, fbErr
 				}
-				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(string(fbRes["file_size"])), 10, 64)
-				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(string(fbRes["mtime"])), 10, 64)
+				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
+				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
 				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
 					_ = os.Remove(partPath)
 					return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 				}
-				remoteSha = strings.ToLower(strings.TrimSpace(string(fbRes["sha256"])))
-				remoteMd5 = strings.ToLower(strings.TrimSpace(string(fbRes["md5"])))
+				remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
+				remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
 			} else {
 				_ = os.Remove(partPath)
 				return nil, hashErr
@@ -1271,6 +1314,853 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 	return out, nil
 }
 
+type remoteFileStat struct {
+	resolvedPath string
+	fileSize     int64
+	mtime        int64
+	fileType     string
+}
+
+func (c *Client) statRemoteFileForStream(ctx context.Context, remotePath string, allowedRoots []string) (*remoteFileStat, error) {
+	callCtx := ctx
+	var cancel context.CancelFunc
+	if c.chunkTimeout > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, c.chunkTimeout)
+		defer cancel()
+	}
+	args := map[string]any{
+		"path":   remotePath,
+		"action": "stat",
+	}
+	if len(allowedRoots) > 0 {
+		roots := make([]any, len(allowedRoots))
+		for i, r := range allowedRoots {
+			roots[i] = r
+		}
+		args["allowed_roots"] = roots
+	}
+	res, err := c.pc.CallAPI(callCtx, "fs.stat_read", args)
+	if err != nil {
+		return nil, err
+	}
+	resolved := stringValue(res, "resolved_path")
+	if resolved == "" {
+		resolved = stringValue(res, "path")
+	}
+	fSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "file_size")), 10, 64)
+	if sizeErr != nil || fSize < 0 {
+		return nil, &Error{Code: "io_error", Message: "remote stat returned invalid file_size"}
+	}
+	fMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
+	if mtimeErr != nil {
+		return nil, &Error{Code: "io_error", Message: "remote stat returned invalid mtime"}
+	}
+	return &remoteFileStat{
+		resolvedPath: resolved,
+		fileSize:     fSize,
+		mtime:        fMtime,
+		fileType:     strings.ToLower(strings.TrimSpace(stringValue(res, "type"))),
+	}, nil
+}
+
+func (c *Client) openDownloadStream(ctx context.Context, remotePath string, allowedRoots []string) (*mux.Stream, error) {
+	args := map[string]any{
+		"path":   remotePath,
+		"offset": int64(0),
+	}
+	if len(allowedRoots) > 0 {
+		roots := make([]any, len(allowedRoots))
+		for i, r := range allowedRoots {
+			roots[i] = r
+		}
+		args["allowed_roots"] = roots
+	}
+	st, err := c.pc.OpenStream(ctx, "fs.download", args)
+	if err != nil {
+		return nil, err
+	}
+	st.ExpandReceiveWindow(mux.DefaultReceiveWindow)
+	return st, nil
+}
+
+func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, bool, error) {
+	st, err := c.openDownloadStream(ctx, remotePath, allowedRoots)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, true, ctx.Err()
+		}
+		return nil, false, nil
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = st.Reset("canceled", "context canceled")
+	})
+
+	stInfo, err := c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
+	if err != nil {
+		stopCancel()
+		_ = st.Reset("stat_failed", "stat failed")
+		if ctx.Err() != nil {
+			return nil, true, ctx.Err()
+		}
+		return nil, false, nil
+	}
+	if stInfo.fileType == "dir" {
+		stopCancel()
+		_ = st.Reset("not_a_file", "path is a directory")
+		return nil, true, &Error{Code: "not_a_file", Message: "path is a directory"}
+	}
+	if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
+		stopCancel()
+		_ = st.Reset("permission_denied", err.Error())
+		return nil, true, err
+	}
+
+	readFirst := func(st *mux.Stream, buf []byte) (int, error) {
+		if c.chunkTimeout > 0 {
+			_ = st.SetReadDeadline(time.Now().Add(c.chunkTimeout))
+		}
+		return st.Read(buf)
+	}
+
+	buf := make([]byte, mux.MaxStreamDataChunk)
+	n, rErr := readFirst(st, buf)
+	if n == 0 && rErr != nil && !errors.Is(rErr, io.EOF) {
+		stopCancel()
+		_ = st.Close()
+		if ctx.Err() != nil {
+			return nil, true, ctx.Err()
+		}
+		var resetErr *mux.StreamResetError
+		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged") && len(c.payload) > 0 {
+			if _, loadErr := c.pc.PluginLoad(ctx, session.PluginLoadRequest{
+				PluginID:  PluginID,
+				PluginVer: PluginVer,
+				Payload:   c.payload,
+				SHA256:    c.sha256,
+				Entry:     c.entry,
+			}); loadErr == nil {
+				st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, true, ctx.Err()
+					}
+					return nil, false, nil
+				}
+				stopCancel = context.AfterFunc(ctx, func() {
+					_ = st.Reset("canceled", "context canceled")
+				})
+				n, rErr = readFirst(st, buf)
+			}
+		}
+		if n == 0 && rErr != nil && !errors.Is(rErr, io.EOF) {
+			stopCancel()
+			_ = st.Close()
+			if ctx.Err() != nil {
+				return nil, true, ctx.Err()
+			}
+			return nil, false, nil
+		}
+	}
+	defer func() {
+		stopCancel()
+		_ = st.Close()
+	}()
+
+	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
+		return nil, true, err
+	}
+	partPath := localDest + ".part." + randomHex(8)
+	pf, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, true, err
+	}
+	cleanup := func() {
+		_ = pf.Close()
+		_ = os.Remove(partPath)
+	}
+
+	hasher := newTransferHasher(opts.ChecksumAlgorithm)
+	expectedSize := stInfo.fileSize
+	expectedMtime := stInfo.mtime
+	totalChunks := calcTotalChunks(expectedSize, opts.ChunkSize)
+	var offset int64
+
+	reportProgress := func(done bool) {
+		if onProgress == nil {
+			return
+		}
+		completed := calcTotalChunks(offset, opts.ChunkSize)
+		if offset == 0 && !done {
+			completed = 0
+		}
+		if done {
+			completed = totalChunks
+		} else if completed > totalChunks {
+			completed = totalChunks
+		}
+		onProgress(TransferProgress{
+			TransferredBytes: offset,
+			TotalBytes:       expectedSize,
+			CompletedChunks:  completed,
+			TotalChunks:      totalChunks,
+		})
+	}
+
+	for {
+		if n > 0 {
+			if _, err := pf.Write(buf[:n]); err != nil {
+				cleanup()
+				return nil, true, err
+			}
+			if hasher != nil {
+				hasher.Write(buf[:n])
+			}
+			offset += int64(n)
+			reportProgress(false)
+		}
+		if errors.Is(rErr, io.EOF) {
+			break
+		}
+		if rErr != nil {
+			cleanup()
+			if ctx.Err() != nil {
+				return nil, true, ctx.Err()
+			}
+			return nil, true, rErr
+		}
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return nil, true, err
+		}
+		n, rErr = readFirst(st, buf)
+	}
+
+	if err := pf.Sync(); err != nil {
+		cleanup()
+		return nil, true, err
+	}
+	if err := pf.Close(); err != nil {
+		_ = os.Remove(partPath)
+		return nil, true, err
+	}
+
+	if offset != expectedSize {
+		_ = os.Remove(partPath)
+		return nil, true, &Error{Code: "io_error", Message: fmt.Sprintf("remote file changed during chunked download (downloaded %d bytes, expected %d)", offset, expectedSize)}
+	}
+
+	var remoteSha, remoteMd5 string
+	if opts.ChecksumAlgorithm != ChecksumNone {
+		hashResp, hashErr := c.HashFileContext(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots)
+		if hashErr != nil {
+			var fe *Error
+			if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
+				fbArgs := map[string]any{
+					"action":     []byte("download"),
+					"path":       []byte(remotePath),
+					"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
+					"chunk_size": []byte("1"),
+				}
+				if opts.ChecksumAlgorithm == ChecksumSHA256 {
+					fbArgs["with_sha256"] = []byte("1")
+				} else {
+					fbArgs["with_md5"] = []byte("1")
+				}
+				fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
+				if fbErr != nil {
+					_ = os.Remove(partPath)
+					return nil, true, fbErr
+				}
+				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
+				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
+				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
+					_ = os.Remove(partPath)
+					return nil, true, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+				}
+				remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
+				remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
+			} else {
+				_ = os.Remove(partPath)
+				return nil, true, hashErr
+			}
+		} else {
+			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
+				_ = os.Remove(partPath)
+				return nil, true, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			}
+			remoteSha = hashResp.SHA256
+			remoteMd5 = hashResp.MD5
+		}
+	} else {
+		postStat, postErr := c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
+		if postErr != nil {
+			_ = os.Remove(partPath)
+			return nil, true, postErr
+		}
+		if postStat.fileSize != expectedSize || postStat.mtime != expectedMtime {
+			_ = os.Remove(partPath)
+			return nil, true, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+		}
+	}
+
+	out := &DownloadResponse{
+		ResolvedPath:      stInfo.resolvedPath,
+		LocalPath:         localDest,
+		FileSize:          expectedSize,
+		Mtime:             expectedMtime,
+		ChecksumAlgorithm: opts.ChecksumAlgorithm,
+		Chunks:            totalChunks,
+	}
+
+	switch opts.ChecksumAlgorithm {
+	case ChecksumSHA256:
+		localSha := hex.EncodeToString(hasher.Sum(nil))
+		if remoteSha == "" {
+			_ = os.Remove(partPath)
+			return nil, true, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
+		}
+		if remoteSha != localSha {
+			_ = os.Remove(partPath)
+			return nil, true, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", remoteSha, localSha)}
+		}
+		out.SHA256 = localSha
+		out.Checksum = localSha
+		out.ChecksumVerified = true
+	case ChecksumMD5:
+		localMd5 := hex.EncodeToString(hasher.Sum(nil))
+		if remoteMd5 == "" {
+			_ = os.Remove(partPath)
+			return nil, true, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
+		}
+		if remoteMd5 != localMd5 {
+			_ = os.Remove(partPath)
+			return nil, true, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", remoteMd5, localMd5)}
+		}
+		out.MD5 = localMd5
+		out.Checksum = localMd5
+		out.ChecksumVerified = true
+	case ChecksumNone:
+		out.ChecksumVerified = false
+	}
+
+	reportProgress(true)
+	if err := os.Rename(partPath, localDest); err != nil {
+		_ = os.Remove(partPath)
+		return nil, true, err
+	}
+	return out, true, nil
+}
+
+func (c *Client) supportsDeclarativeFS(ctx context.Context) bool {
+	caps, err := c.pc.Capabilities(ctx)
+	if err != nil || caps == nil {
+		return false
+	}
+	for _, api := range caps.BuiltinAPIs {
+		if api == "fs.stat_read" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) callDeclarativeFS(ctx context.Context, args map[string]any, allowedRoots []string, timeout time.Duration) (map[string]any, bool, error) {
+	if !c.supportsDeclarativeFS(ctx) {
+		return nil, false, nil
+	}
+	callCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if len(allowedRoots) > 0 {
+		roots := make([]any, len(allowedRoots))
+		for i, r := range allowedRoots {
+			roots[i] = r
+		}
+		args["allowed_roots"] = roots
+	}
+	res, err := c.pc.CallAPI(callCtx, "fs.stat_read", args)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, true, ctx.Err()
+		}
+		var sessErr *session.SessionError
+		if errors.As(err, &sessErr) {
+			switch sessErr.Code {
+			case "unknown_api", "invalid_method", "unsupported", "capability_unsupported", "operation_denied":
+				return nil, false, nil
+			default:
+				return nil, true, &Error{Code: sessErr.Code, Message: sessErr.Message}
+			}
+		}
+		return nil, false, nil
+	}
+	return res, true, nil
+}
+
+func remoteParentPath(resolvedPath string) string {
+	clean := cleanRemotePath(resolvedPath)
+	if clean == "" || clean == "/" || (len(clean) == 3 && isWindowsDrivePath(clean) && clean[2] == '/') {
+		return ""
+	}
+	parent := path.Dir(clean)
+	if parent == "." || parent == clean {
+		return ""
+	}
+	if len(parent) == 2 && isWindowsDrivePath(parent) {
+		return parent + "/"
+	}
+	return parent
+}
+
+func detectBinaryContent(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for _, b := range data {
+		if b == 0 {
+			return true
+		}
+	}
+	return !utf8.Valid(data)
+}
+
+func (c *Client) listViaDeclarativeAPI(ctx context.Context, req ListRequest, page, pageSize int) (*ListResponse, bool, error) {
+	args := map[string]any{
+		"action":    "list",
+		"page":      page,
+		"page_size": pageSize,
+	}
+	if req.Path != "" {
+		args["path"] = req.Path
+	}
+	res, handled, err := c.callDeclarativeFS(ctx, args, req.AllowedRoots, c.chunkTimeout)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	if _, hasEntries := res["entries"]; !hasEntries {
+		return nil, false, nil
+	}
+	resolvedPath := stringValue(res, "resolved_path")
+	if resolvedPath == "" {
+		resolvedPath = stringValue(res, "path")
+	}
+	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
+		return nil, true, err
+	}
+	var entries []Entry
+	if raw := entriesJSON(res, "entries"); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return nil, false, nil
+		}
+	}
+	if entries == nil {
+		entries = []Entry{}
+	}
+	hasMore := boolValue(res, "has_more")
+	if !hasMore && page == 1 && len(entries) > 1 {
+		sort.SliceStable(entries, func(i, j int) bool {
+			return entries[i].Name < entries[j].Name
+		})
+	}
+	parentPath := stringValue(res, "parent_path")
+	if parentPath == "" {
+		parentPath = remoteParentPath(resolvedPath)
+	}
+	rp := int(intValue(res, "page"))
+	if rp <= 0 {
+		rp = page
+	}
+	rps := int(intValue(res, "page_size"))
+	if rps <= 0 {
+		rps = pageSize
+	}
+	return &ListResponse{
+		ResolvedPath: resolvedPath,
+		ParentPath:   parentPath,
+		Total:        int(intValue(res, "total")),
+		Page:         rp,
+		PageSize:     rps,
+		HasMore:      hasMore,
+		Entries:      entries,
+	}, true, nil
+}
+
+func (c *Client) readViaDeclarativeAPI(ctx context.Context, req ReadRequest) (*ReadResponse, bool, error) {
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 65536
+	}
+	args := map[string]any{
+		"action": "read",
+		"path":   req.Path,
+		"offset": req.Offset,
+		"limit":  limit,
+	}
+	res, handled, err := c.callDeclarativeFS(ctx, args, req.AllowedRoots, c.chunkTimeout)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	if _, hasEntries := res["entries"]; hasEntries {
+		if _, hasContent := res["content"]; !hasContent {
+			return nil, true, &Error{Code: "not_a_file", Message: "path is a directory"}
+		}
+	}
+	resolvedPath := stringValue(res, "resolved_path")
+	if resolvedPath == "" {
+		resolvedPath = stringValue(res, "path")
+	}
+	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
+		return nil, true, err
+	}
+	fileSize, _ := strconv.ParseInt(stringValue(res, "file_size"), 10, 64)
+	off, _ := strconv.ParseInt(stringValue(res, "offset"), 10, 64)
+	nextOff, _ := strconv.ParseInt(stringValue(res, "next_offset"), 10, 64)
+	content := bytesValue(res, "content")
+	isBin := detectBinaryContent(content)
+	if _, hasIsBinary := res["is_binary"]; hasIsBinary {
+		isBin = boolValue(res, "is_binary")
+	}
+	encoding := stringValue(res, "encoding")
+	if encoding == "" {
+		if isBin {
+			encoding = "binary"
+		} else {
+			encoding = "utf-8"
+		}
+	}
+	out := &ReadResponse{
+		ResolvedPath: resolvedPath,
+		FileSize:     fileSize,
+		Offset:       off,
+		NextOffset:   nextOff,
+		EOF:          boolValue(res, "eof"),
+		IsBinary:     isBin,
+		Encoding:     encoding,
+		Content:      content,
+		BytesRead:    len(content),
+	}
+	if isBin {
+		hexCap := req.MaxBinaryHexBytes
+		if hexCap <= 0 {
+			hexCap = DefaultBinaryHexPreviewBytes
+		}
+		preview := content
+		if len(preview) > hexCap {
+			preview = preview[:hexCap]
+		}
+		out.ContentHex = hex.EncodeToString(preview)
+	} else {
+		out.ContentText = string(content)
+	}
+	return out, true, nil
+}
+
+func (c *Client) hashViaDeclarativeAPI(ctx context.Context, remotePath string, algo ChecksumAlgorithm, allowedRoots []string) (*HashResponse, bool, error) {
+	timeout := c.chunkTimeout
+	minTimeout := time.Duration(session.MaxTimeoutMS)*time.Millisecond + 5*time.Second
+	if timeout > 0 && timeout < minTimeout {
+		timeout = minTimeout
+	}
+	args := map[string]any{
+		"action": "hash",
+		"path":   remotePath,
+	}
+	res, handled, err := c.callDeclarativeFS(ctx, args, allowedRoots, timeout)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	resolvedPath := stringValue(res, "resolved_path")
+	if resolvedPath == "" {
+		resolvedPath = stringValue(res, "path")
+	}
+	if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
+		return nil, true, err
+	}
+	fileSizeStr := strings.TrimSpace(stringValue(res, "file_size"))
+	if fileSizeStr == "" {
+		fileSizeStr = strings.TrimSpace(stringValue(res, "size"))
+	}
+	fileSize, sizeErr := strconv.ParseInt(fileSizeStr, 10, 64)
+	if sizeErr != nil || fileSize < 0 {
+		return nil, false, nil
+	}
+	mtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
+	if mtimeErr != nil {
+		return nil, false, nil
+	}
+	out := &HashResponse{
+		ResolvedPath:      resolvedPath,
+		FileSize:          fileSize,
+		Mtime:             mtime,
+		ChecksumAlgorithm: algo,
+	}
+	switch algo {
+	case ChecksumSHA256:
+		sum := strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
+		if sum == "" {
+			return nil, false, nil
+		}
+		out.SHA256 = sum
+		out.Checksum = sum
+	case ChecksumMD5:
+		sum := strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
+		if sum == "" {
+			return nil, false, nil
+		}
+		out.MD5 = sum
+		out.Checksum = sum
+	}
+	return out, true, nil
+}
+
+func (c *Client) ensurePluginLoadedForStream(ctx context.Context) {
+	if len(c.payload) == 0 {
+		return
+	}
+	caps, err := c.pc.Capabilities(ctx)
+	if err != nil || caps == nil {
+		return
+	}
+	for _, cached := range caps.CachedPlugins {
+		if strings.HasPrefix(cached, PluginID+"@") {
+			return
+		}
+	}
+	_, _ = c.pc.PluginLoad(ctx, session.PluginLoadRequest{
+		PluginID:  PluginID,
+		PluginVer: PluginVer,
+		Payload:   c.payload,
+		SHA256:    c.sha256,
+		Entry:     c.entry,
+	})
+}
+
+func (c *Client) uploadReaderStream(ctx context.Context, remotePath string, r io.Reader, totalSize int64, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*UploadResponse, bool, error) {
+	if c.pc.ActiveTransport() == handshake.TransportUnaryHTTP {
+		return nil, false, nil
+	}
+	var (
+		seeker   io.ReadSeeker
+		startPos int64
+	)
+	if rs, ok := r.(io.ReadSeeker); ok {
+		if pos, err := rs.Seek(0, io.SeekCurrent); err == nil {
+			seeker = rs
+			startPos = pos
+		}
+	}
+	tryFallback := func(err error, readBytes int64) bool {
+		if !isUnsupportedUploadStreamErr(err) {
+			return false
+		}
+		if readBytes == 0 {
+			return true
+		}
+		if seeker != nil {
+			if _, seekErr := seeker.Seek(startPos, io.SeekStart); seekErr == nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	c.ensurePluginLoadedForStream(ctx)
+
+	args := map[string]any{
+		"path":      remotePath,
+		"overwrite": opts.overwriteEnabled(),
+	}
+	if len(allowedRoots) > 0 {
+		roots := make([]any, len(allowedRoots))
+		for i, root := range allowedRoots {
+			roots[i] = root
+		}
+		args["allowed_roots"] = roots
+	}
+	st, err := c.pc.OpenStream(ctx, "fs.upload", args)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, true, ctx.Err()
+		}
+		var resetErr *mux.StreamResetError
+		if errors.As(err, &resetErr) && !isUnsupportedUploadStreamErr(err) {
+			return nil, true, mapUploadStreamError(ctx, err)
+		}
+		return nil, false, nil
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = st.Reset("canceled", "context canceled")
+	})
+	defer func() {
+		stopCancel()
+		_ = st.Close()
+	}()
+
+	chunkSize := opts.ChunkSize
+	if chunkSize > mux.MaxStreamDataChunk {
+		chunkSize = mux.MaxStreamDataChunk
+	}
+	buf := make([]byte, chunkSize)
+	hasher := newTransferHasher(opts.ChecksumAlgorithm)
+	totalChunks := 0
+	if totalSize >= 0 {
+		totalChunks = calcTotalChunks(totalSize, chunkSize)
+	}
+	var offset int64
+	chunks := 0
+
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = st.Reset("canceled", "context canceled")
+			return nil, true, err
+		}
+		n, readErr := io.ReadFull(r, buf)
+		if n > 0 {
+			if c.chunkTimeout > 0 {
+				_ = st.SetWriteDeadline(time.Now().Add(c.chunkTimeout))
+			}
+			if _, wErr := st.Write(buf[:n]); wErr != nil {
+				if tryFallback(wErr, offset+int64(n)) {
+					return nil, false, nil
+				}
+				return nil, true, mapUploadStreamError(ctx, wErr)
+			}
+			if hasher != nil {
+				hasher.Write(buf[:n])
+			}
+			offset += int64(n)
+			chunks++
+			if onProgress != nil {
+				reportedChunks := totalChunks
+				if reportedChunks < chunks {
+					reportedChunks = chunks
+				}
+				onProgress(TransferProgress{
+					TransferredBytes: offset,
+					TotalBytes:       totalSize,
+					CompletedChunks:  chunks,
+					TotalChunks:      reportedChunks,
+				})
+			}
+		}
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			break
+		}
+		if readErr != nil {
+			_ = st.Reset("read_failed", readErr.Error())
+			return nil, true, readErr
+		}
+	}
+
+	if err := st.CloseWrite(); err != nil {
+		if tryFallback(err, offset) {
+			return nil, false, nil
+		}
+		return nil, true, mapUploadStreamError(ctx, err)
+	}
+
+	drainBuf := make([]byte, 256)
+	for {
+		if c.chunkTimeout > 0 {
+			_ = st.SetReadDeadline(time.Now().Add(c.chunkTimeout))
+		}
+		_, rErr := st.Read(drainBuf)
+		if errors.Is(rErr, io.EOF) {
+			break
+		}
+		if rErr != nil {
+			if tryFallback(rErr, offset) {
+				return nil, false, nil
+			}
+			return nil, true, mapUploadStreamError(ctx, rErr)
+		}
+	}
+
+	if chunks == 0 {
+		chunks = 1
+	}
+	out := &UploadResponse{
+		ResolvedPath:      remotePath,
+		ReceivedBytes:     offset,
+		ChecksumAlgorithm: opts.ChecksumAlgorithm,
+		Chunks:            chunks,
+	}
+
+	if opts.ChecksumAlgorithm != ChecksumNone {
+		localSum := hex.EncodeToString(hasher.Sum(nil))
+		hashResp, hashErr := c.HashFileContext(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots)
+		if hashErr != nil {
+			return nil, true, hashErr
+		}
+		out.ResolvedPath = hashResp.ResolvedPath
+		switch opts.ChecksumAlgorithm {
+		case ChecksumSHA256:
+			if hashResp.SHA256 != localSum {
+				return nil, true, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", hashResp.SHA256, localSum)}
+			}
+			out.SHA256 = hashResp.SHA256
+			out.Checksum = hashResp.SHA256
+			out.ChecksumVerified = true
+		case ChecksumMD5:
+			if hashResp.MD5 != localSum {
+				return nil, true, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", hashResp.MD5, localSum)}
+			}
+			out.MD5 = hashResp.MD5
+			out.Checksum = hashResp.MD5
+			out.ChecksumVerified = true
+		}
+	} else if stInfo, statErr := c.statRemoteFileForStream(ctx, remotePath, allowedRoots); statErr == nil && stInfo.resolvedPath != "" {
+		if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
+			return nil, true, err
+		}
+		out.ResolvedPath = stInfo.resolvedPath
+	}
+
+	if onProgress != nil {
+		onProgress(TransferProgress{
+			TransferredBytes: offset,
+			TotalBytes:       offset,
+			CompletedChunks:  chunks,
+			TotalChunks:      chunks,
+		})
+	}
+	return out, true, nil
+}
+
+func isUnsupportedUploadStreamErr(err error) bool {
+	var resetErr *mux.StreamResetError
+	if !errors.As(err, &resetErr) {
+		return false
+	}
+	switch resetErr.Code {
+	case "stream_unsupported", "unknown_stream", "unsupported", "invalid_stream", "invalid_target":
+		return true
+	default:
+		return false
+	}
+}
+
+func mapUploadStreamError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var resetErr *mux.StreamResetError
+	if errors.As(err, &resetErr) {
+		code := resetErr.Code
+		if code == "file_exists" {
+			code = "already_exists"
+		}
+		if code == "" {
+			code = "io_error"
+		}
+		return &Error{Code: code, Message: resetErr.Message}
+	}
+	return err
+}
+
 func (c *Client) Delete(req DeleteRequest) (*DeleteResponse, error) {
 	return c.DeleteContext(context.Background(), req)
 }
@@ -1279,7 +2169,7 @@ func (c *Client) DeleteContext(ctx context.Context, req DeleteRequest) (*DeleteR
 	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
 		return nil, err
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"action":    []byte("delete"),
 		"path":      []byte(req.Path),
 		"recursive": boolFlag(req.Recursive),
@@ -1288,11 +2178,11 @@ func (c *Client) DeleteContext(ctx context.Context, req DeleteRequest) (*DeleteR
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
-	cnt, _ := strconv.Atoi(string(res["deleted_count"]))
+	cnt, _ := strconv.Atoi(stringValue(res, "deleted_count"))
 	return &DeleteResponse{
 		ResolvedPath: resolvedPath,
 		DeletedCount: cnt,
@@ -1307,7 +2197,7 @@ func (c *Client) MkdirContext(ctx context.Context, req MkdirRequest) (*MkdirResp
 	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
 		return nil, err
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"action":         []byte("mkdir"),
 		"path":           []byte(req.Path),
 		"create_parents": boolFlag(req.CreateParents),
@@ -1316,7 +2206,7 @@ func (c *Client) MkdirContext(ctx context.Context, req MkdirRequest) (*MkdirResp
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
@@ -1336,7 +2226,7 @@ func (c *Client) RenameContext(ctx context.Context, req RenameRequest) (*RenameR
 	if err := CheckAllowedRoots(req.NewPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
-	args := map[string][]byte{
+	args := map[string]any{
 		"action":    []byte("rename"),
 		"path":      []byte(req.Path),
 		"new_path":  []byte(req.NewPath),
@@ -1346,7 +2236,7 @@ func (c *Client) RenameContext(ctx context.Context, req RenameRequest) (*RenameR
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath := string(res["resolved_path"])
+	resolvedPath := stringValue(res, "resolved_path")
 	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
 		return nil, err
 	}
@@ -1366,4 +2256,45 @@ func randomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func (c *Client) effectiveUploadChunkSize(requested int) int {
+	maxChunk := envelope.MaxFramePayloadBytes - maxUnaryUploadHeadroomBytes - len(c.payload)
+	if maxChunk < MinChunkSize {
+		maxChunk = MinChunkSize
+	}
+	if requested > maxChunk {
+		return maxChunk
+	}
+	return requested
+}
+
+func effectiveDownloadChunkSize(requested int) int {
+	maxChunk := envelope.MaxFramePayloadBytes - maxUnaryFrameOverheadBytes
+	if requested > maxChunk {
+		return maxChunk
+	}
+	return requested
+}
+
+func shouldDowngradeDownloadChunkSize(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var fsErr *Error
+	if errors.As(err, &fsErr) && fsErr.Code == "payload_too_large" {
+		return true
+	}
+	var sessErr *session.SessionError
+	if errors.As(err, &sessErr) && sessErr.Code == "payload_too_large" {
+		return true
+	}
+	var trErr *carrier.TransportError
+	if errors.As(err, &trErr) {
+		switch trErr.Code {
+		case carrier.ErrCodeTimeout, carrier.ErrCodeHTTPStatus, carrier.ErrCodeProtocolError:
+			return true
+		}
+	}
+	return false
 }

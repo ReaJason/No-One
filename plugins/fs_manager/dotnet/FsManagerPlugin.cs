@@ -40,7 +40,38 @@ public sealed class NoOnePlugin
         if (ctx == null || ctx.Length < 1) return false;
         string action = ctx[0] as string;
         if (action == "close") return true;
-        if (action != "exec" || ctx.Length < 3) return false;
+        if (action != "exec" && action != "stream") return false;
+        if (ctx.Length < 3) return false;
+        if (action == "stream")
+        {
+            if (ctx.Length < 4) return false;
+            string target = ctx[1] as string;
+            Dictionary<string, object> streamArgs = ctx[2] as Dictionary<string, object>;
+            if (streamArgs == null || ctx[3] == null) return false;
+            string actionArg = target == "fs.download" ? "download" : (target == "fs.upload" ? "upload" : "");
+            if (actionArg.Length == 0) return false;
+            streamArgs["action"] = actionArg;
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            if (!Equals(new object[] { "exec", streamArgs, result })) return false;
+            return ctx[3].Equals(new object[] { "data", result });
+        }
+        Dictionary<string, object> nestedArgs = ctx[1] as Dictionary<string, object>;
+        Dictionary<string, object> nestedOutput = ctx[2] as Dictionary<string, object>;
+        if (nestedArgs != null && nestedOutput != null)
+        {
+            Dictionary<string, byte[]> convertedOutput = new Dictionary<string, byte[]>();
+            RunExec(ToLegacy(nestedArgs), convertedOutput);
+            foreach (KeyValuePair<string, byte[]> pair in convertedOutput)
+            {
+                string key = pair.Key;
+                byte[] value = pair.Value;
+                if (key == "content" || key == "chunk") nestedOutput[key] = value;
+                else if (key == "size" || key == "file_size" || key == "total" || key == "page" || key == "page_size" || key == "offset" || key == "next_offset" || key == "mtime") nestedOutput[key] = ToLong(value);
+                else if (key == "has_more") nestedOutput[key] = Encoding.UTF8.GetString(value) == "1";
+                else nestedOutput[key] = Encoding.UTF8.GetString(value);
+            }
+            return true;
+        }
         Dictionary<string, byte[]> args = ctx[1] as Dictionary<string, byte[]>;
         Dictionary<string, byte[]> output = ctx[2] as Dictionary<string, byte[]>;
         if (args == null || output == null) return false;
@@ -1389,6 +1420,24 @@ public sealed class NoOnePlugin
         if (msg.IndexOf("permission") >= 0 || msg.IndexOf("denied") >= 0 || msg.IndexOf("read-only") >= 0) return "permission_denied";
         if (msg.IndexOf("not empty") >= 0) return "dir_not_empty";
         return "io_error";
+    }
+
+    private static long ToLong(byte[] value)
+    {
+        long parsed;
+        return long.TryParse(Encoding.UTF8.GetString(value ?? new byte[0]), out parsed) ? parsed : 0;
+    }
+
+    private static Dictionary<string, byte[]> ToLegacy(Dictionary<string, object> input)
+    {
+        Dictionary<string, byte[]> result = new Dictionary<string, byte[]>();
+        foreach (KeyValuePair<string, object> pair in input)
+        {
+            if (pair.Value is byte[]) result[pair.Key] = (byte[])pair.Value;
+            else if (pair.Value is bool) result[pair.Key] = Encoding.ASCII.GetBytes((bool)pair.Value ? "1" : "0");
+            else if (pair.Value != null) result[pair.Key] = Encoding.UTF8.GetBytes(Convert.ToString(pair.Value, System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return result;
     }
 
     private static string ArgStr(Dictionary<string, byte[]> a, string k, string def)

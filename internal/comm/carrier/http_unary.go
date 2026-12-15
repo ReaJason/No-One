@@ -1,0 +1,226 @@
+package carrier
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"noone/internal/comm/bootstrap"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/traffic"
+)
+
+type UnaryHTTPCarrier struct {
+	cfg           EndpointConfig
+	client        *http.Client
+	profile       traffic.TrafficProfile
+	customHeaders map[string]string
+	customQuery   map[string]string
+}
+
+func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
+	if _, err := parseHTTPEndpointURL(cfg.Endpoint); err != nil {
+		return nil, err
+	}
+	headers, err := ValidateCustomHeaders(cfg.CustomHeaders)
+	if err != nil {
+		return nil, err
+	}
+	query, err := ValidateCustomQueryParams(cfg.CustomQueryParams)
+	if err != nil {
+		return nil, err
+	}
+	profile := traffic.DefaultTrafficProfile()
+	if cfg.TrafficProfile != nil {
+		profile = cfg.TrafficProfile.Normalized()
+		if err := profile.Validate(); err != nil {
+			return nil, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
+		}
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	client, err := buildHTTPClient(cfg, true, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return &UnaryHTTPCarrier{
+		cfg:           cfg,
+		client:        client,
+		profile:       profile,
+		customHeaders: headers,
+		customQuery:   query,
+	}, nil
+}
+
+func (c *UnaryHTTPCarrier) CloseIdleConnections() {
+	c.client.CloseIdleConnections()
+}
+
+func (c *UnaryHTTPCarrier) Exchange(ctx context.Context, wire []byte) ([]byte, error) {
+	return exchangeWithBootstrap(ctx, c.cfg, c.profile, wire, c.exchangeOnce)
+}
+
+func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traffic.TrafficProfile, wire []byte, exchange bootstrap.ExchangeFunc) ([]byte, error) {
+	respWire, err := exchange(ctx, wire)
+	if err != nil {
+		return nil, err
+	}
+	reqHdr, reqErr := envelope.DecodeHeader(wire)
+	respHdr, respErr := envelope.DecodeHeader(respWire)
+	if reqErr != nil || respErr != nil || reqHdr.Flags&envelope.FlagBootstrap != 0 || respHdr.Flags != bootstrap.FlagChallenge || respHdr.TraceID != reqHdr.TraceID {
+		return respWire, nil
+	}
+	challenge, unpackedReqHdr, originalPlain, err := parseBootstrapChallenge(cfg.Keys, wire, respWire)
+	if err != nil {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "invalid connector bootstrap challenge", Err: err}
+	}
+	targetEndpointID := unpackedReqHdr.EndpointID
+	staged, err := bootstrap.StageOrInline(ctx, bootstrap.StageRequest{
+		Exchange:       exchange,
+		Keys:           cfg.Keys,
+		EndpointID:     targetEndpointID,
+		Profile:        profile,
+		Challenge:      challenge,
+		OriginalPlain:  originalPlain,
+		OriginalHeader: unpackedReqHdr,
+		Now:            time.Now,
+	})
+	if err != nil {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "connector bootstrap failed", Err: err}
+	}
+	notifyBootstrap(cfg.OnBootstrap, targetEndpointID, respHdr.EndpointID, challenge.StubBootID)
+	return staged, nil
+}
+
+func parseBootstrapChallenge(keys envelope.DerivedKeys, reqWire, respWire []byte) (bootstrap.Challenge, envelope.Header, []byte, error) {
+	nowUnix := uint32(time.Now().Unix())
+	reqHdr, originalPlain, err := envelope.UnpackFrame(keys, reqWire, envelope.UnpackOptions{ExpectResponse: false, NowUnix: nowUnix})
+	if err != nil {
+		return bootstrap.Challenge{}, envelope.Header{}, nil, err
+	}
+	respHdr, plain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: nowUnix})
+	if err != nil {
+		return bootstrap.Challenge{}, envelope.Header{}, nil, err
+	}
+	if respHdr.TraceID != reqHdr.TraceID || respHdr.Flags != bootstrap.FlagChallenge || respHdr.Mode != reqHdr.Mode || respHdr.StreamID != 0 {
+		return bootstrap.Challenge{}, envelope.Header{}, nil, fmt.Errorf("bootstrap response header mismatch")
+	}
+	challenge, ok := bootstrap.ParseChallenge(plain)
+	if !ok {
+		return bootstrap.Challenge{}, envelope.Header{}, nil, bootstrap.ErrInvalidChallenge
+	}
+	return challenge, reqHdr, originalPlain, nil
+}
+
+func notifyBootstrap(onBootstrap func([envelope.EndpointIDSize]byte, [8]byte), targetEndpointID, respEndpointID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
+	if onBootstrap == nil {
+		return
+	}
+	resetID := respEndpointID
+	var zeroSub [envelope.WorkerSubIDSize]byte
+	if bytes.Equal(resetID[envelope.SiteBaseIDSize:], zeroSub[:]) && !bytes.Equal(targetEndpointID[envelope.SiteBaseIDSize:], zeroSub[:]) {
+		resetID = targetEndpointID
+	}
+	onBootstrap(resetID, stubBootID)
+}
+
+func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byte, error) {
+	codec := traffic.HTTPFrameCodec{Profile: c.profile}
+	req, err := newProfileHTTPRequest(ctx, c.cfg.Endpoint, c.profile, c.customHeaders, c.customQuery, wire, time.Now())
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, classifyNetError(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, &TransportError{Code: ErrCodeRedirectBlocked, HTTPStatus: resp.StatusCode, Message: "endpoint redirects are not allowed"}
+	}
+
+	maxBody := codec.MaxEncodedResponseBodyBytes()
+	var bodyStream io.Reader = resp.Body
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+		gz, gzErr := gzip.NewReader(io.LimitReader(resp.Body, int64(maxBody)+1))
+		if gzErr != nil {
+			return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "invalid gzip response", Err: gzErr}
+		}
+		defer gz.Close()
+		bodyStream = gz
+	}
+
+	limited, err := io.ReadAll(io.LimitReader(bodyStream, int64(maxBody)+1))
+	if err != nil {
+		return nil, classifyNetError(err)
+	}
+	if len(limited) > maxBody {
+		return nil, &TransportError{Code: ErrCodeResponseTooLarge, HTTPStatus: resp.StatusCode, Message: "response exceeds configured carrier limit"}
+	}
+
+	wireResp, err := codec.DecodeResponse(traffic.FrameResponse{
+		StatusCode: resp.StatusCode,
+		Headers:    resp.Header,
+		Body:       limited,
+		Cookies:    resp.Cookies(),
+	})
+	if err != nil {
+		code := ErrCodeProtocolError
+		if resp.StatusCode != c.profile.Response.StatusCode {
+			code = ErrCodeHTTPStatus
+			if resp.StatusCode == 401 || resp.StatusCode == 403 {
+				return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint rejected authentication", Err: err}
+			}
+		}
+		return nil, &TransportError{Code: code, HTTPStatus: resp.StatusCode, Message: err.Error(), Err: err}
+	}
+	if len(wireResp) < envelope.MinFrameSize || !bytes.Equal(wireResp[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
+		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/2.0 frame"}
+	}
+	return wireResp, nil
+}
+
+func mergeCookieHeader(siteRaw string, profileCookies map[string]string) string {
+	if siteRaw == "" && len(profileCookies) == 0 {
+		return ""
+	}
+	ordered := make([]string, 0)
+	vals := make(map[string]string)
+	if siteRaw != "" {
+		for _, pair := range strings.Split(siteRaw, ";") {
+			pair = strings.TrimSpace(pair)
+			if pair == "" {
+				continue
+			}
+			idx := strings.IndexByte(pair, '=')
+			if idx <= 0 {
+				continue
+			}
+			k := strings.TrimSpace(pair[:idx])
+			v := strings.TrimSpace(pair[idx+1:])
+			if _, exists := vals[k]; !exists {
+				ordered = append(ordered, k)
+			}
+			vals[k] = v
+		}
+	}
+	for k, v := range profileCookies {
+		if _, exists := vals[k]; !exists {
+			ordered = append(ordered, k)
+		}
+		vals[k] = v
+	}
+	parts := make([]string, 0, len(ordered))
+	for _, k := range ordered {
+		parts = append(parts, k+"="+vals[k])
+	}
+	return strings.Join(parts, "; ")
+}

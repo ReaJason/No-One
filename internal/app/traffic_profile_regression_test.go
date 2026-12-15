@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/traffic"
 	"noone/internal/secrets"
 	"noone/internal/store"
 )
@@ -71,7 +71,7 @@ func TestGenerateScriptDoesNotMutateActiveSiteTrafficProfile(t *testing.T) {
 	}
 	origHash := site.TrafficProfileHash
 
-	defaultProfile := nnep.DefaultTrafficProfile()
+	defaultProfile := traffic.DefaultTrafficProfile()
 	gen, err := svc.GenerateScriptWithTrafficProfile(ctx, AdminActor(), site.ID, "standalone", nil, &defaultProfile)
 	if err != nil {
 		t.Fatalf("GenerateScriptWithTrafficProfile(default): %v", err)
@@ -113,21 +113,21 @@ func TestSyncBuiltinTrafficProfilesRefreshesExistingRecords(t *testing.T) {
 	}
 
 	// Simulate a stale builtin profile left over from an older version.
-	stale := nnep.TrafficProfile{
+	stale := traffic.TrafficProfile{
 		ID:      "nnep-json-api-v1",
 		Name:    "Stale JSON Preset",
 		Builtin: true,
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      "POST",
 			ContentType: "application/json",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"legacy":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"legacy":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  200,
 			ContentType: "application/json",
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"legacy":"{{payload}}"}`},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"legacy":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
 		},
 	}
 	staleWithHash, err := stale.WithHash()

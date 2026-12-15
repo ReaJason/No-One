@@ -10,7 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="NoOneConnector.cs" />
-    <Compile Include="../../plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.cs" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net35" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 </Project>

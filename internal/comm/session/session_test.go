@@ -1,0 +1,1238 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/pem"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/mux"
+	"noone/internal/comm/ntlv"
+)
+
+func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
+	psk := make([]byte, envelope.KeySize)
+	for i := range psk {
+		psk[i] = byte(0x55 + i)
+	}
+	var base [envelope.SiteBaseIDSize]byte
+	for i := range base {
+		base[i] = byte(0xaa + i)
+	}
+	keys, _ := envelope.DeriveKeys(psk, base)
+	epWorker1 := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+
+	var wsAttempts atomic.Int32
+	var bootID atomic.Value
+	bootID.Store("boot-1")
+	var staged sync.Map // plugin_id -> bool
+	var channels sync.Map
+
+	handleUnary := func(hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8) {
+		if hdr.Mode == envelope.ModeHandshake {
+			raw, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: bootID.Load().(string),
+				Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
+				Capabilities: handshake.Capabilities{
+					MemoryResident:   true,
+					LocalCacheStore:  handshake.CacheCollectibleLoader,
+					WebSocketUpgrade: true, // advertised by endpoint, blocked by proxy
+					HTTP2Trailers:    false,
+					ChunkedStreaming: true,
+					StreamStaged:     true,
+					HostTrack:        "test",
+				},
+				BuiltinAPIs: []string{"sys.env_probe"},
+			})
+			m, _ := ntlv.DecodeMap(raw)
+			return m, 0
+		}
+		op, _ := ntlv.GetString(reqMap, "op")
+		switch op {
+		case "transport_stage", "transport_unstage":
+			staged := op == "transport_stage"
+			return map[string]any{
+				"status": "ok", "stream_staged": staged,
+				"boot_instance_id": bootID.Load().(string),
+				"capabilities":     map[string]any{"memory_resident": true, "stream_staged": staged, "host_track": "test", "websocket_upgrade": true, "chunked_streaming": true},
+			}, 0
+		case "api.call":
+			method, _ := ntlv.GetString(reqMap, "method")
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": bootID.Load().(string),
+				"data":             map[string]any{"method": method},
+			}, 0
+		case "plugin_exec":
+			pid, _ := ntlv.GetString(reqMap, "plugin_id")
+			payload, hasPayload := ntlv.GetBytes(reqMap, "payload")
+			if hasPayload && len(payload) > 0 {
+				staged.Store(pid, true)
+			}
+			if _, ok := staged.Load(pid); !ok {
+				return map[string]any{
+					"status":           "error",
+					"error_code":       ErrCodePluginNotStaged,
+					"boot_instance_id": bootID.Load().(string),
+				}, envelope.FlagError
+			}
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": bootID.Load().(string),
+				"data":             map[string]any{"staged_payload_sent": hasPayload},
+			}, 0
+		default:
+			return map[string]any{"status": "ok"}, 0
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate proxy rejecting WebSocket Upgrade with 400
+		if r.Header.Get("Upgrade") != "" {
+			wsAttempts.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		raw, control, isDuplex := decodeTestDuplexControl(r, keys)
+		if isDuplex && handleTestHTTPDuplex(w, r, &channels, keys, epWorker1, control, func(r *http.Request, tr mux.FrameTransport) {
+			ms, err := mux.NewSession(tr, mux.Config{
+				Role:       mux.RoleServer,
+				Keys:       keys,
+				EndpointID: epWorker1,
+				UnaryHandler: func(ctx context.Context, hdr envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+					resp, flags := handleUnary(hdr, req)
+					return resp, flags, nil
+				},
+			})
+			if err != nil {
+				return
+			}
+			if st, err := ms.AcceptStream(r.Context()); err == nil {
+				b, _ := io.ReadAll(st)
+				_, _ = st.Write(append([]byte("ok:"), b...))
+				_ = st.Close()
+			}
+			<-r.Context().Done()
+			_ = ms.Close()
+			ms.Wait()
+		}) {
+			return
+		}
+
+		// UnaryRPC / Handshake
+		hdr, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+			ExpectResponse: false,
+			NowUnix:        uint32(time.Now().Unix()),
+		})
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reqMap, _ := ntlv.DecodeMap(plain)
+		respMap, extraFlags := handleUnary(hdr, reqMap)
+		respPlain, _ := ntlv.EncodeMap(respMap)
+		respFlags := uint8(envelope.FlagResponse) | extraFlags
+
+		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:       hdr.Mode,
+			Flags:      respFlags,
+			EndpointID: epWorker1,
+			Nonce:      respNonce,
+			TraceID:    hdr.TraceID,
+			StreamID:   0,
+		}, respPlain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID:     "site-1",
+		SiteBaseID: base,
+		PSK:        psk,
+		Endpoint:   srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("RegisterSite: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Declarative API call
+	apiRes, err := sess.CallAPI(ctx, "sys.env_probe", nil)
+	if err != nil || apiRes["method"] != "sys.env_probe" {
+		t.Fatalf("CallAPI failed: res=%v err=%v", apiRes, err)
+	}
+
+	// 2. Manual upgrade attempts WebSocket (rejected -> cooled down) and negotiates HTTPDuplex.
+	if _, err := sess.UpgradeTransport(ctx, "auto"); err != nil {
+		t.Fatalf("UpgradeTransport degraded to HTTPDuplex failed: %v", err)
+	}
+	st, err := sess.OpenStream(ctx, "log.tail", nil)
+	if err != nil {
+		t.Fatalf("OpenStream degraded to HTTPDuplex failed: %v", err)
+	}
+	if sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("ActiveTransport = %s, want %s", sess.ActiveTransport(), handshake.TransportHTTPDuplex)
+	}
+	if wsAttempts.Load() != 1 {
+		t.Fatalf("expected exactly 1 WS attempt before cooldown, got %d", wsAttempts.Load())
+	}
+	_, _ = st.Write([]byte("stream-data"))
+	_ = st.CloseWrite()
+	echo, err := io.ReadAll(st)
+	if err != nil || string(echo) != "ok:stream-data" {
+		t.Fatalf("stream echo mismatch: %q %v", echo, err)
+	}
+
+	// 3. Adaptive plugin Stage+Exec -> Cached Exec -> Worker Restart auto re-stage
+	r1, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID:  "fs.manager",
+		PluginVer: "2.0.0",
+		Payload:   []byte("bytecode"),
+	})
+	if err != nil || !r1.OK || r1.Data["staged_payload_sent"] != true {
+		t.Fatalf("first plugin exec expected stage+exec: %+v %v", r1, err)
+	}
+	r2, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID:  "fs.manager",
+		PluginVer: "2.0.0",
+		Payload:   []byte("bytecode"),
+	})
+	if err != nil || !r2.OK || r2.Data["staged_payload_sent"] != false {
+		t.Fatalf("second plugin exec expected cached call without payload: %+v %v", r2, err)
+	}
+
+	// Simulate worker restart (boot_instance_id changes and in-memory plugin cache is wiped)
+	bootID.Store("boot-2")
+	staged.Delete("fs.manager")
+	r3, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID:  "fs.manager",
+		PluginVer: "2.0.0",
+		Payload:   []byte("bytecode"),
+	})
+	if err != nil || !r3.OK || r3.Data["staged_payload_sent"] != true {
+		t.Fatalf("post-restart plugin exec expected automatic 1-RTT re-stage: %+v %v", r3, err)
+	}
+
+	// 4. Instant revocation blocks subsequent calls & terminates active MuxSession
+	mgr.RevokeSite("site-1")
+	if _, err := sess.CallAPI(ctx, "sys.env_probe", nil); err == nil {
+		t.Fatal("expected CallAPI to fail after RevokeSite")
+	}
+	if sess.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("expected active mux closed on revoke, got %s", sess.ActiveTransport())
+	}
+}
+
+type testDuplexSrv struct {
+	upCh    chan []byte
+	w       io.Writer
+	flusher http.Flusher
+	done    chan struct{}
+	mu      sync.Mutex
+	closed  bool
+}
+
+func (s *testDuplexSrv) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case f := <-s.upCh:
+		return f, nil
+	case <-s.done:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *testDuplexSrv) WriteFrame(ctx context.Context, wire []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return io.ErrClosedPipe
+	}
+	if _, err := io.WriteString(s.w, "data: "+base64.RawURLEncoding.EncodeToString(wire)+"\n\n"); err != nil {
+		return err
+	}
+	if s.flusher != nil {
+		s.flusher.Flush()
+	}
+	return nil
+}
+
+func (s *testDuplexSrv) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
+func TestManagerCloseReleasesSessionsAndIdleConnections(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x71}, envelope.KeySize)
+	baseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpointID := envelope.MakeEndpointID(baseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+	connClosed := make(chan struct{}, 2)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wire, _ := io.ReadAll(r.Body)
+		hdr, _, unpackErr := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			http.Error(w, unpackErr.Error(), http.StatusBadRequest)
+			return
+		}
+		response, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{Status: "ok", Runtime: handshake.RuntimeInfo{Language: "go"}})
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		responseWire, _ := envelope.PackFrame(keys, envelope.Header{Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: endpointID, Nonce: nonce, TraceID: hdr.TraceID}, response)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(responseWire)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			connClosed <- struct{}{}
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	mgr := NewManager()
+	for _, siteID := range []string{"close-one", "close-two"} {
+		sess, registerErr := mgr.RegisterSite(SiteSpec{SiteID: siteID, SiteBaseID: baseID, PSK: psk, Endpoint: srv.URL})
+		if registerErr != nil {
+			t.Fatal(registerErr)
+		}
+		if _, handshakeErr := sess.Handshake(context.Background()); handshakeErr != nil {
+			t.Fatal(handshakeErr)
+		}
+	}
+	mgr.Close()
+	for range 2 {
+		select {
+		case <-connClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("session close left an idle HTTP connection open")
+		}
+	}
+	if _, ok := mgr.GetSession("close-one"); ok {
+		t.Fatal("closed manager retained a session")
+	}
+}
+
+func TestManagerReuseUpdatesRevocation(t *testing.T) {
+	mgr := NewManager()
+	psk := bytes.Repeat([]byte{0x42}, envelope.KeySize)
+	baseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := SiteSpec{SiteID: "site-reuse", SiteBaseID: baseID, PSK: psk, Timeout: time.Second}
+	first, err := mgr.RegisterSite(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Timeout = 2 * time.Second
+	second, err := mgr.RegisterSite(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("timeout-only change must reuse the endpoint session")
+	}
+
+	spec.Revoked = true
+	revoked, err := mgr.RegisterSite(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked != first || !mgr.IsRevoked(spec.SiteID) {
+		t.Fatal("same-configuration registration must apply revocation")
+	}
+	if _, err := revoked.CallAPI(context.Background(), "sys.env_probe", nil); err == nil {
+		t.Fatal("revoked reused session must reject calls")
+	}
+
+	spec.Revoked = false
+	active, err := mgr.RegisterSite(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active != first || mgr.IsRevoked(spec.SiteID) {
+		t.Fatal("same-configuration registration must restore an active session")
+	}
+}
+
+func TestInstanceCacheLRUEviction(t *testing.T) {
+	ic := NewInstanceCache(2)
+	now := time.Now()
+	var ep1, ep2, ep3 [envelope.EndpointIDSize]byte
+	ep1[15] = 1
+	ep2[15] = 2
+	ep3[15] = 3
+
+	ic.Observe(ep1, "b1", now)
+	ic.MarkPluginStaged(ep1, "p", "1.0", now)
+	ic.Observe(ep2, "b2", now)
+	// Touch ep1 so ep2 becomes LRU
+	ic.Observe(ep1, "b1", now)
+	ic.Observe(ep3, "b3", now)
+
+	if ic.Len() != 2 {
+		t.Fatalf("Len = %d, want 2", ic.Len())
+	}
+	if !ic.IsPluginStaged(ep1, "p", "1.0") {
+		t.Fatal("ep1 should remain cached")
+	}
+	if !ic.Observe(ep1, "b1-restarted", now) {
+		t.Fatal("expected restart detection when boot_instance_id changes")
+	}
+	if ic.IsPluginStaged(ep1, "p", "1.0") {
+		t.Fatal("staged plugins must be cleared after restart")
+	}
+	_ = bytes.Equal
+}
+
+func TestSessionManualUpgradeMuxUnaryReuseAndFallback(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x63}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 9})
+
+	var httpUnaryCalls atomic.Int32
+	var muxUnaryCalls atomic.Int32
+	var dropMux atomic.Bool
+	var channels sync.Map
+	var activeSrvMuxMu sync.Mutex
+	var activeSrvMux *mux.Session
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		raw, control, isDuplex := decodeTestDuplexControl(r, keys)
+		if isDuplex && control.op == "duplex_down" && dropMux.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if isDuplex && handleTestHTTPDuplex(w, r, &channels, keys, ep, control, func(r *http.Request, tr mux.FrameTransport) {
+			ms, mErr := mux.NewSession(tr, mux.Config{
+				Role:       mux.RoleServer,
+				Keys:       keys,
+				EndpointID: ep,
+				UnaryHandler: func(ctx context.Context, hdr envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+					muxUnaryCalls.Add(1)
+					if hdr.Mode == envelope.ModeHandshake {
+						raw, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+							Status:         "ok",
+							BootInstanceID: "boot-auto",
+							Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
+							Capabilities: handshake.Capabilities{
+								MemoryResident:   true,
+								LocalCacheStore:  handshake.CacheCollectibleLoader,
+								WebSocketUpgrade: true,
+								ChunkedStreaming: true,
+								StreamStaged:     true,
+								HostTrack:        "test",
+							},
+						})
+						m, _ := ntlv.DecodeMap(raw)
+						return m, 0, nil
+					}
+					method, _ := ntlv.GetString(req, "method")
+					return map[string]any{"status": "ok", "data": map[string]any{"via": "mux", "method": method}}, 0, nil
+				},
+			})
+			if mErr != nil {
+				return
+			}
+			activeSrvMuxMu.Lock()
+			activeSrvMux = ms
+			activeSrvMuxMu.Unlock()
+			select {
+			case <-r.Context().Done():
+			case <-func() <-chan struct{} {
+				ch := make(chan struct{})
+				go func() {
+					ms.Wait()
+					close(ch)
+				}()
+				return ch
+			}():
+			}
+			_ = ms.Close()
+			ms.Wait()
+		}) {
+			return
+		}
+
+		hdr, plain, uErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if uErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var respPlain []byte
+		if hdr.Mode == envelope.ModeHandshake {
+			respPlain, _ = handshake.EncodeResponse(&handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "boot-auto",
+				Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
+				Capabilities: handshake.Capabilities{
+					MemoryResident:   true,
+					LocalCacheStore:  handshake.CacheCollectibleLoader,
+					WebSocketUpgrade: true,
+					ChunkedStreaming: true,
+					StreamStaged:     true,
+					HostTrack:        "test",
+				},
+			})
+		} else {
+			httpUnaryCalls.Add(1)
+			reqMap, _ := ntlv.DecodeMap(plain)
+			method, _ := ntlv.GetString(reqMap, "method")
+			respPlain, _ = ntlv.EncodeMap(map[string]any{"status": "ok", "data": map[string]any{"via": "unary_http", "method": method}})
+		}
+		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
+		}, respPlain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{SiteID: "auto-upgrade", SiteBaseID: base, PSK: psk, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatalf("RegisterSite: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Handshake stays on unary HTTP and OpenStream rejects implicit upgrades.
+	if _, err := sess.Handshake(ctx); err != nil {
+		t.Fatalf("Handshake: %v", err)
+	}
+	if sess.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("ActiveTransport after Handshake = %s, want unary_http", sess.ActiveTransport())
+	}
+	if _, err := sess.OpenStream(ctx, "log.tail", nil); err == nil || !strings.Contains(err.Error(), ErrCodeStreamNotUpgraded) {
+		t.Fatalf("OpenStream before manual upgrade = %v, want stream_not_upgraded", err)
+	}
+	if _, err := sess.UpgradeTransport(ctx, "auto"); err != nil {
+		t.Fatalf("UpgradeTransport: %v", err)
+	}
+	if sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("ActiveTransport after manual upgrade = %s, want %s", sess.ActiveTransport(), handshake.TransportHTTPDuplex)
+	}
+
+	// 2. Subsequent CallAPI reuses active mux session instead of falling back to HTTP unary.
+	res, err := sess.CallAPI(ctx, "sys.env_probe", nil)
+	if err != nil || res["via"] != "mux" {
+		t.Fatalf("expected CallAPI via mux, got res=%v err=%v", res, err)
+	}
+	if muxUnaryCalls.Load() != 1 || httpUnaryCalls.Load() != 0 {
+		t.Fatalf("unexpected call counters: mux=%d http=%d", muxUnaryCalls.Load(), httpUnaryCalls.Load())
+	}
+
+	// 3. When underlying stream drops unexpectedly, CallAPI seamlessly falls back to UnaryHTTP.
+	activeSrvMuxMu.Lock()
+	srvMux := activeSrvMux
+	activeSrvMuxMu.Unlock()
+	if srvMux == nil {
+		t.Fatal("expected server mux session")
+	}
+	_ = srvMux.Close()
+	// Wait briefly for client readLoop to observe EOF or trigger fallback directly on next CallAPI.
+	res2, err := sess.CallAPI(ctx, "sys.env_probe", nil)
+	if err != nil || res2["via"] != "unary_http" {
+		t.Fatalf("expected seamless fallback to unary_http, got res=%v err=%v", res2, err)
+	}
+	if sess.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("ActiveTransport after stream drop = %s, want %s", sess.ActiveTransport(), handshake.TransportUnaryHTTP)
+	}
+
+	// 4. Handshake never implicitly re-upgrades; a manual reconnect uses the selected carrier.
+	if _, err := sess.Handshake(ctx); err != nil {
+		t.Fatalf("second Handshake: %v", err)
+	}
+	if sess.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("ActiveTransport after re-Handshake = %s, want unary_http", sess.ActiveTransport())
+	}
+	if _, err := sess.OpenStream(ctx, "log.tail", nil); err != nil {
+		t.Fatalf("OpenStream manual reconnect: %v", err)
+	}
+	if sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("ActiveTransport after manual reconnect = %s, want %s", sess.ActiveTransport(), handshake.TransportHTTPDuplex)
+	}
+}
+
+type testWSSrv struct{ conn *websocket.Conn }
+
+func (w *testWSSrv) ReadFrame(ctx context.Context) ([]byte, error) {
+	_, data, err := w.conn.Read(ctx)
+	return data, err
+}
+
+func (w *testWSSrv) WriteFrame(ctx context.Context, frame []byte) error {
+	return w.conn.Write(ctx, websocket.MessageBinary, frame)
+}
+
+func (w *testWSSrv) Close() error { return w.conn.Close(websocket.StatusNormalClosure, "done") }
+
+func TestSessionPreferredSwitchAndCallAPIRestartReset(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x77}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatalf("DefaultSiteBaseID: %v", err)
+	}
+	keys, _ := envelope.DeriveKeys(psk, base)
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0x09, 0x09, 0x09, 0x09})
+
+	var bootMu sync.Mutex
+	bootID := "boot-v1"
+	var stageCount atomic.Int32
+	var channels sync.Map
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-NNEP-Upgrade") != "" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+			srvMux, err := mux.NewSession(&testWSSrv{conn: conn}, mux.Config{
+				Role: mux.RoleServer, Keys: keys, EndpointID: ep, IdleTimeout: 30 * time.Second,
+			})
+			if err != nil {
+				return
+			}
+			defer srvMux.Close()
+			srvMux.Wait()
+			return
+		}
+		raw, control, isDuplex := decodeTestDuplexControl(r, keys)
+		if isDuplex && handleTestHTTPDuplex(w, r, &channels, keys, ep, control, func(r *http.Request, tr mux.FrameTransport) {
+			srvMux, err := mux.NewSession(tr, mux.Config{
+				Role: mux.RoleServer, Keys: keys, EndpointID: ep, IdleTimeout: 30 * time.Second,
+			})
+			if err != nil {
+				return
+			}
+			go func() {
+				<-r.Context().Done()
+				_ = srvMux.Close()
+			}()
+			srvMux.Wait()
+		}) {
+			return
+		}
+
+		hdr, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		bootMu.Lock()
+		curBoot := bootID
+		bootMu.Unlock()
+		var respPlain []byte
+		if hdr.Mode == envelope.ModeHandshake {
+			respPlain, _ = handshake.EncodeResponse(&handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: curBoot,
+				Runtime:        handshake.RuntimeInfo{Language: "nodejs", WorkerModel: "resident"},
+				Capabilities: handshake.Capabilities{
+					MemoryResident:   true,
+					LocalCacheStore:  handshake.CacheVMContext,
+					WebSocketUpgrade: true,
+					ChunkedStreaming: true,
+					StreamStaged:     stageCount.Load() > 0 && curBoot == "boot-v1",
+					HostTrack:        "nodejs_http",
+				},
+			})
+		} else {
+			reqMap, _ := ntlv.DecodeMap(plain)
+			op, _ := ntlv.GetString(reqMap, "op")
+			if op == "transport_stage" {
+				stageCount.Add(1)
+				respPlain, _ = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"boot_instance_id": curBoot,
+					"stream_staged":    true,
+				})
+			} else {
+				respPlain, _ = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"boot_instance_id": curBoot,
+					"data":             map[string]any{"ok": "1"},
+				})
+			}
+		}
+		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
+		}, respPlain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{SiteID: "switch-site", SiteBaseID: base, PSK: psk, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatalf("RegisterSite: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Upgrade to http_duplex explicitly first.
+	mode, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex)
+	if err != nil || mode != handshake.TransportHTTPDuplex {
+		t.Fatalf("first UpgradeTransport(http_duplex) = %s, %v", mode, err)
+	}
+	if stageCount.Load() != 1 {
+		t.Fatalf("stageCount = %d, want 1", stageCount.Load())
+	}
+
+	// Explicitly switch active transport to websocket while already upgraded.
+	mode, err = sess.UpgradeTransport(ctx, handshake.TransportWebSocket)
+	if err != nil || mode != handshake.TransportWebSocket {
+		t.Fatalf("UpgradeTransport(websocket) switch = %s, %v", mode, err)
+	}
+	if sess.ActiveTransport() != handshake.TransportWebSocket {
+		t.Fatalf("ActiveTransport after switch = %s, want websocket", sess.ActiveTransport())
+	}
+
+	// Simulate remote process restart observed via a regular CallAPI after mux drops.
+	bootMu.Lock()
+	bootID = "boot-v2"
+	bootMu.Unlock()
+	sess.(*endpointSession).closeMux()
+	if _, err := sess.CallAPI(ctx, "sys.env_probe", nil); err != nil {
+		t.Fatalf("CallAPI after restart: %v", err)
+	}
+	// Restart must have cleared manualUpgraded & StreamStaged so OpenStream rejects and next Upgrade re-stages.
+	if _, err := sess.OpenStream(ctx, "echo", nil); err == nil || !strings.Contains(err.Error(), ErrCodeStreamNotUpgraded) {
+		t.Fatalf("OpenStream after CallAPI restart = %v, want stream_not_upgraded", err)
+	}
+	mode, err = sess.UpgradeTransport(ctx, handshake.TransportWebSocket)
+	if err != nil || mode != handshake.TransportWebSocket {
+		t.Fatalf("UpgradeTransport after restart = %s, %v", mode, err)
+	}
+	if stageCount.Load() != 2 {
+		t.Fatalf("stageCount after restart re-upgrade = %d, want 2", stageCount.Load())
+	}
+}
+
+func TestSessionUpgradeRefreshesStaleStagedExtension(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x71}, 32)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+
+	var stagedFresh atomic.Bool
+	var unstageCount atomic.Int32
+	var stageCount atomic.Int32
+	var channels sync.Map
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, control, isDuplex := decodeTestDuplexControl(r, keys)
+		if isDuplex && control.op == "duplex_down" && !stagedFresh.Load() {
+			body := bytes.Repeat([]byte{0x33}, 758)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
+		if isDuplex && handleTestHTTPDuplex(w, r, &channels, keys, ep, control, func(r *http.Request, tr mux.FrameTransport) {
+			srvMux, mErr := mux.NewSession(tr, mux.Config{
+				Role: mux.RoleServer, Keys: keys, EndpointID: ep, IdleTimeout: 30 * time.Second,
+			})
+			if mErr != nil {
+				return
+			}
+			go func() {
+				<-r.Context().Done()
+				_ = srvMux.Close()
+			}()
+			srvMux.Wait()
+		}) {
+			return
+		}
+
+		hdr, plain, uErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+			ExpectResponse: false, NowUnix: uint32(time.Now().Unix()),
+		})
+		if uErr != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var respPlain []byte
+		if hdr.Mode == envelope.ModeHandshake {
+			respPlain, _ = handshake.EncodeResponse(&handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "boot-stale",
+				Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
+				Capabilities: handshake.Capabilities{
+					MemoryResident:   true,
+					LocalCacheStore:  handshake.CacheCollectibleLoader,
+					ChunkedStreaming: true,
+					StreamStaged:     true,
+					HostTrack:        "java_servlet",
+				},
+			})
+		} else {
+			reqMap, _ := ntlv.DecodeMap(plain)
+			op, _ := ntlv.GetString(reqMap, "op")
+			switch op {
+			case "transport_unstage":
+				unstageCount.Add(1)
+				stagedFresh.Store(false)
+				respPlain, _ = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-stale",
+					"stream_staged":    false,
+				})
+			case "transport_stage":
+				stageCount.Add(1)
+				stagedFresh.Store(true)
+				respPlain, _ = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-stale",
+					"stream_staged":    true,
+					"capabilities": map[string]any{
+						"memory_resident":   true,
+						"websocket_upgrade": false,
+						"http2_trailers":    false,
+						"chunked_streaming": true,
+						"stream_staged":     true,
+						"host_track":        "java_servlet",
+					},
+				})
+			default:
+				respPlain, _ = ntlv.EncodeMap(map[string]any{"status": "ok", "boot_instance_id": "boot-stale"})
+			}
+		}
+		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
+		}, respPlain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{SiteID: "stale-java", SiteBaseID: base, PSK: psk, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	mode, err := sess.UpgradeTransport(ctx, "auto")
+	if err != nil {
+		t.Fatalf("UpgradeTransport with stale staged bridge failed: %v", err)
+	}
+	if mode != handshake.TransportHTTPDuplex || sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("active transport = %s (returned %s), want http_duplex", sess.ActiveTransport(), mode)
+	}
+	if unstageCount.Load() != 1 || stageCount.Load() != 1 {
+		t.Fatalf("expected 1 unstage + 1 restage, got unstage=%d stage=%d", unstageCount.Load(), stageCount.Load())
+	}
+}
+
+type sessionWSFrameTransport struct {
+	conn *websocket.Conn
+}
+
+func (t *sessionWSFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	msgType, data, err := t.conn.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if msgType != websocket.MessageBinary {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return data, nil
+}
+
+func (t *sessionWSFrameTransport) WriteFrame(ctx context.Context, wire []byte) error {
+	return t.conn.Write(ctx, websocket.MessageBinary, wire)
+}
+
+func (t *sessionWSFrameTransport) Close() error {
+	return t.conn.Close(websocket.StatusNormalClosure, "closed")
+}
+
+func TestSessionWSAndWSSEndpointUpgradeLifecycle(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x61}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 9})
+
+	newEndpointServer := func(useTLS bool) (*httptest.Server, string, string) {
+		var staged atomic.Bool
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close(websocket.StatusNormalClosure, "done")
+				srvMux, err := mux.NewSession(&sessionWSFrameTransport{conn: conn}, mux.Config{
+					Role:       mux.RoleServer,
+					Keys:       keys,
+					EndpointID: ep,
+					UnaryHandler: func(ctx context.Context, hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8, error) {
+						method, _ := ntlv.GetString(reqMap, "method")
+						return map[string]any{
+							"status":           "ok",
+							"boot_instance_id": "boot-raw-ws",
+							"data":             map[string]any{"via": "websocket", "method": method},
+						}, 0, nil
+					},
+				})
+				if err != nil {
+					return
+				}
+				defer srvMux.Close()
+				go func() {
+					for {
+						st, acceptErr := srvMux.AcceptStream(r.Context())
+						if acceptErr != nil {
+							return
+						}
+						go func(stream *mux.Stream) {
+							defer stream.Close()
+							body, _ := io.ReadAll(stream)
+							_, _ = stream.Write(append([]byte("raw-ws-stream:"), body...))
+						}(st)
+					}
+				}()
+				srvMux.Wait()
+				return
+			}
+
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			hdr, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        uint32(time.Now().Unix()),
+			})
+			if err != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			var respPlain []byte
+			if hdr.Mode == envelope.ModeHandshake {
+				respPlain, _ = handshake.EncodeResponse(&handshake.EndpointCapabilities{
+					Status:         "ok",
+					BootInstanceID: "boot-raw-ws",
+					Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.0", WorkerModel: "resident"},
+					Capabilities: handshake.Capabilities{
+						MemoryResident:   true,
+						LocalCacheStore:  handshake.CacheCollectibleLoader,
+						WebSocketUpgrade: true,
+						StreamStaged:     staged.Load(),
+						HostTrack:        "java_raw_ws",
+					},
+					BuiltinAPIs: []string{"sys.env_probe"},
+				})
+			} else {
+				reqMap, _ := ntlv.DecodeMap(plain)
+				op, _ := ntlv.GetString(reqMap, "op")
+				switch op {
+				case "transport_stage":
+					staged.Store(true)
+					respPlain, _ = ntlv.EncodeMap(map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-raw-ws",
+						"stream_staged":    true,
+						"capabilities": map[string]any{
+							"memory_resident":   true,
+							"websocket_upgrade": true,
+							"http2_trailers":    false,
+							"chunked_streaming": false,
+							"stream_staged":     true,
+							"host_track":        "java_raw_ws",
+						},
+					})
+				case "transport_unstage":
+					staged.Store(false)
+					respPlain, _ = ntlv.EncodeMap(map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-raw-ws",
+						"stream_staged":    false,
+					})
+				case "api.call":
+					method, _ := ntlv.GetString(reqMap, "method")
+					respPlain, _ = ntlv.EncodeMap(map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-raw-ws",
+						"data":             map[string]any{"via": "unary_http", "method": method},
+					})
+				default:
+					respPlain, _ = ntlv.EncodeMap(map[string]any{"status": "ok", "boot_instance_id": "boot-raw-ws"})
+				}
+			}
+			respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+			respWire, _ := envelope.PackFrame(keys, envelope.Header{
+				Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
+			}, respPlain)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(respWire)
+		})
+
+		if useTLS {
+			srv := httptest.NewTLSServer(handler)
+			caPEM := string(pem.EncodeToMemory(&pem.Block{
+				Type:  "CERTIFICATE",
+				Bytes: srv.Certificate().Raw,
+			}))
+			return srv, "wss://" + strings.TrimPrefix(srv.URL, "https://") + "/ws", caPEM
+		}
+		srv := httptest.NewServer(handler)
+		return srv, "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws", ""
+	}
+
+	for _, useTLS := range []bool{false, true} {
+		name := "ws"
+		if useTLS {
+			name = "wss"
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, endpoint, caPEM := newEndpointServer(useTLS)
+			defer srv.Close()
+
+			mgr := NewManager()
+			defer mgr.Close()
+			sess, err := mgr.RegisterSite(SiteSpec{
+				SiteID:     "site-" + name,
+				SiteBaseID: base,
+				PSK:        psk,
+				Endpoint:   endpoint,
+				TLSVerify:  useTLS,
+				CACertPEM:  caPEM,
+				Timeout:    5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("RegisterSite(%s): %v", endpoint, err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			caps, err := sess.Handshake(ctx)
+			if err != nil {
+				t.Fatalf("Handshake(%s): %v", endpoint, err)
+			}
+			if !caps.Capabilities.WebSocketUpgrade || caps.Capabilities.HostTrack != "java_raw_ws" {
+				t.Fatalf("unexpected capabilities: %+v", caps.Capabilities)
+			}
+
+			unaryRes, err := sess.CallAPI(ctx, "sys.env_probe", nil)
+			if err != nil {
+				t.Fatalf("CallAPI unary(%s): %v", endpoint, err)
+			}
+			if unaryRes["via"] != "unary_http" {
+				t.Fatalf("expected unary_http before upgrade, got %+v", unaryRes)
+			}
+
+			mode, err := sess.UpgradeTransport(ctx, handshake.TransportWebSocket)
+			if err != nil {
+				t.Fatalf("UpgradeTransport(%s): %v", endpoint, err)
+			}
+			if mode != handshake.TransportWebSocket || sess.ActiveTransport() != handshake.TransportWebSocket {
+				t.Fatalf("active transport = %s (mode=%s), want websocket", sess.ActiveTransport(), mode)
+			}
+
+			wsRes, err := sess.CallAPI(ctx, "sys.env_probe", nil)
+			if err != nil {
+				t.Fatalf("CallAPI websocket(%s): %v", endpoint, err)
+			}
+			if wsRes["via"] != "websocket" {
+				t.Fatalf("expected websocket after upgrade, got %+v", wsRes)
+			}
+
+			st, err := sess.OpenStream(ctx, "log.tail", map[string]any{"file": "/tmp/app.log"})
+			if err != nil {
+				t.Fatalf("OpenStream(%s): %v", endpoint, err)
+			}
+			_, _ = st.Write([]byte("payload-" + name))
+			_ = st.CloseWrite()
+			got, err := io.ReadAll(st)
+			if err != nil || string(got) != "raw-ws-stream:payload-"+name {
+				t.Fatalf("stream response = %q err=%v", got, err)
+			}
+
+			if err := sess.DowngradeTransport(ctx); err != nil {
+				t.Fatalf("DowngradeTransport(%s): %v", endpoint, err)
+			}
+			if sess.ActiveTransport() != handshake.TransportUnaryHTTP {
+				t.Fatalf("active transport after downgrade = %s, want unary_http", sess.ActiveTransport())
+			}
+		})
+	}
+}
+
+type blockingCloseTransport struct {
+	closeEntered chan struct{}
+	releaseClose chan struct{}
+	closed       chan struct{}
+	once         sync.Once
+}
+
+func (b *blockingCloseTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case <-b.closed:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (b *blockingCloseTransport) WriteFrame(ctx context.Context, wire []byte) error {
+	select {
+	case <-b.closed:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+func (b *blockingCloseTransport) Close() error {
+	b.once.Do(func() {
+		close(b.closed)
+		close(b.closeEntered)
+		<-b.releaseClose
+	})
+	return nil
+}
+
+func TestSessionConcurrentReplaceDoesNotHoldMutexDuringClose(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x61}, 32)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID: "replace-site", SiteBaseID: base, PSK: psk, Endpoint: "http://127.0.0.1:1/unused",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstTr := &blockingCloseTransport{
+		closeEntered: make(chan struct{}),
+		releaseClose: make(chan struct{}),
+		closed:       make(chan struct{}),
+	}
+	firstMux, err := mux.NewSession(firstTr, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: ep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := sess.(*endpointSession)
+	es.mu.Lock()
+	es.muxSess = firstMux
+	es.endpointID = ep
+	es.activeMode = handshake.TransportWebSocket
+	es.manualUpgraded = true
+	es.mu.Unlock()
+
+	replaceDone := make(chan struct{})
+	go func() {
+		mgr.handleBootstrap(ep, [8]byte{1, 2, 3, 4, 5, 6, 7, 8})
+		close(replaceDone)
+	}()
+
+	select {
+	case <-firstTr.closeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first session Close was not invoked during bootstrap reset")
+	}
+
+	// While firstMux.Close() is blocked, ActiveTransport() must acquire s.mu immediately without blocking.
+	activeCh := make(chan handshake.TransportMode, 1)
+	go func() {
+		activeCh <- sess.ActiveTransport()
+	}()
+	select {
+	case mode := <-activeCh:
+		if mode != handshake.TransportUnaryHTTP {
+			t.Fatalf("ActiveTransport during reset close = %s, want unary_http", mode)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("ActiveTransport blocked on s.mu while old mux session was closing")
+	}
+
+	close(firstTr.releaseClose)
+	select {
+	case <-replaceDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleBootstrap did not finish after releasing Close")
+	}
+}

@@ -2,6 +2,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Locked runners set this for their descendant scripts only.
+if [[ "${NOONE_LAB_LOCK_HELD:-0}" != "1" ]]; then
+  export NOONE_LAB_LOCK_HELD=1
+  exec python3 -I "$ROOT/scripts/with_lab_lock.py" -- "$0" "$@"
+fi
 RUNTIME="$ROOT/lab/runtime"
 
 mkdir -p "$RUNTIME/outside"

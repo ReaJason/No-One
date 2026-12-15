@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -17,6 +19,8 @@ import (
 	"strings"
 	"testing"
 
+	"noone/internal/builder"
+	"noone/internal/comm/traffic"
 	"noone/internal/scriptgen"
 )
 
@@ -65,6 +69,37 @@ func TestNoCGOImports(t *testing.T) {
 		if err != nil {
 			t.Fatalf("walk %s: %v", sub, err)
 		}
+	}
+}
+
+func TestCommLayerDoesNotImportBuilderOrScriptgen(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+	commDir := filepath.Join(root, "internal", "comm")
+	err := filepath.WalkDir(commDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if parseErr != nil {
+			t.Errorf("parse %s: %v", path, parseErr)
+			return nil
+		}
+		for _, imp := range f.Imports {
+			unquoted := strings.Trim(imp.Path.Value, `"`)
+			if unquoted == "noone/internal/builder" || strings.HasPrefix(unquoted, "noone/internal/builder/") ||
+				unquoted == "noone/internal/scriptgen" || strings.HasPrefix(unquoted, "noone/internal/scriptgen/") {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("%s imports %q; internal/comm must not depend on builder/scriptgen", rel, unquoted)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/comm: %v", err)
 	}
 }
 
@@ -189,6 +224,11 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		minor uint16
 	}{
 		{"internal/assets/dist/NoOneConnector.class", 49, 0},
+		{"internal/assets/dist/mux/NoOneMuxEngine.class", 49, 0},
+		{"internal/assets/dist/mux/ServletStreamBridge.class", 50, 0},
+		{"internal/assets/dist/mux/JakartaServletStreamBridge.class", 50, 0},
+		{"internal/assets/dist/mux/WebFluxStreamBridge.class", 52, 0},
+		{"internal/assets/dist/mux/NettyStreamBridge.class", 52, 0},
 		{"internal/assets/dist/plugins/DiagSysInfoPlugin.class", 49, 0},
 		{"internal/assets/dist/plugins/FsManagerPlugin.class", 49, 0},
 		{"internal/assets/dist/plugins/CmdExecPlugin.class", 49, 0},
@@ -237,7 +277,7 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 	// 3. Static source guard: no inner classes, anonymous classes, lambdas, or post-Java-1.5 compile-time APIs in Java target sources.
 	reClassDecl := regexp.MustCompile(`\bclass\s+[A-Za-z_][A-Za-z0-9_]*`)
 	reAnonClass := regexp.MustCompile(`\bnew\s+[A-Za-z_][A-Za-z0-9_$.<>]*\s*\([^;{}]*\)\s*\{`)
-	javaSources := []string{"connectors/java/NoOneConnector.java"}
+	javaSources := []string{"connectors/java/NoOneConnector.java", "connectors/java/mux/NoOneMuxEngine.java"}
 	if err := filepath.WalkDir(filepath.Join(root, "plugins"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -289,6 +329,159 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 	}
 }
 
+func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
+	root := repoRoot(t)
+	for _, tc := range []struct {
+		rel string
+		max int64
+	}{
+		{"internal/assets/dist/NoOneConnector.class", 25600},
+		{"internal/assets/dist/NoOneConnector.dll", 32768},
+		{"internal/assets/dist/NoOneConnector.js", 32768},
+	} {
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(tc.rel)))
+		if err != nil {
+			t.Fatalf("stat %s: %v", tc.rel, err)
+		}
+		if info.Size() > tc.max {
+			t.Errorf("%s size = %d, exceeds lightweight limit %d", tc.rel, info.Size(), tc.max)
+		}
+	}
+
+	forbiddenAdapters := []string{
+		"java/lang/reflect/InvocationHandler", "java.lang.reflect.InvocationHandler",
+		"X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep",
+		"io/netty/handler/codec/http/websocketx/", "HandshakeWebSocketService",
+	}
+	adapterRoot := filepath.Join(root, "javagen-cli")
+	for _, tc := range []struct {
+		name  string
+		major uint16
+	}{
+		{"NoOneAdapterBase", 50},
+		{"NoOneWebFluxAdapterBase", 52},
+		{"NoOneNettyAdapterBase", 52},
+	} {
+		sourcePath := filepath.Join(adapterRoot, "src", "main", "java", "com", "noone", "javagen", "adapter", tc.name+".java")
+		raw, err := os.ReadFile(sourcePath)
+		if err != nil {
+			t.Fatalf("read %s: %v", sourcePath, err)
+		}
+		for _, forbidden := range forbiddenAdapters {
+			if strings.Contains(string(raw), forbidden) {
+				t.Errorf("%s source contains stream host symbol %q", tc.name, forbidden)
+			}
+		}
+		compiledPath := filepath.Join(adapterRoot, "build", "classes", "java", "main", "com", "noone", "javagen", "adapter", tc.name+".class")
+		compiled, err := os.ReadFile(compiledPath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(compiled) < 8 || binary.BigEndian.Uint16(compiled[6:8]) > tc.major {
+			t.Errorf("%s has invalid bytecode version; run just test-javagen", tc.name)
+		}
+		for _, forbidden := range forbiddenAdapters {
+			if bytes.Contains(compiled, []byte(forbidden)) {
+				t.Errorf("%s constant pool contains stream host symbol %q", tc.name, forbidden)
+			}
+		}
+	}
+
+	for _, name := range []string{"ServletStreamBridge.class", "JakartaServletStreamBridge.class"} {
+		raw, err := os.ReadFile(filepath.Join(root, "internal", "assets", "dist", "mux", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"reactor/", "org/springframework/web/server/", "io/netty/"} {
+			if bytes.Contains(raw, []byte(forbidden)) {
+				t.Errorf("%s constant pool references %q", name, forbidden)
+			}
+		}
+	}
+
+	generator := builder.NewGenerator()
+	for _, tc := range []struct {
+		runtime string
+		profile string
+	}{
+		{"java", "jsp"},
+		{"dotnet", "aspnet-core"},
+		{"dotnet", "iis-ashx"},
+		{"nodejs", "cjs"},
+	} {
+		result, err := generator.Build(builder.BuildRequest{
+			Runtime: tc.runtime, Profile: tc.profile,
+			PSKHex: strings.Repeat("01", 32), SiteBaseID: [12]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+		})
+		if err != nil {
+			t.Fatalf("build default %s/%s: %v", tc.runtime, tc.profile, err)
+		}
+		for _, forbidden := range []string{"X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep"} {
+			if strings.Contains(result.Content, forbidden) {
+				t.Errorf("default %s/%s contains stream handshake feature %q", tc.runtime, tc.profile, forbidden)
+			}
+		}
+	}
+}
+
+func TestBootstrapStubContainsNoConnectorCoreAndFitsBudget(t *testing.T) {
+	generator := builder.NewGenerator()
+	for _, target := range []struct {
+		runtime   string
+		profiles  []string
+		max       int
+		forbidden []string
+	}{
+		{"java", []string{"jsp"}, 24576, []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepEncodeMap", "pluginLoad"}},
+		{"dotnet", []string{"aspnet-core", "iis-ashx"}, 24576, []string{"ConnectorB64", "DecodeNTLV", "ReplayCache"}},
+		{"nodejs", []string{"cjs", "esm"}, 14336, []string{"EmbeddedConnector", "encodeNTLV", "ReplayCache", "pluginLoad"}},
+		{"php", []string{"standalone", "prepend"}, 18432, []string{"class NoOneConnector", "nnepEncodeMap", "ReplayCache"}},
+		{"asp", []string{"standalone"}, 24576, []string{"NoOneConnector.prototype._dispatch", "nnepEncodeMap", "ReplayCache"}},
+	} {
+		for _, profile := range target.profiles {
+			t.Run(target.runtime+"/"+profile, func(t *testing.T) {
+				result, err := generator.Build(builder.BuildRequest{Runtime: target.runtime, Profile: profile, PSKHex: strings.Repeat("01", 32)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(result.Content) > target.max {
+					t.Errorf("bootstrap stub size = %d, limit = %d", len(result.Content), target.max)
+				}
+				for _, symbol := range target.forbidden {
+					if strings.Contains(result.Content, symbol) {
+						t.Errorf("bootstrap stub contains connector core symbol %q", symbol)
+					}
+				}
+			})
+		}
+	}
+	for _, name := range []string{"NoOneAdapterBase", "NoOneWebFluxAdapterBase", "NoOneNettyAdapterBase"} {
+		for _, extension := range []string{".java", ".class"} {
+			path := filepath.Join(repoRoot(t), "javagen-cli")
+			if extension == ".java" {
+				path = filepath.Join(path, "src", "main", "java", "com", "noone", "javagen", "adapter", name+extension)
+			} else {
+				path = filepath.Join(path, "build", "classes", "java", "main", "com", "noone", "javagen", "adapter", name+extension)
+			}
+			raw, err := os.ReadFile(path)
+			if errors.Is(err, os.ErrNotExist) && extension == ".class" {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, symbol := range []string{"cfgConnectorChunks", "loadConnectorBytes", "cfgConnectorClassName"} {
+				if bytes.Contains(raw, []byte(symbol)) {
+					t.Errorf("%s%s retains embedded connector symbol %q", name, extension, symbol)
+				}
+			}
+		}
+	}
+}
+
 func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 	root := repoRoot(t)
 
@@ -297,6 +490,7 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 		{"connectors/dotnet/NoOneConnector.ashx", "internal/assets/dist/NoOneConnector.ashx"},
 		{"connectors/php/NoOneConnector.php", "internal/assets/dist/NoOneConnector.php"},
 		{"connectors/node/NoOneConnector.js", "internal/assets/dist/NoOneConnector.js"},
+		{"connectors/node/mux/node_mux_ext.js", "internal/assets/dist/mux/node_mux_ext.js"},
 		{"plugins/diag_sys_info/php/diag_sys_info.php", "internal/assets/dist/plugins/diag_sys_info.php"},
 		{"plugins/diag_sys_info/node/diag_sys_info.js", "internal/assets/dist/plugins/diag_sys_info.js"},
 		{"plugins/diag_sys_info/asp/diag_sys_info.asp.js", "internal/assets/dist/plugins/diag_sys_info.asp.js"},
@@ -324,11 +518,12 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 		"crypto": true, "vm": true, "os": true, "v8": true, "path": true,
 		"util": true, "zlib": true, "perf_hooks": true, "url": true,
 		"querystring": true, "fs": true, "http": true, "https": true,
-		"child_process": true,
+		"child_process": true, "async_hooks": true,
 	}
 	reRequire := regexp.MustCompile(`require\s*\(\s*['"]([^'"]+)['"]\s*\)`)
 	for _, rel := range []string{
 		"connectors/node/NoOneConnector.js",
+		"connectors/node/mux/node_mux_ext.js",
 		"plugins/diag_sys_info/node/diag_sys_info.js",
 		"plugins/fs_manager/node/fs_manager.js",
 		"plugins/cmd_exec/node/cmd_exec.js",
@@ -342,6 +537,156 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 			if !allowedBuiltins[mod] {
 				t.Errorf("%s requires non-builtin module %q (connectors/plugins must have zero external dependencies)", rel, m[1])
 			}
+		}
+	}
+}
+
+func TestJavaAdapterDualTrackIsolation(t *testing.T) {
+	root := repoRoot(t)
+	adapterRoot := filepath.Join(root, "javagen-cli", "src", "main", "java", "com", "noone", "javagen", "adapter")
+	compiledDir := filepath.Join(root, "javagen-cli", "build", "classes", "java", "main", "com", "noone", "javagen", "adapter")
+	compiledPath := filepath.Join(compiledDir, "NoOneAdapterBase.class")
+	if compiled, err := os.ReadFile(compiledPath); err == nil {
+		if len(compiled) < 8 {
+			t.Fatalf("NoOneAdapterBase.class is truncated: got %d bytes, want at least 8", len(compiled))
+		}
+		if major := binary.BigEndian.Uint16(compiled[6:8]); major > 50 {
+			t.Fatalf("NoOneAdapterBase.class major = %d, want <= 50; run just test-javagen after changing the source set", major)
+		}
+		for _, forbidden := range []string{"reactor/", "org/springframework/web/server/", "io/netty/"} {
+			if bytes.Contains(compiled, []byte(forbidden)) {
+				t.Errorf("NoOneAdapterBase.class constant pool references %q", forbidden)
+			}
+		}
+		innerMatches, _ := filepath.Glob(filepath.Join(compiledDir, "NoOneAdapterBase$*.class"))
+		if len(innerMatches) > 0 {
+			t.Errorf("NoOneAdapterBase must not emit inner classes, found %v", innerMatches)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	base, err := os.ReadFile(filepath.Join(adapterRoot, "NoOneAdapterBase.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := stripJavaCommentsAndStrings(string(base))
+	for _, dependency := range []string{"reactor.", "org.springframework.web.server.", "org.springframework.http.", "io.netty."} {
+		if strings.Contains(clean, dependency) {
+			t.Errorf("NoOneAdapterBase contains reactive dependency %q", dependency)
+		}
+	}
+	for _, name := range []string{"NoOneWebFluxAdapterBase", "NoOneNettyAdapterBase"} {
+		raw, err := os.ReadFile(filepath.Join(adapterRoot, name+".java"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		declaration := regexp.MustCompile(`class\s+` + name + `\s+extends\s+([A-Za-z0-9_$.]+)`).FindStringSubmatch(stripJavaCommentsAndStrings(string(raw)))
+		if len(declaration) != 2 || declaration[1] == "NoOneAdapterBase" {
+			t.Errorf("%s must have an independent base class", name)
+		}
+	}
+}
+
+func checkPHP53Source(path string, text string) error {
+	shortArray := regexp.MustCompile(`(?:return|=|\(|,)\s*\[`)
+	packedInteger := regexp.MustCompile(`(?i)(?:pack|unpack)\s*\(\s*['"][^'"]*[JQPE]`)
+	if shortArray.MatchString(stripPHPLiterals(text)) {
+		return fmt.Errorf("%s contains PHP 5.4 short array syntax", path)
+	}
+	if packedInteger.MatchString(text) {
+		return fmt.Errorf("%s contains unsupported PHP binary integer format", path)
+	}
+	forbiddenFunctions := []string{
+		"array_column", "array_key_first", "array_key_last", "hash_equals",
+		"intdiv", "random_bytes", "random_int", "str_contains", "str_starts_with", "str_ends_with",
+	}
+	for _, function := range forbiddenFunctions {
+		if regexp.MustCompile(`(?i)(?:function\s+|[^A-Za-z0-9_])` + function + `\s*\(`).MatchString(text) {
+			return fmt.Errorf("%s uses post-PHP-5.3 function %s", path, function)
+		}
+	}
+	return nil
+}
+
+func stripPHPLiterals(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] != '\'' && text[i] != '"' {
+			out.WriteByte(text[i])
+			i++
+			continue
+		}
+		quote := text[i]
+		i++
+		for i < len(text) {
+			if text[i] == '\\' {
+				i += 2
+				continue
+			}
+			if text[i] == quote {
+				i++
+				break
+			}
+			i++
+		}
+		out.WriteString(`""`)
+	}
+	return out.String()
+}
+
+func TestPHP53SyntaxCompatibility(t *testing.T) {
+	root := repoRoot(t)
+	paths := []string{filepath.Join(root, "connectors", "php")}
+	if err := filepath.WalkDir(filepath.Join(root, "plugins"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() || d.Name() != "php" {
+			return nil
+		}
+		paths = append(paths, path)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range paths {
+		if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".php") {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := checkPHP53Source(path, string(raw)); err != nil {
+				t.Error(err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := traffic.DefaultTrafficProfile()
+	for _, prof := range []string{"standalone", "prepend"} {
+		generated, err := scriptgen.GenerateWithTrafficProfile("php", prof, strings.Repeat("01", 32), &profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkPHP53Source("generated php/"+prof, generated.Content); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, text := range []string{`return [1];`, `$value = [];`, `call_user_func([$this, "run"]);`, `$value = array(1, [2]);`} {
+		if err := checkPHP53Source("short-array.php", text); err == nil {
+			t.Errorf("short array syntax not detected: %s", text)
+		}
+	}
+	for _, text := range []string{`return "/[,]+/";`, `$value = "list, [one]";`, `$value = array("(" , "[");`} {
+		if err := checkPHP53Source("array-string.php", text); err != nil {
+			t.Errorf("string literal treated as short array: %v", err)
 		}
 	}
 }
@@ -382,7 +727,7 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 		".php": true, ".js": true, ".asp": true,
 	}
 	var current []string
-	for _, sub := range []string{"connectors", "plugins"} {
+	for _, sub := range []string{"connectors", "plugins", filepath.Join("javagen-cli", "src", "main", "java", "com", "noone", "javagen", "bridge")} {
 		err := filepath.WalkDir(filepath.Join(root, sub), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -406,6 +751,22 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("walk %s: %v", sub, err)
 		}
+	}
+	if err := filepath.WalkDir(filepath.Join(root, "internal", "assets", "dist", "mux"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		current = append(current, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		t.Fatalf("walk dist/mux: %v", err)
 	}
 	sort.Strings(current)
 

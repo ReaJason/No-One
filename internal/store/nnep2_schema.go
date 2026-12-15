@@ -1,0 +1,459 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"noone/internal/comm/handshake"
+)
+
+const GenesisAuditHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// EndpointRegistry abstracts persistent site & capability metadata storage so
+// single-node SQLite deployments can later swap in a clustered store (e.g. PostgreSQL).
+type EndpointRegistry interface {
+	CreateSite(ctx context.Context, site Site) error
+	GetSite(ctx context.Context, id string) (*Site, error)
+	ListSites(ctx context.Context, includeArchived bool) ([]Site, error)
+	UpdateSiteCapabilities(ctx context.Context, siteID string, caps *handshake.EndpointCapabilities) error
+	SetSiteLifecycleStatus(ctx context.Context, siteID, status string) error
+}
+
+// StreamRouter abstracts active stream-session ownership across single-node memory
+// or clustered Redis routing tables.
+type StreamRouter interface {
+	Bind(siteID, ownerNode, transport string)
+	Lookup(siteID string) (ownerNode, transport string, ok bool)
+	Unbind(siteID string)
+}
+
+type MemoryStreamRouter struct {
+	mu     sync.RWMutex
+	routes map[string]streamRouteEntry
+}
+
+type streamRouteEntry struct {
+	ownerNode string
+	transport string
+}
+
+func NewMemoryStreamRouter() *MemoryStreamRouter {
+	return &MemoryStreamRouter{routes: make(map[string]streamRouteEntry)}
+}
+
+func (r *MemoryStreamRouter) Bind(siteID, ownerNode, transport string) {
+	r.mu.Lock()
+	r.routes[siteID] = streamRouteEntry{ownerNode: ownerNode, transport: transport}
+	r.mu.Unlock()
+}
+
+func (r *MemoryStreamRouter) Lookup(siteID string) (string, string, bool) {
+	r.mu.RLock()
+	e, ok := r.routes[siteID]
+	r.mu.RUnlock()
+	return e.ownerNode, e.transport, ok
+}
+
+func (r *MemoryStreamRouter) Unbind(siteID string) {
+	r.mu.Lock()
+	delete(r.routes, siteID)
+	r.mu.Unlock()
+}
+
+var _ EndpointRegistry = (*Store)(nil)
+
+type CapabilityRegistryEntry struct {
+	PluginID             string   `json:"plugin_id"`
+	Version              string   `json:"version"`
+	RiskLevel            string   `json:"risk_level"`     // read_only | mutating | critical
+	ExecutionMode        string   `json:"execution_mode"` // declarative_api | in_process_payload
+	RequiredCapabilities []string `json:"required_capabilities"`
+	SupportedRuntimes    []string `json:"supported_runtimes"`
+	AIToolSchemaJSON     string   `json:"ai_tool_schema_json"`
+}
+
+type CausalAuditEntry struct {
+	SeqID          int64  `json:"seq_id"`
+	ID             string `json:"id"`
+	TraceID        string `json:"trace_id"`
+	CreatedAt      string `json:"created_at"`
+	Stage          string `json:"stage"`      // intent | tool_plan | approval | endpoint_exec
+	ActorType      string `json:"actor_type"` // admin | mcp | system
+	ClientID       string `json:"client_id,omitempty"`
+	Action         string `json:"action"`
+	TargetSiteID   string `json:"target_site_id,omitempty"`
+	TargetPath     string `json:"target_path,omitempty"`
+	Decision       string `json:"decision"` // allow | deny
+	ResultCode     string `json:"result_code"`
+	EnvelopeSHA256 string `json:"envelope_sha256,omitempty"`
+	DetailsJSON    string `json:"details_json,omitempty"`
+	PrevHash       string `json:"prev_hash"`
+	CurrHash       string `json:"curr_hash"`
+}
+
+func (s *Store) migrateNNEP2Tables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS capability_registry (
+			plugin_id TEXT NOT NULL,
+			version TEXT NOT NULL,
+			risk_level TEXT NOT NULL CHECK(risk_level IN ('read_only','mutating','critical')),
+			execution_mode TEXT NOT NULL CHECK(execution_mode IN ('declarative_api','in_process_payload')),
+			required_capabilities TEXT NOT NULL DEFAULT '[]',
+			supported_runtimes TEXT NOT NULL DEFAULT '[]',
+			ai_tool_schema_json TEXT NOT NULL,
+			PRIMARY KEY (plugin_id, version)
+		);`,
+		`CREATE TABLE IF NOT EXISTS causal_audit_logs (
+			seq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			id TEXT NOT NULL UNIQUE,
+			trace_id TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			stage TEXT NOT NULL CHECK(stage IN ('intent','tool_plan','approval','endpoint_exec')),
+			actor_type TEXT NOT NULL CHECK(actor_type IN ('admin','mcp','system')),
+			client_id TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			target_site_id TEXT NOT NULL DEFAULT '',
+			target_path TEXT NOT NULL DEFAULT '',
+			decision TEXT NOT NULL CHECK(decision IN ('allow','deny')),
+			result_code TEXT NOT NULL,
+			envelope_sha256 TEXT NOT NULL DEFAULT '',
+			details_json TEXT NOT NULL DEFAULT '',
+			prev_hash TEXT NOT NULL,
+			curr_hash TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_causal_audit_trace ON causal_audit_logs(trace_id, seq_id ASC);`,
+		`CREATE INDEX IF NOT EXISTS idx_causal_audit_site ON causal_audit_logs(target_site_id, seq_id DESC);`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate nnep2 table failed: %w", err)
+		}
+	}
+
+	siteCols := [][2]string{
+		{"site_base_id_hex", `TEXT NOT NULL DEFAULT ''`},
+		{"mount_type", `TEXT NOT NULL DEFAULT ''`},
+		{"capabilities_json", `TEXT NOT NULL DEFAULT '{}'`},
+		{"env_tags_json", `TEXT NOT NULL DEFAULT '[]'`},
+		{"status", `TEXT NOT NULL DEFAULT 'active'`},
+	}
+	for _, col := range siteCols {
+		if err := s.ensureColumn("sites", col[0], col[1]); err != nil {
+			return err
+		}
+	}
+
+	constraintStmts := []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_site_base_id_hex
+			ON sites(site_base_id_hex) WHERE site_base_id_hex <> '';`,
+		`CREATE TRIGGER IF NOT EXISTS trg_sites_status_insert
+			BEFORE INSERT ON sites
+			WHEN NEW.status NOT IN ('active','revoked','maintenance','archived')
+			BEGIN
+				SELECT RAISE(ABORT, 'invalid sites.status');
+			END;`,
+		`CREATE TRIGGER IF NOT EXISTS trg_sites_status_update
+			BEFORE UPDATE OF status ON sites
+			WHEN NEW.status NOT IN ('active','revoked','maintenance','archived')
+			BEGIN
+				SELECT RAISE(ABORT, 'invalid sites.status');
+			END;`,
+	}
+	for _, stmt := range constraintStmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate nnep2 site constraint failed: %w", err)
+		}
+	}
+	return s.seedBuiltinCapabilities()
+}
+
+func (s *Store) seedBuiltinCapabilities() error {
+	builtins := []CapabilityRegistryEntry{
+		{
+			PluginID: "sys.env_probe", Version: "2.0.0",
+			RiskLevel: "read_only", ExecutionMode: "declarative_api",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{}}`,
+		},
+		{
+			PluginID: "fs.stat_read", Version: "2.0.0",
+			RiskLevel: "read_only", ExecutionMode: "declarative_api",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string"},"path":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "log.tail", Version: "2.0.0",
+			RiskLevel: "read_only", ExecutionMode: "declarative_api",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}}`,
+		},
+		{
+			PluginID: "diag.sys_info", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"scope":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "fs.manager", Version: "1.1.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string"},"path":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "cmd.exec", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
+		},
+	}
+	for _, entry := range builtins {
+		if _, err := s.db.Exec(
+			`INSERT OR IGNORE INTO capability_registry
+			 (plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			entry.PluginID, entry.Version, entry.RiskLevel, entry.ExecutionMode,
+			encodeStringSliceJSON(entry.RequiredCapabilities),
+			encodeStringSliceJSON(entry.SupportedRuntimes),
+			entry.AIToolSchemaJSON,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) ListCapabilities(ctx context.Context) ([]CapabilityRegistryEntry, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json
+		 FROM capability_registry ORDER BY execution_mode ASC, plugin_id ASC, version ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CapabilityRegistryEntry{}
+	for rows.Next() {
+		var e CapabilityRegistryEntry
+		var reqJSON, rtJSON string
+		if err := rows.Scan(&e.PluginID, &e.Version, &e.RiskLevel, &e.ExecutionMode, &reqJSON, &rtJSON, &e.AIToolSchemaJSON); err != nil {
+			return nil, err
+		}
+		e.RequiredCapabilities = decodeStringSliceJSON(reqJSON)
+		e.SupportedRuntimes = decodeStringSliceJSON(rtJSON)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertCapability(ctx context.Context, entry CapabilityRegistryEntry) error {
+	if strings.TrimSpace(entry.PluginID) == "" || strings.TrimSpace(entry.Version) == "" {
+		return errors.New("store: plugin_id and version are required")
+	}
+	if strings.TrimSpace(entry.AIToolSchemaJSON) == "" {
+		entry.AIToolSchemaJSON = "{}"
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO capability_registry
+		 (plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(plugin_id, version) DO UPDATE SET
+		   risk_level = excluded.risk_level,
+		   execution_mode = excluded.execution_mode,
+		   required_capabilities = excluded.required_capabilities,
+		   supported_runtimes = excluded.supported_runtimes,
+		   ai_tool_schema_json = excluded.ai_tool_schema_json`,
+		entry.PluginID, entry.Version, entry.RiskLevel, entry.ExecutionMode,
+		encodeStringSliceJSON(entry.RequiredCapabilities),
+		encodeStringSliceJSON(entry.SupportedRuntimes),
+		entry.AIToolSchemaJSON,
+	)
+	return err
+}
+
+func (s *Store) UpdateSiteCapabilities(ctx context.Context, siteID string, caps *handshake.EndpointCapabilities) error {
+	raw := "{}"
+	if caps != nil {
+		b, err := json.Marshal(caps)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE sites SET capabilities_json = ? WHERE id = ?`, raw, siteID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func ValidateSiteLifecycleStatus(status string) error {
+	switch status {
+	case "active", "revoked", "maintenance", "archived":
+		return nil
+	default:
+		return fmt.Errorf("store: invalid site lifecycle status %q", status)
+	}
+}
+
+func (s *Store) SetSiteLifecycleStatus(ctx context.Context, siteID, status string) error {
+	if err := ValidateSiteLifecycleStatus(status); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE sites SET status = ? WHERE id = ?`, status, siteID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ComputeCausalAuditHash implements the Section 5.2 deterministic SHA-256 hash chain formula.
+func ComputeCausalAuditHash(prevHash, traceID, createdAt, actorType, clientID, action, envelopeSHA256, detailsJSON string) string {
+	payload := prevHash + "|" + traceID + "|" + createdAt + "|" + actorType + ":" + clientID + "|" + action + "|" + envelopeSHA256 + "|" + detailsJSON
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) AppendCausalAudit(ctx context.Context, entry CausalAuditEntry) (*CausalAuditEntry, error) {
+	if entry.Stage == "" {
+		entry.Stage = "endpoint_exec"
+	}
+	if entry.ActorType == "" {
+		entry.ActorType = "system"
+	}
+	if entry.TraceID == "" {
+		sum := sha256.Sum256([]byte(entry.ID + "|" + entry.CreatedAt))
+		entry.TraceID = hex.EncodeToString(sum[:16])
+	}
+	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	prevHash := GenesisAuditHash
+	var lastHash string
+	err = tx.QueryRowContext(ctx, `SELECT curr_hash FROM causal_audit_logs ORDER BY seq_id DESC LIMIT 1`).Scan(&lastHash)
+	if err == nil && lastHash != "" {
+		prevHash = lastHash
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	entry.PrevHash = prevHash
+	entry.CurrHash = ComputeCausalAuditHash(
+		entry.PrevHash, entry.TraceID, entry.CreatedAt,
+		entry.ActorType, entry.ClientID, entry.Action,
+		entry.EnvelopeSHA256, entry.DetailsJSON,
+	)
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO causal_audit_logs
+		 (id, trace_id, created_at, stage, actor_type, client_id, action, target_site_id, target_path, decision, result_code, envelope_sha256, details_json, prev_hash, curr_hash)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.TraceID, entry.CreatedAt, entry.Stage, entry.ActorType, entry.ClientID,
+		entry.Action, entry.TargetSiteID, entry.TargetPath, entry.Decision, entry.ResultCode,
+		entry.EnvelopeSHA256, entry.DetailsJSON, entry.PrevHash, entry.CurrHash,
+	)
+	if err != nil {
+		return nil, err
+	}
+	entry.SeqID, _ = res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (s *Store) ListCausalAuditLogs(ctx context.Context, limit int) ([]CausalAuditEntry, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT seq_id, id, trace_id, created_at, stage, actor_type, client_id, action, target_site_id, target_path, decision, result_code, envelope_sha256, details_json, prev_hash, curr_hash
+		 FROM causal_audit_logs ORDER BY seq_id ASC LIMIT ?`, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CausalAuditEntry{}
+	for rows.Next() {
+		var e CausalAuditEntry
+		if err := rows.Scan(
+			&e.SeqID, &e.ID, &e.TraceID, &e.CreatedAt, &e.Stage, &e.ActorType, &e.ClientID,
+			&e.Action, &e.TargetSiteID, &e.TargetPath, &e.Decision, &e.ResultCode,
+			&e.EnvelopeSHA256, &e.DetailsJSON, &e.PrevHash, &e.CurrHash,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// VerifyCausalAuditChain verifies every prev_hash link and curr_hash digest in seq_id order.
+func (s *Store) VerifyCausalAuditChain(ctx context.Context) (int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT seq_id, id, trace_id, created_at, stage, actor_type, client_id, action, target_site_id, target_path, decision, result_code, envelope_sha256, details_json, prev_hash, curr_hash
+		 FROM causal_audit_logs ORDER BY seq_id ASC`,
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	expectedPrev := GenesisAuditHash
+	count := 0
+	for rows.Next() {
+		var e CausalAuditEntry
+		if err := rows.Scan(
+			&e.SeqID, &e.ID, &e.TraceID, &e.CreatedAt, &e.Stage, &e.ActorType, &e.ClientID,
+			&e.Action, &e.TargetSiteID, &e.TargetPath, &e.Decision, &e.ResultCode,
+			&e.EnvelopeSHA256, &e.DetailsJSON, &e.PrevHash, &e.CurrHash,
+		); err != nil {
+			return count, err
+		}
+		if e.PrevHash != expectedPrev {
+			return count, fmt.Errorf("causal audit chain broken at seq_id=%d: prev_hash mismatch", e.SeqID)
+		}
+		wantCurr := ComputeCausalAuditHash(
+			e.PrevHash, e.TraceID, e.CreatedAt,
+			e.ActorType, e.ClientID, e.Action,
+			e.EnvelopeSHA256, e.DetailsJSON,
+		)
+		if e.CurrHash != wantCurr {
+			return count, fmt.Errorf("causal audit record tampered at seq_id=%d: curr_hash mismatch", e.SeqID)
+		}
+		expectedPrev = e.CurrHash
+		count++
+	}
+	return count, rows.Err()
+}
+
+func traceIDFromRequestID(reqID, fallbackID string) string {
+	raw := strings.TrimSpace(reqID)
+	if len(raw) == 32 {
+		if _, err := hex.DecodeString(raw); err == nil {
+			return strings.ToLower(raw)
+		}
+	}
+	sum := sha256.Sum256([]byte(raw + "|" + fallbackID))
+	return hex.EncodeToString(sum[:16])
+}

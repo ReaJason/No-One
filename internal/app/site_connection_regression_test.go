@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"noone/internal/comm/sessiontest"
 	"noone/internal/javagen"
 	"noone/internal/secrets"
 	"noone/internal/store"
@@ -105,6 +108,41 @@ func TestRotateJavaFailurePreservesCredential(t *testing.T) {
 	svc.mu.Unlock()
 	if !cachePreserved {
 		t.Fatal("failed generation invalidated the existing credential cache")
+	}
+}
+
+func TestCheckConnectionRefreshesHandshakeAndDetectsOfflineEndpoint(t *testing.T) {
+	svc, _ := newSecretTestService(t)
+	psk := bytes.Repeat([]byte{0x29}, 32)
+	var requests atomic.Int32
+	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, request map[string]any) map[string]any {
+		return map[string]any{"status": "ok"}
+	})
+	serverConfig := ts.Config
+	originalHandler := serverConfig.Handler
+	serverConfig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		originalHandler.ServeHTTP(w, r)
+	})
+
+	site, err := svc.CreateSite(context.Background(), CreateSiteInput{
+		Name: "fresh-handshake", Runtime: "nodejs", Endpoint: ts.URL, PSKHex: hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err != nil {
+		t.Fatalf("initial connection: %v", err)
+	}
+	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err != nil {
+		t.Fatalf("repeated connection: %v", err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("connection checks sent %d handshake requests, want 2", got)
+	}
+	ts.Close()
+	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err == nil {
+		t.Fatal("cached capabilities hid the offline endpoint")
 	}
 }
 

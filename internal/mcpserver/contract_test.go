@@ -310,18 +310,20 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		args      map[string]any
 		wantError bool
 	}{
-		"list_sites":              {args: map[string]any{}},
-		"get_site":                {args: map[string]any{"site_id": siteID}},
-		"update_site":             {args: map[string]any{"site_id": siteID, "name": "MCP-Contract-Site-Updated"}},
-		"download_script":         {args: map[string]any{"site_id": siteID}},
-		"confirm_deployment":      {args: map[string]any{"site_id": siteID, "traffic_profile_hash": "invalid"}, wantError: true},
-		"list_traffic_profiles":   {args: map[string]any{}},
-		"preview_traffic_profile": {args: map[string]any{"traffic_profile_id": "nnep-json-api-v1"}},
-		"connect_site":            {args: map[string]any{"site_id": siteID}, wantError: true},
-		"check_connection":        {args: map[string]any{"site_id": siteID}, wantError: true},
-		"collect_snapshot":        {args: map[string]any{"site_id": siteID}, wantError: true},
-		"list_snapshots":          {args: map[string]any{"site_id": siteID}},
-		"get_snapshot":            {args: map[string]any{"site_id": siteID}, wantError: true},
+		"list_sites":               {args: map[string]any{}},
+		"get_site":                 {args: map[string]any{"site_id": siteID}},
+		"update_site":              {args: map[string]any{"site_id": siteID, "name": "MCP-Contract-Site-Updated"}},
+		"download_script":          {args: map[string]any{"site_id": siteID}},
+		"confirm_deployment":       {args: map[string]any{"site_id": siteID, "traffic_profile_hash": "invalid"}, wantError: true},
+		"list_traffic_profiles":    {args: map[string]any{}},
+		"preview_traffic_profile":  {args: map[string]any{"traffic_profile_id": "nnep-json-api-v1"}},
+		"connect_site":             {args: map[string]any{"site_id": siteID}, wantError: true},
+		"check_connection":         {args: map[string]any{"site_id": siteID}, wantError: true},
+		"upgrade_site_transport":   {args: map[string]any{"site_id": siteID}, wantError: true},
+		"downgrade_site_transport": {args: map[string]any{"site_id": siteID}, wantError: true},
+		"collect_snapshot":         {args: map[string]any{"site_id": siteID}, wantError: true},
+		"list_snapshots":           {args: map[string]any{"site_id": siteID}},
+		"get_snapshot":             {args: map[string]any{"site_id": siteID}, wantError: true},
 	}
 
 	for name, probe := range baseProbes {

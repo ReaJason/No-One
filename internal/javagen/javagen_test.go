@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/traffic"
 )
 
 const testPSK = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -958,7 +958,7 @@ func TestValidateOptions(t *testing.T) {
 			},
 		},
 		{
-			name: "valid tomcat upgrade",
+			name: "tomcat upgrade rejected",
 			opts: JavaOptions{
 				Container:    "tomcat",
 				Component:    "upgrade",
@@ -966,6 +966,7 @@ func TestValidateOptions(t *testing.T) {
 				Packer:       "class",
 				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
 			},
+			wantErr: true,
 		},
 		{
 			name: "valid tomcat raw websocket",
@@ -1030,7 +1031,7 @@ func TestValidateOptions(t *testing.T) {
 			},
 		},
 		{
-			name: "valid struts2 action",
+			name: "struts2 action rejected",
 			opts: JavaOptions{
 				Container:    "struts2",
 				Component:    "struts2_action",
@@ -1039,6 +1040,7 @@ func TestValidateOptions(t *testing.T) {
 				URLPattern:   "/noone",
 				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
 			},
+			wantErr: true,
 		},
 		{
 			name: "struts2 filter invalid",
@@ -1340,6 +1342,38 @@ func TestDiscoverRuntimeMyGoDevMode(t *testing.T) {
 		}
 	})
 
+	t.Run("falls back to build/jre host platform JRE when build/javagen/jre is absent in dev mode", func(t *testing.T) {
+		t.Setenv("NOONE_JAVAGEN_DIR", "")
+		t.Setenv("MYGO_DEV", "1")
+		t.Setenv("MYGO_DEV_URL", "")
+		t.Setenv("JAVA_HOME", "")
+		t.Setenv("PATH", "")
+
+		root := t.TempDir()
+		javagenDir := filepath.Join(root, "build", "javagen")
+		if err := os.MkdirAll(javagenDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(javagenDir, cliJarName), []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hostJREJava := filepath.Join(root, "build", "jre", runtime.GOOS+"-"+runtime.GOARCH, "jre", "bin", javaExe)
+		if err := os.MkdirAll(filepath.Dir(hostJREJava), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hostJREJava, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		dir, javaBin, _, err := discoverRuntimeWith(filepath.Join(t.TempDir(), "NoOne Dev"), root)
+		if err != nil {
+			t.Fatalf("discoverRuntimeWith failed: %v", err)
+		}
+		if dir != javagenDir || javaBin != hostJREJava {
+			t.Fatalf("unexpected discovery: dir=%q java=%q", dir, javaBin)
+		}
+	})
+
 	t.Run("falls back to javagen-cli dist and JAVA_HOME when bundled JRE is absent in dev mode", func(t *testing.T) {
 		t.Setenv("NOONE_JAVAGEN_DIR", "")
 		t.Setenv("MYGO_DEV", "1")
@@ -1423,7 +1457,7 @@ func TestDiscoverRuntimeMyGoDevMode(t *testing.T) {
 }
 
 func TestValidateOptionsNonStandaloneRequiresGateWithEmptyMatchTrafficProfile(t *testing.T) {
-	emptyMatchProfile := nnep.DefaultTrafficProfile()
+	emptyMatchProfile := traffic.DefaultTrafficProfile()
 	err := ValidateOptions(JavaOptions{
 		Container:      "tomcat",
 		Component:      "jakarta_filter",
@@ -1446,8 +1480,8 @@ func TestValidateOptionsNonStandaloneRequiresGateWithEmptyMatchTrafficProfile(t 
 		t.Fatalf("expected explicit traffic_match with empty-match profile to succeed, got %v", err)
 	}
 
-	gatedProfile := nnep.DefaultTrafficProfile()
-	gatedProfile.Request.Match = []nnep.MatchRule{{Location: "header", Name: "X-Api-Channel", Op: "exact", Value: "sync"}}
+	gatedProfile := traffic.DefaultTrafficProfile()
+	gatedProfile.Request.Match = []traffic.MatchRule{{Location: "header", Name: "X-Api-Channel", Op: "exact", Value: "sync"}}
 	gatedProfile.Hash = ""
 	gatedProfile, err = gatedProfile.WithHash()
 	if err != nil {
@@ -1472,6 +1506,48 @@ func TestValidateOptionsNonStandaloneRequiresGateWithEmptyMatchTrafficProfile(t 
 		TrafficProfile: &emptyMatchProfile,
 	}); err != nil {
 		t.Fatalf("expected standalone servlet without gate to succeed, got %v", err)
+	}
+}
+
+func TestValidateOptionsRawWebSocketTrafficProfileConstraints(t *testing.T) {
+	builtins := traffic.BuiltinTrafficProfiles()
+	wsProfile := builtins[len(builtins)-1]
+	if wsProfile.ID != "nnep-ws-channel-v1" {
+		t.Fatalf("expected nnep-ws-channel-v1 as last builtin profile, got %q", wsProfile.ID)
+	}
+	if err := ValidateOptions(JavaOptions{
+		Container:      "tomcat",
+		Component:      "raw_websocket",
+		TargetJDK:      8,
+		Packer:         "jsp",
+		URLPattern:     "/ws",
+		TrafficProfile: &wsProfile,
+	}); err != nil {
+		t.Fatalf("expected nnep-ws-channel-v1 to validate for raw_websocket: %v", err)
+	}
+
+	getProfile := builtins[4] // nnep-get-header-v1
+	if err := ValidateOptions(JavaOptions{
+		Container:      "tomcat",
+		Component:      "raw_websocket",
+		TargetJDK:      8,
+		Packer:         "jsp",
+		URLPattern:     "/ws",
+		TrafficProfile: &getProfile,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for GET profile on raw_websocket, got %v", err)
+	}
+
+	formProfile := builtins[2] // nnep-form-submit-v1
+	if err := ValidateOptions(JavaOptions{
+		Container:      "tomcat",
+		Component:      "jakarta_raw_websocket",
+		TargetJDK:      17,
+		Packer:         "jsp",
+		URLPattern:     "/ws",
+		TrafficProfile: &formProfile,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for form_field profile on jakarta_raw_websocket, got %v", err)
 	}
 }
 

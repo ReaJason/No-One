@@ -3,12 +3,12 @@ package javagen
 import (
 	"errors"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/traffic"
 )
 
 const (
 	SchemaVersion = "noone.javagen.v1"
-	ProtocolName  = "noone-nnep-1"
+	ProtocolName  = "noone-nnep-2"
 )
 
 var (
@@ -39,46 +39,47 @@ type TrafficMatch struct {
 
 // JavaOptions holds strongly-typed advanced Java generation options shared by UI, WebAPI, MCP, and CLI.
 type JavaOptions struct {
-	Container               string               `json:"container"` // SDK server identifier normalized to lower case
-	Component               string               `json:"component"` // adapter identifier within the selected container (e.g. "filter", "jakarta_filter", "JakartaFilter")
-	ServerVersion           string               `json:"server_version,omitempty"`
-	TargetJDK               int                  `json:"target_jdk"` // 6 | 8 | 11 | 17 | 21
-	Debug                   bool                 `json:"debug,omitempty"`
-	BypassJavaModule        bool                 `json:"by_pass_java_module,omitempty"`
-	Shrink                  *bool                `json:"shrink,omitempty"`
-	LambdaSuffix            bool                 `json:"lambda_suffix,omitempty"`
-	StaticInitialize        bool                 `json:"static_initialize,omitempty"`
-	InjectorHelperClassName string               `json:"injector_helper_class_name,omitempty"`
-	Obfuscation             *ObfuscationOptions  `json:"obfuscation,omitempty"`
-	ObfuscationScope        string               `json:"obfuscation_scope,omitempty"`
-	Packer                  string               `json:"packer"`                  // registry name, or "class" for raw injector bytes
-	URLPattern              string               `json:"url_pattern,omitempty"`   // e.g. "/*" or "/api/noone"
-	ClassName               string               `json:"class_name,omitempty"`    // optional custom adapter FQCN override
-	TrafficMatch            *TrafficMatch        `json:"traffic_match,omitempty"` // traffic gate configuration
-	TrafficProfile          *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
+	Container               string                  `json:"container"` // SDK server identifier normalized to lower case
+	Component               string                  `json:"component"` // adapter identifier within the selected container (e.g. "filter", "jakarta_filter", "JakartaFilter")
+	ServerVersion           string                  `json:"server_version,omitempty"`
+	TargetJDK               int                     `json:"target_jdk"` // 6 | 8 | 11 | 17 | 21
+	Debug                   bool                    `json:"debug,omitempty"`
+	BypassJavaModule        bool                    `json:"by_pass_java_module,omitempty"`
+	Shrink                  *bool                   `json:"shrink,omitempty"`
+	LambdaSuffix            bool                    `json:"lambda_suffix,omitempty"`
+	StaticInitialize        bool                    `json:"static_initialize,omitempty"`
+	InjectorHelperClassName string                  `json:"injector_helper_class_name,omitempty"`
+	Obfuscation             *ObfuscationOptions     `json:"obfuscation,omitempty"`
+	ObfuscationScope        string                  `json:"obfuscation_scope,omitempty"`
+	Packer                  string                  `json:"packer"`                  // registry name, or "class" for raw injector bytes
+	URLPattern              string                  `json:"url_pattern,omitempty"`   // e.g. "/*" or "/api/noone"
+	ClassName               string                  `json:"class_name,omitempty"`    // optional custom adapter FQCN override
+	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"` // traffic gate configuration
+	TrafficProfile          *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
 }
 
 // Request is the stdin JSON payload sent to javagen-cli.jar.
 type Request struct {
-	SchemaVersion           string               `json:"schema_version"`
-	Container               string               `json:"container"`
-	Component               string               `json:"component"`
-	ServerVersion           string               `json:"server_version,omitempty"`
-	TargetJDK               int                  `json:"target_jdk"`
-	Debug                   bool                 `json:"debug,omitempty"`
-	BypassJavaModule        bool                 `json:"by_pass_java_module,omitempty"`
-	Shrink                  *bool                `json:"shrink,omitempty"`
-	LambdaSuffix            bool                 `json:"lambda_suffix,omitempty"`
-	StaticInitialize        bool                 `json:"static_initialize,omitempty"`
-	InjectorHelperClassName string               `json:"injector_helper_class_name,omitempty"`
-	Obfuscation             *ObfuscationOptions  `json:"obfuscation,omitempty"`
-	ObfuscationScope        string               `json:"obfuscation_scope,omitempty"`
-	Packer                  string               `json:"packer"`
-	URLPattern              string               `json:"url_pattern,omitempty"`
-	ClassName               string               `json:"class_name,omitempty"`
-	TrafficMatch            *TrafficMatch        `json:"traffic_match,omitempty"`
-	TrafficProfile          *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-	PSKHex                  string               `json:"psk_hex"`
+	SchemaVersion           string                  `json:"schema_version"`
+	Container               string                  `json:"container"`
+	Component               string                  `json:"component"`
+	ServerVersion           string                  `json:"server_version,omitempty"`
+	TargetJDK               int                     `json:"target_jdk"`
+	Debug                   bool                    `json:"debug,omitempty"`
+	BypassJavaModule        bool                    `json:"by_pass_java_module,omitempty"`
+	Shrink                  *bool                   `json:"shrink,omitempty"`
+	LambdaSuffix            bool                    `json:"lambda_suffix,omitempty"`
+	StaticInitialize        bool                    `json:"static_initialize,omitempty"`
+	InjectorHelperClassName string                  `json:"injector_helper_class_name,omitempty"`
+	Obfuscation             *ObfuscationOptions     `json:"obfuscation,omitempty"`
+	ObfuscationScope        string                  `json:"obfuscation_scope,omitempty"`
+	Packer                  string                  `json:"packer"`
+	URLPattern              string                  `json:"url_pattern,omitempty"`
+	ClassName               string                  `json:"class_name,omitempty"`
+	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"`
+	TrafficProfile          *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	PSKHex                  string                  `json:"psk_hex"`
+	SiteBaseIDHex           string                  `json:"site_base_id_hex"`
 }
 
 type ObfuscationOptions struct {

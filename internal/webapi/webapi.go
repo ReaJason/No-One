@@ -22,10 +22,12 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/cmdexec"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
-	"noone/internal/nnep"
 	"noone/internal/store"
 )
 
@@ -584,17 +586,19 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 
 type siteView struct {
 	store.Site
-	GroupName         string            `json:"group_name"`
-	Protocol          string            `json:"protocol"` // none | http | https
-	TLSMode           string            `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict
-	ProxyDisplay      string            `json:"proxy_display,omitempty"`
-	CustomHeaders     map[string]string `json:"custom_headers,omitempty"`
-	CustomQueryParams map[string]string `json:"custom_query_params,omitempty"`
-	Status            string            `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
-	LatestSnapshotAt  string            `json:"latest_snapshot_at,omitempty"`
-	LatestRunStatus   string            `json:"latest_run_status,omitempty"`
-	LatestRunError    string            `json:"latest_run_error,omitempty"`
-	SnapshotCount     int               `json:"snapshot_count"`
+	GroupName           string            `json:"group_name"`
+	Protocol            string            `json:"protocol"` // none | http | https | ws | wss
+	TLSMode             string            `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
+	ProxyDisplay        string            `json:"proxy_display,omitempty"`
+	CustomHeaders       map[string]string `json:"custom_headers,omitempty"`
+	CustomQueryParams   map[string]string `json:"custom_query_params,omitempty"`
+	Status              string            `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
+	LatestSnapshotAt    string            `json:"latest_snapshot_at,omitempty"`
+	LatestRunStatus     string            `json:"latest_run_status,omitempty"`
+	LatestRunError      string            `json:"latest_run_error,omitempty"`
+	SnapshotCount       int               `json:"snapshot_count"`
+	ActiveTransport     string            `json:"active_transport,omitempty"`
+	CandidateTransports []string          `json:"candidate_transports"`
 }
 
 func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteSnapshotStat, latestRun *store.CollectionRun) siteView {
@@ -602,15 +606,17 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 		groupName = store.DefaultGroupName
 	}
 	if st.TrafficProfile == nil {
-		profile := nnep.DefaultTrafficProfile()
+		profile := traffic.DefaultTrafficProfile()
 		st.TrafficProfile = &profile
 	}
 	v := siteView{
-		Site:             st,
-		GroupName:        groupName,
-		ProxyDisplay:     nnep.RedactProxyURL(st.ProxyURL),
-		SnapshotCount:    stat.Count,
-		LatestSnapshotAt: stat.LatestAt,
+		Site:                st,
+		GroupName:           groupName,
+		ProxyDisplay:        carrier.RedactProxyURL(st.ProxyURL),
+		SnapshotCount:       stat.Count,
+		LatestSnapshotAt:    stat.LatestAt,
+		ActiveTransport:     s.app.ActiveTransportForSite(st.ID),
+		CandidateTransports: app.CandidateTransportsForSite(&st),
 	}
 	ep := strings.ToLower(strings.TrimSpace(st.Endpoint))
 	switch {
@@ -626,6 +632,18 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 	case strings.HasPrefix(ep, "http://"):
 		v.Protocol = "http"
 		v.TLSMode = "http"
+	case strings.HasPrefix(ep, "wss://"):
+		v.Protocol = "wss"
+		if strings.TrimSpace(st.CACertPEM) != "" {
+			v.TLSMode = "wss_custom_ca"
+		} else if st.TLSVerify {
+			v.TLSMode = "wss_strict"
+		} else {
+			v.TLSMode = "wss_insecure"
+		}
+	case strings.HasPrefix(ep, "ws://"):
+		v.Protocol = "ws"
+		v.TLSMode = "ws"
 	default:
 		v.Protocol = "none"
 		v.TLSMode = "none"
@@ -722,7 +740,7 @@ func (s *Server) handleListTrafficProfiles(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleCreateTrafficProfile(w http.ResponseWriter, r *http.Request) {
-	var profile nnep.TrafficProfile
+	var profile traffic.TrafficProfile
 	if err := decodeJSON(r, &profile); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -736,7 +754,7 @@ func (s *Server) handleCreateTrafficProfile(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleUpdateTrafficProfile(w http.ResponseWriter, r *http.Request) {
-	var profile nnep.TrafficProfile
+	var profile traffic.TrafficProfile
 	if err := decodeJSON(r, &profile); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -759,9 +777,9 @@ func (s *Server) handleDeleteTrafficProfile(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handlePreviewTrafficProfile(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
-		Sample           string               `json:"sample,omitempty"`
+		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
+		Sample           string                  `json:"sample,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -777,7 +795,7 @@ func (s *Server) handlePreviewTrafficProfile(w http.ResponseWriter, r *http.Requ
 		profile = loaded
 	}
 	if profile == nil {
-		defaultProfile := nnep.DefaultTrafficProfile()
+		defaultProfile := traffic.DefaultTrafficProfile()
 		profile = &defaultProfile
 	}
 	sample := []byte(body.Sample)
@@ -875,11 +893,11 @@ func (s *Server) handleJavaGenStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
 	siteID := r.PathValue("id")
 	var body struct {
-		Runtime          string               `json:"runtime"`
-		Profile          string               `json:"profile"`
-		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
-		JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty"`
+		Runtime          string                  `json:"runtime"`
+		Profile          string                  `json:"profile"`
+		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -921,11 +939,11 @@ func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 	siteID := r.PathValue("id")
 	var body struct {
-		Runtime          string               `json:"runtime"`
-		Profile          string               `json:"profile"`
-		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
-		JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty"`
+		Runtime          string                  `json:"runtime"`
+		Profile          string                  `json:"profile"`
+		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -952,12 +970,12 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Runtime          string               `json:"runtime"`
-		Profile          string               `json:"profile"`
-		DraftID          string               `json:"draft_id"`
-		TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string               `json:"traffic_profile_id,omitempty"`
-		JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty"`
+		Runtime          string                  `json:"runtime"`
+		Profile          string                  `json:"profile"`
+		DraftID          string                  `json:"draft_id"`
+		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -1028,6 +1046,39 @@ func (s *Server) handleCheckConnection(w http.ResponseWriter, r *http.Request) {
 		out["site"] = s.enrichSite(r.Context(), *site)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleUpgradeSiteTransport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Preferred string `json:"preferred"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	result, err := s.app.UpgradeSiteTransport(r.Context(), app.AdminActor(), r.PathValue("id"), body.Preferred)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"site":                 s.enrichSite(r.Context(), *result.Site),
+		"active_transport":     result.ActiveTransport,
+		"candidate_transports": result.CandidateTransports,
+	})
+}
+
+func (s *Server) handleDowngradeSiteTransport(w http.ResponseWriter, r *http.Request) {
+	result, err := s.app.DowngradeSiteTransport(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"site":                 s.enrichSite(r.Context(), *result.Site),
+		"active_transport":     result.ActiveTransport,
+		"candidate_transports": result.CandidateTransports,
+	})
 }
 
 func (s *Server) handleCollectSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -1707,15 +1758,15 @@ func writeErr(w http.ResponseWriter, err error) {
 	if err == nil {
 		return
 	}
-	var te *nnep.TransportError
+	var te *carrier.TransportError
 	if errors.As(err, &te) {
 		status := http.StatusBadGateway
 		switch te.Code {
-		case nnep.TransportErrTimeout:
+		case carrier.TransportErrTimeout:
 			status = http.StatusGatewayTimeout
-		case nnep.TransportErrPayloadExceedsCarrierLimit:
+		case carrier.TransportErrPayloadExceedsCarrierLimit:
 			status = http.StatusRequestEntityTooLarge
-		case nnep.TransportErrInvalidEndpoint, nnep.TransportErrInvalidCACert, nnep.TransportErrInvalidProxy, nnep.TransportErrInvalidHeaders:
+		case carrier.TransportErrInvalidEndpoint, carrier.TransportErrInvalidCACert, carrier.TransportErrInvalidProxy, carrier.TransportErrInvalidHeaders:
 			status = http.StatusBadRequest
 		}
 		writeErrCode(w, status, string(te.Code), te.Message)
@@ -1753,7 +1804,16 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, status, ce.Code, ce.Message)
 		return
 	}
-	var pe *nnep.PluginError
+	var se *session.SessionError
+	if errors.As(err, &se) {
+		status := http.StatusConflict
+		if se.Code == session.ErrCodeCapabilityUnsupported || se.Code == session.ErrCodeStreamUnsupported {
+			status = http.StatusBadRequest
+		}
+		writeErrCode(w, status, se.Code, se.Error())
+		return
+	}
+	var pe *session.PluginError
 	if errors.As(err, &pe) {
 		writeErrCode(w, http.StatusBadGateway, pe.Code, pe.Error())
 		return
@@ -1761,6 +1821,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, app.ErrInvalidInput):
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	case errors.Is(err, app.ErrSiteRevoked):
+		writeErrCode(w, http.StatusForbidden, "site_revoked", err.Error())
 	case errors.Is(err, javagen.ErrUnavailable):
 		writeErrCode(w, http.StatusServiceUnavailable, "javagen_unavailable", err.Error())
 	case errors.Is(err, javagen.ErrTimeout):

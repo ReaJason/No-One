@@ -82,6 +82,7 @@ var glassfishTargets = []javaMatrixTarget{
 var glassfishComponents = []javaMatrixComponent{
 	{name: "filter"},
 	{name: "valve"},
+	{name: "raw_websocket", rawWS: true},
 }
 
 func buildGlassFishBusinessWAR(t *testing.T) []byte {

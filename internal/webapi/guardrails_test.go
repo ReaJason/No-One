@@ -20,9 +20,11 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/cmdexec"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 	"noone/internal/store"
 	"noone/internal/webapi"
 )
@@ -267,6 +269,8 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/rotate-key":                            {http.MethodPost, "/api/sites/missing-site/rotate-key", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/connect":                               {http.MethodPost, "/api/sites/missing-site/connect", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/check":                                 {http.MethodPost, "/api/sites/missing-site/check", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/transport/upgrade":                     {http.MethodPost, "/api/sites/missing-site/transport/upgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/transport/downgrade":                   {http.MethodPost, "/api/sites/missing-site/transport/downgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/collect":                               {http.MethodPost, "/api/sites/missing-site/collect", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/snapshots/{runId}":                      {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/list":                             {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
@@ -291,6 +295,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/cmd/exec":                              {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/plugins":                                {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/plugins/load":                          {http.MethodPost, "/api/sites/missing-site/plugins/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/logs/tail":                              {http.MethodGet, "/api/sites/missing-site/logs/tail", "", "", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/plugins/unload":                        {http.MethodPost, "/api/sites/missing-site/plugins/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/plugins/exec":                          {http.MethodPost, "/api/sites/missing-site/plugins/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/mcp/start":                                        {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
@@ -403,20 +408,20 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	}
 
 	validProfileJSON := func(name string) []byte {
-		p := nnep.TrafficProfile{
+		p := traffic.TrafficProfile{
 			Name:        name,
 			Description: "Audit contract profile",
-			Request: nnep.RequestSpec{
+			Request: traffic.RequestSpec{
 				Method:      http.MethodPost,
 				ContentType: "application/json",
-				Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
-				Encoding:    nnep.EncodingBase64URL,
+				Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
+				Encoding:    traffic.EncodingBase64URL,
 			},
-			Response: nnep.ResponseSpec{
+			Response: traffic.ResponseSpec{
 				StatusCode:  http.StatusOK,
 				ContentType: "application/json",
-				Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: `{"ok":true,"payload":"{{payload}}"}`},
-				Encoding:    nnep.EncodingBase64URL,
+				Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"ok":true,"payload":"{{payload}}"}`},
+				Encoding:    traffic.EncodingBase64URL,
 			},
 		}
 		b, _ := json.Marshal(p)
@@ -547,6 +552,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/check": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/check", nil, "")
 		},
+		"POST /api/sites/{id}/transport/upgrade": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/transport/upgrade", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/transport/downgrade": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/transport/downgrade", []byte(`{}`), "application/json")
+		},
 		"POST /api/sites/{id}/collect": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/collect", []byte(`{}`), "application/json")
 		},
@@ -593,6 +604,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		},
 		"POST /api/sites/{id}/cmd/exec": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/cmd/exec", []byte(`{"command":"id"}`), "application/json")
+		},
+		"GET /api/sites/{id}/logs/tail": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/logs/tail?path=/var/log/app.log", nil, "")
 		},
 		"GET /api/sites/{id}/plugins": func() {
 			_ = send(http.MethodGet, "/api/sites/"+siteID+"/plugins", nil, "")
@@ -681,7 +695,8 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/rotate-key",
 		"POST /api/sites/{id}/connect",
 		"POST /api/sites/{id}/check",
-		"POST /api/sites/{id}/collect",
+		"POST /api/sites/{id}/transport/upgrade",
+		"POST /api/sites/{id}/transport/downgrade",
 		"GET /api/sites/{id}/files/list",
 		"GET /api/sites/{id}/files/read",
 		"POST /api/sites/{id}/files/write",
@@ -696,6 +711,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/cancel",
 		"POST /api/sites/{id}/files/transfers/{taskId}/retry",
 		"POST /api/sites/{id}/cmd/exec",
+		"GET /api/sites/{id}/logs/tail",
 		"GET /api/sites/{id}/plugins",
 		"POST /api/sites/{id}/plugins/load",
 		"POST /api/sites/{id}/plugins/unload",
@@ -743,17 +759,17 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"transport timeout", &nnep.TransportError{Code: nnep.TransportErrTimeout, Message: "timed out"}, http.StatusGatewayTimeout, string(nnep.TransportErrTimeout)},
-		{"transport invalid endpoint", &nnep.TransportError{Code: nnep.TransportErrInvalidEndpoint, Message: "bad url"}, http.StatusBadRequest, string(nnep.TransportErrInvalidEndpoint)},
-		{"transport invalid ca cert", &nnep.TransportError{Code: nnep.TransportErrInvalidCACert, Message: "bad ca"}, http.StatusBadRequest, string(nnep.TransportErrInvalidCACert)},
-		{"transport invalid proxy", &nnep.TransportError{Code: nnep.TransportErrInvalidProxy, Message: "bad proxy"}, http.StatusBadRequest, string(nnep.TransportErrInvalidProxy)},
-		{"transport invalid headers", &nnep.TransportError{Code: nnep.TransportErrInvalidHeaders, Message: "bad headers"}, http.StatusBadRequest, string(nnep.TransportErrInvalidHeaders)},
-		{"transport connection refused", &nnep.TransportError{Code: nnep.TransportErrConnectionRefused, Message: "connection refused"}, http.StatusBadGateway, string(nnep.TransportErrConnectionRefused)},
-		{"transport dns failed", &nnep.TransportError{Code: nnep.TransportErrDNSFailed, Message: "no such host"}, http.StatusBadGateway, string(nnep.TransportErrDNSFailed)},
-		{"transport proxy failed", &nnep.TransportError{Code: nnep.TransportErrProxyFailed, Message: "proxy failed"}, http.StatusBadGateway, string(nnep.TransportErrProxyFailed)},
-		{"transport script not deployed", &nnep.TransportError{Code: nnep.TransportErrScriptNotDeployed, Message: "HTTP 404"}, http.StatusBadGateway, string(nnep.TransportErrScriptNotDeployed)},
-		{"transport generic", &nnep.TransportError{Code: nnep.TransportErrNetwork, Message: "dial failed"}, http.StatusBadGateway, string(nnep.TransportErrNetwork)},
-		{"transport payload too large", &nnep.TransportError{Code: nnep.TransportErrPayloadExceedsCarrierLimit, Message: "too large"}, http.StatusRequestEntityTooLarge, "payload_exceeds_carrier_limit"},
+		{"transport timeout", &carrier.TransportError{Code: carrier.TransportErrTimeout, Message: "timed out"}, http.StatusGatewayTimeout, string(carrier.TransportErrTimeout)},
+		{"transport invalid endpoint", &carrier.TransportError{Code: carrier.TransportErrInvalidEndpoint, Message: "bad url"}, http.StatusBadRequest, string(carrier.TransportErrInvalidEndpoint)},
+		{"transport invalid ca cert", &carrier.TransportError{Code: carrier.TransportErrInvalidCACert, Message: "bad ca"}, http.StatusBadRequest, string(carrier.TransportErrInvalidCACert)},
+		{"transport invalid proxy", &carrier.TransportError{Code: carrier.TransportErrInvalidProxy, Message: "bad proxy"}, http.StatusBadRequest, string(carrier.TransportErrInvalidProxy)},
+		{"transport invalid headers", &carrier.TransportError{Code: carrier.TransportErrInvalidHeaders, Message: "bad headers"}, http.StatusBadRequest, string(carrier.TransportErrInvalidHeaders)},
+		{"transport connection refused", &carrier.TransportError{Code: carrier.TransportErrConnectionRefused, Message: "connection refused"}, http.StatusBadGateway, string(carrier.TransportErrConnectionRefused)},
+		{"transport dns failed", &carrier.TransportError{Code: carrier.TransportErrDNSFailed, Message: "no such host"}, http.StatusBadGateway, string(carrier.TransportErrDNSFailed)},
+		{"transport proxy failed", &carrier.TransportError{Code: carrier.TransportErrProxyFailed, Message: "proxy failed"}, http.StatusBadGateway, string(carrier.TransportErrProxyFailed)},
+		{"transport script not deployed", &carrier.TransportError{Code: carrier.TransportErrScriptNotDeployed, Message: "HTTP 404"}, http.StatusBadGateway, string(carrier.TransportErrScriptNotDeployed)},
+		{"transport generic", &carrier.TransportError{Code: carrier.TransportErrNetwork, Message: "dial failed"}, http.StatusBadGateway, string(carrier.TransportErrNetwork)},
+		{"transport payload too large", &carrier.TransportError{Code: carrier.TransportErrPayloadExceedsCarrierLimit, Message: "too large"}, http.StatusRequestEntityTooLarge, "payload_exceeds_carrier_limit"},
 		{"fs not found", &fsmanager.Error{Code: "path_not_found", Message: "missing"}, http.StatusNotFound, "path_not_found"},
 		{"fs permission denied", &fsmanager.Error{Code: "permission_denied", Message: "denied"}, http.StatusForbidden, "permission_denied"},
 		{"fs already exists", &fsmanager.Error{Code: "already_exists", Message: "exists"}, http.StatusConflict, "already_exists"},
@@ -764,7 +780,7 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"cmd unsupported runtime", &cmdexec.Error{Code: "unsupported_runtime", Message: "unsupported"}, http.StatusForbidden, "unsupported_runtime"},
 		{"cmd timeout", &cmdexec.Error{Code: "exec_timeout", Message: "timeout"}, http.StatusGatewayTimeout, "exec_timeout"},
 		{"cmd failed", &cmdexec.Error{Code: "exec_failed", Message: "failed"}, http.StatusBadGateway, "exec_failed"},
-		{"plugin error", &nnep.PluginError{Code: "exec_failed", Detail: "boom"}, http.StatusBadGateway, "exec_failed"},
+		{"plugin error", &session.PluginError{Code: "exec_failed", Detail: "boom"}, http.StatusBadGateway, "exec_failed"},
 		{"invalid input", app.ErrInvalidInput, http.StatusBadRequest, "invalid_input"},
 		{"javagen unavailable", javagen.ErrUnavailable, http.StatusServiceUnavailable, "javagen_unavailable"},
 		{"javagen timeout", javagen.ErrTimeout, http.StatusGatewayTimeout, "javagen_timeout"},

@@ -94,6 +94,8 @@ func (s *Server) Routes() []RouteSpec {
 
 		{Method: http.MethodPost, Path: "/api/sites/{id}/connect", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.check_connection", "diag.collect"}, Handler: s.handleConnectSite},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/check", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.check_connection"}, Handler: s.handleCheckConnection},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/transport/upgrade", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.transport.upgrade"}, Handler: s.handleUpgradeSiteTransport},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/transport/downgrade", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"site.transport.downgrade"}, Handler: s.handleDowngradeSiteTransport},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/collect", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"diag.collect"}, Handler: s.handleCollectSnapshot},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/snapshots", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListSnapshots},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/snapshots/{runId}", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetSnapshot},
@@ -120,6 +122,7 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/sites/{id}/files/transfers/{taskId}/save-desktop", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSaveFileTransferArtifactDesktop},
 
 		{Method: http.MethodPost, Path: "/api/sites/{id}/cmd/exec", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"cmd.exec"}, Handler: s.handleCmdExec},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/logs/tail", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"log.tail"}, Handler: s.handleLogTail},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/plugins", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.list"}, Handler: s.handleListSitePlugins},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/load", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.load"}, Handler: s.handleLoadSitePlugin},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/unload", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.unload"}, Handler: s.handleUnloadSitePlugin},

@@ -52,9 +52,15 @@ var jettyLayouts = map[string]jettyLayout{
 	"12.1-ee11": {webappsDir: "/var/lib/jetty/webapps", removeUser: "root"},
 }
 
+var jetty5Components = []javaMatrixComponent{
+	{name: "filter"},
+	{name: "servlet", standalone: true},
+}
+
 var jettyDefaultComponents = []javaMatrixComponent{
 	{name: "filter"},
 	{name: "servlet", standalone: true},
+	{name: "raw_websocket", rawWS: true},
 }
 
 // HttpConfiguration.Customizer via HttpConnection thread-local lookup applies to Jetty 9.3, 9.4, and 10.
@@ -62,10 +68,11 @@ var jettyCustomizerComponents = []javaMatrixComponent{
 	{name: "filter"},
 	{name: "servlet", standalone: true},
 	{name: "customizer"},
+	{name: "raw_websocket", rawWS: true},
 }
 
 var jettyTargets = []javaMatrixTarget{
-	{version: "5.1.10", image: "reajason/jetty:5.1.10-jdk6", platform: "linux/amd64", container: "jetty5", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},
+	{version: "5.1.10", image: "reajason/jetty:5.1.10-jdk6", platform: "linux/amd64", container: "jetty5", components: jetty5Components, targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},
 	{version: "6.1", image: "reajason/jetty:6.1-jdk6", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},
 	{version: "7.1.6", image: "reajason/jetty:7.1.6-jdk6", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},
 	{version: "7.5.4", image: "reajason/jetty:7.5.4-jdk6", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},

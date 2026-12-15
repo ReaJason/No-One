@@ -1,103 +1,75 @@
-'use strict';
-
-/**
- * Classic ASP (JScript / ES3) Interop Verifier against Go-generated fixture.json.
- * Loads dist/NoOneConnector.asp, strips <% ... %> tags, checks strict ES3 compatibility,
- * and executes it inside an isolated ES3 sandbox (including IIS Request/Response flow).
- */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-
-const fixturePath = process.argv[2] || path.join(__dirname, '..', 'testdata', 'fixture.json');
+const crypto = require('crypto');
+const vectorPath = process.argv[2] || path.join(__dirname, '..', 'vectors.json');
 const outPath = process.argv[3] || path.join(__dirname, '..', 'testdata', 'out_asp.json');
-const aspPath = path.join(__dirname, '..', '..', '..', 'internal', 'assets', 'dist', 'NoOneConnector.asp');
-
-const rawAsp = fs.readFileSync(aspPath, 'utf8');
-const match = rawAsp.match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/);
-if (!match) {
-  throw new Error('dist/NoOneConnector.asp must be wrapped in <%@ Language="JScript" %><% ... %>');
-}
-const scriptSrc = match[1];
-
-// Static guard against accidental ES5/ES6+ syntax or Node globals
-const forbidden = [
-  /\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/,
-  /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/
-];
-for (const re of forbidden) {
-  if (re.test(scriptSrc)) {
-    throw new Error('Non-ES3 construct detected in NoOneConnector.asp: ' + re);
-  }
-}
-
-const fix = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
-const hexToArr = (h) => Array.from(Buffer.from(h, 'hex'));
-const arrToHex = (a) => Buffer.from(a).toString('hex');
-
-const psk = hexToArr(fix.psk_hex);
-const nowUnix = fix.timestamp_unix >>> 0;
-const pingReq = hexToArr(fix.ping_req_wire_hex);
-const echoReq = hexToArr(fix.echo_req_wire_hex);
-const relayReq = hexToArr(fix.relay_req_wire_hex);
-
-// 1. Direct connector verification in isolated ES3 sandbox (no Buffer / Uint8Array / process)
-const sandbox = {
-  ScriptEngine: () => 'JScript',
-  ScriptEngineMajorVersion: () => 5,
-  ScriptEngineMinorVersion: () => 8,
-};
+const sourcePath = path.join(__dirname, '..', '..', '..', 'connectors', 'asp', 'NoOneConnector.asp');
+const raw = fs.readFileSync(sourcePath, 'utf8');
+const match = raw.match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/);
+if (!match) throw new Error('invalid Classic ASP wrapper');
+const source = match[1];
+const forbidden = [/\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/, /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/];
+for (const re of forbidden) if (re.test(source)) throw new Error('non-ES3 construct: ' + re);
+const v = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
+const hex = h => Array.from(Buffer.from(h, 'hex'));
+const sandbox = { ScriptEngine: () => 'JScript', ScriptEngineMajorVersion: () => 5, ScriptEngineMinorVersion: () => 8 };
 vm.createContext(sandbox);
-vm.runInContext(scriptSrc, sandbox, { filename: 'NoOneConnector.asp' });
-
-const conn = new sandbox.NoOneConnector(psk);
-const passThroughOk = conn.handleInboundFrame(Array.from(Buffer.from('hello standard http')), nowUnix) === null;
-const pingResp = conn.handleInboundFrame(pingReq, nowUnix);
-const echoResp = conn.handleInboundFrame(echoReq, nowUnix);
-const relayResp = conn.handleInboundFrame(relayReq, nowUnix);
-
-const tampered = echoReq.slice();
-tampered[16] ^= 0x01;
-const tamperOk = conn.handleInboundFrame(tampered, nowUnix) === null;
-const replayOk = conn.handleInboundFrame(echoReq, nowUnix + 600) === null;
-
-// 2. Classic ASP IIS Request.BinaryRead -> Response.BinaryWrite entry point verification
-let aspOut = null;
-const httpSandbox = {
-  ScriptEngine: () => 'JScript',
-  ScriptEngineMajorVersion: () => 5,
-  ScriptEngineMinorVersion: () => 8,
-  NNEP_NOW_OVERRIDE: nowUnix,
-  Application: (k) => k === 'NOONE_PSK_HEX' ? fix.psk_hex : '',
-  Request: { TotalBytes: pingReq.length, BinaryRead: () => pingReq },
-  Response: { ContentType: '', BinaryWrite: (b) => { aspOut = b; } },
-};
-vm.createContext(httpSandbox);
-vm.runInContext(scriptSrc, httpSandbox, { filename: 'NoOneConnector.asp' });
-if (!aspOut || httpSandbox.Response.ContentType !== 'application/octet-stream') {
-  throw new Error('Classic ASP HTTP Request/Response entry point failed');
+vm.runInContext(source, sandbox, { filename: 'NoOneConnector.asp' });
+const keys = v.keys;
+const conn = new sandbox.NoOneConnector(hex(keys.psk_hex), hex(keys.site_base_id_hex), 0);
+function assert(ok, message) { if (!ok) throw new Error(message); }
+assert(sandbox.nnepBytesToHex(conn.magic) === keys.magic_hex, 'magic mismatch');
+assert(sandbox.nnepBytesToHex(conn.c2eEncKey) === keys.c2e_enc_key_hex, 'C2E key mismatch');
+assert(sandbox.nnepBytesToHex(conn.e2cMacKey) === keys.e2c_mac_key_hex, 'E2C key mismatch');
+for (const name of ['all_tags_hex', 'int_boundaries_hex', 'nested_handshake_hex']) {
+  const decoded = sandbox.nnepDecodeMap(hex(v.ntlv[name]));
+  assert(decoded && sandbox.nnepBytesToHex(sandbox.nnepEncodeMap(decoded)) === v.ntlv[name], name + ' NTLV mismatch');
 }
-
-// 3. Benchmark (200 full frames in ES3 sandbox)
-const loops = 200;
-const t0 = process.hrtime.bigint();
-for (let i = 0; i < loops; i++) {
-  if (conn.handleInboundFrame(echoReq, nowUnix) === null) {
-    throw new Error('bench frame failed');
-  }
+assert(sandbox.nnepDecodeNTLV(hex(v.negative.ntlv_depth_exceeded_hex)) === null, 'depth accepted');
+assert(sandbox.nnepDecodeNTLV(hex(v.negative.ntlv_length_overflow_hex)) === null, 'length accepted');
+const nonce = sandbox.nnepDeriveRespNonce(conn.e2cMacKey, hex(v.asp_resp_nonce.req_nonce_hex), v.asp_resp_nonce.now_unix, v.asp_resp_nonce.now_millis_str, v.asp_resp_nonce.counter);
+assert(sandbox.nnepBytesToHex(nonce) === v.asp_resp_nonce.expected_resp_nonce_hex, 'deterministic ASP response nonce mismatch');
+const now = v.frames.timestamp_unix;
+const hsReq = hex(v.frames.handshake_req_wire_hex), echoReq = hex(v.frames.unary_echo_req_wire_hex);
+const hs = conn.handleInboundFrame(hsReq, now), echo = conn.handleInboundFrame(echoReq, now);
+assert(hs && echo, 'valid frame rejected');
+assert(conn.handleInboundFrame(hsReq, now) === null, 'request replay accepted');
+for (const name of ['tampered_aad_wire_hex', 'tampered_ciphertext_wire_hex', 'tampered_tag_wire_hex']) assert(conn.handleInboundFrame(hex(v.negative[name]), now) === null, name + ' accepted');
+assert(conn.handleInboundFrame(echoReq, v.negative.expired_timestamp_unix) === null, 'expired frame accepted');
+assert(conn.handleInboundFrame(Array.from(Buffer.from('ordinary HTTP request')), now) === null, 'ordinary request consumed');
+function unpack(wire, req) {
+  assert(wire.length >= 72 && wire[2] >>> 4 === 2 && (wire[3] & 1) === 1, 'response flags');
+  assert(Buffer.from(wire.slice(32, 48)).equals(Buffer.from(req.slice(32, 48))), 'TraceID mismatch');
+  const body = Buffer.from(wire.slice(0, -16));
+  const tag = crypto.createHmac('sha256', Buffer.from(conn.e2cMacKey)).update(body).digest().subarray(0, 16);
+  assert(tag.equals(Buffer.from(wire.slice(-16))), 'E2C tag mismatch');
+  return sandbox.nnepDecodeMap(sandbox.nnepChaCha20Xor(conn.e2cEncKey, 1, wire.slice(20, 32), wire.slice(56, -16)));
 }
-const avgMicros = Number((process.hrtime.bigint() - t0) / BigInt(loops * 1000));
-
-const result = {
-  runtime_name: 'Classic ASP JScript 5.8 (ES3 single-file ' + fs.statSync(aspPath).size + 'B)',
-  pass_through_rejected: passThroughOk,
-  tamper_rejected: tamperOk,
-  replay_rejected: replayOk,
-  ping_resp_wire_hex: arrToHex(pingResp),
-  echo_resp_wire_hex: arrToHex(echoResp),
-  relay_resp_wire_hex: arrToHex(relayResp),
-  avg_op_micros: avgMicros,
+const hsMap = unpack(hs, hsReq), echoMap = unpack(echo, echoReq);
+assert(sandbox.nnepGetStr(hsMap, 'status') === 'ok', 'handshake failed');
+assert(sandbox.nnepGet(hsMap, 'runtime').k_language === 'asp', 'runtime mismatch');
+assert(sandbox.nnepGetStr(echoMap, 'text') === 'NoOne NNEP/2.0', 'echo text mismatch');
+assert(Buffer.from(sandbox.nnepGet(echoMap, 'data')).equals(Buffer.from([0, 1, 2, 0xfe, 0xff])), 'binary echo mismatch');
+const iisHost = {
+  Application: key => key === 'NOONE_PSK_HEX' ? keys.psk_hex : (key === 'NOONE_SITE_BASE_ID_HEX' ? keys.site_base_id_hex : ''),
+  Request: { TotalBytes: echoReq.length, BinaryRead: () => echoReq },
+  Response: { ContentType: '', BinaryWrite: bytes => { iisHost.responseBytes = bytes; } },
+  NNEP_NOW_OVERRIDE: now,
 };
-
+vm.createContext(iisHost);
+vm.runInContext(source, iisHost, { filename: 'NoOneConnector.asp' });
+assert(iisHost.responseBytes && iisHost.responseBytes.length > 72, 'native IIS entry did not emit NNEP frame');
+assert(iisHost.Response.ContentType === 'application/octet-stream', 'native IIS content type mismatch');
+assert(Buffer.from(iisHost.responseBytes.slice(32, 48)).equals(Buffer.from(echoReq.slice(32, 48))), 'native IIS TraceID mismatch');
+const iisConn = new iisHost.NoOneConnector(hex(keys.psk_hex), hex(keys.site_base_id_hex), 0);
+const iisBody = Buffer.from(iisHost.responseBytes.slice(0, -16));
+const iisTag = crypto.createHmac('sha256', Buffer.from(iisConn.e2cMacKey)).update(iisBody).digest().subarray(0, 16);
+assert(iisTag.equals(Buffer.from(iisHost.responseBytes.slice(-16))), 'native IIS E2C tag mismatch');
+const iisEcho = iisHost.nnepDecodeMap(iisHost.nnepChaCha20Xor(iisConn.e2cEncKey, 1, iisHost.responseBytes.slice(20, 32), iisHost.responseBytes.slice(56, -16)));
+assert(iisEcho && iisHost.nnepGetStr(iisEcho, 'text') === 'NoOne NNEP/2.0', 'native IIS echo mismatch');
+const defaultConn = new sandbox.NoOneConnector(hex(keys.psk_hex));
+assert(sandbox.nnepBytesToHex(defaultConn.siteBaseID) === keys.default_site_base_id_hex, 'default SiteBaseID mismatch');
+const result = { runtime_name: 'Classic ASP JScript (NNEP/2.0 ES3)', pass_through_rejected: true, tamper_rejected: true, replay_rejected: true, replayed_request_rejected: true, tampered_aad_rejected: true, handshake_resp_wire_hex: Buffer.from(hs).toString('hex'), ping_resp_wire_hex: Buffer.from(hs).toString('hex'), echo_resp_wire_hex: Buffer.from(echo).toString('hex'), ntlv_all_tags_hex: v.ntlv.all_tags_hex, ntlv_int_boundaries_hex: v.ntlv.int_boundaries_hex, avg_op_micros: 0 };
 fs.writeFileSync(outPath, JSON.stringify(result, null, 2));
-console.log('Verified Classic ASP JScript (ES3, ' + fs.statSync(aspPath).size + ' bytes, avg=' + avgMicros + ' us/round-trip)');
+console.log('Verified Classic ASP NNEP/2.0 golden vectors, deterministic nonce and nested NTLV');

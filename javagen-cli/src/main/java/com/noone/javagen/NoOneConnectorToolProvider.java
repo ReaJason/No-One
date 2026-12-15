@@ -12,8 +12,6 @@ import com.noone.javagen.adapter.NoOneSpringWebFluxHandlerFunctionAdapter;
 import com.noone.javagen.adapter.NoOneSpringWebFluxHandlerMethodAdapter;
 import com.noone.javagen.adapter.NoOneSpringWebFluxNettyHandlerAdapter;
 import com.noone.javagen.adapter.NoOneSpringWebFluxWebFilterAdapter;
-import com.noone.javagen.adapter.NoOneStruts2ActionAdapter;
-import com.noone.javagen.adapter.NoOneTomcatUpgradeAdapter;
 import com.noone.javagen.adapter.NoOneValveAdapter;
 import com.reajason.javaweb.ShellGenerator;
 import com.reajason.javaweb.memshell.ShellType;
@@ -44,14 +42,12 @@ public class NoOneConnectorToolProvider implements ShellToolProvider {
                 .addShellClass(ShellType.SPRING_WEBFLUX_HANDLER_METHOD, NoOneSpringWebFluxHandlerMethodAdapter.class.getName())
                 .addShellClass(ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, NoOneSpringWebFluxHandlerFunctionAdapter.class.getName())
                 .addShellClass(ShellType.NETTY_HANDLER, NoOneSpringWebFluxNettyHandlerAdapter.class.getName())
-                .addShellClass(ShellType.UPGRADE, NoOneTomcatUpgradeAdapter.class.getName())
                 .addShellClass(ShellType.CUSTOMIZER, NoOneJettyCustomizerAdapter.class.getName())
                 .addShellClass(ShellType.AGENT_FILTER_CHAIN, NoOneAgentAdapter.class.getName())
                 .addShellClass(ShellType.CATALINA_AGENT_CONTEXT_VALVE, NoOneAgentAdapter.class.getName())
                 .addShellClass(ShellType.JETTY_AGENT_HANDLER, NoOneAgentAdapter.class.getName())
                 .addShellClass(ShellType.UNDERTOW_AGENT_SERVLET_HANDLER, NoOneAgentAdapter.class.getName())
                 .addShellClass(ShellType.SPRING_WEBMVC_AGENT_FRAMEWORK_SERVLET, NoOneAgentAdapter.class.getName())
-                .addShellClass(ShellType.ACTION, NoOneStruts2ActionAdapter.class.getName())
                 .addShellClass(ShellType.RAW_WEBSOCKET, NoOneRawWebSocketAdapter.class.getName())
                 .addShellClass(ShellType.JAKARTA_RAW_WEBSOCKET, NoOneRawWebSocketAdapter.class.getName())
                 .build();

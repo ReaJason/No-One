@@ -15,9 +15,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 	"noone/internal/store"
 )
 
@@ -80,6 +80,11 @@ func (s *Server) ToolMetadata() []ToolMetadata {
 	return out
 }
 
+type upgradeTransportArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID"`
+	Preferred string `json:"preferred,omitempty" jsonschema:"Preferred stream transport: auto, websocket, grpc_stream, or http_duplex"`
+}
+
 type emptyArgs struct{}
 
 type siteIDArgs struct {
@@ -87,42 +92,42 @@ type siteIDArgs struct {
 }
 
 type createSiteArgs struct {
-	Name              string               `json:"name" jsonschema:"Human-readable site name"`
-	Runtime           string               `json:"runtime" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
-	GroupID           string               `json:"group_id,omitempty" jsonschema:"Optional site group ID (defaults to 'default')"`
-	Endpoint          string               `json:"endpoint,omitempty" jsonschema:"Optional deployed HTTP/HTTPS endpoint URL (can also be set later with update_site)"`
-	ProxyURL          string               `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080)"`
-	TLSVerify         bool                 `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS certificate verification (default false)"`
-	CACertPEM         string               `json:"ca_cert_pem,omitempty" jsonschema:"Optional custom CA certificate PEM for HTTPS verification"`
-	CustomHeaders     map[string]string    `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (e.g. traffic gate headers from download_script connection_patch.suggested_headers)"`
-	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (e.g. traffic gate params from download_script connection_patch.suggested_query_params)"`
-	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional versioned HTTP traffic profile controlling method, carrier, encoding, and response wrapper"`
-	TrafficProfileID  string               `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a traffic profile from the template library"`
+	Name              string                  `json:"name" jsonschema:"Human-readable site name"`
+	Runtime           string                  `json:"runtime" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
+	GroupID           string                  `json:"group_id,omitempty" jsonschema:"Optional site group ID (defaults to 'default')"`
+	Endpoint          string                  `json:"endpoint,omitempty" jsonschema:"Optional deployed HTTP, HTTPS, WS, or WSS endpoint URL (can also be set later with update_site)"`
+	ProxyURL          string                  `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080)"`
+	TLSVerify         bool                    `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS/WSS certificate verification (default false)"`
+	CACertPEM         string                  `json:"ca_cert_pem,omitempty" jsonschema:"Optional custom CA certificate PEM for HTTPS/WSS verification"`
+	CustomHeaders     map[string]string       `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (e.g. traffic gate headers from download_script connection_patch.suggested_headers)"`
+	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (e.g. traffic gate params from download_script connection_patch.suggested_query_params)"`
+	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional versioned HTTP traffic profile controlling method, carrier, encoding, and response wrapper"`
+	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a traffic profile from the template library"`
 }
 
 type updateSiteArgs struct {
-	SiteID            string               `json:"site_id" jsonschema:"Target site ID"`
-	GroupID           *string              `json:"group_id,omitempty" jsonschema:"Optional site group ID (empty string moves site to 'default')"`
-	Name              *string              `json:"name,omitempty" jsonschema:"Updated site name"`
-	Runtime           *string              `json:"runtime,omitempty" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
-	Endpoint          *string              `json:"endpoint,omitempty" jsonschema:"Deployed HTTP/HTTPS endpoint URL"`
-	ProxyURL          *string              `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (empty string clears proxy)"`
-	TLSVerify         *bool                `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS certificate verification"`
-	CACertPEM         *string              `json:"ca_cert_pem,omitempty" jsonschema:"Custom CA certificate PEM"`
-	CustomHeaders     map[string]string    `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (pass {} to clear; omit to preserve existing)"`
-	CustomQueryParams map[string]string    `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (pass {} to clear; omit to preserve existing)"`
-	TrafficProfile    *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Updated versioned HTTP traffic profile"`
-	TrafficProfileID  *string              `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
+	SiteID            string                  `json:"site_id" jsonschema:"Target site ID"`
+	GroupID           *string                 `json:"group_id,omitempty" jsonschema:"Optional site group ID (empty string moves site to 'default')"`
+	Name              *string                 `json:"name,omitempty" jsonschema:"Updated site name"`
+	Runtime           *string                 `json:"runtime,omitempty" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
+	Endpoint          *string                 `json:"endpoint,omitempty" jsonschema:"Deployed HTTP, HTTPS, WS, or WSS endpoint URL"`
+	ProxyURL          *string                 `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (empty string clears proxy)"`
+	TLSVerify         *bool                   `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS/WSS certificate verification"`
+	CACertPEM         *string                 `json:"ca_cert_pem,omitempty" jsonschema:"Custom CA certificate PEM"`
+	CustomHeaders     map[string]string       `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (pass {} to clear; omit to preserve existing)"`
+	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (pass {} to clear; omit to preserve existing)"`
+	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Updated versioned HTTP traffic profile"`
+	TrafficProfileID  *string                 `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
 }
 
 type downloadScriptArgs struct {
-	SiteID           string               `json:"site_id" jsonschema:"Target site ID"`
-	SaveAs           string               `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
-	Profile          string               `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
-	JavaOptions      *javagen.JavaOptions `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), Tomcat UpgradeProtocol, agent injectors, Jetty Customizer, Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction, and Struts2 Action"`
-	TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
-	TrafficProfileID string               `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
-	IncludeContent   bool                 `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
+	SiteID           string                  `json:"site_id" jsonschema:"Target site ID"`
+	SaveAs           string                  `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
+	Profile          string                  `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
+	JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
+	TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
+	TrafficProfileID string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
+	IncludeContent   bool                    `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
 }
 
 type confirmDeploymentArgs struct {
@@ -131,9 +136,9 @@ type confirmDeploymentArgs struct {
 }
 
 type previewTrafficProfileArgs struct {
-	TrafficProfile   *nnep.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Inline versioned HTTP traffic profile to validate and preview"`
-	TrafficProfileID string               `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a stored traffic profile to load and preview"`
-	Sample           string               `json:"sample,omitempty" jsonschema:"Optional sample payload bytes used to render the wire preview"`
+	TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Inline versioned HTTP traffic profile to validate and preview"`
+	TrafficProfileID string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a stored traffic profile to load and preview"`
+	Sample           string                  `json:"sample,omitempty" jsonschema:"Optional sample payload bytes used to render the wire preview"`
 }
 
 type listSnapshotsArgs struct {
@@ -433,7 +438,7 @@ func (s *Server) trafficProfileTools() []ToolSpec {
 				return nil, map[string]any{
 					"preview":                    preview,
 					"contract_hash":              hash,
-					"max_non_body_carrier_bytes": nnep.MaxNonBodyCarrierBytes,
+					"max_non_body_carrier_bytes": traffic.MaxNonBodyCarrierBytes,
 					"max_encoded_request_bytes":  preview.MaxEncodedRequestBytes,
 					"max_encoded_response_bytes": preview.MaxEncodedResponseBytes,
 				}, nil
@@ -444,6 +449,54 @@ func (s *Server) trafficProfileTools() []ToolSpec {
 
 func (s *Server) diagTools() []ToolSpec {
 	return []ToolSpec{
+		newToolSpec(
+			"upgrade_site_transport",
+			"Stage the site's embedded stream extension and explicitly negotiate the best available persistent transport.",
+			"diagnostics",
+			"",
+			[]string{"site.transport.upgrade"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args upgradeTransportArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				result, err := s.app.UpgradeSiteTransport(ctx, actorFromCtx(ctx), args.SiteID, args.Preferred)
+				if errors.Is(err, store.ErrNotFound) {
+					err = app.ErrAccessDenied
+				}
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{
+					"site_id":              args.SiteID,
+					"active_transport":     result.ActiveTransport,
+					"candidate_transports": result.CandidateTransports,
+					"site":                 s.enrichMCPSite(ctx, *result.Site),
+				}, nil
+			},
+		),
+		newToolSpec(
+			"downgrade_site_transport",
+			"Close the site's persistent transport, unload its stream extension, and return to unary HTTP.",
+			"diagnostics",
+			"",
+			[]string{"site.transport.downgrade"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				result, err := s.app.DowngradeSiteTransport(ctx, actorFromCtx(ctx), args.SiteID)
+				if errors.Is(err, store.ErrNotFound) {
+					err = app.ErrAccessDenied
+				}
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, map[string]any{
+					"site_id":              args.SiteID,
+					"active_transport":     result.ActiveTransport,
+					"candidate_transports": result.CandidateTransports,
+					"site":                 s.enrichMCPSite(ctx, *result.Site),
+				}, nil
+			},
+		),
 		newToolSpec(
 			"connect_site",
 			"Verify connectivity via authenticated NNEP handshake and, on first successful connection (when no snapshot exists yet), automatically collect and save the initial diag.sys_info diagnostic snapshot.",
@@ -596,13 +649,38 @@ func (s *Server) diagTools() []ToolSpec {
 				}
 				if format == "full" {
 					var body any
-					_ = json.Unmarshal([]byte(sn.BodyJSON), &body)
-					out["body"] = body
+					if err := json.Unmarshal([]byte(sn.BodyJSON), &body); err != nil {
+						return errToolResult(err), nil, nil
+					}
+					sanBody, err := s.app.SanitizeEndpointValue(ctx, body)
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					out["body"] = sanBody
 				}
 				return nil, out, nil
 			},
 		),
 	}
+}
+
+func (s *Server) sanitizeToolContent(ctx context.Context, out map[string]any) error {
+	content, ok := out["content"].(string)
+	if !ok || content == "" {
+		return nil
+	}
+	san, err := s.app.SanitizeEndpointText(ctx, content)
+	if err != nil {
+		return err
+	}
+	out["content"] = san.Output
+	if san.RedactedCount > 0 {
+		out["redacted_secrets"] = san.RedactedCount
+	}
+	if san.PromptInjectionFlagged {
+		out["prompt_injection_flagged"] = true
+	}
+	return nil
 }
 
 func (s *Server) fileReadTools() []ToolSpec {
@@ -632,7 +710,11 @@ func (s *Server) fileReadTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if err := s.sanitizeToolContent(ctx, out); err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
@@ -660,7 +742,11 @@ func (s *Server) fileReadTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if err := s.sanitizeToolContent(ctx, out); err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
@@ -686,7 +772,11 @@ func (s *Server) fileReadTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if err := s.sanitizeToolContent(ctx, out); err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
 			},
 		),
 	}
@@ -722,7 +812,11 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if err := s.sanitizeToolContent(ctx, out); err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
@@ -802,7 +896,11 @@ func (s *Server) fileWriteTools() []ToolSpec {
 					if err != nil {
 						return errToolResult(err), nil, nil
 					}
-					return nil, toMap(resp), nil
+					out := toMap(resp)
+					if err := s.sanitizeToolContent(ctx, out); err != nil {
+						return errToolResult(err), nil, nil
+					}
+					return nil, out, nil
 				}
 				if base64.StdEncoding.DecodedLen(len(args.ContentBase64)) > maxMCPInlineUploadBytes {
 					return errToolResult(&fsmanager.Error{Code: "payload_too_large", Message: "content_base64 exceeds 2 MiB limit; stage file locally and use local_path"}), nil, nil
@@ -827,7 +925,11 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if err := s.sanitizeToolContent(ctx, out); err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
@@ -852,7 +954,11 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if err := s.sanitizeToolContent(ctx, out); err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
 			},
 		),
 	}

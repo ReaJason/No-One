@@ -17,7 +17,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
-	"noone/internal/nnep"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/handshake"
 	"noone/internal/store"
 )
 
@@ -150,21 +151,18 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func (s *Server) Handler() http.Handler {
-	mcpSrv := s.buildServer()
-	jsonHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
-		return mcpSrv
-	}, &mcp.StreamableHTTPOptions{
-		Stateless:                    true,
-		JSONResponse:                 true,
-		PropagateRequestCancellation: true,
-	})
-	sseHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
-		return mcpSrv
-	}, &mcp.StreamableHTTPOptions{
-		Stateless:                    true,
-		JSONResponse:                 false,
-		PropagateRequestCancellation: true,
-	})
+	fullSrv := s.buildServer(s.Tools())
+	newStreamHandler := func(srv *mcp.Server, jsonResponse bool) http.Handler {
+		return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+			return srv
+		}, &mcp.StreamableHTTPOptions{
+			Stateless:                    true,
+			JSONResponse:                 jsonResponse,
+			PropagateRequestCancellation: true,
+		})
+	}
+	jsonHandler := newStreamHandler(fullSrv, true)
+	sseHandler := newStreamHandler(fullSrv, false)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := fmt.Sprintf("mcp_%d", time.Now().UnixNano())
@@ -199,6 +197,7 @@ func (s *Server) Handler() http.Handler {
 		}
 
 		useSSE := false
+		isToolsList := false
 		if r.Method == http.MethodPost {
 			r.Body = http.MaxBytesReader(w, r.Body, 4*1024*1024)
 			bodyBytes, err := io.ReadAll(r.Body)
@@ -219,11 +218,21 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 			useSSE = wantsProgressStream(r.Header, bodyBytes)
+			isToolsList = isToolsListRequest(bodyBytes)
 		}
 
 		httpReqCtx := r.Context()
 		ctx := context.WithValue(httpReqCtx, ctxKeyReqID{}, reqID)
 		ctx = context.WithValue(ctx, ctxKeyHTTPReqCtx{}, httpReqCtx)
+		if isToolsList {
+			scopedSiteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
+			if scopedSiteID == "" {
+				scopedSiteID = strings.TrimSpace(r.Header.Get("X-NoOne-Site-ID"))
+			}
+			scopedSrv := s.buildServer(s.filterToolsForScope(ctx, scopedSiteID))
+			newStreamHandler(scopedSrv, !useSSE).ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		if useSSE {
 			sseHandler.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -271,6 +280,14 @@ type jsonRPCEnvelope struct {
 			ProgressToken any `json:"progressToken"`
 		} `json:"_meta"`
 	} `json:"params"`
+}
+
+func isToolsListRequest(body []byte) bool {
+	var env jsonRPCEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return false
+	}
+	return env.Method == "tools/list"
 }
 
 func wantsProgressStream(h http.Header, body []byte) bool {
@@ -358,17 +375,76 @@ func actorFromCtx(ctx context.Context) app.Actor {
 	}
 }
 
-func (s *Server) buildServer() *mcp.Server {
+func (s *Server) buildServer(specs []ToolSpec) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "noone-mcp",
 		Version: "0.2.0",
 	}, nil)
 
-	for _, spec := range s.Tools() {
+	for _, spec := range specs {
 		spec.Register(srv)
 	}
 
 	return srv
+}
+
+func isNativeWebSocketSite(st store.Site) bool {
+	ep := strings.ToLower(strings.TrimSpace(st.Endpoint))
+	if strings.HasPrefix(ep, "ws://") || strings.HasPrefix(ep, "wss://") {
+		return true
+	}
+	return st.Capabilities != nil && st.Capabilities.Capabilities.HostTrack == "java_raw_ws"
+}
+
+func siteSupportsTransportControl(st store.Site, activeTransport string) bool {
+	if isNativeWebSocketSite(st) {
+		return false
+	}
+	if activeTransport != "" && activeTransport != string(handshake.TransportUnaryHTTP) {
+		return true
+	}
+	return st.Capabilities != nil &&
+		st.Capabilities.Capabilities.MemoryResident &&
+		len(app.CandidateTransportsForSite(&st)) > 0
+}
+
+func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
+	allSpecs := s.Tools()
+	allowFiles := false
+	allowTransport := false
+
+	if siteID != "" {
+		site, err := s.app.GetSite(ctx, siteID)
+		if err == nil && site != nil && site.ArchivedAt == nil {
+			allowFiles = site.Runtime != "asp"
+			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
+		}
+	} else {
+		sites, err := s.app.ListSites(ctx, false)
+		if err != nil || len(sites) == 0 {
+			return allSpecs
+		}
+		for _, st := range sites {
+			if st.Runtime != "asp" {
+				allowFiles = true
+			}
+			if siteSupportsTransportControl(st, s.app.ActiveTransportForSite(st.ID)) {
+				allowTransport = true
+			}
+		}
+	}
+
+	filtered := make([]ToolSpec, 0, len(allSpecs))
+	for _, spec := range allSpecs {
+		if (spec.Category == "file_read" || spec.Category == "file_write") && !allowFiles {
+			continue
+		}
+		if (spec.Name == "upgrade_site_transport" || spec.Name == "downgrade_site_transport") && !allowTransport {
+			continue
+		}
+		filtered = append(filtered, spec)
+	}
+	return filtered
 }
 
 func (s *Server) authorizePluginTool(ctx context.Context, actor app.Actor, toolName, siteID, path, requiredScope string) ([]string, *mcp.CallToolResult) {
@@ -485,13 +561,13 @@ func (s *Server) enrichMCPSiteWithPerm(st store.Site, p store.MCPSitePermission,
 }
 
 func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"id":                       st.ID,
 		"group_id":                 st.GroupID,
 		"name":                     st.Name,
 		"runtime":                  st.Runtime,
 		"endpoint":                 redactEndpoint(st.Endpoint),
-		"proxy_url":                nnep.RedactProxyURL(st.ProxyURL),
+		"proxy_url":                carrier.RedactProxyURL(st.ProxyURL),
 		"proxy_has_auth":           st.ProxyHasAuth,
 		"tls_verify":               st.TLSVerify,
 		"has_custom_ca":            st.CACertPEM != "",
@@ -506,7 +582,39 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 		"last_error":               st.LastError,
 		"created_at":               st.CreatedAt,
 		"plugin_permissions":       permInfo,
+		"active_transport":         s.app.ActiveTransportForSite(st.ID),
+		"candidate_transports":     app.CandidateTransportsForSite(&st),
+		"supported_tools":          projectedToolsForSite(st, s.app.ActiveTransportForSite(st.ID)),
 	}
+	if st.Capabilities != nil {
+		out["capabilities"] = st.Capabilities
+		out["runtime_context"] = map[string]any{
+			"os":           st.Capabilities.Runtime.OS,
+			"arch":         st.Capabilities.Runtime.Arch,
+			"work_dir":     st.Capabilities.Runtime.WorkDir,
+			"path_sep":     st.Capabilities.Runtime.PathSep,
+			"container":    st.Capabilities.Runtime.Container,
+			"worker_model": st.Capabilities.Runtime.WorkerModel,
+			"reactive":     st.Capabilities.Runtime.Reactive,
+		}
+	}
+	return out
+}
+
+func projectedToolsForSite(st store.Site, activeTransport string) []string {
+	tools := []string{"connect_site", "check_connection", "collect_snapshot", "list_snapshots", "get_snapshot"}
+	if st.Runtime != "asp" {
+		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete")
+	}
+	if siteSupportsTransportControl(st, activeTransport) {
+		tools = append(tools, "upgrade_site_transport", "downgrade_site_transport")
+	}
+	if st.Capabilities != nil {
+		for _, api := range st.Capabilities.BuiltinAPIs {
+			tools = append(tools, "api:"+api)
+		}
+	}
+	return tools
 }
 
 func toMap(v any) map[string]any {

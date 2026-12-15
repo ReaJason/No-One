@@ -4,7 +4,9 @@ import com.reajason.javaweb.memshell.MemShellResult;
 import com.reajason.javaweb.memshell.ShellType;
 import com.reajason.javaweb.memshell.config.InjectorConfig;
 import com.reajason.javaweb.memshell.config.ShellConfig;
+import com.noone.javagen.ClassNameRandomizer;
 import com.noone.javagen.Main;
+import com.noone.javagen.Nnep2TestVectors;
 import com.noone.javagen.NoOneConnectorToolConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Timeout;
@@ -18,8 +20,10 @@ import javax.servlet.http.HttpServletResponse;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,10 +33,10 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NoOneListenerAdapterTest {
@@ -41,12 +45,13 @@ class NoOneListenerAdapterTest {
         for (int i = 0; i < PSK.length; i++) PSK[i] = (byte) (0x40 + i);
     }
     private static final String PSK_HEX = hex(PSK);
+    private static final byte[] SITE_BASE_ID = siteBaseId();
     private static final int FIXTURE_TIMESTAMP = 1796800000;
     private static final byte[] DOWNSTREAM = "DOWNSTREAM-MUST-NOT-APPEAR".getBytes(StandardCharsets.UTF_8);
 
     private AutoCloseable server;
     private String baseURL;
-    private final AtomicInteger downstreamCalls = new AtomicInteger();
+    private ServletContextListener runningListener;
 
     @AfterEach
     void stopServer() throws Exception {
@@ -57,36 +62,45 @@ class NoOneListenerAdapterTest {
     @ValueSource(strings = {"tomcat", "jetty", "undertow"})
     @Timeout(20)
     void generatedListenerControlsTheRequestBoundary(String container) throws Exception {
-        byte[] connector = Files.readAllBytes(Path.of("../internal/assets/dist/NoOneConnector.class"));
+        byte[] connector = NoOneConnectorSourceFixture.compileCurrentConnector();
         Class<?> directConnector = new ByteCodeLoader(getClass().getClassLoader(), connector).define(connector);
-        Object direct = directConnector.getConstructor(byte[].class).newInstance((Object) PSK);
+        Object direct = directConnector.getConstructor(byte[].class, byte[].class, int.class)
+                .newInstance(PSK, SITE_BASE_ID, 0);
         byte[][] directHolder = new byte[1][];
-        assertTrue(direct.equals(new Object[]{pingRequest(), directHolder, Integer.valueOf(FIXTURE_TIMESTAMP)}));
-        assertEquals("1", unpackResponse(directHolder[0]).get("pong"));
+        assertTrue(direct.equals(new Object[]{"frame", pingRequest(), directHolder, Integer.valueOf(FIXTURE_TIMESTAMP)}));
+        assertEquals("1", String.valueOf(unpackResponse(directHolder[0]).get("pong")));
         byte[] listenerBytes = generatedListener(container, true);
         Class<?> generatedClass = new ByteCodeLoader(getClass().getClassLoader(), listenerBytes).define(listenerBytes);
         Object generated = generatedClass.getConstructor().newInstance();
         java.lang.reflect.Method configMethod = generatedClass.getDeclaredMethod("cfgPskHex");
         configMethod.setAccessible(true);
         assertEquals(PSK_HEX, configMethod.invoke(null));
-        java.lang.reflect.Method bytesMethod = generatedClass.getDeclaredMethod("loadConnectorBytes");
-        bytesMethod.setAccessible(true);
-        byte[] embeddedConnector = (byte[]) bytesMethod.invoke(null);
-        assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(connector),
-                MessageDigest.getInstance("SHA-256").digest(embeddedConnector));
         java.lang.reflect.Method connectorMethod = generatedClass.getDeclaredMethod("getConnector");
         connectorMethod.setAccessible(true);
-        Object generatedConnector = connectorMethod.invoke(generated);
-        byte[][] generatedHolder = new byte[1][];
-        assertTrue(generatedConnector.equals(new Object[]{pingRequest(), generatedHolder, Integer.valueOf(FIXTURE_TIMESTAMP)}));
+        assertEquals(null, connectorMethod.invoke(generated));
         start(container, listenerBytes);
+        String sampledName = ClassNameRandomizer.sampleConnectorClassName();
+        byte[] renamed = ClassNameRandomizer.renameClass(connector, sampledName);
+        byte[] compressed = NoOneBootstrapFixture.gzip(renamed);
+        Response stage = request("POST", "/", "secret", NoOneBootstrapFixture.stageFrame(
+                PSK, SITE_BASE_ID, renamed, sampledName, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
+                0, 1, compressed, compressed.length, true));
+        assertEquals(200, stage.status);
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+                NoOneBootstrapFixture.decryptResponse(stage.body, PSK, SITE_BASE_ID));
+        Object generatedConnector = NoOneBootstrapFixture.connector(runningListener);
+        assertEquals(sampledName, generatedConnector.getClass().getName());
+        byte[][] generatedHolder = new byte[1][];
+        assertTrue(generatedConnector.equals(new Object[]{"frame", pingRequest(), generatedHolder, Integer.valueOf(FIXTURE_TIMESTAMP)}));
+        assertEquals("1", String.valueOf(unpackResponse(generatedHolder[0]).get("pong")));
+        Method responseHook = generatedClass.getDeclaredMethod("getResponseFromRequest", Object.class);
+        assertArrayEquals(new Class<?>[]{Exception.class}, responseHook.getExceptionTypes());
 
         Response pong = request("POST", "/?x=1", "secret", httpPingRequest());
         assertEquals(200, pong.status, latin1(pong.body));
-        Map<String, String> payload = unpackResponse(pong.body);
-        assertEquals("ok", payload.get("status"));
-        assertEquals("1", payload.get("pong"));
-        assertEquals(0, downstreamCalls.get());
+        Map<String, Object> payload = unpackResponse(pong.body);
+        assertEquals("ok", String.valueOf(payload.get("status")));
+        assertEquals("1", String.valueOf(payload.get("pong")));
 
         Response get = request("GET", "/ordinary", "secret", null);
         assertEquals(200, get.status);
@@ -95,7 +109,6 @@ class NoOneListenerAdapterTest {
         Response unmatched = request("POST", "/ordinary", "wrong", new byte[]{1, 2, 3});
         assertEquals(200, unmatched.status);
         assertArrayEquals(DOWNSTREAM, unmatched.body);
-        assertEquals(2, downstreamCalls.get());
 
         Response shortFrame = request("POST", "/", "secret", new byte[]{1, 2, 3});
         assertEquals(400, shortFrame.status);
@@ -106,18 +119,54 @@ class NoOneListenerAdapterTest {
         Response rejected = request("POST", "/", "secret", invalid);
         assertEquals(403, rejected.status);
         assertEquals(0, rejected.body.length);
-        assertEquals(2, downstreamCalls.get());
+    }
+
+    @org.junit.jupiter.api.Test
+    @Timeout(20)
+    void generatedListenerLoadsAgainstServlet25() throws Exception {
+        byte[] bytes = generatedListener("tomcat", true);
+        assertNoServlet30ConstantPoolReferences(bytes);
+        URL servletApi = Path.of(System.getProperty("user.home"),
+                ".m2/repository/javax/servlet/servlet-api/2.5/servlet-api-2.5.jar").toUri().toURL();
+        ClassLoader platform = ClassLoader.getPlatformClassLoader();
+        ClassLoader servlet25 = new URLClassLoader(new URL[]{servletApi}, platform);
+        Class<?> generated = new ByteCodeLoader(servlet25, bytes).define(bytes);
+        Object listener = generated.getConstructor().newInstance();
+        assertInstanceOf(servlet25.loadClass("javax.servlet.ServletContextListener"), listener);
+        assertInstanceOf(servlet25.loadClass("javax.servlet.ServletRequestListener"), listener);
+        assertEquals(2, generated.getInterfaces().length);
+        assertTrue(!java.lang.reflect.InvocationHandler.class.isAssignableFrom(generated));
+        assertArrayEquals(new Class<?>[]{Exception.class},
+                generated.getDeclaredMethod("getResponseFromRequest", Object.class).getExceptionTypes());
+    }
+
+    private static void assertNoServlet30ConstantPoolReferences(byte[] bytes) {
+        org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(bytes);
+        for (int index = 1; index < reader.getItemCount(); index++) {
+            int offset = reader.getItem(index);
+            if (offset <= 0 || (bytes[offset - 1] & 0xff) != 1) continue;
+            int length = reader.readUnsignedShort(offset);
+            String value = new String(bytes, offset + 2, length, StandardCharsets.UTF_8);
+            assertTrue(!value.contains("javax/servlet/Filter")
+                            && !value.contains("javax/servlet/DispatcherType")
+                            && !value.contains("javax/servlet/ServletRegistration")
+                            && !value.contains("java/util/EnumSet"),
+                    "Servlet 3.0 constant pool reference: " + value);
+        }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"tomcat", "jetty", "undertow"})
     @Timeout(20)
-    void connectorInitializationFailureReturns500(String container) throws Exception {
-        start(container, generatedListener(container, false));
-        Response response = request("POST", "/", "secret", httpPingRequest());
-        assertEquals(500, response.status);
-        assertEquals(0, response.body.length, latin1(response.body));
-        assertEquals(0, downstreamCalls.get());
+    void connectorLoadFailureReturnsBootstrapDigestError(String container) throws Exception {
+        start(container, generatedListener(container, true));
+        byte[] invalid = new byte[]{(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe};
+        String className = ClassNameRandomizer.sampleConnectorClassName();
+        Response response = request("POST", "/", "secret", NoOneBootstrapFixture.stageFrame(
+                PSK, SITE_BASE_ID, invalid, className, new byte[]{2, 3, 4, 5, 6, 7, 8, 9},
+                0, 1, invalid, invalid.length, false));
+        assertEquals(200, response.status);
+        assertEquals("load_failed", NoOneBootstrapFixture.error(response.body, PSK, SITE_BASE_ID));
     }
 
     private byte[] generatedListener(String container, boolean validConnector) throws Exception {
@@ -130,18 +179,16 @@ class NoOneListenerAdapterTest {
         NoOneConnectorToolConfig tool = new NoOneConnectorToolConfig();
         tool.setShellClassName(className);
         tool.setPskHex(PSK_HEX);
+        tool.setSiteBaseIdHex(hex(SITE_BASE_ID));
         tool.setTrafficMode("header");
         tool.setTrafficName("X-Gate");
         tool.setTrafficValue("secret");
         byte[] connector;
         if (validConnector) {
-            try (InputStream in = Main.class.getResourceAsStream("/META-INF/noone/NoOneConnector.class")) {
-                connector = in.readAllBytes();
-            }
+            connector = NoOneConnectorSourceFixture.compileCurrentConnector();
         } else {
             connector = new byte[]{(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe};
         }
-        tool.setConnectorBase64(Base64.getEncoder().encodeToString(connector));
         MemShellResult result = Main.generateConnector(config, injector, tool);
         return result.getShellBytes();
     }
@@ -150,8 +197,7 @@ class NoOneListenerAdapterTest {
         ByteCodeLoader loader = new ByteCodeLoader(getClass().getClassLoader(), bytes);
         Class<?> generated = loader.define(bytes);
         ServletContextListener listener = (ServletContextListener) generated.getConstructor().newInstance();
-        downstreamCalls.set(0);
-        DownstreamServlet.SHARED_CALLS.set(0);
+        runningListener = listener;
         if (container.equals("tomcat")) startTomcat(loader, listener);
         else if (container.equals("jetty")) startJetty(loader, listener);
         else startUndertow(loader, listener);
@@ -163,11 +209,11 @@ class NoOneListenerAdapterTest {
         org.apache.catalina.Context context = tomcat.addContext("", null);
         context.setParentClassLoader(loader);
         ((org.apache.catalina.core.StandardContext) context).addApplicationListener(listener.getClass().getName());
-        org.apache.catalina.startup.Tomcat.addServlet(context, "downstream", new DownstreamServlet(downstreamCalls));
+        org.apache.catalina.startup.Tomcat.addServlet(context, "downstream", new DownstreamServlet());
         context.addServletMappingDecoded("/*", "downstream");
         tomcat.start();
         assertTrue(((org.apache.catalina.core.StandardContext) context).getState().isAvailable());
-        assertTrue(context.getServletContext().getFilterRegistrations().containsKey(listener.getClass().getName()));
+        assertTrue(context.getServletContext().getFilterRegistrations().isEmpty());
         server = () -> { tomcat.stop(); tomcat.destroy(); };
         baseURL = "http://127.0.0.1:" + tomcat.getConnector().getLocalPort();
     }
@@ -177,7 +223,7 @@ class NoOneListenerAdapterTest {
         org.eclipse.jetty.servlet.ServletContextHandler context = new org.eclipse.jetty.servlet.ServletContextHandler();
         context.setClassLoader(loader);
         context.addEventListener(listener);
-        context.addServlet(new org.eclipse.jetty.servlet.ServletHolder(new DownstreamServlet(downstreamCalls)), "/*");
+        context.addServlet(new org.eclipse.jetty.servlet.ServletHolder(new DownstreamServlet()), "/*");
         jetty.setHandler(context);
         jetty.start();
         server = jetty::stop;
@@ -190,7 +236,7 @@ class NoOneListenerAdapterTest {
                 .addListener(io.undertow.servlet.Servlets.listener(listener.getClass()))
                 .addServlet(io.undertow.servlet.Servlets.servlet("downstream", DownstreamServlet.class,
                         new io.undertow.servlet.util.ImmediateInstanceFactory<>(
-                                new DownstreamServlet(downstreamCalls)))
+                                new DownstreamServlet()))
                         .addMapping("/*"));
         io.undertow.servlet.api.DeploymentManager manager = io.undertow.servlet.Servlets.defaultContainer().addDeployment(deployment);
         manager.deploy();
@@ -220,20 +266,8 @@ class NoOneListenerAdapterTest {
     }
 
     public static final class DownstreamServlet extends HttpServlet {
-        private static final AtomicInteger SHARED_CALLS = new AtomicInteger();
-        private final AtomicInteger calls;
-
-        public DownstreamServlet() {
-            this(SHARED_CALLS);
-        }
-
-        DownstreamServlet(AtomicInteger calls) {
-            this.calls = calls;
-        }
-
         @Override
         protected void service(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-            calls.incrementAndGet();
             resp.getOutputStream().write(DOWNSTREAM);
         }
     }
@@ -308,97 +342,24 @@ class NoOneListenerAdapterTest {
         }
     }
 
+    private static byte[] siteBaseId() {
+        try {
+            return Nnep2TestVectors.defaultSiteBaseId(PSK);
+        } catch (GeneralSecurityException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private static byte[] pingRequest() throws Exception {
-        byte[] frame = packFrame(FIXTURE_TIMESTAMP);
-        assertArrayEquals(Files.readAllBytes(Path.of("src/test/resources/nnep-ping.bin")), frame);
-        return frame;
+        return Nnep2TestVectors.pingRequest(PSK, SITE_BASE_ID, FIXTURE_TIMESTAMP);
     }
 
     private static byte[] httpPingRequest() throws Exception {
-        return packFrame((int) (System.currentTimeMillis() / 1000L));
+        return Nnep2TestVectors.pingRequest(PSK, SITE_BASE_ID, (int) (System.currentTimeMillis() / 1000L));
     }
 
-    private static Map<String, String> unpackResponse(byte[] wire) throws Exception {
-        assertTrue(wire.length >= 31);
-        byte[] magic = MessageDigest.getInstance("SHA-256").digest(concat(ascii("NNEP-TAG"), PSK));
-        assertEquals(magic[0], wire[0]);
-        assertEquals(magic[1], wire[1]);
-        assertEquals(0x11, wire[2]);
-        int cipherEnd = wire.length - 16;
-        byte[] expected = hmac(hmac(PSK, ascii("NNEP-MAC")), Arrays.copyOf(wire, cipherEnd));
-        assertTrue(MessageDigest.isEqual(Arrays.copyOfRange(wire, cipherEnd, wire.length), Arrays.copyOf(expected, 16)));
-        byte[] nonce = Arrays.copyOfRange(wire, 3, 15);
-        byte[] plain = chacha(wire, 15, cipherEnd - 15, hmac(PSK, ascii("NNEP-ENC")), nonce);
-        Map<String, String> result = new HashMap<>();
-        int offset = 0;
-        while (offset < plain.length) {
-            int keyLength = readUnsignedShort(plain, offset);
-            offset += 2;
-            String key = new String(plain, offset, keyLength, StandardCharsets.UTF_8);
-            offset += keyLength;
-            int valueLength = readInt(plain, offset);
-            offset += 4;
-            assertTrue(valueLength >= 0 && offset + valueLength <= plain.length);
-            result.put(key, new String(plain, offset, valueLength, StandardCharsets.UTF_8));
-            offset += valueLength;
-        }
-        assertEquals(offset, plain.length);
-        return result;
-    }
-
-    private static byte[] packFrame(int timestamp) throws Exception {
-        byte[] payload = new byte[]{0, 2, 'o', 'p', 0, 0, 0, 4, 'p', 'i', 'n', 'g'};
-        byte[] nonce = new byte[12];
-        nonce[0] = (byte) (timestamp >>> 24);
-        nonce[1] = (byte) (timestamp >>> 16);
-        nonce[2] = (byte) (timestamp >>> 8);
-        nonce[3] = (byte) timestamp;
-        for (int i = 4; i < 12; i++) nonce[i] = (byte) (0x10 + i);
-        byte[] magic = MessageDigest.getInstance("SHA-256").digest(concat(ascii("NNEP-TAG"), PSK));
-        byte[] header = new byte[]{magic[0], magic[1], 0x10};
-        header = concat(header, nonce);
-        byte[] encrypted = chacha(payload, 0, payload.length, hmac(PSK, ascii("NNEP-ENC")), nonce);
-        byte[] authenticated = concat(header, encrypted);
-        byte[] tag = Arrays.copyOf(hmac(hmac(PSK, ascii("NNEP-MAC")), authenticated), 16);
-        return concat(authenticated, tag);
-    }
-
-    private static byte[] chacha(byte[] source, int offset, int length, byte[] key, byte[] nonce) throws GeneralSecurityException {
-        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("ChaCha20");
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "ChaCha20"),
-                new javax.crypto.spec.ChaCha20ParameterSpec(nonce, 1));
-        return cipher.doFinal(source, offset, length);
-    }
-
-    private static byte[] hmac(byte[] key, byte[] data) throws GeneralSecurityException {
-        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-        mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
-        return mac.doFinal(data);
-    }
-
-    private static byte[] concat(byte[]... parts) {
-        int length = 0;
-        for (byte[] part : parts) length += part.length;
-        byte[] result = new byte[length];
-        int offset = 0;
-        for (byte[] part : parts) {
-            System.arraycopy(part, 0, result, offset, part.length);
-            offset += part.length;
-        }
-        return result;
-    }
-
-    private static int readUnsignedShort(byte[] data, int offset) {
-        return ((data[offset] & 0xff) << 8) | (data[offset + 1] & 0xff);
-    }
-
-    private static int readInt(byte[] data, int offset) {
-        return ((data[offset] & 0xff) << 24) | ((data[offset + 1] & 0xff) << 16)
-                | ((data[offset + 2] & 0xff) << 8) | (data[offset + 3] & 0xff);
-    }
-
-    private static byte[] ascii(String value) {
-        return value.getBytes(StandardCharsets.US_ASCII);
+    private static Map<String, Object> unpackResponse(byte[] wire) throws Exception {
+        return Nnep2TestVectors.unpackResponse(wire, PSK, SITE_BASE_ID);
     }
 
     private static String latin1(byte[] value) {

@@ -33,9 +33,14 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 		return nil, err
 	}
 
+	cacheKey := dir
+	if fp, fpErr := runtimeIntegrityFingerprint(dir); fpErr == nil {
+		cacheKey = dir + "|" + fp
+	}
+
 	r.serverMu.Lock()
 	defer r.serverMu.Unlock()
-	if r.serverDir == dir && r.servers != nil {
+	if r.serverKey == cacheKey && r.servers != nil {
 		return cloneServerCatalog(r.servers), nil
 	}
 
@@ -50,7 +55,7 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 	if err != nil {
 		return nil, err
 	}
-	r.serverDir = dir
+	r.serverKey = cacheKey
 	r.servers = catalog
 	return cloneServerCatalog(catalog), nil
 }

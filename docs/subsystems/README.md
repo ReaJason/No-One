@@ -6,7 +6,7 @@
 
 | 子系统 | 覆盖范围 | 参考文档 |
 | --- | --- | --- |
-| NNEP/1.0 协议与传输 | 密钥派生、ChaCha20/HMAC 帧信封、KV 载荷、Bootstrap 引导、插件客户端状态同步与诊断快照 | [NNEP/1.0 协议与传输](nnep-protocol.md) |
+| NNEP/2.0 协议与传输 | 站点身份与方向隔离密钥、ChaCha20/HMAC 帧信封、连接器按需引导、NTLV 载荷、能力协商、声明式 API、插件生命周期与流复用 | [NNEP/2.0 协议与传输](nnep-protocol.md) |
 | HTTP 流量模板 | `TrafficProfile` 数据模型、载体与编码矩阵、门控规则、Fallback 与响应头语义、三态 Hash 生命周期与凭据边界 | [HTTP 流量模板](traffic-profile.md) |
 | 连接器与内置插件 | 5 语言单文件连接器与内置插件矩阵、Java 1.5 单类约束、`fs.manager`/`cmd.exec` 边界与 `build-assets.sh` | [连接器与内置插件](connectors-plugins.md) |
 | 脚本生成与 JavaGen CLI | 5 语言内置单文件生成、短生命周期 `javagen-cli.jar`、容器/组件/Packer 能力矩阵、完整性校验与生成事务 | [脚本生成与 JavaGen CLI](scriptgen-javagen.md) |

@@ -24,6 +24,15 @@ public sealed class NoOnePlugin
         string action = ctx[0] as string;
         if (action == "close") return true;
         if (action != "exec" || ctx.Length < 3) return false;
+        Dictionary<string, object> nestedArgs = ctx[1] as Dictionary<string, object>;
+        Dictionary<string, object> nestedOutput = ctx[2] as Dictionary<string, object>;
+        if (nestedArgs != null && nestedOutput != null)
+        {
+            Dictionary<string, byte[]> convertedOutput = new Dictionary<string, byte[]>();
+            RunProbe(ToLegacy(nestedArgs), convertedOutput);
+            foreach (KeyValuePair<string, byte[]> pair in convertedOutput) nestedOutput[pair.Key] = pair.Value;
+            return true;
+        }
         Dictionary<string, byte[]> args = ctx[1] as Dictionary<string, byte[]>;
         Dictionary<string, byte[]> output = ctx[2] as Dictionary<string, byte[]>;
         if (args == null || output == null) return false;
@@ -345,6 +354,17 @@ public sealed class NoOnePlugin
     }
 
     private static string GetArg(Dictionary<string, byte[]> a, string k, string def) { byte[] b; return a.TryGetValue(k, out b) && b != null && b.Length > 0 ? Encoding.UTF8.GetString(b) : def; }
+    private static Dictionary<string, byte[]> ToLegacy(Dictionary<string, object> input)
+    {
+        Dictionary<string, byte[]> result = new Dictionary<string, byte[]>();
+        foreach (KeyValuePair<string, object> pair in input)
+        {
+            if (pair.Value is byte[]) result[pair.Key] = (byte[])pair.Value;
+            else if (pair.Value is bool) result[pair.Key] = Encoding.ASCII.GetBytes((bool)pair.Value ? "1" : "0");
+            else if (pair.Value != null) result[pair.Key] = Encoding.UTF8.GetBytes(Convert.ToString(pair.Value, System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return result;
+    }
     private static bool OvBool(Dictionary<string, byte[]> a, string k, bool def) { string v = GetArg(a, k, ""); return v == "1" || v == "true" ? true : (v == "0" || v == "false" ? false : def); }
     private static bool HasSec(string csv, string n) { return ("," + csv + ",").IndexOf("," + n + ",") >= 0; }
     private static string B(bool v) { return v ? "true" : "false"; }

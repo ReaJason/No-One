@@ -14,55 +14,53 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"noone/internal/app"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/sessiontest"
 	"noone/internal/javaclass"
-	"noone/internal/nnep"
 	"noone/internal/secrets"
 )
 
 func newSiteWithLocalNNEPServer(
 	t *testing.T,
 	svc *app.Service,
-	handler func(keys nnep.DerivedKeys, hdr nnep.Header, req map[string][]byte) (map[string][]byte, error),
+	handler func(keys envelope.DerivedKeys, hdr envelope.Header, req map[string][]byte) (map[string][]byte, error),
 ) (string, string) {
 	t.Helper()
 	psk, err := secrets.GeneratePSK()
 	if err != nil {
 		t.Fatalf("GeneratePSK: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, request map[string]any) map[string]any {
+		req := make(map[string][]byte, len(request))
+		for key, value := range request {
+			req[key] = []byte(ntlv.ScalarString(value))
 		}
-		now := uint32(time.Now().Unix())
-		hdr, reqKV, err := nnep.UnpackFrame(keys, false, body, now)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		if payload, ok := request["payload"].([]byte); ok {
+			req["payload"] = payload
 		}
-		respKV, err := handler(keys, hdr, reqKV)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		if args, ok := request["args"].(map[string]any); ok {
+			legacyArgs := make(map[string][]byte, len(args))
+			for key, value := range args {
+				legacyArgs[key] = []byte(ntlv.ScalarString(value))
+			}
+			req["args"], _ = ntlv.EncodeLegacyMap(legacyArgs)
 		}
-		wire, err := nnep.PackFrame(keys, true, respKV, now, &hdr.Nonce)
+		respKV, err := handler(envelope.DerivedKeys{}, envelope.Header{}, req)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			return map[string]any{"status": "error", "error": err.Error()}
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	t.Cleanup(ts.Close)
+		resp := ntlv.LegacyArgs(respKV)
+		if result, ok := respKV["result"]; ok {
+			if kv, decodeErr := ntlv.DecodeLegacyMap(result); decodeErr == nil {
+				resp["data"] = ntlv.LegacyArgs(kv)
+			}
+		}
+		return resp
+	})
 
 	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
 		Name:     "Local-NNEP-Site",
@@ -89,11 +87,11 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 	}
 	staged := map[string]*stagedPlugin{}
 
-	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ nnep.DerivedKeys, _ nnep.Header, req map[string][]byte) (map[string][]byte, error) {
+	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ envelope.DerivedKeys, _ envelope.Header, req map[string][]byte) (map[string][]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch string(req["op"]) {
-		case nnep.OpPluginLoad:
+		case session.OpPluginLoad:
 			id := string(req["plugin_id"])
 			ver := string(req["plugin_ver"])
 			payload := req["payload"]
@@ -107,9 +105,9 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("node"),
-				"cache_mode": []byte(nnep.CacheModeVMContext),
+				"cache_mode": []byte(session.CacheModeVMContext),
 			}, nil
-		case nnep.OpPluginList:
+		case session.OpPluginList:
 			var lines []string
 			totalBytes := 0
 			for id, p := range staged {
@@ -119,7 +117,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":            []byte("ok"),
 				"runtime":           []byte("node"),
-				"cache_mode":        []byte(nnep.CacheModeVMContext),
+				"cache_mode":        []byte(session.CacheModeVMContext),
 				"cache_count":       []byte(fmt.Sprintf("%d", len(staged))),
 				"cache_cap":         []byte("16"),
 				"cache_bytes":       []byte(fmt.Sprintf("%d", totalBytes)),
@@ -127,32 +125,32 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 				"max_payload_bytes": []byte("262144"),
 				"plugins":           []byte(strings.Join(lines, "\n")),
 			}, nil
-		case nnep.OpPluginExec:
+		case session.OpPluginExec:
 			id := string(req["plugin_id"])
 			p, ok := staged[id]
 			if !ok {
 				return map[string][]byte{
 					"status":     []byte("error"),
-					"error":      []byte(nnep.ErrCodePluginNotFound),
+					"error":      []byte(session.ErrCodePluginNotFound),
 					"runtime":    []byte("node"),
-					"cache_mode": []byte(nnep.CacheModeVMContext),
+					"cache_mode": []byte(session.CacheModeVMContext),
 				}, nil
 			}
 			p.hits++
-			args, _ := nnep.DecodeKV(req["args"])
-			resBytes, _ := nnep.EncodeKV(map[string][]byte{
+			args, _ := ntlv.DecodeLegacyMap(req["args"])
+			resBytes, _ := ntlv.EncodeLegacyMap(map[string][]byte{
 				"ok":   []byte("1"),
 				"echo": args["msg"],
 			})
 			return map[string][]byte{
 				"status":      []byte("ok"),
 				"runtime":     []byte("node"),
-				"cache_mode":  []byte(nnep.CacheModeVMContext),
+				"cache_mode":  []byte(session.CacheModeVMContext),
 				"cache_hit":   []byte("1"),
 				"duration_ms": []byte("7"),
 				"result":      resBytes,
 			}, nil
-		case nnep.OpPluginUnload:
+		case session.OpPluginUnload:
 			id := string(req["plugin_id"])
 			if id == "*" {
 				staged = map[string]*stagedPlugin{}
@@ -162,7 +160,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("node"),
-				"cache_mode": []byte(nnep.CacheModeVMContext),
+				"cache_mode": []byte(session.CacheModeVMContext),
 			}, nil
 		default:
 			return map[string][]byte{"status": []byte("error"), "error": []byte("unknown_op")}, nil
@@ -260,54 +258,31 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeneratePSK: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		now := uint32(time.Now().Unix())
-		hdr, reqKV, err := nnep.UnpackFrame(keys, false, body, now)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var respKV map[string][]byte
-		switch string(reqKV["op"]) {
-		case nnep.OpPluginLoad:
-			payload := reqKV["payload"]
+	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		switch ntlv.ScalarString(req["op"]) {
+		case session.OpPluginLoad:
+			payload, _ := req["payload"].([]byte)
 			clsName, err := javaclass.ReadClassName(payload)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
+				return map[string]any{"status": "error", "error": err.Error()}
 			}
 			sum := sha256.Sum256(payload)
 			mu.Lock()
 			receivedClasses = append(receivedClasses, clsName)
 			receivedSHAs = append(receivedSHAs, hex.EncodeToString(sum[:]))
 			mu.Unlock()
-			respKV = map[string][]byte{
-				"status":         []byte("ok"),
-				"runtime":        []byte("java 17"),
-				"plugin_id":      reqKV["plugin_id"],
-				"plugin_ver":     reqKV["plugin_ver"],
-				"already_loaded": []byte("0"),
+			return map[string]any{
+				"status": "ok", "runtime": "java 17",
+				"plugin_id": req["plugin_id"], "plugin_ver": req["plugin_ver"],
+				"already_loaded": false,
 			}
-		case nnep.OpPluginUnload:
-			respKV = map[string][]byte{
-				"status":   []byte("ok"),
-				"runtime":  []byte("java 17"),
-				"unloaded": []byte("1"),
-			}
+		case session.OpPluginUnload:
+			return map[string]any{"status": "ok", "runtime": "java 17", "unloaded": int32(1)}
 		default:
-			respKV = map[string][]byte{"status": []byte("error"), "error": []byte("unknown_op")}
+			return map[string]any{"status": "error", "error": "unknown_op"}
 		}
-		wire, _ := nnep.PackFrame(keys, true, respKV, now, &hdr.Nonce)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	t.Cleanup(ts.Close)
+	})
 
 	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
 		Name:     "Java-Plugin-Random-Site",

@@ -1,20 +1,16 @@
 <%@ Language="JScript" %><%
-// NoOne Single-File Classic ASP Connector (NNEP/1.0 + P0 Dynamic Plugin Engine).
-// Strict ECMAScript 3 (IIS JScript 5.x compatible), zero external COM crypto dependencies.
-// Stateless PSK Encrypt-then-MAC (ChaCha20 + HMAC-SHA256) with minimal binary KV payload.
-
-var NNEP_HEADER_SIZE = 15;
+var NNEP_HEADER_SIZE = 56;
 var NNEP_TAG_SIZE = 16;
-var NNEP_MIN_FRAME = 31;
-var NNEP_VER = 1;
-var NNEP_FLAG_RESP = 1;
-
+var NNEP_MIN_FRAME = 72;
+var NNEP_VER = 2;
 var NNEP_MAX_PAYLOAD = 262144;
+var NNEP_MAX_FRAME_PAYLOAD = 1048576;
 var NNEP_MAX_CACHED = 16;
 var NNEP_MAX_CACHE_BYTES = 2097152;
-var NNEP_MAX_RESULT = 4194304;
 var NNEP_MAX_ERR_DETAIL = 512;
-
+var NNEP_FLAG_RESP = 1;
+var NNEP_FLAG_ERROR = 16;
+var NNEP_SAFE_INT = 9007199254740991;
 var NNEP_SHA256_K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -34,6 +30,10 @@ function nnepStrToBytes(s) {
             out.push(c);
         } else if (c < 0x800) {
             out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+        } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+            var low = s.charCodeAt(++i);
+            var cp = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00);
+            out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
         } else {
             out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
         }
@@ -44,19 +44,12 @@ function nnepStrToBytes(s) {
 function nnepBytesToStr(b, off, len) {
     var s = "", i = off, end = off + len;
     while (i < end) {
-        var c = b[i++] & 0xff;
-        if (c < 0x80) {
-            s += String.fromCharCode(c);
-        } else if ((c & 0xe0) === 0xc0 && i < end) {
-            var c2 = b[i++] & 0xff;
-            s += String.fromCharCode(((c & 0x1f) << 6) | (c2 & 0x3f));
-        } else if ((c & 0xf0) === 0xe0 && i + 1 < end) {
-            var c2b = b[i++] & 0xff;
-            var c3b = b[i++] & 0xff;
-            s += String.fromCharCode(((c & 0x0f) << 12) | ((c2b & 0x3f) << 6) | (c3b & 0x3f));
-        } else {
-            s += String.fromCharCode(c);
-        }
+        var c = b[i++] & 255, cp;
+        if (c < 128) s += String.fromCharCode(c);
+        else if ((c & 224) === 192 && i < end) { cp = ((c & 31) << 6) | (b[i++] & 63); s += String.fromCharCode(cp); }
+        else if ((c & 240) === 224 && i + 1 < end) { cp = ((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63); s += String.fromCharCode(cp); }
+        else if ((c & 248) === 240 && i + 2 < end) { cp = ((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63); cp -= 65536; s += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 1023)); }
+        else s += String.fromCharCode(c);
     }
     return s;
 }
@@ -288,459 +281,235 @@ function nnepChaCha20Xor(key, counter, nonce, src) {
     return dst;
 }
 
-function nnepEncodeKV(entries) {
-    var out = [], i, j;
-    for (i = 0; i < entries.length; i++) {
-        var k = nnepStrToBytes(entries[i][0]);
-        var v = entries[i][1];
-        out.push((k.length >>> 8) & 0xff, k.length & 0xff);
-        for (j = 0; j < k.length; j++) out.push(k[j] & 0xff);
-        out.push((v.length >>> 24) & 0xff, (v.length >>> 16) & 0xff, (v.length >>> 8) & 0xff, v.length & 0xff);
-        for (j = 0; j < v.length; j++) out.push(v[j] & 0xff);
+
+function nnepBin(b) { b._bin = true; return b; }
+function nnepIsBin(v) { return v && typeof v.length === "number" && v._bin === true; }
+function nnepStringBytes(s) { return nnepBin(nnepStrToBytes(s)); }
+function nnepMap() { return {}; }
+function nnepText(v) { return nnepIsBin(v) ? nnepBytesToStr(v, 0, v.length) : (v === null || v === undefined ? "" : "" + v); }
+function nnepNumber(v, d) { if (v === null || v === undefined || v === "") return d; var n = Number(nnepText(v)); return isFinite(n) ? n : d; }
+function nnepBool(v) { return v === true || v === 1 || v === "1" || v === "true"; }
+function nnepWriteBE16(b, off, v) { b[off] = (v >>> 8) & 255; b[off + 1] = v & 255; }
+function nnepEncodeNTLV(v) { var st = { n: 0 }; return nnepWriteValue(v, 0, st); }
+function nnepWriteInt64(v) {
+    var n = Math.abs(v), hi = Math.floor(n / 4294967296), lo = n - hi * 4294967296, out = [3, 0, 0, 0, 0, 0, 0, 0, 0];
+    if (v < 0) { if (lo !== 0) { hi++; lo = 4294967296 - lo; } hi = -hi; }
+    nnepWriteBE32(out, 1, hi); nnepWriteBE32(out, 5, lo); return out;
+}
+function nnepWriteValue(v, depth, st) {
+    if (depth > 16 || ++st.n > 16384) throw new Error("NTLV limits exceeded");
+    var out = [], i, keys, k, kb, vb, n, hi, lo, neg;
+    if (v === null || v === undefined) return [0];
+    if (typeof v === "boolean") return [1, v ? 1 : 0];
+    if (typeof v === "number") {
+        if (!isFinite(v) || Math.floor(v) !== v || Math.abs(v) > NNEP_SAFE_INT) throw new Error("unsafe integer");
+        if (v >= -2147483648 && v <= 2147483647) { out = [2, 0, 0, 0, 0]; nnepWriteBE32(out, 1, v); return out; }
+        neg = v < 0; n = Math.abs(v); hi = Math.floor(n / 4294967296); lo = n - hi * 4294967296;
+        if (neg) { if (lo !== 0) { hi++; lo = 4294967296 - lo; } hi = -hi; }
+        return nnepWriteInt64(v);
     }
-    return out;
-}
-
-function nnepDecodeKV(data) {
-    var map = {}, off = 0, len = data.length;
-    while (off < len) {
-        if (len - off < 2) return null;
-        var kLen = ((data[off] & 0xff) << 8) | (data[off + 1] & 0xff);
-        off += 2;
-        if (len - off < kLen + 4) return null;
-        var key = nnepBytesToStr(data, off, kLen);
-        off += kLen;
-        var vLen = nnepReadBE32(data, off);
-        off += 4;
-        if (vLen > len - off) return null;
-        map["k_" + key] = nnepSlice(data, off, vLen);
-        off += vLen;
-    }
-    return map;
-}
-
-function nnepRandomBytes(n) {
-    var out = [], i;
-    var seed = (new Date()).getTime();
-    for (i = 0; i < n; i++) {
-        out[i] = (Math.floor(Math.random() * 256) ^ ((seed >>> ((i % 4) * 8)) & 0xff)) & 0xff;
-    }
-    return out;
-}
-
-function nnepRuntimeVersion() {
-    if (typeof ScriptEngine === "function" && typeof ScriptEngineMajorVersion === "function") {
-        return ScriptEngine() + " " + ScriptEngineMajorVersion() + "." + ScriptEngineMinorVersion();
-    }
-    return "Classic-ASP-JScript";
-}
-
-function nnepIsValidId(s) {
-    return typeof s === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(s);
-}
-
-function nnepIsValidVer(s) {
-    return typeof s === "string" && /^[A-Za-z0-9._+-]{1,32}$/.test(s);
-}
-
-function nnepErrMsg(e) {
-    if (!e) return "unknown error";
-    if (e.message) return "" + e.message;
-    if (e.description) return "" + e.description;
-    return "" + e;
-}
-
-function nnepErrEntries(rt, code, detail) {
-    var entries = [
-        ["status", nnepStrToBytes("error")],
-        ["error", nnepStrToBytes(code)],
-        ["runtime", rt]
-    ];
-    if (detail) {
-        var db = nnepStrToBytes("" + detail);
-        if (db.length > NNEP_MAX_ERR_DETAIL) db = nnepSlice(db, 0, NNEP_MAX_ERR_DETAIL);
-        entries.push(["error_detail", db]);
-    }
-    return entries;
-}
-
-function nnepGetReqStr(req, key) {
-    var b = req["k_" + key];
-    return b ? nnepBytesToStr(b, 0, b.length) : "";
-}
-
-function nnepRemoveFromArr(arr, val) {
-    var i;
-    for (i = 0; i < arr.length; i++) {
-        if (arr[i] === val) {
-            arr.splice(i, 1);
-            return;
+    if (typeof v === "string") { vb = nnepStrToBytes(v); out = [4, 0, 0, 0, 0]; nnepWriteBE32(out, 1, vb.length); return nnepConcat(out, vb); }
+    if (nnepIsBin(v)) { out = [5, 0, 0, 0, 0]; nnepWriteBE32(out, 1, v.length); return nnepConcat(out, v); }
+    if (typeof v === "object") {
+        if (v._ntlvType === "int64") return nnepWriteInt64(v.value);
+        if (typeof v.length === "number") {
+            out = [6, 0, 0, 0, 0]; nnepWriteBE32(out, 1, v.length);
+            for (i = 0; i < v.length; i++) out = nnepConcat(out, nnepWriteValue(v[i], depth + 1, st)); return out;
         }
+        keys = []; for (k in v) if (Object.prototype.hasOwnProperty.call(v, k)) keys.push(k); keys.sort();
+        out = [7, 0, 0, 0, 0]; nnepWriteBE32(out, 1, keys.length);
+        for (i = 0; i < keys.length; i++) { var outKey = keys[i].substr(0, 2) === "k_" ? keys[i].substr(2) : keys[i]; kb = nnepStrToBytes(outKey); if (kb.length > 65535) throw new Error("map key too long"); out.push((kb.length >>> 8) & 255, kb.length & 255); out = nnepConcat(out, kb); out = nnepConcat(out, nnepWriteValue(v[keys[i]], depth + 1, st)); }
+        return out;
     }
+    throw new Error("unsupported NTLV value");
 }
-
-function nnepCompilePlugin(srcBytes) {
-    var src = nnepBytesToStr(srcBytes, 0, srcBytes.length);
-    return new Function("action", "ctx", src);
+function nnepDecodeNTLV(raw) {
+    if (!raw || raw.length === 0) return null;
+    var st = { off: 0, n: 0, raw: raw };
+    try { var v = nnepReadValue(st, 0); return st.off === raw.length ? v : null; } catch (e) { return null; }
 }
-
-function nnepClosePlugin(fn) {
-    if (!fn) return;
-    try {
-        fn("close", { get: function () { return null; }, getStr: function () { return null; }, put: function () {}, toBytes: nnepStrToBytes, fromBytes: function (b) { return nnepBytesToStr(b, 0, b.length); } });
-    } catch (ignored) {
-    }
-}
-
-function NoOneConnector(pskBytes, forceCacheMode) {
-    if (!pskBytes || pskBytes.length !== 32) throw new Error("PSK must be 32 bytes");
-    var psk = pskBytes;
-    var tagHash = nnepSha256(nnepConcat(nnepStrToBytes("NNEP-TAG"), psk));
-    this.magic = [tagHash[0], tagHash[1]];
-    this.encKey = nnepHmacSha256(psk, nnepStrToBytes("NNEP-ENC"));
-    this.macKey = nnepHmacSha256(psk, nnepStrToBytes("NNEP-MAC"));
-    if (forceCacheMode) {
-        this.cacheMode = forceCacheMode;
-    } else if (typeof Request !== "undefined") {
-        this.cacheMode = "ephemeral";
-    } else {
-        this.cacheMode = "process_mem";
-    }
-    this.pluginCache = {};
-    this.lruOrder = [];
-    this.cacheBytes = 0;
-}
-
-NoOneConnector.prototype._putCache = function (id, entry) {
-    var evicted = [];
-    var pk = "p_" + id;
-    var old = this.pluginCache[pk];
-    if (old) {
-        delete this.pluginCache[pk];
-        nnepRemoveFromArr(this.lruOrder, id);
-        this.cacheBytes -= old.size;
-        if (this.cacheBytes < 0) this.cacheBytes = 0;
-        nnepClosePlugin(old.fn);
-    }
-    while (this.lruOrder.length > 0 && (this.lruOrder.length >= NNEP_MAX_CACHED || this.cacheBytes + entry.size > NNEP_MAX_CACHE_BYTES)) {
-        var oldestId = this.lruOrder.shift();
-        var ev = this.pluginCache["p_" + oldestId];
-        if (ev) {
-            delete this.pluginCache["p_" + oldestId];
-            this.cacheBytes -= ev.size;
-            if (this.cacheBytes < 0) this.cacheBytes = 0;
-            nnepClosePlugin(ev.fn);
-            evicted.push(oldestId);
-        }
-    }
-    this.pluginCache[pk] = entry;
-    this.lruOrder.push(id);
-    this.cacheBytes += entry.size;
-    return evicted;
-};
-
-NoOneConnector.prototype._touchLru = function (id) {
-    nnepRemoveFromArr(this.lruOrder, id);
-    this.lruOrder.push(id);
-};
-
-NoOneConnector.prototype._handlePluginLoad = function (req, rt) {
-    if (this.cacheMode === "ephemeral") {
-        return nnepErrEntries(rt, "cache_unsupported", "ephemeral ASP runtime does not support staging");
-    }
-    var id = nnepGetReqStr(req, "plugin_id");
-    if (!nnepIsValidId(id)) return nnepErrEntries(rt, "invalid_plugin_id", "invalid plugin_id");
-    var ver = nnepGetReqStr(req, "plugin_ver");
-    if (!nnepIsValidVer(ver)) return nnepErrEntries(rt, "invalid_plugin_ver", "invalid plugin_ver");
-    var payload = req["k_payload"];
-    if (!payload || payload.length === 0) return nnepErrEntries(rt, "invalid_payload", "missing payload");
-    if (payload.length > NNEP_MAX_PAYLOAD) return nnepErrEntries(rt, "payload_too_large", "payload exceeds limit");
-
-    var actualSha = nnepSha256(payload);
-    var expectSha = req["k_sha256"];
-    if (expectSha) {
-        if (expectSha.length !== 32) return nnepErrEntries(rt, "invalid_payload", "sha256 must be 32 bytes");
-        if (!nnepConstEq(actualSha, expectSha)) return nnepErrEntries(rt, "digest_mismatch", "payload sha256 mismatch");
-    }
-
-    var existing = this.pluginCache["p_" + id];
-    if (existing && existing.ver === ver && nnepConstEq(existing.sha256, actualSha)) {
-        this._touchLru(id);
-        return [
-            ["status", nnepStrToBytes("ok")],
-            ["runtime", rt],
-            ["plugin_id", nnepStrToBytes(id)],
-            ["plugin_ver", nnepStrToBytes(ver)],
-            ["already_loaded", nnepStrToBytes("1")]
-        ];
-    }
-
-    var fn;
-    try {
-        fn = nnepCompilePlugin(payload);
-    } catch (e) {
-        return nnepErrEntries(rt, "load_failed", nnepErrMsg(e));
-    }
-    var evicted = this._putCache(id, { id: id, ver: ver, sha256: actualSha, size: payload.length, hits: 0, fn: fn });
-    var resp = [
-        ["status", nnepStrToBytes("ok")],
-        ["runtime", rt],
-        ["plugin_id", nnepStrToBytes(id)],
-        ["plugin_ver", nnepStrToBytes(ver)],
-        ["already_loaded", nnepStrToBytes("0")]
-    ];
-    if (evicted.length > 0) resp.push(["evicted", nnepStrToBytes(evicted.join(","))]);
-    return resp;
-};
-
-NoOneConnector.prototype._handlePluginExec = function (req, rt) {
-    var id = nnepGetReqStr(req, "plugin_id");
-    var ver = nnepGetReqStr(req, "plugin_ver");
-    var payload = req["k_payload"];
-    var hasPayload = payload && payload.length > 0;
-    var wantCache = nnepGetReqStr(req, "cache") === "1";
-
-    var argsMap = {};
-    var rawArgs = req["k_args"];
-    if (rawArgs && rawArgs.length > 0) {
-        argsMap = nnepDecodeKV(rawArgs);
-        if (!argsMap) return nnepErrEntries(rt, "invalid_payload", "malformed args KV");
-    }
-
-    var entry = null, cacheHit = false, ephemeral = false;
-    if (hasPayload) {
-        if (payload.length > NNEP_MAX_PAYLOAD) return nnepErrEntries(rt, "payload_too_large", "payload exceeds limit");
-        if (wantCache) {
-            if (this.cacheMode === "ephemeral") return nnepErrEntries(rt, "cache_unsupported", "ephemeral runtime does not support cache=1");
-            if (!nnepIsValidId(id)) return nnepErrEntries(rt, "invalid_plugin_id", "plugin_id required when cache=1");
-            if (!nnepIsValidVer(ver)) return nnepErrEntries(rt, "invalid_plugin_ver", "plugin_ver required when cache=1");
-        } else if (id.length > 0 && !nnepIsValidId(id)) {
-            return nnepErrEntries(rt, "invalid_plugin_id", "invalid plugin_id");
-        }
-
-        var actualSha = nnepSha256(payload);
-        var expectSha = req["k_sha256"];
-        if (expectSha) {
-            if (expectSha.length !== 32) return nnepErrEntries(rt, "invalid_payload", "sha256 must be 32 bytes");
-            if (!nnepConstEq(actualSha, expectSha)) return nnepErrEntries(rt, "digest_mismatch", "payload sha256 mismatch");
-        }
-
-        if (wantCache) {
-            var existing = this.pluginCache["p_" + id];
-            if (existing && existing.ver === ver && nnepConstEq(existing.sha256, actualSha)) {
-                this._touchLru(id);
-                existing.hits++;
-                entry = existing;
-                cacheHit = true;
-            } else {
-                var fn;
-                try { fn = nnepCompilePlugin(payload); } catch (e) { return nnepErrEntries(rt, "load_failed", nnepErrMsg(e)); }
-                entry = { id: id, ver: ver, sha256: actualSha, size: payload.length, hits: 0, fn: fn };
-                this._putCache(id, entry);
-            }
-        } else {
-            var efn;
-            try { efn = nnepCompilePlugin(payload); } catch (e2) { return nnepErrEntries(rt, "load_failed", nnepErrMsg(e2)); }
-            entry = { id: id, ver: ver, sha256: actualSha, size: payload.length, hits: 0, fn: efn };
-            ephemeral = true;
-        }
-    } else {
-        if (!nnepIsValidId(id)) return nnepErrEntries(rt, "invalid_plugin_id", "plugin_id required when payload is absent");
-        entry = this.pluginCache["p_" + id];
-        if (!entry) return nnepErrEntries(rt, "plugin_not_found", "plugin not cached: " + id);
-        if (ver.length > 0 && entry.ver !== ver) return nnepErrEntries(rt, "plugin_version_mismatch", "cached=" + entry.ver + " requested=" + ver);
-        this._touchLru(id);
-        entry.hits++;
-        cacheHit = true;
-    }
-
-    var outEntries = [];
-    var ctx = {
-        get: function (k) { var v = argsMap["k_" + k]; return v ? v : null; },
-        getStr: function (k) { var v = argsMap["k_" + k]; return v ? nnepBytesToStr(v, 0, v.length) : null; },
-        put: function (k, v) {
-            var vb = (typeof v === "string") ? nnepStrToBytes(v) : v;
-            outEntries.push([k, vb]);
-        },
-        toBytes: nnepStrToBytes,
-        fromBytes: function (b) { return nnepBytesToStr(b, 0, b.length); }
-    };
-
-    var t0 = (new Date()).getTime();
-    var ok;
-    try {
-        ok = entry.fn("exec", ctx);
-    } catch (ex) {
-        if (ephemeral) nnepClosePlugin(entry.fn);
-        return nnepErrEntries(rt, "exec_failed", nnepErrMsg(ex));
-    }
-    var durMs = (new Date()).getTime() - t0;
-    if (ephemeral) nnepClosePlugin(entry.fn);
-
-    if (ok !== true) {
-        return nnepErrEntries(rt, "abi_mismatch", "plugin did not return true");
-    }
-
-    var encodedResult = nnepEncodeKV(outEntries);
-    if (encodedResult.length > NNEP_MAX_RESULT) {
-        return nnepErrEntries(rt, "result_too_large", "result exceeds limit");
-    }
-    var resp = [
-        ["status", nnepStrToBytes("ok")],
-        ["runtime", rt],
-        ["cache_hit", nnepStrToBytes(cacheHit ? "1" : "0")],
-        ["duration_ms", nnepStrToBytes("" + durMs)],
-        ["result", encodedResult]
-    ];
-    if (entry.id && entry.id.length > 0) resp.push(["plugin_id", nnepStrToBytes(entry.id)]);
-    if (entry.ver && entry.ver.length > 0) resp.push(["plugin_ver", nnepStrToBytes(entry.ver)]);
-    return resp;
-};
-
-NoOneConnector.prototype._handlePluginList = function (rt) {
-    var lines = [], i;
-    for (i = this.lruOrder.length - 1; i >= 0; i--) {
-        var e = this.pluginCache["p_" + this.lruOrder[i]];
-        if (!e) continue;
-        lines.push(e.id + "\t" + e.ver + "\t" + e.size + "\t" + e.hits + "\t" + nnepBytesToHex(e.sha256));
-    }
-    return [
-        ["status", nnepStrToBytes("ok")],
-        ["runtime", rt],
-        ["cache_mode", nnepStrToBytes(this.cacheMode)],
-        ["cache_count", nnepStrToBytes("" + lines.length)],
-        ["cache_cap", nnepStrToBytes("" + NNEP_MAX_CACHED)],
-        ["cache_bytes", nnepStrToBytes("" + this.cacheBytes)],
-        ["cache_max_bytes", nnepStrToBytes("" + NNEP_MAX_CACHE_BYTES)],
-        ["max_payload_bytes", nnepStrToBytes("" + NNEP_MAX_PAYLOAD)],
-        ["plugins", nnepStrToBytes(lines.join("\n"))]
-    ];
-};
-
-NoOneConnector.prototype._handlePluginUnload = function (req, rt) {
-    var id = nnepGetReqStr(req, "plugin_id");
-    if (id !== "*" && !nnepIsValidId(id)) {
-        return nnepErrEntries(rt, "invalid_plugin_id", "plugin_id must be valid id or *");
-    }
-    var unloaded = 0, i;
-    if (id === "*") {
-        unloaded = this.lruOrder.length;
-        for (i = 0; i < this.lruOrder.length; i++) {
-            var e = this.pluginCache["p_" + this.lruOrder[i]];
-            if (e) nnepClosePlugin(e.fn);
-        }
-        this.pluginCache = {};
-        this.lruOrder = [];
-        this.cacheBytes = 0;
-    } else {
-        var target = this.pluginCache["p_" + id];
-        if (target) {
-            delete this.pluginCache["p_" + id];
-            nnepRemoveFromArr(this.lruOrder, id);
-            this.cacheBytes -= target.size;
-            if (this.cacheBytes < 0) this.cacheBytes = 0;
-            nnepClosePlugin(target.fn);
-            unloaded = 1;
-        }
-    }
-    return [
-        ["status", nnepStrToBytes("ok")],
-        ["runtime", rt],
-        ["unloaded", nnepStrToBytes("" + unloaded)]
-    ];
-};
-
-NoOneConnector.prototype.handleInboundFrame = function (wire, nowUnixSec) {
-    if (!wire || wire.length < NNEP_MIN_FRAME) return null;
-    if ((wire[0] & 0xff) !== this.magic[0] || (wire[1] & 0xff) !== this.magic[1]) return null;
-    var ver = (wire[2] >>> 4) & 0x0f;
-    var flags = wire[2] & 0x0f;
-    if (ver !== NNEP_VER || (flags & NNEP_FLAG_RESP) !== 0) return null;
-
-    var reqTs = nnepReadBE32(wire, 3);
-    if (nowUnixSec > 0 && Math.abs(nowUnixSec - reqTs) > 300) return null;
-
-    var ctEnd = wire.length - NNEP_TAG_SIZE;
-    var wantTag = nnepHmacSha256(this.macKey, nnepSlice(wire, 0, ctEnd));
-    var diff = 0, i;
-    for (i = 0; i < NNEP_TAG_SIZE; i++) {
-        diff |= (wire[ctEnd + i] ^ wantTag[i]) & 0xff;
-    }
-    if (diff !== 0) return null;
-
-    var reqNonce = nnepSlice(wire, 3, 12);
-    var plain = nnepChaCha20Xor(this.encKey, 1, reqNonce, nnepSlice(wire, NNEP_HEADER_SIZE, ctEnd - NNEP_HEADER_SIZE));
-    var req = nnepDecodeKV(plain);
-    if (!req) return null;
-
-    var op = nnepGetReqStr(req, "op");
-    var rt = nnepStrToBytes(nnepRuntimeVersion());
-    var respEntries;
-    if (op === "ping") {
-        respEntries = [
-            ["status", nnepStrToBytes("ok")],
-            ["pong", nnepStrToBytes("1")],
-            ["runtime", rt]
-        ];
-    } else if (op === "echo") {
-        respEntries = [
-            ["status", nnepStrToBytes("ok")],
-            ["runtime", rt]
-        ];
-        if (req["k_data"]) respEntries.push(["data", req["k_data"]]);
-    } else if (this.installedOnly) {
-        var n = 0, key;
-        for (key in req) if (Object.prototype.hasOwnProperty.call(req, key)) n++;
-        if (op !== "plugin_exec" || nnepGetReqStr(req, "plugin_id") !== "diag.sys_info" || nnepGetReqStr(req, "plugin_ver") !== "1.0.0"
-                || n !== (req.k_args ? 4 : 3)) {
-            respEntries = nnepErrEntries(rt, "operation_denied", null);
-        } else {
-            var args = req.k_args ? nnepDecodeKV(req.k_args) : {};
-            if (!args) respEntries = nnepErrEntries(rt, "invalid_payload", null);
+function nnepReadValue(st, depth) {
+    if (depth > 16 || ++st.n > 16384 || st.off >= st.raw.length) throw new Error("NTLV limits");
+    var tag = st.raw[st.off++], n, i, out, key, kl, hi, lo;
+    if (tag === 0) return null;
+    if (tag === 1) { if (st.off >= st.raw.length || st.raw[st.off] > 1) throw new Error("invalid bool"); return st.raw[st.off++] === 1; }
+    if (tag === 2) { if (st.raw.length - st.off < 4) throw new Error("int32"); n = nnepReadBE32(st.raw, st.off); st.off += 4; return n >= 2147483648 ? n - 4294967296 : n; }
+    if (tag === 3) { if (st.raw.length - st.off < 8) throw new Error("int64"); hi = nnepReadBE32(st.raw, st.off); lo = nnepReadBE32(st.raw, st.off + 4); st.off += 8; if (hi >= 2147483648) hi -= 4294967296; n = hi * 4294967296 + lo; if (Math.abs(n) > NNEP_SAFE_INT) throw new Error("unsafe int64"); return { _ntlvType: "int64", value: n }; }
+    if (tag === 4 || tag === 5) { if (st.raw.length - st.off < 4) throw new Error("length field"); n = nnepReadBE32(st.raw, st.off); st.off += 4; if (n > st.raw.length - st.off) throw new Error("length"); out = nnepSlice(st.raw, st.off, n); st.off += n; return tag === 4 ? nnepBytesToStr(out, 0, n) : nnepBin(out); }
+    if (tag === 6 || tag === 7) {
+        if (st.raw.length - st.off < 4) throw new Error("container length field");
+        n = nnepReadBE32(st.raw, st.off); st.off += 4; if (n * (tag === 6 ? 1 : 3) > st.raw.length - st.off) throw new Error("container length"); out = tag === 6 ? [] : {};
+        for (i = 0; i < n; i++) {
+            if (tag === 6) out.push(nnepReadValue(st, depth + 1));
             else {
-                var out = [], start = new Date().getTime();
-                try {
-                    var ctx = { getStr: function(k) { return nnepGetReqStr(args, k) || null; },
-                        put: function(k, v) { out.push([k, typeof v === "string" ? nnepStrToBytes(v) : v]); }, toBytes: nnepStrToBytes };
-                    if (!nnepInstalledCollector("exec", ctx)) throw new Error("collector failed");
-                    var result = nnepEncodeKV(out);
-                    respEntries = result.length > NNEP_MAX_RESULT ? nnepErrEntries(rt, "result_too_large", null) : [
-                        ["status", nnepStrToBytes("ok")], ["runtime", rt], ["plugin_id", req.k_plugin_id], ["plugin_ver", req.k_plugin_ver],
-                        ["cache_hit", nnepStrToBytes("0")], ["duration_ms", nnepStrToBytes(String(new Date().getTime() - start))], ["result", result]];
-                } catch (e) { respEntries = nnepErrEntries(rt, "exec_failed", null); }
+                if (st.raw.length - st.off < 2) throw new Error("key length field");
+                kl = (st.raw[st.off] << 8) | st.raw[st.off + 1]; st.off += 2;
+                if (kl > st.raw.length - st.off) throw new Error("key length");
+                key = nnepBytesToStr(st.raw, st.off, kl); st.off += kl;
+                out["k_" + key] = nnepReadValue(st, depth + 1);
             }
         }
-    } else if (op === "relay") {
-        var fwdLen = req["k_frame"] ? req["k_frame"].length : 0;
-        respEntries = [
-            ["status", nnepStrToBytes("ok")],
-            ["forwarded_bytes", nnepStrToBytes("" + fwdLen)]
-        ];
-    } else if (op === "plugin_load") {
-        respEntries = this._handlePluginLoad(req, rt);
-    } else if (op === "plugin_exec") {
-        respEntries = this._handlePluginExec(req, rt);
-    } else if (op === "plugin_list") {
-        respEntries = this._handlePluginList(rt);
-    } else if (op === "plugin_unload") {
-        respEntries = this._handlePluginUnload(req, rt);
-    } else {
-        respEntries = nnepErrEntries(rt, "unknown_op", null);
+        return out;
     }
+    throw new Error("unknown tag");
+}
+function nnepEncodeMap(m) { return nnepEncodeNTLV(m || {}); }
+function nnepDecodeMap(raw) { if (!raw || raw.length === 0 || raw[0] !== 7) return null; return nnepDecodeNTLV(raw); }
+function nnepGet(req, key) { var v = req["k_" + key]; return v === undefined ? null : v; }
+function nnepGetStr(req, key) { return nnepText(nnepGet(req, key)); }
+function nnepPut(m, k, v) { m["k_" + k] = v; }
+function nnepErr(rt, code, detail) { var m = {}; nnepPut(m, "status", "error"); nnepPut(m, "error", code); nnepPut(m, "error_code", code); nnepPut(m, "runtime", rt); if (detail) nnepPut(m, "error_detail", nnepText(detail).substr(0, 512)); return m; }
+function nnepData(rt, data) { var m = {}; nnepPut(m, "status", "ok"); nnepPut(m, "runtime", rt); nnepPut(m, "data", data || {}); return m; }
+function nnepRuntimeLabel() { return "asp " + nnepRuntimeVersion(); }
+function nnepRuntimeVersion() { if (typeof ScriptEngine === "function") return ScriptEngine() + " " + ScriptEngineMajorVersion() + "." + ScriptEngineMinorVersion(); return "JScript"; }
+function nnepIsValidId(s) { return typeof s === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(s); }
+function nnepIsValidVer(s) { return typeof s === "string" && /^[A-Za-z0-9._+-]{1,32}$/.test(s); }
+function nnepErrMsg(e) { return e && (e.message || e.description) ? "" + (e.message || e.description) : "" + e; }
+function nnepRemoveFromArr(a, v) { var i; for (i = 0; i < a.length; i++) if (a[i] === v) { a.splice(i, 1); return; } }
+function nnepDeriveRespNonce(key, reqNonce, now, millis, counter) { var out = [], ctr = [0, 0, 0, 0], h; nnepWriteBE32(out, 0, now); nnepWriteBE32(ctr, 0, counter); h = nnepHmacSha256(key, nnepConcat(nnepConcat(reqNonce, nnepStrToBytes(millis)), ctr)); for (var i = 0; i < 8; i++) out[4 + i] = h[i]; return out; }
+function nnepRandomHex(n) { var seed = nnepStrToBytes(String(new Date().getTime()) + ":" + String(Math.random())); var h = nnepSha256(seed); return nnepBytesToHex(nnepSlice(h, 0, n)); }
 
-    var respPlain = nnepEncodeKV(respEntries);
-    var respTs = (nowUnixSec > 0 ? nowUnixSec : reqTs) >>> 0;
-    var respNonce = nnepRandomBytes(12);
-    nnepWriteBE32(respNonce, 0, respTs);
-
-    var respHdr = [this.magic[0], this.magic[1], (NNEP_VER << 4) | NNEP_FLAG_RESP];
-    for (i = 0; i < 12; i++) respHdr[3 + i] = respNonce[i];
-    var respCt = nnepChaCha20Xor(this.encKey, 1, respNonce, respPlain);
-    var respBody = nnepConcat(respHdr, respCt);
-    var respTag = nnepHmacSha256(this.macKey, respBody);
-    return nnepConcat(respBody, nnepSlice(respTag, 0, NNEP_TAG_SIZE));
+function NoOneConnector(pskBytes, siteBaseID, runtimeFlags) {
+    if (!pskBytes || pskBytes.length !== 32) throw new Error("PSK must be 32 bytes");
+    var force = null;
+    if (typeof siteBaseID === "string") { force = siteBaseID; siteBaseID = null; runtimeFlags = 0; }
+    if (typeof runtimeFlags === "string") { force = runtimeFlags; runtimeFlags = 0; }
+    if (!siteBaseID) siteBaseID = nnepSlice(nnepSha256(nnepConcat(nnepStrToBytes("NNEP2-EP"), pskBytes)), 0, 12);
+    if (siteBaseID.length !== 12) throw new Error("SiteBaseID must be 12 bytes");
+    this.siteBaseID = siteBaseID;
+    var prk = nnepHmacSha256(siteBaseID, pskBytes);
+    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep2/magic\x01")), 0, 2);
+    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/c2e/enc\x01"));
+    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/c2e/mac\x01"));
+    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/e2c/enc\x01"));
+    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/e2c/mac\x01"));
+    this.runtimeFlags = runtimeFlags || 0;
+    this.cacheMode = force || ((typeof Request !== "undefined") ? "ephemeral" : "process_mem");
+    this.endpointID = nnepConcat(siteBaseID, [0, 0, 0, 0]);
+    this.bootInstanceID = nnepRandomHex(8);
+    this.pluginCache = {}; this.lruOrder = []; this.cacheBytes = 0;
+    this.replayRing = new Array(256); this.replayNext = 0; this.replayCount = 0; this.responseCounter = 0;
+}
+NoOneConnector.prototype._acceptNonce = function(nonce) {
+    if (this.cacheMode !== "process_mem") return true;
+    var key = nnepBytesToHex(nonce), i;
+    for (i = 0; i < this.replayCount; i++) if (this.replayRing[i] === key) return false;
+    this.replayRing[this.replayNext] = key; this.replayNext = (this.replayNext + 1) % 256; if (this.replayCount < 256) this.replayCount++; return true;
 };
-
+NoOneConnector.prototype.handleInboundFrame = function(wire, nowUnixSec) {
+    if (!wire || wire.length < 72 || wire.length > 72 + NNEP_MAX_FRAME_PAYLOAD) return null;
+    if (wire[0] !== this.magic[0] || wire[1] !== this.magic[1] || (wire[2] >>> 4) !== 2) return null;
+    var mode = wire[2] & 15, flags = wire[3], n = nnepReadBE32(wire, 52), streamID = nnepReadBE32(wire, 48), now = nowUnixSec || Math.floor(new Date().getTime() / 1000);
+    if (mode > 7 || (flags & 1) || streamID !== 0 || n > NNEP_MAX_FRAME_PAYLOAD || wire.length !== 72 + n) return null;
+    for (var i = 0; i < 12; i++) if (wire[4 + i] !== this.siteBaseID[i]) return null;
+    var reqNonce = nnepSlice(wire, 20, 12);
+    if (Math.abs(now - nnepReadBE32(wire, 20)) > 120) return null;
+    var want = nnepHmacSha256(this.c2eMacKey, nnepSlice(wire, 0, wire.length - 16)), diff = 0;
+    for (i = 0; i < 16; i++) diff |= wire[wire.length - 16 + i] ^ want[i];
+    if (diff || !this._acceptNonce(reqNonce)) return null;
+    var trace = nnepSlice(wire, 32, 16), plain = nnepChaCha20Xor(this.c2eEncKey, 1, reqNonce, nnepSlice(wire, 56, n));
+    if (mode === 7 && n === 0) return this._pack(mode, [], 0, trace, now, reqNonce);
+    if (mode !== 0 && mode !== 1) return null;
+    var req = nnepDecodeMap(plain); if (!req) return null;
+    var resp;
+    try { resp = mode === 1 ? this._handshake(req) : this._dispatch(req); } catch (e) { resp = nnepErr(nnepRuntimeLabel(), "exec_failed", nnepErrMsg(e)); }
+    nnepPut(resp, "boot_instance_id", this.bootInstanceID);
+    var out = nnepEncodeMap(resp), outFlags = nnepGetStr(resp, "status") === "error" ? 16 : 0;
+    if (out.length > NNEP_MAX_FRAME_PAYLOAD) { out = nnepEncodeMap(nnepErr(nnepRuntimeLabel(), "result_too_large", null)); outFlags = 16; }
+    return this._pack(mode, out, outFlags, trace, now, reqNonce);
+};
+NoOneConnector.prototype._pack = function(mode, plain, flags, trace, now, reqNonce) {
+    this.responseCounter++;
+    var millis = String(new Date().getTime()), nonce = nnepDeriveRespNonce(this.e2cMacKey, reqNonce, now, millis, this.responseCounter);
+    var h = [this.magic[0], this.magic[1], (2 << 4) | mode, flags | 1];
+    h = nnepConcat(h, this.endpointID); h = nnepConcat(h, nonce); h = nnepConcat(h, trace); h = nnepConcat(h, [0, 0, 0, 0, 0, 0, 0, 0]); nnepWriteBE32(h, 48, 0); nnepWriteBE32(h, 52, plain.length);
+    var ct = nnepChaCha20Xor(this.e2cEncKey, 1, nonce, plain), body = nnepConcat(h, ct);
+    return nnepConcat(body, nnepSlice(nnepHmacSha256(this.e2cMacKey, body), 0, 16));
+};
+NoOneConnector.prototype._handshake = function(req) {
+    if (nnepNumber(nnepGet(req, "ver"), 0) !== 2) return nnepErr(nnepRuntimeLabel(), "version_mismatch", null);
+    var resident = this.cacheMode === "process_mem", cached = this._cachedPlugins(), m = nnepData(nnepRuntimeLabel(), null);
+    nnepPut(m, "runtime", { language: "asp", version: nnepRuntimeVersion(), container: "iis-asp", os: "Windows_NT", arch: "AMD64", work_dir: this._workDir(), path_sep: "\\", worker_model: resident ? "resident" : "request", reactive: false });
+    nnepPut(m, "capabilities", { memory_resident: resident, local_cache_store: resident ? "process_mem" : "none", websocket_upgrade: false, http2_trailers: false, chunked_streaming: false, reverse_outbound: false, stream_staged: false, host_track: "" });
+    nnepPut(m, "limits", { max_payload_bytes: NNEP_MAX_PAYLOAD, max_cache_bytes: NNEP_MAX_CACHE_BYTES, max_cached_plugins: 16 });
+    nnepPut(m, "cached_plugins", cached); nnepPut(m, "builtin_apis", ["sys.env_probe"]); return m;
+};
+NoOneConnector.prototype._workDir = function() { try { return "" + Server.MapPath("/"); } catch (e) { return ""; } };
+NoOneConnector.prototype._dispatch = function(req) {
+    var op = nnepGetStr(req, "op"), rt = nnepRuntimeLabel();
+    if (op === "ping") { var p = {}; nnepPut(p, "status", "ok"); nnepPut(p, "pong", "1"); nnepPut(p, "runtime", rt); return p; }
+    if (op === "echo") { var e = {}; for (var k in req) if (Object.prototype.hasOwnProperty.call(req, k) && k !== "k_op") e[k] = req[k]; nnepPut(e, "status", "ok"); nnepPut(e, "runtime", rt); return e; }
+    if (op === "transport_stage") return nnepErr(rt, "capability_unsupported", null);
+    if (this.installedOnly && op !== "plugin_exec" && !(op === "api.call" && nnepGetStr(req, "method") === "sys.env_probe")) return nnepErr(rt, "operation_denied", null);
+    if (op === "api.call") return this._api(nnepGetStr(req, "method"), nnepGet(req, "args") || {});
+    if (op === "plugin_load") return this._pluginLoad(req);
+    if (op === "plugin_exec") return this._pluginExec(req, this.allowInlineStageless === true && nnepIsBin(nnepGet(req, "payload")) && !nnepBool(nnepGet(req, "cache")));
+    if (op === "plugin_list") return this._pluginList();
+    if (op === "plugin_unload") return this._pluginUnload(req);
+    return nnepErr(rt, "unknown_op", null);
+};
+NoOneConnector.prototype._api = function(method, args) {
+    if (method !== "sys.env_probe") return nnepErr(nnepRuntimeLabel(), "unknown_api", null);
+    if (this.installedOnly) return this._installedExec({ k_plugin_id: "diag.sys_info", k_plugin_ver: "1.0.0", k_args: args });
+    var data = {}, env = {}, caps = this._handshake({ k_ver: 2 }); nnepPut(data, "runtime", nnepGet(caps, "runtime"));
+    try { var shell = Server.CreateObject("WScript.Shell"), proc = shell.Environment("PROCESS"), en = new Enumerator(proc); for (; !en.atEnd(); en.moveNext()) { var pair = "" + en.item(), eq = pair.indexOf("="); if (eq > 0) env["k_" + pair.substr(0, eq)] = pair.substr(eq + 1); } } catch (e) { nnepPut(data, "warning", "env_unavailable"); }
+    nnepPut(data, "env", env); nnepPut(data, "temp_dir", this._tempDir()); nnepPut(data, "memory", { model: "request_scoped" }); return nnepData(nnepRuntimeLabel(), data);
+};
+NoOneConnector.prototype._tempDir = function() { try { return "" + Server.CreateObject("Scripting.FileSystemObject").GetSpecialFolder(2); } catch (e) { return ""; } };
+NoOneConnector.prototype._cachedPlugins = function() { var out = [], i, e; for (i = 0; i < this.lruOrder.length; i++) { e = this.pluginCache["p_" + this.lruOrder[i]]; if (e) out.push(e.id + "@" + e.ver); } return out; };
+NoOneConnector.prototype._putCache = function(id, e) {
+    var old = this.pluginCache["p_" + id], evicted = [], oldest, item;
+    if (old) { delete this.pluginCache["p_" + id]; nnepRemoveFromArr(this.lruOrder, id); this.cacheBytes -= old.size; this._close(old.fn); }
+    while (this.lruOrder.length && (this.lruOrder.length >= 16 || this.cacheBytes + e.size > NNEP_MAX_CACHE_BYTES)) { oldest = this.lruOrder.shift(); item = this.pluginCache["p_" + oldest]; delete this.pluginCache["p_" + oldest]; this.cacheBytes -= item.size; this._close(item.fn); evicted.push(oldest); }
+    this.pluginCache["p_" + id] = e; this.lruOrder.push(id); this.cacheBytes += e.size; return evicted;
+};
+NoOneConnector.prototype._touch = function(id) { nnepRemoveFromArr(this.lruOrder, id); this.lruOrder.push(id); };
+NoOneConnector.prototype._compile = function(src) { return new Function("action", "ctx", nnepBytesToStr(src, 0, src.length)); };
+NoOneConnector.prototype._close = function(fn) { try { fn("close", { get: function() { return null; }, getStr: function() { return null; }, put: function() {}, toBytes: nnepStringBytes, fromBytes: nnepText }); } catch (e) {} };
+NoOneConnector.prototype._load = function(id, ver, payload, expect) {
+    if (!nnepIsValidId(id)) return { error: "invalid_plugin_id" }; if (!nnepIsValidVer(ver)) return { error: "invalid_plugin_ver" };
+    if (!nnepIsBin(payload) || payload.length === 0 || payload.length > NNEP_MAX_PAYLOAD) return { error: "invalid_payload" };
+    var sha = nnepSha256(payload); if (expect && (expect.length !== 32 || !nnepConstEq(expect, sha))) return { error: "digest_mismatch" };
+    var old = this.pluginCache["p_" + id]; if (old && old.ver === ver && nnepConstEq(old.sha256, sha)) { this._touch(id); return { entry: old, loaded: false, evicted: [] }; }
+    try { var fn = this._compile(payload), e = { id: id, ver: ver, sha256: sha, size: payload.length, hits: 0, fn: fn }; return { entry: e, loaded: true, evicted: this._putCache(id, e) }; } catch (ex) { return { error: "load_failed", detail: nnepErrMsg(ex) }; }
+};
+NoOneConnector.prototype._pluginLoad = function(req) {
+    if (this.cacheMode !== "process_mem") return nnepErr(nnepRuntimeLabel(), "cache_unsupported", null);
+    var id = nnepGetStr(req, "plugin_id"), ver = nnepGetStr(req, "plugin_ver"), r = this._load(id, ver, nnepGet(req, "payload"), nnepGet(req, "sha256")); if (r.error) return nnepErr(nnepRuntimeLabel(), r.error, r.detail);
+    var m = nnepData(nnepRuntimeLabel(), { plugin_id: id, plugin_ver: ver, already_loaded: r.loaded ? "0" : "1", evicted: r.evicted }); nnepPut(m, "plugin_id", id); nnepPut(m, "plugin_ver", ver); nnepPut(m, "already_loaded", r.loaded ? "0" : "1"); return m;
+};
+NoOneConnector.prototype._ctx = function(args) {
+    var out = {};
+    return { out: out, get: function(k) { return nnepGet(args, k); }, getStr: function(k) { var v = nnepGet(args, k); return v === null ? null : nnepText(v); }, getMap: function(k) { return nnepGet(args, k); }, getList: function(k) { return nnepGet(args, k); }, put: function(k, v) { nnepPut(out, k, typeof v === "string" ? v : v); }, putBytes: function(k, v) { nnepPut(out, k, nnepBin(v)); }, toBytes: nnepStringBytes, fromBytes: nnepText };
+};
+NoOneConnector.prototype._installedExec = function(req) {
+    var id = nnepGetStr(req, "plugin_id"), ver = nnepGetStr(req, "plugin_ver");
+    if (id !== "diag.sys_info" || (ver !== "1.0.0" && ver !== "2.0.0") || typeof nnepInstalledCollector !== "function") return nnepErr(nnepRuntimeLabel(), "operation_denied", null);
+    var ctx = this._ctx(nnepGet(req, "args") || {}), start = new Date().getTime();
+    try { if (!nnepInstalledCollector("exec", ctx)) return nnepErr(nnepRuntimeLabel(), "exec_failed", null); } catch (e) { return nnepErr(nnepRuntimeLabel(), "exec_failed", nnepErrMsg(e)); }
+    var m = nnepData(nnepRuntimeLabel(), ctx.out); nnepPut(m, "result", ctx.out); nnepPut(m, "plugin_id", id); nnepPut(m, "plugin_ver", ver); nnepPut(m, "cache_hit", "0"); nnepPut(m, "duration_ms", String(new Date().getTime() - start)); return m;
+};
+NoOneConnector.prototype._pluginExec = function(req, inline) {
+    if (this.installedOnly && !inline) return this._installedExec(req);
+    var id = nnepGetStr(req, "plugin_id"), ver = nnepGetStr(req, "plugin_ver"), payload = nnepGet(req, "payload"), entry = null, hit = false, eph = false, r;
+    if (nnepIsBin(payload) && payload.length) {
+        if (nnepBool(nnepGet(req, "cache"))) { if (this.cacheMode !== "process_mem") return nnepErr(nnepRuntimeLabel(), "cache_unsupported", null); r = this._load(id, ver, payload, nnepGet(req, "sha256")); if (r.error) return nnepErr(nnepRuntimeLabel(), r.error, r.detail); entry = r.entry; hit = !r.loaded; }
+        else { if (!nnepIsValidId(id) || !nnepIsValidVer(ver)) return nnepErr(nnepRuntimeLabel(), "invalid_plugin_id", null); if (payload.length > NNEP_MAX_PAYLOAD) return nnepErr(nnepRuntimeLabel(), "payload_too_large", null); var sha = nnepSha256(payload), expect = nnepGet(req, "sha256"); if (expect && !nnepConstEq(expect, sha)) return nnepErr(nnepRuntimeLabel(), "digest_mismatch", null); try { entry = { id: id, ver: ver, sha256: sha, size: payload.length, hits: 0, fn: this._compile(payload) }; eph = true; } catch (ex) { return nnepErr(nnepRuntimeLabel(), "load_failed", nnepErrMsg(ex)); } }
+    } else { entry = this.pluginCache["p_" + id]; if (!entry) return nnepErr(nnepRuntimeLabel(), "plugin_not_staged", null); if (ver && ver !== entry.ver) return nnepErr(nnepRuntimeLabel(), "plugin_version_mismatch", null); this._touch(id); hit = true; }
+    var ctx = this._ctx(nnepGet(req, "args") || {}), start = new Date().getTime(), ok;
+    try { ok = entry.fn("exec", ctx); } catch (e2) { if (eph) this._close(entry.fn); return nnepErr(nnepRuntimeLabel(), "exec_failed", nnepErrMsg(e2)); }
+    if (eph) this._close(entry.fn); if (ok !== true) return nnepErr(nnepRuntimeLabel(), "abi_mismatch", null); entry.hits++;
+    var m = nnepData(nnepRuntimeLabel(), ctx.out); nnepPut(m, "result", ctx.out); nnepPut(m, "plugin_id", id); nnepPut(m, "plugin_ver", entry.ver); nnepPut(m, "cache_hit", hit ? "1" : "0"); nnepPut(m, "duration_ms", String(new Date().getTime() - start)); return m;
+};
+NoOneConnector.prototype._pluginList = function() { var details = [], i, e; for (i = this.lruOrder.length - 1; i >= 0; i--) { e = this.pluginCache["p_" + this.lruOrder[i]]; details.push({ plugin_id: e.id, plugin_ver: e.ver, size: e.size, hits: e.hits, sha256: nnepBytesToHex(e.sha256) }); } return { k_status: "ok", k_runtime: nnepRuntimeLabel(), k_cache_mode: this.cacheMode === "process_mem" ? "process_mem" : "none", k_cache_count: details.length, k_cache_cap: 16, k_cache_bytes: this.cacheBytes, k_cache_max_bytes: NNEP_MAX_CACHE_BYTES, k_max_payload_bytes: NNEP_MAX_PAYLOAD, k_plugins: this._cachedPlugins(), k_plugin_details: details }; };
+NoOneConnector.prototype._pluginUnload = function(req) { var id = nnepGetStr(req, "plugin_id"), count = 0, i, e; if (id !== "*" && !nnepIsValidId(id)) return nnepErr(nnepRuntimeLabel(), "invalid_plugin_id", null); if (id === "*") { for (i = 0; i < this.lruOrder.length; i++) { e = this.pluginCache["p_" + this.lruOrder[i]]; this._close(e.fn); count++; } this.pluginCache = {}; this.lruOrder = []; this.cacheBytes = 0; } else { e = this.pluginCache["p_" + id]; if (e) { delete this.pluginCache["p_" + id]; nnepRemoveFromArr(this.lruOrder, id); this.cacheBytes -= e.size; this._close(e.fn); count = 1; } } return { k_status: "ok", k_runtime: nnepRuntimeLabel(), k_unloaded: count }; };
+function nnepCompilePlugin(src) { return new Function("action", "ctx", nnepBytesToStr(src, 0, src.length)); }
+function nnepClosePlugin(fn) { try { fn("close", {}); } catch (e) {} }
+function nnepEncodeKV(entries) { var m = {}; for (var i = 0; i < entries.length; i++) nnepPut(m, entries[i][0], nnepBin(entries[i][1])); return nnepEncodeMap(m); }
+function nnepDecodeKV(data) { return nnepDecodeMap(data); }
+function nnepConstEq(a, b) { if (!a || !b || a.length !== b.length) return false; var d = 0; for (var i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; }
+function nnepIsValidPluginId(s) { return nnepIsValidId(s); }
+function nnepErrEntries(rt, code, detail) { return nnepErr(rt, code, detail); }
 // Classic ASP IIS HTTP entry point (IIFE-isolated so connector keys never leak into global scope)
 function nnepAspBinToBytes(bin) {
     if (bin && typeof bin.length === "number") return bin;
@@ -772,9 +541,13 @@ function nnepAspBytesToBin(arr) {
         if (hex.length !== 64 || /[^0-9a-fA-F]/.test(hex)) return;
         var totalBytes = parseInt(Request.TotalBytes, 10);
         if (!(totalBytes > 0)) return;
-        var conn = new NoOneConnector(nnepHexToBytes(hex));
-        conn.installedOnly = true;
+        var baseHex = "";
+        try { baseHex = String(Application("NOONE_SITE_BASE_ID_HEX")); } catch (ignoredBase) {}
+        var baseID = baseHex.length === 24 && !/[^0-9a-fA-F]/.test(baseHex) ? nnepHexToBytes(baseHex) : null;
         var inbound = nnepAspBinToBytes(Request.BinaryRead(totalBytes));
+        var conn = new NoOneConnector(nnepHexToBytes(hex), baseID, 0);
+        if ((inbound[3] & 4) !== 0) conn.allowInlineStageless = true;
+        else conn.installedOnly = true;
         var nowSec = (typeof NNEP_NOW_OVERRIDE === "number") ? NNEP_NOW_OVERRIDE : Math.floor((new Date()).getTime() / 1000);
         var outbound = conn.handleInboundFrame(inbound, nowSec);
         if (outbound !== null) {

@@ -236,9 +236,22 @@ func main() {
 		}
 	}()
 
+	warmCtx, cancelWarm := context.WithCancel(context.Background())
+	go func() {
+		ctx, cancel := context.WithTimeout(warmCtx, 20*time.Second)
+		defer cancel()
+		st := appSvc.JavaGenStatus(ctx)
+		if !st.Available {
+			log.Printf("javagen runtime unavailable: %s", st.Reason)
+			return
+		}
+		log.Printf("javagen runtime ready: dir=%s servers=%d packer_groups=%d", st.Dir, len(st.Servers), len(st.Packers))
+	}()
+
 	var shutdownOnce sync.Once
 	shutdownServers := func() {
 		shutdownOnce.Do(func() {
+			cancelWarm()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = mcpSrv.Stop(ctx)

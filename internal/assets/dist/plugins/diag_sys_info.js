@@ -28,7 +28,10 @@ function readSmall(p, max) {
 module.exports = {
   exec(args) {
     const warnings = [];
-    const arg = (k, d) => (args && args[k] && args[k].length > 0 ? args[k].toString('utf8') : d);
+    const arg = (k, d) => {
+      if (!args || args[k] === undefined || args[k] === null) return d;
+      return Buffer.isBuffer(args[k]) ? (args[k].length ? args[k].toString('utf8') : d) : String(args[k]);
+    };
     const ov = (k, d) => { const v = arg(k, ''); return v === '1' || v === 'true' ? true : (v === '0' || v === 'false' ? false : d); };
     const hasSec = (csv, n) => (',' + csv + ',').indexOf(',' + n + ',') !== -1;
 

@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"noone/internal/app"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
 	"noone/internal/fsmanager"
-	"noone/internal/nnep"
 )
 
 type fakePathSaver struct {
@@ -63,13 +65,13 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 	var seenChunkSizes []int
 	var seenAlgos []string
 
-	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ nnep.DerivedKeys, _ nnep.Header, req map[string][]byte) (map[string][]byte, error) {
+	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ envelope.DerivedKeys, _ envelope.Header, req map[string][]byte) (map[string][]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if string(req["op"]) == nnep.OpPluginLoad {
-			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(nnep.CacheModeVMContext)}, nil
+		if string(req["op"]) == session.OpPluginLoad {
+			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
 		}
-		args, _ := nnep.DecodeKV(req["args"])
+		args, _ := ntlv.DecodeLegacyMap(req["args"])
 		action := string(args["action"])
 		target := string(args["path"])
 		var res map[string][]byte
@@ -161,13 +163,13 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 		default:
 			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
-		resBytes, _ := nnep.EncodeKV(res)
+		resBytes, _ := ntlv.EncodeLegacyMap(res)
 		return map[string][]byte{
 			"status":      []byte("ok"),
 			"runtime":     []byte("node"),
 			"plugin_id":   []byte(fsmanager.PluginID),
 			"plugin_ver":  []byte(fsmanager.PluginVer),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
+			"cache_mode":  []byte(session.CacheModeVMContext),
 			"duration_ms": []byte("2"),
 			"result":      resBytes,
 		}, nil

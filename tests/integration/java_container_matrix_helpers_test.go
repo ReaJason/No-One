@@ -24,8 +24,10 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"noone/internal/app"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/traffic"
+	"noone/internal/diag"
 	"noone/internal/javagen"
-	"noone/internal/nnep"
 	"noone/internal/scriptgen"
 )
 
@@ -34,6 +36,10 @@ const (
 	javaMatrixInjectName         = "noone-matrix.jsp"
 	javaMatrixBusinessName       = "noone-business.jsp"
 	javaMatrixServletPath        = "/noone"
+	javaMatrixRawWSPath          = "/ws"
+	javaMatrixRawWSProfileID     = "nnep-ws-channel-v1"
+	javaMatrixRawWSGateHeader    = "X-WS-Channel"
+	javaMatrixRawWSGateValue     = "live"
 	javaMatrixPort               = "8080/tcp"
 	javaMatrixStartWait          = 240 * time.Second
 	javaMatrixJSPWait            = 180 * time.Second
@@ -64,6 +70,7 @@ type javaMatrixTarget struct {
 type javaMatrixComponent struct {
 	name       string
 	standalone bool
+	rawWS      bool
 }
 
 type javaMatrixCase struct {
@@ -485,10 +492,20 @@ func javaMatrixComponentName(tc javaMatrixCase) string {
 }
 
 func javaMatrixEndpointPath(tc javaMatrixCase) string {
+	if tc.component.rawWS {
+		return javaMatrixRawWSPath
+	}
 	if tc.component.standalone {
 		return javaMatrixServletPath
 	}
 	return "/" + javaMatrixBusinessName
+}
+
+func javaMatrixEndpointURL(ctr *javaMatrixContainer, tc javaMatrixCase) string {
+	if tc.component.rawWS {
+		return "ws://" + strings.TrimPrefix(ctr.baseURL, "http://") + ctr.contextPath + javaMatrixEndpointPath(tc)
+	}
+	return ctr.baseURL + ctr.contextPath + javaMatrixEndpointPath(tc)
 }
 
 func generateJavaMatrixScript(
@@ -498,6 +515,7 @@ func generateJavaMatrixScript(
 	siteID string,
 	cfg javaMatrixSuiteConfig,
 	tc javaMatrixCase,
+	profile *traffic.TrafficProfile,
 ) *scriptgen.GeneratedScript {
 	t.Helper()
 	containerName := tc.target.container
@@ -505,17 +523,21 @@ func generateJavaMatrixScript(
 		containerName = cfg.container
 	}
 	opts := javagen.JavaOptions{
-		Container:    containerName,
-		Component:    javaMatrixComponentName(tc),
-		TargetJDK:    tc.target.targetJDK,
-		Packer:       "jsp",
-		URLPattern:   javaMatrixServletPath,
-		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: cfg.gateValue},
+		Container:  containerName,
+		Component:  javaMatrixComponentName(tc),
+		TargetJDK:  tc.target.targetJDK,
+		Packer:     "jsp",
+		URLPattern: javaMatrixServletPath,
 	}
-	if !tc.component.standalone {
-		opts.URLPattern = ""
+	if tc.component.rawWS {
+		opts.URLPattern = javaMatrixRawWSPath
+	} else {
+		opts.TrafficMatch = &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: cfg.gateValue}
+		if !tc.component.standalone {
+			opts.URLPattern = ""
+		}
 	}
-	gen, err := svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), siteID, "", &opts, nil)
+	gen, err := svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), siteID, "", &opts, profile)
 	if err != nil {
 		t.Fatalf("generate %s %s %s (target_jdk=%d): %v", containerName, tc.target.version, opts.Component, tc.target.targetJDK, err)
 	}
@@ -528,13 +550,57 @@ func generateJavaMatrixScript(
 	if gen.SHA256 != gen.Artifacts[0].SHA256 {
 		t.Fatalf("script sha256 %q differs from artifact sha256 %q", gen.SHA256, gen.Artifacts[0].SHA256)
 	}
-	if gen.ConnectionPatch == nil || gen.ConnectionPatch.SuggestedHeaders[javaMatrixGateHeader] != cfg.gateValue {
-		t.Fatalf("connection_patch lacks %s in suggested_headers: %+v", javaMatrixGateHeader, gen.ConnectionPatch)
+	wantGateHeader := javaMatrixGateHeader
+	wantGateValue := cfg.gateValue
+	if tc.component.rawWS {
+		wantGateHeader = javaMatrixRawWSGateHeader
+		wantGateValue = javaMatrixRawWSGateValue
+	}
+	if gen.ConnectionPatch == nil || gen.ConnectionPatch.SuggestedHeaders[wantGateHeader] != wantGateValue {
+		t.Fatalf("connection_patch lacks %s=%q in suggested_headers: %+v", wantGateHeader, wantGateValue, gen.ConnectionPatch)
 	}
 	return gen
 }
 
-func assertJavaMatrixDiagnostics(t *testing.T, snapshot *nnep.SysInfoSnapshot, expectedContainer string, tc javaMatrixCase) {
+func assertJavaMatrixRawWebSocketTransport(
+	t *testing.T,
+	ctx context.Context,
+	svc *app.Service,
+	siteID string,
+	endpoint string,
+	wantRuntimePrefix string,
+	snapshotLabel string,
+	ctr *javaMatrixContainer,
+) {
+	t.Helper()
+	storedSite, err := svc.GetSite(ctx, siteID)
+	if err != nil {
+		t.Fatalf("GetSite: %v", err)
+	}
+	if storedSite.Capabilities == nil || !storedSite.Capabilities.Capabilities.WebSocketUpgrade || storedSite.Capabilities.Capabilities.HostTrack != "java_raw_ws" {
+		t.Fatalf("unexpected raw_websocket capabilities: %+v", storedSite.Capabilities)
+	}
+	if active := svc.ActiveTransportForSite(siteID); active != string(handshake.TransportWebSocket) {
+		t.Fatalf("active transport after ConnectSite(%s) = %q, want %q", endpoint, active, handshake.TransportWebSocket)
+	}
+	rtLabel, err := svc.CheckConnection(ctx, app.AdminActor(), siteID)
+	if err != nil || !strings.HasPrefix(rtLabel, wantRuntimePrefix) {
+		t.Fatalf("CheckConnection over active raw_websocket failed: runtime=%q err=%v\n%s", rtLabel, err, ctr.diagnostics())
+	}
+	snap, _, err := svc.CollectSnapshot(ctx, app.AdminActor(), siteID, snapshotLabel)
+	if err != nil || snap == nil || snap.SummaryText == "" {
+		t.Fatalf("CollectSnapshot over active raw_websocket failed: snap=%+v err=%v\n%s", snap, err, ctr.diagnostics())
+	}
+	downRes, err := svc.DowngradeSiteTransport(ctx, app.AdminActor(), siteID)
+	if err != nil {
+		t.Fatalf("DowngradeSiteTransport(%s): %v", endpoint, err)
+	}
+	if downRes.ActiveTransport != string(handshake.TransportUnaryHTTP) {
+		t.Fatalf("active transport after downgrade = %q, want %q", downRes.ActiveTransport, handshake.TransportUnaryHTTP)
+	}
+}
+
+func assertJavaMatrixDiagnostics(t *testing.T, snapshot *diag.SysInfoSnapshot, expectedContainer string, tc javaMatrixCase) {
 	t.Helper()
 	if snapshot.Runtime.Language != "java" {
 		t.Fatalf("runtime.language = %q, want java", snapshot.Runtime.Language)
@@ -585,19 +651,31 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 			env := newTestEnv(t)
 			ctr := cfg.start(t, ctx, tc.target)
 
-			site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
-				Name:          cfg.sitePrefix + " " + tc.target.version + " " + tc.component.name,
-				Runtime:       "java",
-				CustomHeaders: map[string]string{javaMatrixGateHeader: cfg.gateValue},
-			})
+			createIn := app.CreateSiteInput{
+				Name:    cfg.sitePrefix + " " + tc.target.version + " " + tc.component.name,
+				Runtime: "java",
+			}
+			var wsProfile *traffic.TrafficProfile
+			if tc.component.rawWS {
+				var err error
+				wsProfile, err = env.svc.GetTrafficProfile(ctx, javaMatrixRawWSProfileID)
+				if err != nil {
+					t.Fatalf("GetTrafficProfile(%s): %v", javaMatrixRawWSProfileID, err)
+				}
+				createIn.TrafficProfileID = wsProfile.ID
+			} else {
+				createIn.CustomHeaders = map[string]string{javaMatrixGateHeader: cfg.gateValue}
+			}
+
+			site, err := env.svc.CreateSite(ctx, createIn)
 			if err != nil {
 				t.Fatalf("CreateSite: %v", err)
 			}
-			gen := generateJavaMatrixScript(t, ctx, env.svc, site.ID, cfg, tc)
+			gen := generateJavaMatrixScript(t, ctx, env.svc, site.ID, cfg, tc, wsProfile)
 			ctr.triggerInjector(t, ctx, gen.Content)
 			assertBusinessOK(t, ctr.baseURL+ctr.contextPath+"/"+javaMatrixBusinessName)
 
-			endpoint := ctr.baseURL + ctr.contextPath + javaMatrixEndpointPath(tc)
+			endpoint := javaMatrixEndpointURL(ctr, tc)
 			if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
 				t.Fatalf("UpdateSite endpoint: %v", err)
 			}
@@ -612,7 +690,7 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 			if !result.AutoCollected || result.InitialSnapshot == nil {
 				t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q\n%s", result.AutoCollected, result.AutoCollectErr, ctr.diagnostics())
 			}
-			var snapshot nnep.SysInfoSnapshot
+			var snapshot diag.SysInfoSnapshot
 			if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
 				t.Fatalf("decode snapshot body: %v", err)
 			}
@@ -624,6 +702,12 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 			}
 			if stored.Runtime != "java" || stored.SummaryText == "" {
 				t.Fatalf("persisted snapshot runtime=%q summary=%q", stored.Runtime, stored.SummaryText)
+			}
+			if tc.component.rawWS {
+				assertJavaMatrixRawWebSocketTransport(
+					t, ctx, env.svc, site.ID, endpoint, wantPrefix,
+					"rawws-"+cfg.container+"-"+tc.target.version, ctr,
+				)
 			}
 		})
 	}

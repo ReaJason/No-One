@@ -1,51 +1,57 @@
 package com.noone.javagen.adapter;
 
-import javax.servlet.DispatcherType;
-import javax.servlet.Filter;
-import javax.servlet.FilterChain;
-import javax.servlet.FilterConfig;
-import javax.servlet.FilterRegistration;
-import javax.servlet.ServletContext;
 import javax.servlet.ServletContextEvent;
 import javax.servlet.ServletContextListener;
-import javax.servlet.ServletException;
 import javax.servlet.ServletRequest;
 import javax.servlet.ServletRequestEvent;
 import javax.servlet.ServletRequestListener;
-import javax.servlet.ServletResponse;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import java.io.IOException;
-import java.util.EnumSet;
 
-/**
- * A request listener cannot stop the subsequent servlet dispatch. Register the
- * request boundary during context initialization, where the Servlet API permits
- * adding a filter, instead of relying on response closure to cancel dispatch.
- */
 public class NoOneListenerAdapter extends NoOneAdapterBase
-        implements ServletContextListener, ServletRequestListener, Filter {
+        implements ServletContextListener, ServletRequestListener {
 
     public NoOneListenerAdapter() {
         super();
     }
 
-    // The upstream ListenerBuilderModifier replaces this hook even though the
-    // request boundary now uses the response passed to Filter.doFilter.
-    private Object getResponseFromRequest(Object request) {
+    private Object getResponseFromRequest(Object request) throws Exception {
+        Object current = request;
+        for (int depth = 0; current != null && depth < 4; depth++) {
+            if (current instanceof HttpServletResponse) return current;
+            try {
+                java.lang.reflect.Method method = current.getClass().getMethod("getResponse", new Class[0]);
+                Object response = method.invoke(current, new Object[0]);
+                if (response != null) return response;
+            } catch (NoSuchMethodException ignored) {
+            }
+            if (current instanceof ServletRequest) {
+                ServletRequest original = (ServletRequest) current;
+                Object response = original.getAttribute("javax.servlet.http.HttpServletResponse");
+                if (response != null) return response;
+            }
+            Object next = null;
+            for (Class<?> type = current.getClass(); type != null && next == null; type = type.getSuperclass()) {
+                java.lang.reflect.Field[] fields = type.getDeclaredFields();
+                for (int index = 0; index < fields.length; index++) {
+                    java.lang.reflect.Field field = fields[index];
+                    if (!"response".equals(field.getName()) && !"request".equals(field.getName())
+                            && !"facade".equals(field.getName()) && !"res".equals(field.getName())) continue;
+                    field.setAccessible(true);
+                    Object value = field.get(current);
+                    if (value != null && value != current) {
+                        next = value;
+                        break;
+                    }
+                }
+            }
+            current = next;
+        }
         return null;
     }
 
     @Override
     public void contextInitialized(ServletContextEvent sce) {
-        ServletContext context = sce.getServletContext();
-        FilterRegistration.Dynamic registration = context.addFilter(getClass().getName(), this);
-        if (registration == null) {
-            throw new IllegalStateException("Unable to register NNEP request filter");
-        }
-        registration.addMappingForUrlPatterns(
-                EnumSet.of(DispatcherType.REQUEST, DispatcherType.FORWARD, DispatcherType.INCLUDE, DispatcherType.ASYNC),
-                false, "/*");
     }
 
     @Override
@@ -55,35 +61,31 @@ public class NoOneListenerAdapter extends NoOneAdapterBase
 
     @Override
     public void requestInitialized(ServletRequestEvent sre) {
-        // The dynamic filter owns the request; do not read or close it here.
+        ServletRequest request = sre.getServletRequest();
+        if (!(request instanceof HttpServletRequest)) return;
+        HttpServletRequest httpReq = (HttpServletRequest) request;
+        if (!matchesTraffic(httpReq)) return;
+        try {
+            Object response = getResponseFromRequest(request);
+            if (response instanceof HttpServletResponse) {
+                HttpServletResponse httpResp = (HttpServletResponse) response;
+                handleNnep(httpReq, httpResp);
+                httpResp.flushBuffer();
+            }
+        } catch (Exception e) {
+            try {
+                Object response = getResponseFromRequest(request);
+                if (response instanceof HttpServletResponse) {
+                    HttpServletResponse httpResp = (HttpServletResponse) response;
+                    writeNnepResponse(httpResp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, null);
+                    httpResp.flushBuffer();
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override
     public void requestDestroyed(ServletRequestEvent sre) {
-    }
-
-    @Override
-    public void init(FilterConfig filterConfig) {
-    }
-
-    @Override
-    public void doFilter(ServletRequest req, ServletResponse resp, FilterChain chain)
-            throws IOException, ServletException {
-        if (!(req instanceof HttpServletRequest) || !(resp instanceof HttpServletResponse)) {
-            chain.doFilter(req, resp);
-            return;
-        }
-        HttpServletRequest httpReq = (HttpServletRequest) req;
-        HttpServletResponse httpResp = (HttpServletResponse) resp;
-        if (!matchesTraffic(httpReq)) {
-            chain.doFilter(req, resp);
-            return;
-        }
-        handleNnep(httpReq, httpResp);
-    }
-
-    @Override
-    public void destroy() {
-        connector = null;
     }
 }

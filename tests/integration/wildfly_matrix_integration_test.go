@@ -36,6 +36,7 @@ var wildflyTargets = []javaMatrixTarget{
 var wildflyComponents = []javaMatrixComponent{
 	{name: "filter"},
 	{name: "servlet", standalone: true},
+	{name: "raw_websocket", rawWS: true},
 }
 
 func startWildFlyMatrixContainer(t *testing.T, ctx context.Context, target javaMatrixTarget) *javaMatrixContainer {

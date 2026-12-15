@@ -383,6 +383,67 @@ class DistributionTest(unittest.TestCase):
         self.assertNotIn("javagen-dist/manifest.json", script)
         self.assertIn("javagen_distribution.py\" publish", script)
 
+    def test_check_fresh_detects_missing_connector_source_and_staged_drift(self):
+        main_src = self.root / "javagen-cli" / "src" / "main" / "java" / "Main.java"
+        main_src.parent.mkdir(parents=True)
+        main_src.write_text("class Main {}\n", encoding="utf-8")
+        build_gradle = self.root / "javagen-cli" / "build.gradle.kts"
+        build_gradle.write_text("// build\n", encoding="utf-8")
+
+        destination = self.base / "fresh-dist"
+        with self.assertRaises(ValueError):
+            javagen.check_fresh(self.root, destination)
+
+        javagen.publish(self.root, destination, cache=self.cache)
+        javagen.check_fresh(self.root, destination)
+
+        cli_result = subprocess.run(
+            ["python3", "-I", str(MODULE_PATH), "check-fresh", str(self.root), str(destination)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(cli_result.returncode, 0, cli_result.stderr)
+        self.assertIn("fresh", cli_result.stdout)
+
+        test_src = self.root / "javagen-cli" / "src" / "test" / "java" / "MainTest.java"
+        test_src.parent.mkdir(parents=True)
+        test_src.write_text("class MainTest {}\n", encoding="utf-8")
+        future_ns = (destination / "manifest.json").stat().st_mtime_ns + 5_000_000_000
+        os.utime(test_src, ns=(future_ns, future_ns))
+        javagen.check_fresh(self.root, destination)
+
+        os.utime(main_src, ns=(future_ns, future_ns))
+        with self.assertRaisesRegex(ValueError, "source is newer"):
+            javagen.check_fresh(self.root, destination)
+        past_ns = (destination / "manifest.json").stat().st_mtime_ns - 5_000_000_000
+        os.utime(main_src, ns=(past_ns, past_ns))
+        os.utime(main_src.parent, ns=(past_ns, past_ns))
+        javagen.check_fresh(self.root, destination)
+
+        os.utime(build_gradle, ns=(future_ns, future_ns))
+        with self.assertRaisesRegex(ValueError, "source is newer"):
+            javagen.check_fresh(self.root, destination)
+        os.utime(build_gradle, ns=(past_ns, past_ns))
+        javagen.check_fresh(self.root, destination)
+
+        (self.dist / "javagen-cli.jar").write_bytes(b"cli-v2")
+        with self.assertRaisesRegex(ValueError, "staged dist"):
+            javagen.check_fresh(self.root, destination)
+        (self.dist / "javagen-cli.jar").write_bytes(b"cli")
+        javagen.check_fresh(self.root, destination)
+
+        connector = self.root / "internal" / "assets" / "dist" / "NoOneConnector.class"
+        connector.write_bytes(b"connector-v2")
+        with self.assertRaisesRegex(ValueError, "connector_sha256 is stale"):
+            javagen.check_fresh(self.root, destination)
+        javagen.publish(self.root, destination, cache=self.cache)
+        javagen.check_fresh(self.root, destination)
+
+        (self.root / "javagen-cli" / "legal" / "README.md").write_text("updated\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "licenses/README.md is stale"):
+            javagen.check_fresh(self.root, destination)
+        javagen.publish(self.root, destination, cache=self.cache)
+        javagen.check_fresh(self.root, destination)
+
 
 if __name__ == "__main__":
     unittest.main()

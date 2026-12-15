@@ -1,18 +1,20 @@
 <?php
-/**
- * NoOne Single-File PHP Connector (NNEP/1.0 + P0 Dynamic Plugin Engine).
- *
- * - Compatible with PHP 5.3.0 through PHP 8.x (32-bit and 64-bit).
- * - Requires only PHP Core `hash` extension (optionally uses APCu for cross-request Staging).
- * - Stateless PSK Encrypt-then-MAC (ChaCha20 + HMAC-SHA256) with minimal binary KV payload.
- * - Plugin ABI: script returns a Closure `function ($action, $args)` compiled in a static scope.
- */
+class NoOneBytes
+{
+    public $data;
+    public function __construct($data) { $this->data = $data; }
+}
+class NoOneInt64
+{
+    public $value;
+    public function __construct($value) { $this->value = $value; }
+}
 class NoOneConnector
 {
-    const HEADER_SIZE = 15;
+    const HEADER_SIZE = 56;
     const TAG_SIZE = 16;
-    const MIN_FRAME_SIZE = 31;
-    const PROTOCOL_VER = 1;
+    const MIN_FRAME_SIZE = 72;
+    const PROTOCOL_VER = 2;
     const FLAG_RESPONSE = 0x01;
 
     const MAX_PAYLOAD_BYTES = 262144;
@@ -20,10 +22,32 @@ class NoOneConnector
     const MAX_CACHE_BYTES = 2097152;
     const MAX_RESULT_BYTES = 4194304;
     const MAX_ERROR_DETAIL = 512;
+    const MAX_FRAME_PAYLOAD = 1048576;
+    const MAX_SKEW_SEC = 120;
+    const MAX_NTLV_DEPTH = 16;
+    const MAX_NTLV_ELEMENTS = 16384;
+    const MAX_SAFE_INT64 = 9007199254740991;
+    const FLAG_INLINE = 4;
+    const FLAG_ERROR = 16;
+    const MODE_UNARY = 0;
+    const MODE_HANDSHAKE = 1;
+    const MODE_KEEPALIVE = 7;
 
-    private $magic;
-    private $encKey;
-    private $macKey;
+    public $siteBaseID;
+    public $endpointID;
+    public $c2eEncKey;
+    public $c2eMacKey;
+    public $e2cEncKey;
+    public $e2cMacKey;
+    public $bootInstanceID;
+    private $runtimeFlags;
+    private $replayRing;
+    private $replayNext;
+    private $replayCount;
+
+    public $magic;
+    public $encKey;
+    public $macKey;
     private $cacheMode;
     private $apcuPrefix;
     private $pluginCache; // ordered associative array: oldest first, MRU last
@@ -31,426 +55,407 @@ class NoOneConnector
 
     private $installedCollector;
 
-    public function __construct($psk, $forceCacheMode = null, $installedCollector = null)
+    public function __construct($psk, $siteBaseID = null, $runtimeFlags = 0, $installedCollector = null, $forceCacheMode = null)
     {
-        if (!is_string($psk) || self::byteLen($psk) !== 32) throw new InvalidArgumentException('PSK must be 32 bytes');
-        if (func_num_args() >= 3 && !($installedCollector instanceof Closure)) throw new InvalidArgumentException('missing installed collector');
+        if (!is_string($psk) || strlen($psk) !== 32) throw new InvalidArgumentException('PSK must be 32 bytes');
+        if ($siteBaseID === 'process_mem' || $siteBaseID === 'ephemeral' || $siteBaseID === 'apcu' || $siteBaseID === 'apc') {
+            $forceCacheMode = $siteBaseID;
+            if ($runtimeFlags instanceof Closure) $installedCollector = $runtimeFlags;
+            $siteBaseID = null;
+            $runtimeFlags = 0;
+        } elseif ($runtimeFlags instanceof Closure && $installedCollector === null) {
+            $installedCollector = $runtimeFlags;
+            $runtimeFlags = 0;
+        }
+        if ($installedCollector !== null && !($installedCollector instanceof Closure)) throw new InvalidArgumentException('installed collector must be Closure');
+        if ($siteBaseID === null) $siteBaseID = substr(hash('sha256', 'NNEP2-EP' . $psk, true), 0, 12);
+        if (!is_string($siteBaseID) || strlen($siteBaseID) !== 12) throw new InvalidArgumentException('SiteBaseID must be 12 bytes');
+        $this->cacheMode = $forceCacheMode !== null ? $forceCacheMode : self::detectCacheMode();
+        if ($this->cacheMode !== 'process_mem' && $this->cacheMode !== 'ephemeral' && $this->cacheMode !== 'apcu' && $this->cacheMode !== 'apc') throw new InvalidArgumentException('invalid cache mode');
+        $this->siteBaseID = $siteBaseID;
+        $this->runtimeFlags = (int) $runtimeFlags;
         $this->installedCollector = $installedCollector;
-        $this->magic = self::byteSub(hash('sha256', 'NNEP-TAG' . $psk, true), 0, 2);
-        $this->encKey = hash_hmac('sha256', 'NNEP-ENC', $psk, true);
-        $this->macKey = hash_hmac('sha256', 'NNEP-MAC', $psk, true);
-        $this->cacheMode = ($forceCacheMode !== null) ? $forceCacheMode : self::detectCacheMode();
-        $this->apcuPrefix = 'noone:' . bin2hex($this->magic) . ':';
+        $prk = hash_hmac('sha256', $psk, $siteBaseID, true);
+        $this->magic = substr(hash_hmac('sha256', "nnep2/magic\x01", $prk, true), 0, 2);
+        $this->c2eEncKey = hash_hmac('sha256', "nnep2/c2e/enc\x01", $prk, true);
+        $this->c2eMacKey = hash_hmac('sha256', "nnep2/c2e/mac\x01", $prk, true);
+        $this->e2cEncKey = hash_hmac('sha256', "nnep2/e2c/enc\x01", $prk, true);
+        $this->e2cMacKey = hash_hmac('sha256', "nnep2/e2c/mac\x01", $prk, true);
+        $this->endpointID = $siteBaseID . "\0\0\0\0";
+        $this->bootInstanceID = bin2hex(self::randomBytes(8));
+        $this->apcuPrefix = 'noone2:' . bin2hex($this->magic) . ':';
         $this->pluginCache = array();
         $this->cacheBytes = 0;
+        $this->replayRing = array_fill(0, 256, null);
+        $this->replayNext = 0;
+        $this->replayCount = 0;
     }
 
     private static function detectCacheMode()
     {
-        if (function_exists('apcu_fetch') && function_exists('apcu_store')
-            && (!function_exists('apcu_enabled') || apcu_enabled())) {
-            return 'apcu';
-        }
-        $sapi = php_sapi_name();
-        if ($sapi === 'cli' || $sapi === 'phpdbg' || extension_loaded('swoole') || extension_loaded('openswoole')) {
-            return 'process_mem';
-        }
+        if (function_exists('apcu_fetch') && (!function_exists('apcu_enabled') || apcu_enabled())) return 'apcu';
+        if (function_exists('apc_fetch')) return 'apc';
+        if (extension_loaded('swoole') || extension_loaded('openswoole') || getenv('RR_MODE')) return 'process_mem';
         return 'ephemeral';
     }
 
-    // ==================== 1. Frame Engine ====================
+    private function isResident() { return $this->cacheMode === 'process_mem'; }
+    private function hasSharedCache() { return $this->cacheMode === 'apcu' || $this->cacheMode === 'apc'; }
 
     public function handleInboundFrame($wire, $nowUnixSec)
     {
-        if (!is_string($wire)) {
-            return null;
+        if (!is_string($wire)) return null;
+        $len = strlen($wire);
+        if ($len < 72 || $len > 72 + self::MAX_FRAME_PAYLOAD || substr($wire, 0, 2) !== $this->magic) return null;
+        $vm = ord($wire[2]); $mode = $vm & 15;
+        if (($vm >> 4) !== 2 || $mode > 7 || (ord($wire[3]) & 1) !== 0 || substr($wire, 4, 12) !== $this->siteBaseID) return null;
+        $payloadLen = self::readU32($wire, 52);
+        if ($payloadLen > self::MAX_FRAME_PAYLOAD || (int) $payloadLen !== $len - 72) return null;
+        $payloadLen = (int) $payloadLen;
+        $streamID = (int) self::readU32($wire, 48);
+        $now = $nowUnixSec > 0 ? (float) $nowUnixSec : (float) time();
+        $nonce = substr($wire, 20, 12);
+        if ($streamID === 0 && abs($now - self::readU32($wire, 20)) > 120.0) return null;
+        $body = substr($wire, 0, $len - 16);
+        $tag = substr(hash_hmac('sha256', $body, $this->c2eMacKey, true), 0, 16);
+        if (!self::constantTimeEquals($tag, substr($wire, -16))) return null;
+        if ($streamID === 0 && !$this->acceptNonce($nonce)) return null;
+        $plain = self::chacha20Xor($this->c2eEncKey, 1, $nonce, substr($wire, 56, $payloadLen));
+        if ($streamID !== 0) return null;
+        if ($mode === self::MODE_KEEPALIVE && $payloadLen === 0) return $this->packResponse($mode, '', 0, substr($wire, 32, 16), $now, $nonce);
+        if ($mode !== self::MODE_UNARY && $mode !== self::MODE_HANDSHAKE) return null;
+        $req = self::decodeMap($plain);
+        if (!is_array($req)) return null;
+        try {
+            $resp = $mode === self::MODE_HANDSHAKE ? $this->handshake($req) : $this->dispatch($req);
+        } catch (Throwable $e) {
+            $resp = self::errResp('exec_failed', $e->getMessage());
+        } catch (Exception $e) {
+            $resp = self::errResp('exec_failed', $e->getMessage());
         }
-        $totalLen = self::byteLen($wire);
-        if ($totalLen < self::MIN_FRAME_SIZE || self::byteSub($wire, 0, 2) !== $this->magic) {
-            return null;
+        $resp['boot_instance_id'] = $this->bootInstanceID;
+        $flags = (isset($resp['status']) && $resp['status'] === 'error') ? self::FLAG_ERROR : 0;
+        $out = self::encodeMap($resp);
+        if (strlen($out) > self::MAX_FRAME_PAYLOAD) {
+            $out = self::encodeMap(self::errResp('result_too_large', null));
+            $flags = self::FLAG_ERROR;
         }
-        $verFlags = ord($wire[2]);
-        $ver = ($verFlags >> 4) & 0x0f;
-        $flags = $verFlags & 0x0f;
-        if ($ver !== self::PROTOCOL_VER || ($flags & self::FLAG_RESPONSE) !== 0) {
-            return null;
-        }
-
-        $reqTs = self::readU32($wire, 3);
-        if ($nowUnixSec > 0 && abs((float) $nowUnixSec - $reqTs) > 300.0) {
-            return null;
-        }
-
-        $ctEnd = $totalLen - self::TAG_SIZE;
-        $macInput = self::byteSub($wire, 0, $ctEnd);
-        $gotTag = self::byteSub($wire, $ctEnd, self::TAG_SIZE);
-        $wantTag = self::byteSub(hash_hmac('sha256', $macInput, $this->macKey, true), 0, self::TAG_SIZE);
-        if (!self::constantTimeEquals($gotTag, $wantTag)) {
-            return null;
-        }
-
-        $reqNonce = self::byteSub($wire, 3, 12);
-        $ct = self::byteSub($wire, self::HEADER_SIZE, $ctEnd - self::HEADER_SIZE);
-        $plain = self::chacha20Xor($this->encKey, 1, $reqNonce, $ct);
-
-        $req = self::decodeKV($plain);
-        if ($req === null) {
-            return null;
-        }
-
-        $resp = $this->dispatch($req);
-        $respPlain = self::encodeKV($resp);
-        $respTs = ($nowUnixSec > 0) ? (int) $nowUnixSec : (int) $reqTs;
-        $respNonce = pack('N', $respTs) . self::randomBytes(8);
-        $respHdr = $this->magic . chr((self::PROTOCOL_VER << 4) | self::FLAG_RESPONSE) . $respNonce;
-        $respCt = self::chacha20Xor($this->encKey, 1, $respNonce, $respPlain);
-        $respTag = self::byteSub(hash_hmac('sha256', $respHdr . $respCt, $this->macKey, true), 0, self::TAG_SIZE);
-        return $respHdr . $respCt . $respTag;
+        return $this->packResponse($mode, $out, $flags, substr($wire, 32, 16), $now, $nonce);
     }
 
-    private static function runtimeLabel()
+    private function acceptNonce($nonce)
     {
-        return 'php ' . PHP_VERSION;
+        if ($this->hasSharedCache()) return $this->shmAdd($this->apcuPrefix . 'n:' . bin2hex($nonce), 1, 240);
+        if (!$this->isResident()) return true;
+        $key = bin2hex($nonce);
+        $limit = $this->replayCount < 256 ? $this->replayCount : 256;
+        for ($i = 0; $i < $limit; $i++) if ($this->replayRing[$i] === $key) return false;
+        $this->replayRing[$this->replayNext] = $key;
+        $this->replayNext = ($this->replayNext + 1) % 256;
+        if ($this->replayCount < 256) $this->replayCount++;
+        return true;
+    }
+
+    private function packResponse($mode, $plain, $flags, $trace, $now, $reqNonce)
+    {
+        $flags |= 1;
+        $ts = $now > 0 ? (int) $now : self::readU32($reqNonce, 0);
+        $nonce = pack('N', $ts) . self::randomBytes(8);
+        $h = $this->magic . chr((2 << 4) | $mode) . chr($flags) . $this->endpointID . $nonce . $trace . pack('NN', 0, strlen($plain));
+        $ct = self::chacha20Xor($this->e2cEncKey, 1, $nonce, $plain);
+        return $h . $ct . substr(hash_hmac('sha256', $h . $ct, $this->e2cMacKey, true), 0, 16);
+    }
+
+    public function protocolKeys()
+    {
+        return array('magic' => $this->magic, 'c2e_enc' => $this->c2eEncKey, 'c2e_mac' => $this->c2eMacKey, 'e2c_enc' => $this->e2cEncKey, 'e2c_mac' => $this->e2cMacKey);
+    }
+    private static function runtimeLabel() { return 'php ' . PHP_VERSION; }
+
+// @mux:begin
+    private function streamCapabilities()
+    {
+        return array('websocket_upgrade' => false, 'http2_trailers' => false, 'chunked_streaming' => false, 'reverse_outbound' => false);
+    }
+// @mux:end
+
+    private function handshake($req)
+    {
+        if (!isset($req['ver']) || self::numeric($req['ver']) !== 2.0) return self::errResp('version_mismatch', null);
+        $swoole = extension_loaded('swoole') || extension_loaded('openswoole');
+        $resident = $this->isResident();
+        $caps = array(
+            'memory_resident' => $resident,
+            'local_cache_store' => $resident ? 'process_mem' : ($this->hasSharedCache() ? $this->cacheMode : 'none'),
+            'websocket_upgrade' => false,
+            'http2_trailers' => false,
+            'chunked_streaming' => false,
+            'reverse_outbound' => false,
+            'stream_staged' => false,
+            'host_track' => '',
+        );
+        return array(
+            'status' => 'ok', 'boot_instance_id' => $this->bootInstanceID,
+            'runtime' => array('language' => 'php', 'version' => PHP_VERSION, 'container' => php_sapi_name(), 'os' => PHP_OS, 'arch' => PHP_INT_SIZE === 8 ? 'amd64' : '386', 'work_dir' => (string) getcwd(), 'path_sep' => DIRECTORY_SEPARATOR, 'worker_model' => $resident ? 'resident' : 'request', 'reactive' => $swoole || ($this->runtimeFlags & 1) !== 0),
+            'capabilities' => $caps,
+            'limits' => array('max_payload_bytes' => self::MAX_PAYLOAD_BYTES, 'max_cache_bytes' => self::MAX_CACHE_BYTES, 'max_cached_plugins' => self::MAX_CACHED_PLUGINS),
+            'cached_plugins' => $this->cachedPluginIDs(),
+            'cache_mode' => $this->cacheMode === 'ephemeral' ? 'none' : $this->cacheMode,
+            'builtin_apis' => array('sys.env_probe', 'fs.stat_read', 'log.tail'),
+        );
+    }
+
+    private function cachedPluginIDs()
+    {
+        $out = array();
+        foreach ($this->cacheListMRU() as $e) $out[] = $e['id'] . '@' . $e['ver'];
+        return $out;
     }
 
     private function dispatch($req)
     {
-        $op = isset($req['op']) ? $req['op'] : '';
-        if ($op === 'ping') {
-            return array('status' => 'ok', 'pong' => '1', 'runtime' => self::runtimeLabel());
-        }
-        if ($op === 'echo') {
-            $resp = array('status' => 'ok', 'runtime' => self::runtimeLabel());
-            if (isset($req['data'])) {
-                $resp['data'] = $req['data'];
-            }
-            return $resp;
-        }
-        if ($this->installedCollector !== null) {
-            if ($op !== 'plugin_exec' || !isset($req['plugin_id'], $req['plugin_ver']) || $req['plugin_id'] !== 'diag.sys_info'
-                || $req['plugin_ver'] !== '1.0.0' || count($req) !== (isset($req['args']) ? 4 : 3)) return self::errResp('operation_denied', null);
-            $args = isset($req['args']) ? self::decodeKV($req['args']) : array();
-            if ($args === null) return self::errResp('invalid_payload', null);
-            $start = microtime(true);
-            $out = self::invokePluginSafe($this->installedCollector, 'exec', $args);
-            if ($out['error'] !== null) return self::errResp('exec_failed', null);
-            $result = self::encodeKV($out['value']);
-            if (self::byteLen($result) > self::MAX_RESULT_BYTES) return self::errResp('result_too_large', null);
-            return array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'plugin_id' => $req['plugin_id'], 'plugin_ver' => $req['plugin_ver'],
-                'cache_hit' => '0', 'duration_ms' => (string) round((microtime(true) - $start) * 1000), 'result' => $result);
-        }
-        if ($op === 'relay') {
-            return $this->handleRelay($req);
-        }
-        if ($op === 'plugin_load') {
-            return $this->handlePluginLoad($req);
-        }
-        if ($op === 'plugin_exec') {
-            return $this->handlePluginExec($req);
-        }
-        if ($op === 'plugin_list') {
-            return $this->handlePluginList();
-        }
-        if ($op === 'plugin_unload') {
-            return $this->handlePluginUnload($req);
-        }
+        $op = self::text(isset($req['op']) ? $req['op'] : '');
+        if ($op === 'ping') return array('status' => 'ok', 'pong' => '1', 'runtime' => self::runtimeLabel());
+        if ($op === 'echo') { $r = $req; unset($r['op']); $r['status'] = 'ok'; $r['runtime'] = self::runtimeLabel(); return $r; }
+        if ($op === 'transport_stage') return self::errResp('capability_unsupported', null);
+        if ($this->installedCollector !== null && $op !== 'plugin_exec' && !($op === 'api.call' && self::text(isset($req['method']) ? $req['method'] : '') === 'sys.env_probe')) return self::errResp('operation_denied', null);
+        if ($op === 'api.call') return $this->handleAPI(self::text(isset($req['method']) ? $req['method'] : ''), isset($req['args']) && is_array($req['args']) ? $req['args'] : array());
+        if ($op === 'plugin_load') return $this->handlePluginLoad($req);
+        if ($op === 'plugin_exec') return $this->handlePluginExec($req);
+        if ($op === 'plugin_list') return $this->handlePluginList();
+        if ($op === 'plugin_unload') return $this->handlePluginUnload($req);
         return self::errResp('unknown_op', null);
     }
 
-    // ==================== 2. Real Blind HTTP Relay ====================
-
-    private function handleRelay($req)
+    private function handleAPI($method, $args)
     {
-        $inner = isset($req['frame']) ? $req['frame'] : '';
-        $len = self::byteLen($inner);
-        $target = isset($req['target']) ? (string) $req['target'] : '';
-        if ($target === '') {
-            return array('status' => 'ok', 'forwarded_bytes' => (string) $len);
+        if ($method === 'sys.env_probe') {
+            if ($this->installedCollector !== null) {
+                $out = self::invokePluginSafe($this->installedCollector, 'exec', $args);
+                if ($out['error'] !== null || !is_array($out['value'])) return self::errResp('exec_failed', null);
+                return self::dataResp($out['value']);
+            }
+            $hs = $this->handshake(array('ver' => 2));
+            $env = self::environment();
+            $cwd = (string) getcwd();
+            $data = array(
+                'runtime' => $hs['runtime'], 'language' => 'php', 'version' => PHP_VERSION,
+                'os' => PHP_OS, 'arch' => PHP_INT_SIZE === 8 ? 'amd64' : '386',
+                'work_dir' => $cwd, 'path_sep' => DIRECTORY_SEPARATOR,
+                'env' => $env, 'environment' => $env,
+                'memory_bytes' => memory_get_usage(true), 'temp_dir' => sys_get_temp_dir(),
+            );
+            $total = @disk_total_space($cwd);
+            $free = @disk_free_space($cwd);
+            if ($total !== false && $free !== false) {
+                $mount = $cwd;
+                while (dirname($mount) !== $mount) $mount = dirname($mount);
+                $data['disk_total_bytes'] = new NoOneInt64(sprintf('%.0f', $total));
+                $data['disk_free_bytes'] = new NoOneInt64(sprintf('%.0f', $free));
+                $data['mounts'] = array(array('path' => $mount, 'total_bytes' => new NoOneInt64(sprintf('%.0f', $total)), 'free_bytes' => new NoOneInt64(sprintf('%.0f', $free))));
+            }
+            return self::dataResp($data);
         }
-        if (strpos($target, 'http://') !== 0 && strpos($target, 'https://') !== 0) {
-            return self::errResp('invalid_target', 'target must start with http:// or https://');
+        if ($method !== 'fs.stat_read' && $method !== 'log.tail') return self::errResp('unknown_api', null);
+        $raw = self::text(isset($args['path']) ? $args['path'] : '');
+        $action = self::text(isset($args['action']) ? $args['action'] : 'read');
+        if ($raw === '' && !($method === 'fs.stat_read' && $action === 'list')) return self::errResp('invalid_argument', 'path is required');
+        if ($raw === '') $raw = getcwd();
+        $resolved = self::resolveAPIPath($raw);
+        $roots = isset($args['allowed_roots']) ? $args['allowed_roots'] : '';
+        if (!self::withinRoots($resolved, $roots)) return self::errResp('permission_denied', null);
+        if (!file_exists($resolved)) return self::errResp('path_not_found', null);
+        if (is_dir($resolved)) {
+            if ($method !== 'fs.stat_read') return self::errResp('not_a_file', null);
+            if ($action === 'stat') return self::dataResp(self::fileStat($resolved));
+            $page = max(1, self::integer(isset($args['page']) ? $args['page'] : 1, 1));
+            $pageSize = max(1, min(500, self::integer(isset($args['page_size']) ? $args['page_size'] : 100, 100)));
+            $names = scandir($resolved); $entries = array();
+            foreach ($names as $name) if ($name !== '.' && $name !== '..') $entries[] = self::fileStat($resolved . DIRECTORY_SEPARATOR . $name);
+            $total = count($entries); $slice = array_slice($entries, ($page - 1) * $pageSize, $pageSize);
+            return self::dataResp(array('ok' => '1', 'resolved_path' => $resolved, 'entries' => $slice, 'total' => $total, 'page' => $page, 'page_size' => $pageSize, 'has_more' => $page * $pageSize < $total));
         }
-        $timeoutMs = isset($req['timeout_ms']) ? (int) $req['timeout_ms'] : 5000;
-        if ($timeoutMs < 500 || $timeoutMs > 30000) {
-            $timeoutMs = 5000;
-        }
-        $ctx = stream_context_create(array(
-            'http' => array(
-                'method' => 'POST',
-                'header' => "Content-Type: application/octet-stream\r\nContent-Length: " . $len . "\r\n",
-                'content' => $inner,
-                'timeout' => $timeoutMs / 1000.0,
-                'ignore_errors' => true,
-            ),
-        ));
-        $http_response_header = array();
-        $body = @file_get_contents($target, false, $ctx);
-        if ($body === false) {
-            $err = error_get_last();
-            return self::errResp('relay_failed', $err ? $err['message'] : 'http post failed');
-        }
-        if (self::byteLen($body) > self::MAX_RESULT_BYTES) {
-            return self::errResp('result_too_large', 'relay response exceeds limit');
-        }
-        $statusCode = 200;
-        if (isset($http_response_header[0]) && preg_match('/^HTTP\/\S+\s+(\d{3})/', $http_response_header[0], $m)) {
-            $statusCode = (int) $m[1];
-        }
-        return array(
-            'status' => 'ok',
-            'forwarded_bytes' => (string) $len,
-            'http_status' => (string) $statusCode,
-            'frame' => $body,
-        );
+        $stat = self::fileStat($resolved);
+        if ($method === 'fs.stat_read' && $action === 'stat') return self::dataResp($stat);
+        if ($method === 'fs.stat_read' && $action === 'hash') { $stat['sha256'] = hash_file('sha256', $resolved); $stat['md5'] = md5_file($resolved); return self::dataResp($stat); }
+        $offset = self::integer(isset($args['offset']) ? $args['offset'] : 0, 0);
+        if ($offset === null) return self::errResp('invalid_argument', 'offset must be an integer');
+        $limit = max(1, min(262144, self::integer(isset($args['limit']) ? $args['limit'] : (isset($args['length']) ? $args['length'] : 65536), 65536)));
+        $size = (float) filesize($resolved);
+        if ($offset < 0 || $offset > $size) return self::errResp('invalid_range', null);
+        $fp = fopen($resolved, 'rb');
+        if ($fp === false) return self::errResp('permission_denied', null);
+        if (!self::seekFile($fp, $offset)) { fclose($fp); return self::errResp('io_error', null); }
+        $content = $offset === $size ? '' : stream_get_contents($fp, (int) min($limit, $size - $offset));
+        fclose($fp);
+        if ($content === false) return self::errResp('io_error', null);
+        $n = strlen($content);
+        $stat['content'] = new NoOneBytes($content); $stat['content_hex'] = bin2hex($content);
+        $stat['offset'] = $offset; $stat['next_offset'] = $offset + $n; $stat['eof'] = $offset + $n >= $size;
+        return self::dataResp($stat);
     }
 
-    // ==================== 3. P0 Dynamic Plugin Engine ====================
+    private static function fileStat($path)
+    {
+        $isDir = is_dir($path);
+        return array('ok' => '1', 'name' => basename($path), 'path' => $path, 'resolved_path' => $path, 'type' => $isDir ? 'dir' : (is_link($path) ? 'symlink' : 'file'), 'size' => $isDir ? 0 : (float) filesize($path), 'file_size' => $isDir ? 0 : (float) filesize($path), 'mtime' => (int) filemtime($path), 'readable' => is_readable($path), 'writable' => is_writable($path));
+    }
+
+    private static function environment()
+    {
+        $out = array();
+        $names = array('APP_ENV', 'HOSTNAME', 'OS', 'PATH', 'HOME', 'USER', 'TEMP', 'TMP', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE');
+        foreach ($names as $name) { $v = getenv($name); if ($v !== false && $v !== '') $out[$name] = $v; }
+        return $out;
+    }
+
+    private static function resolveAPIPath($path)
+    {
+        $real = realpath($path);
+        if ($real !== false) return $real;
+        if ($path === '') return false;
+        if ($path[0] !== '/' && !preg_match('/^[A-Za-z]:[\\\\\/]/', $path)) $path = getcwd() . DIRECTORY_SEPARATOR . $path;
+        return $path;
+    }
+
+    private static function withinRoots($path, $roots)
+    {
+        if ($roots === null) return true;
+        if ($roots instanceof NoOneBytes || is_scalar($roots)) $roots = preg_split('/[\r\n,;]+/', self::text($roots));
+        if (!is_array($roots)) return false;
+        $path = rtrim(str_replace('\\', '/', $path), '/');
+        $checked = 0;
+        foreach ($roots as $value) {
+            $raw = trim(self::text($value));
+            if ($raw === '') continue;
+            $checked++;
+            $real = realpath($raw);
+            if ($real === false) continue;
+            $root = rtrim(str_replace('\\', '/', $real), '/');
+            if ($root === '') $root = '/';
+            if ($path === $root || strpos($path, $root === '/' ? '/' : $root . '/') === 0) return true;
+        }
+        return $checked === 0;
+    }
+
+    private static function dataResp($data) { return array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'data' => $data); }
+    private static function numeric($v) { return $v instanceof NoOneInt64 ? $v->value : (float) $v; }
+    private static function text($v) { return $v instanceof NoOneBytes ? $v->data : (is_scalar($v) ? (string) $v : ''); }
+    private static function integer($v, $default)
+    {
+        if ($v === null || $v === '') return $default;
+        $text = $v instanceof NoOneInt64 ? $v->value : self::text($v);
+        if (!is_int($text) && !is_float($text) && !is_string($text)) return $default;
+        if (is_string($text) && preg_match('/^-?(?:0|[1-9][0-9]*)$/', $text) !== 1) return $default;
+        $n = (float) $text;
+        if (!is_finite($n) || floor($n) != $n || abs($n) > self::MAX_SAFE_INT64) return $default;
+        return $n;
+    }
+    private static function seekFile($fp, $offset)
+    {
+        if ($offset <= 0) return true;
+        if (PHP_INT_SIZE >= 8) return fseek($fp, (int) $offset, SEEK_SET) === 0;
+        if (fseek($fp, 0, SEEK_SET) !== 0) return false;
+        while ($offset > 1073741824.0) {
+            if (fseek($fp, 1073741824, SEEK_CUR) !== 0) return false;
+            $offset -= 1073741824.0;
+        }
+        return fseek($fp, (int) $offset, SEEK_CUR) === 0;
+    }
+    private static function boolArg($v) { return $v === true || $v === 1 || $v === '1' || $v === 'true'; }
+    private static function argText($req, $key, $default) { return isset($req[$key]) ? self::text($req[$key]) : $default; }
 
     private function handlePluginLoad($req)
     {
-        if ($this->cacheMode === 'ephemeral') {
-            return self::errResp('cache_unsupported', 'ephemeral runtime does not support staging');
-        }
-        $id = isset($req['plugin_id']) ? $req['plugin_id'] : '';
-        if (!self::isValidPluginId($id)) {
-            return self::errResp('invalid_plugin_id', 'plugin_id must match [A-Za-z0-9._-]{1,64}');
-        }
-        $ver = isset($req['plugin_ver']) ? $req['plugin_ver'] : '';
-        if (!self::isValidPluginVer($ver)) {
-            return self::errResp('invalid_plugin_ver', 'plugin_ver must match [A-Za-z0-9._+-]{1,32}');
-        }
-        $payload = isset($req['payload']) ? $req['payload'] : '';
-        $payloadLen = self::byteLen($payload);
-        if ($payloadLen === 0) {
-            return self::errResp('invalid_payload', 'missing payload');
-        }
-        if ($payloadLen > self::MAX_PAYLOAD_BYTES) {
-            return self::errResp('payload_too_large', 'payload exceeds ' . self::MAX_PAYLOAD_BYTES . ' bytes');
-        }
-        $actualSha = hash('sha256', $payload, true);
-        if (isset($req['sha256'])) {
-            if (self::byteLen($req['sha256']) !== 32) {
-                return self::errResp('invalid_payload', 'sha256 must be 32 bytes');
-            }
-            if (!self::constantTimeEquals($actualSha, $req['sha256'])) {
-                return self::errResp('digest_mismatch', 'payload sha256 mismatch');
-            }
-        }
+        if (!$this->isResident() && !$this->hasSharedCache()) return self::errResp('cache_unsupported', null);
+        $id = self::argText($req, 'plugin_id', ''); $ver = self::argText($req, 'plugin_ver', '');
+        $payload = self::bytes(isset($req['payload']) ? $req['payload'] : null);
+        $loaded = $this->loadPlugin($id, $ver, $payload, isset($req['sha256']) ? self::bytes($req['sha256']) : null);
+        if (isset($loaded['error'])) return self::errResp($loaded['error'], $loaded['detail']);
+        $r = array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'plugin_id' => $id, 'plugin_ver' => $ver, 'already_loaded' => $loaded['loaded'] ? '0' : '1');
+        if (count($loaded['evicted'])) $r['evicted'] = implode(',', $loaded['evicted']);
+        return $r;
+    }
 
-        $existing = $this->cacheGet($id, false);
-        if ($existing !== null && $existing['ver'] === $ver && self::constantTimeEquals($existing['sha256'], $actualSha)) {
-            $this->cacheTouch($id);
-            return array(
-                'status' => 'ok',
-                'runtime' => self::runtimeLabel(),
-                'plugin_id' => $id,
-                'plugin_ver' => $ver,
-                'already_loaded' => '1',
-            );
-        }
-
+    private function loadPlugin($id, $ver, $payload, $expect)
+    {
+        if (!self::isValidPluginId($id)) return array('error' => 'invalid_plugin_id', 'detail' => null);
+        if (!self::isValidPluginVer($ver)) return array('error' => 'invalid_plugin_ver', 'detail' => null);
+        if ($payload === '' || strlen($payload) > self::MAX_PAYLOAD_BYTES) return array('error' => 'invalid_payload', 'detail' => null);
+        $sha = hash('sha256', $payload, true);
+        if ($expect !== null && (strlen($expect) !== 32 || !self::constantTimeEquals($sha, $expect))) return array('error' => 'digest_mismatch', 'detail' => null);
+        $old = $this->cacheGet($id, false);
+        if ($old !== null && $old['ver'] === $ver && self::constantTimeEquals($old['sha256'], $sha)) { $this->cacheTouch($id); return array('entry' => $old, 'loaded' => false, 'evicted' => array()); }
         $compiled = self::compilePluginSafe($payload);
-        if ($compiled['error'] !== null) {
-            return self::errResp($compiled['error_code'], $compiled['error']);
-        }
-
-        $entry = array(
-            'id' => $id,
-            'ver' => $ver,
-            'sha256' => $actualSha,
-            'size' => $payloadLen,
-            'hits' => 0,
-            'fn' => $compiled['fn'],
-            'src' => ($this->cacheMode === 'apcu') ? $payload : null,
-        );
-        $evicted = $this->cachePut($id, $entry);
-
-        $resp = array(
-            'status' => 'ok',
-            'runtime' => self::runtimeLabel(),
-            'plugin_id' => $id,
-            'plugin_ver' => $ver,
-            'already_loaded' => '0',
-        );
-        if (count($evicted) > 0) {
-            $resp['evicted'] = implode(',', $evicted);
-        }
-        return $resp;
+        if ($compiled['error'] !== null) return array('error' => $compiled['error_code'], 'detail' => $compiled['error']);
+        $entry = array('id' => $id, 'ver' => $ver, 'sha256' => $sha, 'size' => strlen($payload), 'hits' => 0, 'fn' => $compiled['fn'], 'src' => $this->hasSharedCache() ? $payload : null);
+        return array('entry' => $entry, 'loaded' => true, 'evicted' => $this->cachePut($id, $entry));
     }
 
     private function handlePluginExec($req)
     {
-        $id = isset($req['plugin_id']) ? $req['plugin_id'] : '';
-        $ver = isset($req['plugin_ver']) ? $req['plugin_ver'] : '';
-        $payload = isset($req['payload']) ? $req['payload'] : '';
-        $payloadLen = self::byteLen($payload);
-        $wantCache = (isset($req['cache']) && $req['cache'] === '1');
-
-        $args = array();
-        if (isset($req['args']) && self::byteLen($req['args']) > 0) {
-            $args = self::decodeKV($req['args']);
-            if ($args === null) {
-                return self::errResp('invalid_payload', 'malformed args KV');
-            }
+        $id = self::argText($req, 'plugin_id', ''); $ver = self::argText($req, 'plugin_ver', '');
+        $args = isset($req['args']) && is_array($req['args']) ? $req['args'] : array();
+        if ($this->installedCollector !== null) {
+            if ($id !== 'diag.sys_info' || ($ver !== '1.0.0' && $ver !== '2.0.0')) return self::errResp('operation_denied', null);
+            $start = microtime(true);
+            $out = self::invokePluginSafe($this->installedCollector, 'exec', $args);
+            if ($out['error'] !== null || !is_array($out['value'])) return self::errResp('exec_failed', $out['error']);
+            $r = self::dataResp($out['value']);
+            $r['plugin_id'] = $id; $r['plugin_ver'] = $ver; $r['cache_hit'] = '0'; $r['duration_ms'] = (string) round((microtime(true) - $start) * 1000); $r['result'] = $out['value'];
+            return $r;
         }
-
-        $entry = null;
-        $cacheHit = false;
-        $ephemeral = false;
-
-        if ($payloadLen > 0) {
-            if ($payloadLen > self::MAX_PAYLOAD_BYTES) {
-                return self::errResp('payload_too_large', 'payload exceeds ' . self::MAX_PAYLOAD_BYTES . ' bytes');
-            }
+        $payload = self::bytes(isset($req['payload']) ? $req['payload'] : null);
+        $wantCache = self::boolArg(isset($req['cache']) ? $req['cache'] : false);
+        $entry = null; $hit = false; $ephemeral = false;
+        if ($payload !== '') {
+            if ($wantCache && !$this->isResident() && !$this->hasSharedCache()) return self::errResp('cache_unsupported', null);
             if ($wantCache) {
-                if ($this->cacheMode === 'ephemeral') {
-                    return self::errResp('cache_unsupported', 'ephemeral runtime does not support cache=1');
-                }
-                if (!self::isValidPluginId($id)) {
-                    return self::errResp('invalid_plugin_id', 'plugin_id required when cache=1');
-                }
-                if (!self::isValidPluginVer($ver)) {
-                    return self::errResp('invalid_plugin_ver', 'plugin_ver required when cache=1');
-                }
-            } elseif ($id !== '' && !self::isValidPluginId($id)) {
-                return self::errResp('invalid_plugin_id', 'invalid plugin_id');
-            }
-
-            $actualSha = hash('sha256', $payload, true);
-            if (isset($req['sha256'])) {
-                if (self::byteLen($req['sha256']) !== 32) {
-                    return self::errResp('invalid_payload', 'sha256 must be 32 bytes');
-                }
-                if (!self::constantTimeEquals($actualSha, $req['sha256'])) {
-                    return self::errResp('digest_mismatch', 'payload sha256 mismatch');
-                }
-            }
-
-            if ($wantCache) {
-                $existing = $this->cacheGet($id, true);
-                if ($existing !== null && $existing['ver'] === $ver && self::constantTimeEquals($existing['sha256'], $actualSha)) {
-                    $this->cacheTouch($id);
-                    $this->cacheIncrementHits($id);
-                    $entry = $existing;
-                    $cacheHit = true;
-                } else {
-                    $compiled = self::compilePluginSafe($payload);
-                    if ($compiled['error'] !== null) {
-                        return self::errResp($compiled['error_code'], $compiled['error']);
-                    }
-                    $entry = array(
-                        'id' => $id,
-                        'ver' => $ver,
-                        'sha256' => $actualSha,
-                        'size' => $payloadLen,
-                        'hits' => 0,
-                        'fn' => $compiled['fn'],
-                        'src' => ($this->cacheMode === 'apcu') ? $payload : null,
-                    );
-                    $this->cachePut($id, $entry);
-                }
+                $loaded = $this->loadPlugin($id, $ver, $payload, isset($req['sha256']) ? self::bytes($req['sha256']) : null);
+                if (isset($loaded['error'])) return self::errResp($loaded['error'], $loaded['detail']);
+                $entry = $loaded['entry']; $hit = !$loaded['loaded'];
             } else {
+                if (!self::isValidPluginId($id) || !self::isValidPluginVer($ver)) return self::errResp('invalid_plugin_id', null);
+                if (strlen($payload) > self::MAX_PAYLOAD_BYTES) return self::errResp('payload_too_large', null);
+                if (isset($req['sha256']) && !self::constantTimeEquals(hash('sha256', $payload, true), self::bytes($req['sha256']))) return self::errResp('digest_mismatch', null);
                 $compiled = self::compilePluginSafe($payload);
-                if ($compiled['error'] !== null) {
-                    return self::errResp($compiled['error_code'], $compiled['error']);
-                }
-                $entry = array(
-                    'id' => $id,
-                    'ver' => $ver,
-                    'sha256' => $actualSha,
-                    'size' => $payloadLen,
-                    'hits' => 0,
-                    'fn' => $compiled['fn'],
-                );
-                $ephemeral = true;
+                if ($compiled['error'] !== null) return self::errResp($compiled['error_code'], $compiled['error']);
+                $entry = array('id' => $id, 'ver' => $ver, 'sha256' => hash('sha256', $payload, true), 'size' => strlen($payload), 'hits' => 0, 'fn' => $compiled['fn']); $ephemeral = true;
             }
         } else {
-            if (!self::isValidPluginId($id)) {
-                return self::errResp('invalid_plugin_id', 'plugin_id required when payload is absent');
+            if ($this->installedCollector !== null && $id === 'diag.sys_info' && ($ver === '1.0.0' || $ver === '2.0.0')) {
+                $entry = array('id' => $id, 'ver' => $ver, 'hits' => 0, 'fn' => $this->installedCollector); $ephemeral = false;
+            } else {
+                $entry = $this->cacheGet($id, true);
+                if ($entry === null) return self::errResp('plugin_not_staged', null);
+                if ($ver !== '' && $entry['ver'] !== $ver) return self::errResp('plugin_version_mismatch', null);
+                $this->cacheTouch($id); $hit = true;
             }
-            $entry = $this->cacheGet($id, true);
-            if ($entry === null) {
-                return self::errResp('plugin_not_found', 'plugin not cached: ' . $id);
-            }
-            if ($ver !== '' && $entry['ver'] !== $ver) {
-                return self::errResp('plugin_version_mismatch', 'cached=' . $entry['ver'] . ' requested=' . $ver);
-            }
-            $this->cacheTouch($id);
-            $this->cacheIncrementHits($id);
-            $cacheHit = true;
         }
-
-        $t0 = microtime(true);
-        $execRes = self::invokePluginSafe($entry['fn'], 'exec', $args);
-        $durMs = (int) round((microtime(true) - $t0) * 1000.0);
-
-        if ($ephemeral) {
-            self::invokePluginSafe($entry['fn'], 'close', array());
-        }
-
-        if ($execRes['error'] !== null) {
-            return self::errResp($execRes['error_code'], $execRes['error']);
-        }
-        $outMap = $execRes['value'];
-        if (!is_array($outMap)) {
-            return self::errResp('abi_mismatch', 'plugin exec must return array');
-        }
-
-        $encodedResult = self::encodeKV($outMap);
-        if (self::byteLen($encodedResult) > self::MAX_RESULT_BYTES) {
-            return self::errResp('result_too_large', 'result exceeds ' . self::MAX_RESULT_BYTES . ' bytes');
-        }
-
-        $resp = array(
-            'status' => 'ok',
-            'runtime' => self::runtimeLabel(),
-            'cache_hit' => $cacheHit ? '1' : '0',
-            'duration_ms' => (string) $durMs,
-            'result' => $encodedResult,
-        );
-        if ($entry['id'] !== '') {
-            $resp['plugin_id'] = $entry['id'];
-        }
-        if ($entry['ver'] !== '') {
-            $resp['plugin_ver'] = $entry['ver'];
-        }
-        return $resp;
+        $start = microtime(true);
+        $out = self::invokePluginSafe($entry['fn'], 'exec', $args);
+        if ($ephemeral) self::invokePluginSafe($entry['fn'], 'close', array());
+        if ($out['error'] !== null) return self::errResp($out['error_code'], $out['error']);
+        if (!is_array($out['value'])) return self::errResp('abi_mismatch', null);
+        if (!$ephemeral) $this->cacheIncrementHits($id);
+        $r = self::dataResp($out['value']);
+        $r['cache_mode'] = $this->cacheMode === 'ephemeral' ? 'none' : $this->cacheMode; $r['cache_count'] = count($this->cacheListMRU());
+        $r['plugin_id'] = $id; $r['plugin_ver'] = $entry['ver']; $r['cache_hit'] = $hit ? '1' : '0'; $r['duration_ms'] = (string) round((microtime(true) - $start) * 1000); $r['result'] = $out['value'];
+        return $r;
     }
 
     private function handlePluginList()
     {
-        $entries = $this->cacheListMRU();
-        $lines = array();
-        $totalBytes = 0;
-        foreach ($entries as $e) {
-            $totalBytes += $e['size'];
-            $lines[] = $e['id'] . "\t" . $e['ver'] . "\t" . $e['size'] . "\t" . $e['hits'] . "\t" . bin2hex($e['sha256']);
-        }
-        return array(
-            'status' => 'ok',
-            'runtime' => self::runtimeLabel(),
-            'cache_mode' => $this->cacheMode,
-            'cache_count' => (string) count($entries),
-            'cache_cap' => (string) self::MAX_CACHED_PLUGINS,
-            'cache_bytes' => (string) $totalBytes,
-            'cache_max_bytes' => (string) self::MAX_CACHE_BYTES,
-            'max_payload_bytes' => (string) self::MAX_PAYLOAD_BYTES,
-            'plugins' => implode("\n", $lines),
-        );
+        $entries = $this->cacheListMRU(); $ids = array(); $details = array(); $bytes = 0;
+        foreach ($entries as $e) { $ids[] = $e['id'] . '@' . $e['ver']; $bytes += $e['size']; $details[] = array('plugin_id' => $e['id'], 'plugin_ver' => $e['ver'], 'hits' => $e['hits'], 'size' => $e['size'], 'sha256' => bin2hex($e['sha256'])); }
+        return array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'cache_mode' => $this->cacheMode === 'ephemeral' ? 'none' : $this->cacheMode, 'cache_count' => count($ids), 'cache_cap' => 16, 'cache_bytes' => $bytes, 'cache_max_bytes' => self::MAX_CACHE_BYTES, 'max_payload_bytes' => self::MAX_PAYLOAD_BYTES, 'plugins' => $ids, 'plugin_details' => $details);
     }
 
     private function handlePluginUnload($req)
     {
-        $id = isset($req['plugin_id']) ? $req['plugin_id'] : '';
-        if ($id !== '*' && !self::isValidPluginId($id)) {
-            return self::errResp('invalid_plugin_id', 'plugin_id must be valid id or *');
-        }
-        $unloaded = $this->cacheUnload($id);
-        return array(
-            'status' => 'ok',
-            'runtime' => self::runtimeLabel(),
-            'unloaded' => (string) $unloaded,
-        );
+        $id = self::argText($req, 'plugin_id', '');
+        if ($id !== '*' && !self::isValidPluginId($id)) return self::errResp('invalid_plugin_id', null);
+        return array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'unloaded' => $this->cacheUnload($id));
     }
 
     // ---- Cache Abstraction (L1 process_mem + L2 optional APCu) ----
@@ -460,9 +465,9 @@ class NoOneConnector
         if (isset($this->pluginCache[$id])) {
             return $this->pluginCache[$id];
         }
-        if ($this->cacheMode === 'apcu') {
+        if ($this->hasSharedCache()) {
             $ok = false;
-            $raw = apcu_fetch($this->apcuPrefix . 'p:' . $id, $ok);
+            $raw = $this->shmFetch($this->apcuPrefix . 'p:' . $id, $ok);
             if ($ok && is_array($raw)) {
                 if ($needFn) {
                     $compiled = self::compilePluginSafe($raw['src']);
@@ -487,13 +492,13 @@ class NoOneConnector
             unset($this->pluginCache[$id]);
             $this->pluginCache[$id] = $e;
         }
-        if ($this->cacheMode === 'apcu') {
+        if ($this->hasSharedCache()) {
             $idx = $this->apcuReadIndex();
             $pos = array_search($id, $idx, true);
             if ($pos !== false) {
                 array_splice($idx, $pos, 1);
                 $idx[] = $id;
-                apcu_store($this->apcuPrefix . '__idx', $idx);
+                $this->shmStore($this->apcuPrefix . '__idx', $idx);
             }
         }
     }
@@ -503,12 +508,12 @@ class NoOneConnector
         if (isset($this->pluginCache[$id])) {
             $this->pluginCache[$id]['hits']++;
         }
-        if ($this->cacheMode === 'apcu') {
+        if ($this->hasSharedCache()) {
             $ok = false;
-            $raw = apcu_fetch($this->apcuPrefix . 'p:' . $id, $ok);
+            $raw = $this->shmFetch($this->apcuPrefix . 'p:' . $id, $ok);
             if ($ok && is_array($raw)) {
                 $raw['hits']++;
-                apcu_store($this->apcuPrefix . 'p:' . $id, $raw);
+                $this->shmStore($this->apcuPrefix . 'p:' . $id, $raw);
             }
         }
     }
@@ -541,14 +546,14 @@ class NoOneConnector
                 self::invokePluginSafe($old['fn'], 'close', array());
             }
             $evicted[] = $oldestId;
-            if ($this->cacheMode === 'apcu') {
-                apcu_delete($this->apcuPrefix . 'p:' . $oldestId);
+            if ($this->hasSharedCache()) {
+                $this->shmDelete($this->apcuPrefix . 'p:' . $oldestId);
             }
         }
         $this->pluginCache[$id] = $entry;
         $this->cacheBytes += $entry['size'];
 
-        if ($this->cacheMode === 'apcu') {
+        if ($this->hasSharedCache()) {
             $idx = $this->apcuReadIndex();
             $pos = array_search($id, $idx, true);
             if ($pos !== false) {
@@ -562,7 +567,7 @@ class NoOneConnector
             }
             while (count($idx) >= self::MAX_CACHED_PLUGINS) {
                 $drop = array_shift($idx);
-                apcu_delete($this->apcuPrefix . 'p:' . $drop);
+                $this->shmDelete($this->apcuPrefix . 'p:' . $drop);
                 if (!in_array($drop, $evicted, true)) {
                     $evicted[] = $drop;
                 }
@@ -570,20 +575,20 @@ class NoOneConnector
             $idx[] = $id;
             $stored = $entry;
             $stored['fn'] = null;
-            apcu_store($this->apcuPrefix . 'p:' . $id, $stored);
-            apcu_store($this->apcuPrefix . '__idx', $idx);
+            $this->shmStore($this->apcuPrefix . 'p:' . $id, $stored);
+            $this->shmStore($this->apcuPrefix . '__idx', $idx);
         }
         return $evicted;
     }
 
     private function cacheListMRU()
     {
-        if ($this->cacheMode === 'apcu') {
+        if ($this->hasSharedCache()) {
             $idx = $this->apcuReadIndex();
             $out = array();
             for ($i = count($idx) - 1; $i >= 0; $i--) {
                 $ok = false;
-                $raw = apcu_fetch($this->apcuPrefix . 'p:' . $idx[$i], $ok);
+                $raw = $this->shmFetch($this->apcuPrefix . 'p:' . $idx[$i], $ok);
                 if ($ok && is_array($raw)) {
                     $out[] = $raw;
                 }
@@ -610,15 +615,15 @@ class NoOneConnector
             }
             $this->pluginCache = array();
             $this->cacheBytes = 0;
-            if ($this->cacheMode === 'apcu') {
+            if ($this->hasSharedCache()) {
                 $idx = $this->apcuReadIndex();
                 $apcuCount = 0;
                 foreach ($idx as $pid) {
-                    if (apcu_delete($this->apcuPrefix . 'p:' . $pid)) {
+                    if ($this->shmDelete($this->apcuPrefix . 'p:' . $pid)) {
                         $apcuCount++;
                     }
                 }
-                apcu_delete($this->apcuPrefix . '__idx');
+                $this->shmDelete($this->apcuPrefix . '__idx');
                 if ($apcuCount > $count) {
                     $count = $apcuCount;
                 }
@@ -637,15 +642,15 @@ class NoOneConnector
             }
             $count = 1;
         }
-        if ($this->cacheMode === 'apcu') {
+        if ($this->hasSharedCache()) {
             $idx = $this->apcuReadIndex();
             $pos = array_search($id, $idx, true);
             if ($pos !== false) {
                 array_splice($idx, $pos, 1);
-                apcu_store($this->apcuPrefix . '__idx', $idx);
+                $this->shmStore($this->apcuPrefix . '__idx', $idx);
                 $count = 1;
             }
-            if (apcu_delete($this->apcuPrefix . 'p:' . $id)) {
+            if ($this->shmDelete($this->apcuPrefix . 'p:' . $id)) {
                 $count = 1;
             }
         }
@@ -655,7 +660,7 @@ class NoOneConnector
     private function apcuReadIndex()
     {
         $ok = false;
-        $idx = apcu_fetch($this->apcuPrefix . '__idx', $ok);
+        $idx = $this->shmFetch($this->apcuPrefix . '__idx', $ok);
         return ($ok && is_array($idx)) ? $idx : array();
     }
 
@@ -744,75 +749,190 @@ class NoOneConnector
         return array('value' => $val, 'error_code' => $errCode, 'error' => $errMsg);
     }
 
+
+    private function shmFetch($key, &$ok)
+    {
+        if ($this->cacheMode === 'apcu') return apcu_fetch($key, $ok);
+        if ($this->cacheMode === 'apc') { $v = apc_fetch($key, $ok); return $v; }
+        $ok = false; return false;
+    }
+    private function shmStore($key, $value, $ttl = 0)
+    {
+        if ($this->cacheMode === 'apcu') return apcu_store($key, $value, $ttl);
+        if ($this->cacheMode === 'apc') return apc_store($key, $value, $ttl);
+        return false;
+    }
+    private function shmAdd($key, $value, $ttl)
+    {
+        if ($this->cacheMode === 'apcu') return apcu_add($key, $value, $ttl);
+        if ($this->cacheMode === 'apc') return apc_add($key, $value, $ttl);
+        return false;
+    }
+    private function shmDelete($key)
+    {
+        if ($this->cacheMode === 'apcu') return apcu_delete($key);
+        if ($this->cacheMode === 'apc') return apc_delete($key);
+        return false;
+    }
+
     private static function errResp($code, $detail)
     {
-        $resp = array(
-            'status' => 'error',
-            'error' => $code,
-            'runtime' => self::runtimeLabel(),
-        );
-        if ($detail !== null && $detail !== '') {
-            $d = (string) $detail;
-            if (self::byteLen($d) > self::MAX_ERROR_DETAIL) {
-                $d = self::byteSub($d, 0, self::MAX_ERROR_DETAIL);
+        $r = array('status' => 'error', 'error' => $code, 'error_code' => $code, 'runtime' => self::runtimeLabel());
+        if ($detail !== null && $detail !== '') $r['error_detail'] = substr((string) $detail, 0, self::MAX_ERROR_DETAIL);
+        return $r;
+    }
+    private static function isValidPluginId($s) { return is_string($s) && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $s) === 1; }
+    private static function isValidPluginVer($s) { return is_string($s) && preg_match('/^[A-Za-z0-9._+-]{1,32}$/', $s) === 1; }
+    private static function bytes($v) { return $v instanceof NoOneBytes ? $v->data : (is_string($v) ? $v : ''); }
+
+    public static function encodeMap($map) { if (!is_array($map)) throw new InvalidArgumentException("map required"); return count($map) === 0 ? "\x07\0\0\0\0" : self::encodeNTLV($map); }
+    public static function decodeMap($raw) { if (!is_string($raw) || $raw === '' || ord($raw[0]) !== 7) return null; $v = self::decodeNTLV($raw); return is_array($v) ? $v : null; }
+    public static function encodeNTLV($value)
+    {
+        $elements = array(0); return self::ntlvWrite($value, 0, $elements);
+    }
+    private static function writeInt64($v)
+    {
+        if (is_int($v)) $decimal = (string) $v;
+        elseif (is_float($v)) {
+            if (!is_finite($v) || floor($v) != $v) throw new InvalidArgumentException('invalid int64');
+            $decimal = sprintf('%.0f', $v);
+        } elseif (is_string($v) && preg_match('/^-?(?:0|[1-9][0-9]*)$/', $v) === 1) $decimal = $v;
+        else throw new InvalidArgumentException('invalid int64');
+        if ($decimal === '-0') $decimal = '0';
+        return "\x03" . self::decimalToInt64Bytes($decimal);
+    }
+    private static function decimalToInt64Bytes($decimal)
+    {
+        $negative = $decimal[0] === '-';
+        $digits = $negative ? substr($decimal, 1) : $decimal;
+        $limit = $negative ? '9223372036854775808' : '9223372036854775807';
+        if (strlen($digits) > strlen($limit) || (strlen($digits) === strlen($limit) && strcmp($digits, $limit) > 0)) throw new InvalidArgumentException('int64 overflow');
+        $bytes = array_fill(0, 8, 0);
+        for ($i = 7; $i >= 0; $i--) {
+            $quotient = '';
+            $remainder = 0;
+            for ($j = 0, $n = strlen($digits); $j < $n; $j++) {
+                $value = $remainder * 10 + ord($digits[$j]) - 48;
+                $digit = (int) ($value / 256);
+                $remainder = $value % 256;
+                if ($quotient !== '' || $digit !== 0) $quotient .= chr(48 + $digit);
             }
-            $resp['error_detail'] = $d;
+            $bytes[$i] = $remainder;
+            $digits = $quotient === '' ? '0' : $quotient;
         }
-        return $resp;
-    }
-
-    private static function isValidPluginId($s)
-    {
-        return is_string($s) && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $s) === 1;
-    }
-
-    private static function isValidPluginVer($s)
-    {
-        return is_string($s) && preg_match('/^[A-Za-z0-9._+-]{1,32}$/', $s) === 1;
-    }
-
-    // ==================== 3. Minimal Binary KV Codec ====================
-
-    public static function encodeKV($map)
-    {
+        if ($negative) {
+            $carry = 1;
+            for ($i = 7; $i >= 0; $i--) {
+                $value = 255 - $bytes[$i] + $carry;
+                $bytes[$i] = $value & 255;
+                $carry = $value >> 8;
+            }
+        }
         $out = '';
-        foreach ($map as $k => $v) {
-            $k = (string) $k;
-            $v = (string) $v;
-            $out .= pack('n', self::byteLen($k)) . $k . pack('N', self::byteLen($v)) . $v;
-        }
+        for ($i = 0; $i < 8; $i++) $out .= chr($bytes[$i]);
         return $out;
     }
-
-    public static function decodeKV($data)
+    private static function int64BytesToDecimal($raw)
     {
-        $map = array();
-        $off = 0;
-        $len = self::byteLen($data);
-        while ($off < $len) {
-            if ($len - $off < 2) {
-                return null;
+        $bytes = array();
+        for ($i = 0; $i < 8; $i++) $bytes[$i] = ord($raw[$i]);
+        $negative = ($bytes[0] & 128) !== 0;
+        if ($negative) {
+            $carry = 1;
+            for ($i = 7; $i >= 0; $i--) {
+                $value = 255 - $bytes[$i] + $carry;
+                $bytes[$i] = $value & 255;
+                $carry = $value >> 8;
             }
-            $u = unpack('nv', self::byteSub($data, $off, 2));
-            $kLen = $u['v'];
-            $off += 2;
-            if ($len - $off < $kLen + 4) {
-                return null;
-            }
-            $key = self::byteSub($data, $off, $kLen);
-            $off += $kLen;
-            $vLen = (int) self::readU32($data, $off);
-            $off += 4;
-            if ($vLen < 0 || $vLen > $len - $off) {
-                return null;
-            }
-            $map[$key] = self::byteSub($data, $off, $vLen);
-            $off += $vLen;
         }
-        return $map;
+        $decimal = '0';
+        for ($i = 0; $i < 8; $i++) {
+            $carry = $bytes[$i];
+            $out = '';
+            for ($j = strlen($decimal) - 1; $j >= 0; $j--) {
+                $value = (ord($decimal[$j]) - 48) * 256 + $carry;
+                $out = chr(48 + $value % 10) . $out;
+                $carry = (int) ($value / 10);
+            }
+            while ($carry > 0) {
+                $out = chr(48 + $carry % 10) . $out;
+                $carry = (int) ($carry / 10);
+            }
+            $decimal = ltrim($out, '0');
+            if ($decimal === '') $decimal = '0';
+        }
+        return $negative && $decimal !== '0' ? '-' . $decimal : $decimal;
+    }
+    private static function ntlvWrite($v, $depth, &$elements)
+    {
+        if ($depth > 16 || ++$elements[0] > 16384) throw new InvalidArgumentException('NTLV limits exceeded');
+        if ($v === null) return "\0";
+        if (is_bool($v)) return "\x01" . ($v ? "\x01" : "\0");
+        if ($v instanceof NoOneInt64) return self::writeInt64($v->value);
+        if (is_int($v) || is_float($v)) {
+            if (!is_finite((float) $v) || floor((float) $v) != (float) $v) throw new InvalidArgumentException('invalid integer');
+            if ($v >= -2147483648 && $v <= 2147483647) return "\x02" . pack('N', (int) $v);
+            return self::writeInt64($v);
+        }
+        if ($v instanceof NoOneBytes) return "\x05" . pack('N', strlen($v->data)) . $v->data;
+        if (is_string($v)) return "\x04" . pack('N', strlen($v)) . $v;
+        if (is_object($v)) $v = get_object_vars($v);
+        if (is_array($v)) {
+            $out = self::isList($v) ? "\x06" . pack('N', count($v)) : "\x07" . pack('N', count($v));
+            if (self::isList($v)) { foreach ($v as $item) $out .= self::ntlvWrite($item, $depth + 1, $elements); return $out; }
+            $keys = array(); foreach ($v as $k => $ignored) $keys[] = (string) $k; sort($keys, SORT_STRING);
+            foreach ($keys as $k) { if (strlen($k) > 65535) throw new InvalidArgumentException('map key too long'); $out .= pack('n', strlen($k)) . $k . self::ntlvWrite($v[$k], $depth + 1, $elements); }
+            return $out;
+        }
+        throw new InvalidArgumentException('unsupported NTLV type');
+    }
+    public static function decodeNTLV($raw)
+    {
+        if (!is_string($raw) || $raw === '') return null;
+        $state = new stdClass(); $state->data = $raw; $state->off = 0; $state->elements = 0; $state->error = false;
+        try { $v = self::ntlvRead($state, 0); } catch (Exception $e) { return null; }
+        if ($state->error || $state->off != strlen($raw)) return null;
+        return $v;
     }
 
-    // ==================== 4. ChaCha20 & Utilities ====================
+    private static function ntlvRead($s, $depth)
+    {
+        $s->off = (int) $s->off;
+        if ($depth > 16 || (++$s->elements) > 16384 || $s->off >= strlen($s->data)) throw new InvalidArgumentException('NTLV limits');
+        $tag = ord($s->data[$s->off++]);
+        if ($tag === 0) return null;
+        if ($tag === 1) { if ($s->off >= strlen($s->data)) throw new InvalidArgumentException('bool'); $b = ord($s->data[$s->off++]); if ($b > 1) throw new InvalidArgumentException('bool'); return $b === 1; }
+        if ($tag === 2) { if (strlen($s->data) - $s->off < 4) throw new InvalidArgumentException('int32'); $v = self::readU32($s->data, $s->off); $s->off += 4; return $v >= 2147483648 ? $v - 4294967296.0 : $v; }
+        if ($tag === 3) {
+            if (strlen($s->data) - $s->off < 8) throw new InvalidArgumentException('int64');
+            $raw = substr($s->data, $s->off, 8);
+            $s->off += 8;
+            $decimal = self::int64BytesToDecimal($raw);
+            $number = (float) $decimal;
+            if (abs($number) <= self::MAX_SAFE_INT64) $value = $number;
+            elseif (PHP_INT_SIZE >= 8) $value = (int) $decimal;
+            else $value = $decimal;
+            return new NoOneInt64($value);
+        }
+        if ($tag === 4 || $tag === 5) { if (strlen($s->data) - $s->off < 4) throw new InvalidArgumentException('length field'); $n = self::readU32($s->data, $s->off); $s->off += 4; if ($n > strlen($s->data) - $s->off) throw new InvalidArgumentException('length'); $v = substr($s->data, $s->off, $n); $s->off += $n; return $tag === 4 ? $v : new NoOneBytes($v); }
+        if ($tag === 6 || $tag === 7) {
+            if (strlen($s->data) - $s->off < 4) throw new InvalidArgumentException('container length field');
+            $n = self::readU32($s->data, $s->off); $s->off += 4;
+            if ($n * ($tag === 6 ? 1 : 3) > strlen($s->data) - $s->off) throw new InvalidArgumentException('container length');
+            $out = array();
+            for ($i = 0; $i < $n; $i++) {
+                if ($tag === 6) $out[] = self::ntlvRead($s, $depth + 1);
+                else { $kl = self::readU16($s->data, $s->off); $s->off += 2; if ($kl > strlen($s->data) - $s->off) throw new InvalidArgumentException('key'); $k = substr($s->data, $s->off, $kl); $s->off += $kl; $out[$k] = self::ntlvRead($s, $depth + 1); }
+            }
+            return $out;
+        }
+        throw new InvalidArgumentException('unknown tag');
+    }
+    private static function isList($a)
+    {
+        $i = 0; foreach ($a as $k => $v) if ($k !== $i++) return false; return $i > 0;
+    }
 
     private static function add32($a, $b)
     {
@@ -867,17 +987,21 @@ class NoOneConnector
         return $out;
     }
 
+    private static function readU16($raw, $off)
+    {
+        if ($off < 0 || strlen($raw) - $off < 2) throw new InvalidArgumentException('truncated uint16');
+        $u = unpack('nv', substr($raw, $off, 2)); return (int) $u['v'];
+    }
+    public static function readPublicU32($raw, $off) { return self::readU32($raw, $off); }
     private static function readU32($raw, $off)
     {
-        $u = unpack('Nv', self::byteSub($raw, $off, 4));
+        if ($off < 0 || strlen($raw) - $off < 4) throw new InvalidArgumentException('truncated uint32');
+        $u = unpack('Nv', substr($raw, $off, 4));
         return (float) sprintf('%u', $u['v']);
     }
 
     private static function constantTimeEquals($a, $b)
     {
-        if (function_exists('hash_equals')) {
-            return hash_equals($a, $b);
-        }
         $len = self::byteLen($a);
         if ($len !== self::byteLen($b)) {
             return false;
@@ -891,20 +1015,23 @@ class NoOneConnector
 
     private static function randomBytes($length)
     {
-        if (function_exists('random_bytes')) {
-            return random_bytes($length);
+        $fp = @fopen('/dev/urandom', 'rb');
+        if (is_resource($fp)) {
+            $out = '';
+            while (strlen($out) < $length && !feof($fp)) {
+                $chunk = fread($fp, $length - strlen($out));
+                if ($chunk === false) break;
+                $out .= $chunk;
+            }
+            fclose($fp);
+            if (strlen($out) === $length) return $out;
         }
         if (function_exists('openssl_random_pseudo_bytes')) {
-            $b = openssl_random_pseudo_bytes($length);
-            if ($b !== false) {
-                return $b;
-            }
+            $strong = false;
+            $out = openssl_random_pseudo_bytes($length, $strong);
+            if (is_string($out) && strlen($out) === $length && $strong) return $out;
         }
-        $out = '';
-        for ($i = 0; $i < $length; $i++) {
-            $out .= chr(mt_rand(0, 255));
-        }
-        return $out;
+        throw new RuntimeException('CSPRNG unavailable: /dev/urandom or OpenSSL required');
     }
 
     public static function byteLen($s)

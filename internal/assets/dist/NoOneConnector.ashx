@@ -4,23 +4,28 @@ using System.IO;
 using System.Reflection;
 using System.Web;
 
-/// <summary>
-/// Minimal ASP.NET (.ashx) IHttpHandler adapter that loads NoOneConnector.dll
-/// and routes application/octet-stream POST frames to HandleInboundFrame.
-/// </summary>
 public sealed class NoOneAspNetHandler : IHttpHandler
 {
+    private const int MaxWireFrame = 1048648;
     private static readonly object Connector = LoadConnector();
+    private static object _streamBridge;
 
     private static object LoadConnector()
     {
         string hex = Environment.GetEnvironmentVariable("NOONE_PSK_HEX");
-        if (hex == null || !System.Text.RegularExpressions.Regex.IsMatch(hex, @"\A[0-9a-fA-F]{64}\z")) return null;
-        byte[] key = new byte[32];
-        for (int i = 0; i < key.Length; i++) key[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        string baseHex = Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX");
+        if (hex == null || hex.Length != 64) return null;
+        byte[] key = HexDecode(hex);
         string dllPath = HttpContext.Current.Server.MapPath("~/bin/NoOneConnector.dll");
         Assembly asm = Assembly.Load(File.ReadAllBytes(dllPath));
-        return Activator.CreateInstance(asm.GetType("NoOneConnector", true), new object[] { key, asm.CreateInstance("NoOnePlugin") });
+        return Activator.CreateInstance(asm.GetType("NoOneConnector", true), new object[] { key, string.IsNullOrEmpty(baseHex) ? null : HexDecode(baseHex), 4, new HostHook() });
+    }
+
+    private static byte[] HexDecode(string text)
+    {
+        byte[] result = new byte[text.Length / 2];
+        for (int i = 0; i < result.Length; i++) result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
+        return result;
     }
 
     public bool IsReusable { get { return true; } }
@@ -28,23 +33,78 @@ public sealed class NoOneAspNetHandler : IHttpHandler
     public void ProcessRequest(HttpContext context)
     {
         if (Connector == null || context.Request.HttpMethod != "POST") return;
-        byte[] inbound;
-        using (MemoryStream ms = new MemoryStream())
+        object bridge = _streamBridge;
+        object adapter = null;
+        if (bridge != null)
         {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = context.Request.InputStream.Read(buf, 0, buf.Length)) > 0)
-            {
-                ms.Write(buf, 0, n);
-            }
-            inbound = ms.ToArray();
+            Type adapterType = bridge.GetType().GetNestedType("HostAdapter");
+            adapter = Activator.CreateInstance(adapterType, new object[] { context });
         }
-        int nowSec = (int)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        byte[] inbound = ReadAll(context.Request.InputStream);
+        if (inbound == null || inbound.Length < 72) { context.Response.StatusCode = 400; return; }
         byte[][] holder = new byte[1][];
-        if (Connector.Equals(new object[] { inbound, holder, nowSec }) && holder[0] != null)
+        if ((inbound[3] & 0x40) != 0 && bridge != null)
         {
-            context.Response.ContentType = "application/octet-stream";
-            context.Response.OutputStream.Write(holder[0], 0, holder[0].Length);
+            object[] format = { "raw_body", "raw", "", "", new string[0], 200 };
+            if (bridge.Equals(new object[] { "handle_duplex", inbound, adapter, format, holder }))
+            {
+                if (holder[0] != null) WriteResponse(context, holder[0]);
+                return;
+            }
         }
+        if (Connector.Equals(new object[] { "frame", inbound, holder, Now() }) && holder[0] != null)
+        {
+            WriteResponse(context, holder[0]);
+        }
+    }
+
+    private static void WriteResponse(HttpContext context, byte[] wire)
+    {
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.OutputStream.Write(wire, 0, wire.Length);
+    }
+
+    private static byte[] ReadAll(Stream stream)
+    {
+        using (MemoryStream memory = new MemoryStream())
+        {
+            byte[] buffer = new byte[8192];
+            while (memory.Length <= MaxWireFrame)
+            {
+                int remaining = (int)(MaxWireFrame + 1L - memory.Length);
+                int count = stream.Read(buffer, 0, Math.Min(buffer.Length, remaining));
+                if (count == 0) return memory.ToArray();
+                memory.Write(buffer, 0, count);
+            }
+            return null;
+        }
+    }
+
+    private static int Now() { return (int)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; }
+
+    private sealed class HostHook
+    {
+        public override bool Equals(object value)
+        {
+            object[] args = value as object[];
+            if (args == null || args.Length == 0) return false;
+            if (args[0] as string == "install_ashx_bridge" && args.Length == 2)
+            {
+                if (_streamBridge != null || !(args[1] is Type)) return false;
+                object bridge = Activator.CreateInstance((Type)args[1]);
+                if (!bridge.Equals(new object[] { "init", Connector })) return false;
+                _streamBridge = bridge;
+                return true;
+            }
+            if (args[0] as string == "uninstall_bridge")
+            {
+                object bridge = _streamBridge;
+                _streamBridge = null;
+                if (bridge != null) bridge.Equals(new object[] { "shutdown" });
+                return true;
+            }
+            return false;
+        }
+        public override int GetHashCode() { return 0; }
     }
 }

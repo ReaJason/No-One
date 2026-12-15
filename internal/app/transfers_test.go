@@ -7,9 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
+	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
-	"noone/internal/nnep"
 	"noone/internal/secrets"
 )
 
@@ -62,10 +62,6 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get psk: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 
 	var mu sync.Mutex
 	files := map[string][]byte{}
@@ -75,27 +71,18 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 	var chunk2Arrived chan struct{}
 	failUploadOnce := false
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	ts, _ := sessiontest.NewServer(t, psk, func(rctx context.Context, request map[string]any) map[string]any {
+		nativeArgs, ok := request["args"].(map[string]any)
+		if !ok {
+			return map[string]any{"status": "error", "error_code": "invalid_args"}
 		}
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		args := make(map[string][]byte, len(nativeArgs))
+		for key, value := range nativeArgs {
+			args[key] = []byte(ntlv.ScalarString(value))
 		}
-		if string(reqKV["op"]) == nnep.OpPluginLoad {
-			wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-				"status":     []byte("ok"),
-				"runtime":    []byte("node"),
-				"cache_mode": []byte(nnep.CacheModeVMContext),
-			}, uint32(time.Now().Unix()), nil)
-			_, _ = w.Write(wire)
-			return
+		if chunk, isBytes := nativeArgs["chunk"].([]byte); isBytes {
+			args["chunk"] = chunk
 		}
-		args, _ := nnep.DecodeKV(reqKV["args"])
 		action := string(args["action"])
 		target := string(args["path"])
 
@@ -110,8 +97,8 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 			default:
 			}
 			select {
-			case <-r.Context().Done():
-				return
+			case <-rctx.Done():
+				return nil
 			case <-blk:
 			}
 		}
@@ -196,20 +183,12 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 		}
 		mu.Unlock()
 
-		resBytes, _ := nnep.EncodeKV(res)
-		wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"plugin_id":   []byte(fsmanager.PluginID),
-			"plugin_ver":  []byte(fsmanager.PluginVer),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("2"),
-			"result":      resBytes,
-		}, uint32(time.Now().Unix()), nil)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	defer ts.Close()
+		return map[string]any{
+			"status": "ok", "runtime": "node", "plugin_id": fsmanager.PluginID,
+			"plugin_ver": fsmanager.PluginVer, "cache_mode": "vm_context",
+			"duration_ms": int64(2), "data": ntlv.LegacyArgs(res),
+		}
+	})
 
 	ep := ts.URL
 	if _, err := svc.UpdateSite(ctx, site.ID, UpdateSiteInput{Endpoint: &ep}); err != nil {
@@ -436,19 +415,19 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 	ctx := context.Background()
 
 	// 1. Non-body TrafficProfile rejects oversized chunk_size before queueing
-	headerProfile := nnep.TrafficProfile{
+	headerProfile := traffic.TrafficProfile{
 		ID:   "header-test",
 		Name: "Header Carrier",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:   "POST",
-			Encoding: nnep.EncodingBase64URL,
-			Carrier:  nnep.CarrierSpec{Type: nnep.CarrierHeader, FieldName: "X-Data"},
+			Encoding: traffic.EncodingBase64URL,
+			Carrier:  traffic.CarrierSpec{Type: traffic.CarrierHeader, FieldName: "X-Data"},
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:  200,
 			ContentType: "application/octet-stream",
-			Encoding:    nnep.EncodingBase64,
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierRawBody},
+			Encoding:    traffic.EncodingBase64,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierRawBody},
 		},
 	}
 	if _, err := svc.CreateTrafficProfile(ctx, headerProfile); err != nil {
@@ -486,8 +465,8 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 		ChunkSize:         8192,
 		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
 	})
-	var te *nnep.TransportError
-	if !errors.As(err, &te) || te.Code != nnep.TransportErrPayloadExceedsCarrierLimit {
+	var te *carrier.TransportError
+	if !errors.As(err, &te) || te.Code != carrier.TransportErrPayloadExceedsCarrierLimit {
 		t.Fatalf("expected payload_exceeds_carrier_limit for header carrier, got %v", err)
 	}
 	if _, statErr := os.Stat(stageHeader); !os.IsNotExist(statErr) {
@@ -503,10 +482,6 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 	if err != nil {
 		t.Fatalf("sec.Get: %v", err)
 	}
-	keys, err := nnep.DeriveKeys(psk)
-	if err != nil {
-		t.Fatalf("DeriveKeys: %v", err)
-	}
 
 	var mu sync.Mutex
 	files := map[string][]byte{
@@ -521,27 +496,18 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 	var concurrentDownloads atomic.Int32
 	var maxConcurrentDownloads atomic.Int32
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	ts, _ := sessiontest.NewServer(t, psk, func(rctx context.Context, request map[string]any) map[string]any {
+		nativeArgs, ok := request["args"].(map[string]any)
+		if !ok {
+			return map[string]any{"status": "error", "error_code": "invalid_args"}
 		}
-		_, reqKV, err := nnep.UnpackFrame(keys, false, raw, uint32(time.Now().Unix()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		args := make(map[string][]byte, len(nativeArgs))
+		for key, value := range nativeArgs {
+			args[key] = []byte(ntlv.ScalarString(value))
 		}
-		if string(reqKV["op"]) == nnep.OpPluginLoad {
-			wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-				"status":     []byte("ok"),
-				"runtime":    []byte("node"),
-				"cache_mode": []byte(nnep.CacheModeVMContext),
-			}, uint32(time.Now().Unix()), nil)
-			_, _ = w.Write(wire)
-			return
+		if chunk, isBytes := nativeArgs["chunk"].([]byte); isBytes {
+			args["chunk"] = chunk
 		}
-		args, _ := nnep.DecodeKV(reqKV["args"])
 		action := string(args["action"])
 		target := string(args["path"])
 
@@ -558,8 +524,8 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 			default:
 			}
 			select {
-			case <-r.Context().Done():
-				return
+			case <-rctx.Done():
+				return nil
 			case <-blk0:
 			}
 		}
@@ -578,8 +544,8 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 				default:
 				}
 				select {
-				case <-r.Context().Done():
-					return
+				case <-rctx.Done():
+					return nil
 				case <-blkDl:
 				}
 			}
@@ -650,20 +616,12 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 		}
 		mu.Unlock()
 
-		resBytes, _ := nnep.EncodeKV(res)
-		wire, _ := nnep.PackFrame(keys, true, map[string][]byte{
-			"status":      []byte("ok"),
-			"runtime":     []byte("node"),
-			"plugin_id":   []byte(fsmanager.PluginID),
-			"plugin_ver":  []byte(fsmanager.PluginVer),
-			"cache_mode":  []byte(nnep.CacheModeVMContext),
-			"duration_ms": []byte("2"),
-			"result":      resBytes,
-		}, uint32(time.Now().Unix()), nil)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
-	}))
-	defer ts.Close()
+		return map[string]any{
+			"status": "ok", "runtime": "node", "plugin_id": fsmanager.PluginID,
+			"plugin_ver": fsmanager.PluginVer, "cache_mode": "vm_context",
+			"duration_ms": int64(2), "data": ntlv.LegacyArgs(res),
+		}
+	})
 
 	ep := ts.URL
 	if _, err := svc.UpdateSite(ctx, site.ID, UpdateSiteInput{Endpoint: &ep}); err != nil {

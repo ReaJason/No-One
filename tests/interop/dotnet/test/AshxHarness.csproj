@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="AshxHarness.cs" />
+    <Compile Include="HttpAbstractions.cs" />
+    <Compile Include="TestWire.cs" />
+    <Compile Include="NoOneConnector.ashx.cs" />
+  </ItemGroup>
+  <Target Name="PrepareAshx" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <AshxSource>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../../../connectors/dotnet/NoOneConnector.ashx'))</AshxSource>
+    </PropertyGroup>
+    <WriteLinesToFile File="NoOneConnector.ashx.cs" Lines="$(AshxSource.Substring(59))" Overwrite="true" />
+  </Target>
+  <Target Name="CleanAshx" AfterTargets="Clean">
+    <Delete Files="NoOneConnector.ashx.cs" />
+  </Target>
+</Project>

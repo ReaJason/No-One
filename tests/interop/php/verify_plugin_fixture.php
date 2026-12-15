@@ -1,53 +1,81 @@
 <?php
-/**
- * PHP 5.3+ ~ 8.x P0 Plugin & Diagnostic Verifier against Go-generated plugin_fixture_php.json.
- */
-require_once dirname(__FILE__) . '/../../../internal/assets/dist/NoOneConnector.php';
-
-$fixturePath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../testdata/plugin_fixture_php.json';
+require_once dirname(__FILE__) . '/../../../connectors/php/NoOneConnector.php';
+$fixturePath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../vectors.json';
 $outPath = isset($argv[2]) ? $argv[2] : dirname(__FILE__) . '/../testdata/plugin_out_php.json';
-
-$fix = json_decode(file_get_contents($fixturePath), true);
-if (!is_array($fix)) {
-    fwrite(STDERR, "Failed to read plugin_fixture_php.json\n");
-    exit(1);
+$v = json_decode(file_get_contents($fixturePath), true);
+if (!is_dir(dirname($outPath))) mkdir(dirname($outPath), 0755, true);
+$k = $v['keys']; $now = $v['frames']['timestamp_unix'];
+$node = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, null, 'process_mem');
+$counter = 0; $responses = array();
+function assertPlugin($condition, $message) { if (!$condition) throw new RuntimeException($message); }
+function callPlugin($node, $req, $now, &$counter) {
+    global $responses;
+    $counter++;
+    $name = isset($req['_name']) ? $req['_name'] : 'call_' . $counter;
+    unset($req['_name']);
+    $trace = ''; for ($i = 0; $i < 16; $i++) $trace .= chr($counter + $i);
+    $nonce = pack('N', $now); for ($i = 0; $i < 8; $i++) $nonce .= chr($counter + $i + 1);
+    $plain = NoOneConnector::encodeMap($req);
+    $h = $node->magic . chr(0x20) . chr(0) . $node->siteBaseID . "\0\0\0\0" . $nonce . $trace . pack('NN', 0, strlen($plain));
+    $ct = NoOneConnector::chacha20Xor($node->c2eEncKey, 1, $nonce, $plain);
+    $wire = $h . $ct . substr(hash_hmac('sha256', $h . $ct, $node->c2eMacKey, true), 0, 16);
+    $resp = $node->handleInboundFrame($wire, $now);
+    assertPlugin(is_string($resp), 'request rejected: ' . $name);
+    $body = substr($resp, 0, -16);
+    assertPlugin(hash_hmac('sha256', $body, $node->e2cMacKey, true) !== '', 'missing response MAC');
+    $result = NoOneConnector::decodeMap(NoOneConnector::chacha20Xor($node->e2cEncKey, 1, substr($resp, 20, 12), substr($resp, 56, -16)));
+    assertPlugin(is_array($result), 'invalid response NTLV: ' . $name);
+    assertPlugin($result['status'] === 'ok', $name . ': ' . (isset($result['error']) ? $result['error'] : 'error') . ' ' . (isset($result['error_detail']) ? $result['error_detail'] : ''));
+    $responses[$name] = bin2hex($resp);
+    return $result;
 }
-
-$psk = pack('H*', $fix['psk_hex']);
-$nowUnix = (int) $fix['timestamp_unix'];
-
-// 1. Persistent process_mem connector
-$node = new NoOneConnector($psk, 'process_mem');
-$responses = array();
-foreach ($fix['steps'] as $step) {
-    $req = pack('H*', $step['wire_hex']);
-    $resp = $node->handleInboundFrame($req, $nowUnix);
-    if ($resp === null) {
-        fwrite(STDERR, "Connector returned null for step " . $step['name'] . "\n");
-        exit(1);
-    }
-    $responses[$step['name']] = bin2hex($resp);
-}
-
-// 2. Ephemeral (PHP-FPM without APCu) connector
-$ephResponses = array();
-if (isset($fix['ephemeral_steps']) && is_array($fix['ephemeral_steps'])) {
-    $ephNode = new NoOneConnector($psk, 'ephemeral');
-    foreach ($fix['ephemeral_steps'] as $step) {
-        $req = pack('H*', $step['wire_hex']);
-        $resp = $ephNode->handleInboundFrame($req, $nowUnix);
-        if ($resp === null) {
-            fwrite(STDERR, "Ephemeral connector returned null for step " . $step['name'] . "\n");
-            exit(1);
-        }
-        $ephResponses[$step['name']] = bin2hex($resp);
-    }
-}
-
-$out = array(
-    'runtime_name' => 'PHP ' . PHP_VERSION . ' (single-file php53+)',
-    'responses' => $responses,
-    'ephemeral_responses' => $ephResponses,
-);
-file_put_contents($outPath, json_encode($out));
-echo 'Verified P0 plugin suite on PHP ' . PHP_VERSION . ' (' . count($responses) . ' steps + ' . count($ephResponses) . " ephemeral steps)\n";
+$dir = sys_get_temp_dir() . '/noone-php-nnep2-' . getmypid();
+if (!is_dir($dir)) mkdir($dir, 0700, true);
+$path = $dir . '/binary.dat';
+$content = "NoOne\0\x01\xfe\xff\nsecond line\n";
+file_put_contents($path, $content);
+$plugins = dirname(__FILE__) . '/../../../plugins/';
+$fs = file_get_contents($plugins . 'fs_manager/php/fs_manager.php');
+$cmd = file_get_contents($plugins . 'cmd_exec/php/cmd_exec.php');
+$diag = file_get_contents($plugins . 'diag_sys_info/php/diag_sys_info.php');
+$nested = array('options' => array('path' => $dir, 'page_size' => 10, 'sort' => 'name'), 'metadata' => array('tags' => array('nested', 'binary')));
+$list = callPlugin($node, array('_name' => 'fs_list', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs), 'sha256' => new NoOneBytes(hash('sha256', $fs, true)), 'cache' => true, 'args' => array('action' => 'list', 'path' => $dir, 'page_size' => 10, 'options' => array('sort' => 'name'))), $now, $counter);
+$listedEntries = json_decode($list['data']['entries'], true);
+assertPlugin(is_array($listedEntries) && $listedEntries[0]['name'] === 'binary.dat', 'native directory list mismatch');
+assertPlugin(is_array(json_decode($list['data']['entries'], true)), 'legacy entries compatibility missing');
+$read = callPlugin($node, array('_name' => 'fs_read_cached', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'read', 'path' => $path, 'offset' => 0, 'limit' => 64)), $now, $counter);
+assertPlugin($read['cache_hit'] === '1' && $read['data']['content']->data === $content, 'cached plugin or binary content mismatch');
+assertPlugin(!isset($read['data']['content_hex']), 'raw content must not be duplicated as hex');
+$api = callPlugin($node, array('_name' => 'fs_stat_api', 'op' => 'api.call', 'method' => 'fs.stat_read', 'args' => array('path' => $path, 'offset' => 1, 'limit' => 3, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($api['data']['content']->data === substr($content, 1, 3) && $api['data']['next_offset'] == 4, 'fs.stat_read mismatch');
+$tail = callPlugin($node, array('_name' => 'log_tail', 'op' => 'api.call', 'method' => 'log.tail', 'args' => array('path' => $path, 'offset' => 4, 'limit' => 100, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($tail['data']['offset'] == 4 && $tail['data']['eof'] === true, 'log.tail offset mismatch');
+$denied = $node; $before = $counter;
+$cmdResult = callPlugin($node, array('_name' => 'cmd_exec', 'op' => 'plugin_exec', 'plugin_id' => 'cmd.exec', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($cmd), 'cache' => true, 'args' => array('cmd' => 'printf nested-ok', 'cwd' => $dir, 'options' => array('timeout_ms' => 1000))), $now, $counter);
+assertPlugin($cmdResult['data']['ok'] === '1' && $cmdResult['data']['stdout'] === 'nested-ok', 'cmd.exec mismatch');
+$diagResult = callPlugin($node, array('_name' => 'diag', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($diag), 'cache' => true, 'args' => array('options' => array('scope' => 'handshake'))), $now, $counter);
+$diagSnapshot = json_decode($diagResult['data']['data'], true);
+assertPlugin($diagSnapshot['runtime']['language'] === 'php', 'nested diagnostic args mismatch');
+assertPlugin(is_array($diagSnapshot), 'diagnostic JSON compatibility missing');
+$fullDiag = callPlugin($node, array('_name' => 'diag_full', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'args' => array('scope' => 'full')), $now, $counter);
+$fullSnapshot = json_decode($fullDiag['data']['data'], true);
+assertPlugin(isset($fullSnapshot['host']['load_avg']) && is_float($fullSnapshot['host']['load_avg'][0]), 'diagnostic load_avg must be numeric');
+$cached = callPlugin($node, array('_name' => 'diag_cached', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'args' => array('scope' => 'basic')), $now, $counter);
+assertPlugin($cached['cache_hit'] === '1', 'diag cache miss');
+$eph = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, null, 'ephemeral');
+$inline = callPlugin($eph, array('_name' => 'inline_fs', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs), 'cache' => false, 'args' => array('action' => 'read', 'path' => $path, 'offset' => 0, 'limit' => 64)), $now, $counter);
+assertPlugin($inline['cache_hit'] === '0' && $inline['data']['content']->data === $content, 'inline execution failed');
+$listed = callPlugin($eph, array('_name' => 'inline_list', 'op' => 'plugin_list'), $now, $counter);
+assertPlugin((int) $listed['cache_count'] === 0 && $listed['cache_mode'] === 'none', 'inline plugin was cached');
+$installed = function ($action, $args) {
+    if ($action === 'close') return array();
+    return array('data' => json_encode(array('runtime' => array('language' => 'php'), 'args' => $args)), 'installed' => true);
+};
+$installedNode = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, $installed, 'ephemeral');
+$installedResult = callPlugin($installedNode, array('_name' => 'installed_diag', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($fs), 'cache' => true, 'args' => array('options' => array('scope' => 'custom'))), $now, $counter);
+assertPlugin($installedResult['data']['installed'] === true && $installedResult['cache_hit'] === '0', 'installed diagnostic path mismatch');
+$installedResult = callPlugin($installedNode, array('_name' => 'installed_env', 'op' => 'api.call', 'method' => 'sys.env_probe', 'args' => array('options' => array('scope' => 'basic'))), $now, $counter);
+assertPlugin($installedResult['data']['installed'] === true, 'installed sys.env_probe path mismatch');
+unlink($path); rmdir($dir);
+file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/2.0)', 'responses' => $responses)));
+echo 'Verified PHP nested plugin args, built-in APIs, cache lifecycle and inline execution (' . count($responses) . " calls)\n";

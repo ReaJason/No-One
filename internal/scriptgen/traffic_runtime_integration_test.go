@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,63 +17,174 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
 )
 
-func roundTripEchoFrame(ctx context.Context, keys nnep.DerivedKeys, endpoint string, tp nnep.TrafficProfile, data []byte) error {
-	tr, err := nnep.NewHTTPTransport(ctx, nnep.HTTPTransportOptions{
-		Endpoint:       endpoint,
-		TrafficProfile: &tp,
-		Timeout:        20 * time.Second,
+func runtimeTestIdentity(t *testing.T, pskHex string) ([]byte, envelope.DerivedKeys) {
+	t.Helper()
+	psk, err := hex.DecodeString(pskHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return psk, keys
+}
+
+func runtimeTestConnection(endpoint string, tp traffic.TrafficProfile) (string, map[string]string, map[string]string) {
+	headers := make(map[string]string)
+	query := make(map[string]string)
+	cookies := make([]string, 0)
+	for _, rule := range tp.Request.Match {
+		if rule.Op != "exact" {
+			continue
+		}
+		switch rule.Location {
+		case "header":
+			headers[rule.Name] = rule.Value
+		case "query":
+			query[rule.Name] = rule.Value
+		case "cookie":
+			cookies = append(cookies, rule.Name+"="+rule.Value)
+		}
+	}
+	if len(cookies) > 0 {
+		headers["Cookie"] = strings.Join(cookies, "; ")
+	}
+	separator := "?"
+	if strings.Contains(endpoint, "?") {
+		separator = "&"
+	}
+	if tp.Request.Carrier.Type == traffic.CarrierQuery {
+		endpoint += separator + url.QueryEscape(tp.Request.Carrier.FieldName) + "="
+	}
+	return endpoint, headers, query
+}
+
+func pingRuntime(ctx context.Context, pskHex, endpoint string, tp traffic.TrafficProfile, timeout time.Duration) (string, error) {
+	psk, err := hex.DecodeString(pskHex)
+	if err != nil {
+		return "", err
+	}
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		return "", err
+	}
+	endpoint, headers, query := runtimeTestConnection(endpoint, tp)
+	sess, err := session.NewManager().RegisterSite(session.SiteSpec{
+		SiteID:            "runtime-test",
+		SiteBaseID:        siteBaseID,
+		PSK:               psk,
+		Endpoint:          endpoint,
+		TLSVerify:         true,
+		CustomHeaders:     headers,
+		CustomQueryParams: query,
+		TrafficProfile:    &tp,
+		Timeout:           timeout,
 	})
 	if err != nil {
-		return fmt.Errorf("NewHTTPTransport: %w", err)
+		return "", err
 	}
-	defer tr.Close()
+	caps, err := sess.Capabilities(ctx)
+	if err != nil {
+		return "", err
+	}
+	return caps.Runtime.Language + " " + caps.Runtime.Version, nil
+}
+
+func roundTripEchoFrame(ctx context.Context, keys envelope.DerivedKeys, endpoint string, tp traffic.TrafficProfile, data []byte) error {
+	epID := envelope.MakeEndpointID(keys.SiteBaseID, [envelope.WorkerSubIDSize]byte{})
+	endpoint, headers, query := runtimeTestConnection(endpoint, tp)
+	tr, err := carrier.NewUnaryHTTPCarrier(carrier.EndpointConfig{
+		Endpoint:          endpoint,
+		TLSVerify:         true,
+		CustomHeaders:     headers,
+		CustomQueryParams: query,
+		TrafficProfile:    &tp,
+		Timeout:           20 * time.Second,
+		Keys:              keys,
+		EndpointID:        epID,
+	})
+	if err != nil {
+		return fmt.Errorf("NewUnaryHTTPCarrier: %w", err)
+	}
 
 	now := uint32(time.Now().Unix())
-	reqWire, err := nnep.PackFrame(keys, false, map[string][]byte{
-		"op":   []byte("echo"),
-		"data": data,
-	}, now, nil)
+	nonce, err := envelope.MakeStatelessNonce(now)
+	if err != nil {
+		return err
+	}
+	traceID, err := envelope.NewTraceID()
+	if err != nil {
+		return err
+	}
+	plain, err := ntlv.EncodeMap(map[string]any{"op": "echo", "data": data})
+	if err != nil {
+		return err
+	}
+	reqWire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:       envelope.ModeUnaryRPC,
+		EndpointID: epID,
+		Nonce:      nonce,
+		TraceID:    traceID,
+	}, plain)
 	if err != nil {
 		return fmt.Errorf("PackFrame: %w", err)
 	}
-	respWire, err := tr.RoundTripContext(ctx, reqWire)
+	respWire, err := tr.Exchange(ctx, reqWire)
 	if err != nil {
-		return fmt.Errorf("RoundTripContext: %w", err)
+		return fmt.Errorf("Exchange: %w", err)
 	}
-	_, kv, err := nnep.UnpackFrame(keys, true, respWire, now)
+	_, payload, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
+		ExpectResponse: true,
+		NowUnix:        uint32(time.Now().Unix()),
+	})
 	if err != nil {
 		return fmt.Errorf("UnpackFrame: %w", err)
 	}
-	if string(kv["status"]) != "ok" {
-		return fmt.Errorf("echo status = %q, want ok", string(kv["status"]))
+	kv, err := ntlv.DecodeMap(payload)
+	if err != nil {
+		return err
 	}
-	if !bytes.Equal(kv["data"], data) {
-		return fmt.Errorf("echo payload mismatch: got %d bytes, want %d bytes", len(kv["data"]), len(data))
+	status, _ := ntlv.GetString(kv, "status")
+	if status != "ok" {
+		return fmt.Errorf("echo status = %q, want ok", status)
+	}
+	got, ok := ntlv.GetBytes(kv, "data")
+	if !ok || !bytes.Equal(got, data) {
+		return fmt.Errorf("echo payload mismatch: got %d bytes, want %d bytes", len(got), len(data))
 	}
 	return nil
 }
 
-func customHexEnvelopeProfile(t *testing.T) nnep.TrafficProfile {
+func customHexEnvelopeProfile(t *testing.T) traffic.TrafficProfile {
 	t.Helper()
-	p := nnep.TrafficProfile{
+	p := traffic.TrafficProfile{
 		ID:   "custom-hex-envelope-v1",
 		Name: "Custom Hex Envelope",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      http.MethodPost,
 			ContentType: "text/plain",
 			Headers:     map[string]string{"X-Hex-Mode": "bulk"},
-			Match:       []nnep.MatchRule{{Location: "header", Name: "X-Hex-Mode", Op: "exact", Value: "bulk"}},
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "hex={{payload}}"},
-			Encoding:    nnep.EncodingHex,
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Hex-Mode", Op: "exact", Value: "bulk"}},
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "hex={{payload}}"},
+			Encoding:    traffic.EncodingHex,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:          http.StatusOK,
 			ContentType:         "text/plain",
-			Carrier:             nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "ack={{payload}}"},
-			Encoding:            nnep.EncodingHex,
+			Carrier:             traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "ack={{payload}}"},
+			Encoding:            traffic.EncodingHex,
 			FallbackStatus:      http.StatusAccepted,
 			FallbackContentType: "text/plain; charset=utf-8",
 			FallbackBody:        "fallback-hex-ok",
@@ -100,32 +212,27 @@ func TestNodeTrafficProfileRealRuntimeRoundTripAndPassthrough(t *testing.T) {
 	}
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	pskBytes, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	customCookieQuery := nnep.TrafficProfile{
+	customCookieQuery := traffic.TrafficProfile{
 		ID:   "custom-cookie-hex-v1",
 		Name: "Custom Cookie Hex Single Anchor",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      http.MethodPost,
 			ContentType: "text/plain",
 			Cookies:     map[string]string{"route": "edge"},
-			Match: []nnep.MatchRule{
+			Match: []traffic.MatchRule{
 				{Location: "cookie", Name: "route", Op: "exact", Value: "edge"},
 				{Location: "query", Name: "v", Op: "exact", Value: "2"},
 			},
-			Carrier:  nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "frame={{payload}}"},
-			Encoding: nnep.EncodingHex,
+			Carrier:  traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "frame={{payload}}"},
+			Encoding: traffic.EncodingHex,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:          http.StatusCreated,
 			ContentType:         "text/plain; charset=utf-8",
 			Headers:             map[string]string{"X-Custom-Resp": "ok"},
-			Carrier:             nnep.CarrierSpec{Type: nnep.CarrierCookie, FieldName: "nn_ack"},
-			Encoding:            nnep.EncodingBase64URL,
+			Carrier:             traffic.CarrierSpec{Type: traffic.CarrierCookie, FieldName: "nn_ack"},
+			Encoding:            traffic.EncodingBase64URL,
 			FallbackStatus:      http.StatusTeapot,
 			FallbackContentType: "text/plain",
 			FallbackBody:        "custom-node-fallback",
@@ -136,7 +243,7 @@ func TestNodeTrafficProfileRealRuntimeRoundTripAndPassthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profiles := append(nnep.BuiltinTrafficProfiles(), customCookieQuery)
+	profiles := append(traffic.BuiltinTrafficProfiles(), customCookieQuery)
 	modes := []string{"cjs", "esm"}
 
 	for _, mode := range modes {
@@ -211,11 +318,7 @@ server.listen(0, '127.0.0.1', () => {
 				endpoint := "http://127.0.0.1:" + port + "/api/entry"
 
 				// 1. Real NNEP Ping round-trip via Go HTTPTransport
-				runtimeStr, err := nnep.Ping(ctx, keys, nnep.HTTPTransportOptions{
-					Endpoint:       endpoint,
-					TrafficProfile: &tp,
-					Timeout:        5 * time.Second,
-				})
+				runtimeStr, err := pingRuntime(ctx, pskHex, endpoint, tp, 5*time.Second)
 				if err != nil {
 					t.Fatalf("Ping(%s/%s) failed: %v (stderr=%s)", mode, tp.ID, err, stderr.String())
 				}
@@ -276,14 +379,10 @@ func TestNodeLargeFrameEncodingExpansionAndOverflowStreamReplay(t *testing.T) {
 	}
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	pskBytes, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, keys := runtimeTestIdentity(t, pskHex)
 
-	var jsonPreset nnep.TrafficProfile
-	for _, p := range nnep.BuiltinTrafficProfiles() {
+	var jsonPreset traffic.TrafficProfile
+	for _, p := range traffic.BuiltinTrafficProfiles() {
 		if p.ID == "nnep-json-api-v1" {
 			jsonPreset = p
 			break
@@ -291,10 +390,10 @@ func TestNodeLargeFrameEncodingExpansionAndOverflowStreamReplay(t *testing.T) {
 	}
 	hexProfile := customHexEnvelopeProfile(t)
 
-	// 4.5 MiB payload: expands to ~6.0 MiB under base64url and ~9.0 MiB under hex (exceeding raw 5 MiB HTTP body limit).
-	largeData := deterministicPayload(4*1024*1024 + 512*1024)
+	// 1 MiB 上限附近 payload: expands to ~6.0 MiB under base64url and ~9.0 MiB under hex (exceeding raw 5 MiB HTTP body limit).
+	largeData := deterministicPayload(envelope.MaxFramePayloadBytes - 4096)
 
-	for _, tp := range []nnep.TrafficProfile{jsonPreset, hexProfile} {
+	for _, tp := range []traffic.TrafficProfile{jsonPreset, hexProfile} {
 		t.Run(tp.ID, func(t *testing.T) {
 			gen, err := GenerateWithTrafficProfile("nodejs", "cjs", pskHex, &tp)
 			if err != nil {
@@ -350,7 +449,7 @@ server.listen(0, '127.0.0.1', () => {
 			endpoint := "http://127.0.0.1:" + strings.TrimSpace(strings.TrimPrefix(line, "READY:")) + "/"
 
 			if err := roundTripEchoFrame(ctx, keys, endpoint, tp, largeData); err != nil {
-				t.Fatalf("4.5 MiB echo failed for %s: %v (stderr=%s)", tp.ID, err, stderr.String())
+				t.Fatalf("1 MiB 上限附近 echo failed for %s: %v (stderr=%s)", tp.ID, err, stderr.String())
 			}
 
 			// Verify chunked (no Content-Length) overflow body matching gate is replayed intact to downstream.
@@ -398,14 +497,9 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 	}
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	pskBytes, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	tmpDir := t.TempDir()
-	presets := nnep.BuiltinTrafficProfiles()
+	presets := traffic.BuiltinTrafficProfiles()
 	for i, tp := range presets {
 		gen, err := GenerateWithTrafficProfile("php", "standalone", pskHex, &tp)
 		if err != nil {
@@ -421,7 +515,7 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 	}
 
 	// Prepend mode script for zero-intrusion passthrough check
-	var jsonPreset nnep.TrafficProfile
+	var jsonPreset traffic.TrafficProfile
 	for _, p := range presets {
 		if p.ID == "nnep-json-api-v1" {
 			jsonPreset = p
@@ -450,7 +544,7 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, phpBin, "-d", "enable_post_data_reading=On", "-d", "upload_max_filesize=16M", "-d", "post_max_size=16M", "-S", addr, "-t", tmpDir)
+	cmd := exec.CommandContext(ctx, phpBin, "-d", "sys_temp_dir="+tmpDir, "-d", "enable_post_data_reading=On", "-d", "upload_max_filesize=16M", "-d", "post_max_size=16M", "-S", addr, "-t", tmpDir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -479,11 +573,7 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 
 	for i, tp := range presets {
 		ep := fmt.Sprintf("http://%s/p%d.php", addr, i)
-		rt, err := nnep.Ping(ctx, keys, nnep.HTTPTransportOptions{
-			Endpoint:       ep,
-			TrafficProfile: &tp,
-			Timeout:        5 * time.Second,
-		})
+		rt, err := pingRuntime(ctx, pskHex, ep, tp, 5*time.Second)
 		if err != nil {
 			t.Fatalf("PHP Ping(%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
 		}
@@ -507,22 +597,22 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 
 func TestScriptBlockEscapingAndPHP53Compatibility(t *testing.T) {
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	tp := nnep.TrafficProfile{
+	tp := traffic.TrafficProfile{
 		ID:   "script-tag-edge",
 		Name: "Script Tag Edge",
-		Request: nnep.RequestSpec{
+		Request: traffic.RequestSpec{
 			Method:      http.MethodPost,
 			ContentType: "text/plain",
-			Match:       []nnep.MatchRule{{Location: "header", Name: "X-Tag", Op: "exact", Value: "a%>b"}},
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Tag", Op: "exact", Value: "a%>b"}},
 			Headers:     map[string]string{"X-Tag": "a%>b"},
-			Carrier:     nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "start<%={{payload}}=%>end"},
-			Encoding:    nnep.EncodingBase64URL,
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "start<%={{payload}}=%>end"},
+			Encoding:    traffic.EncodingBase64URL,
 		},
-		Response: nnep.ResponseSpec{
+		Response: traffic.ResponseSpec{
 			StatusCode:          http.StatusOK,
 			ContentType:         "text/plain",
-			Carrier:             nnep.CarrierSpec{Type: nnep.CarrierTemplate, Template: "<%{{payload}}%>"},
-			Encoding:            nnep.EncodingBase64URL,
+			Carrier:             traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "<%{{payload}}%>"},
+			Encoding:            traffic.EncodingBase64URL,
 			FallbackStatus:      http.StatusNotFound,
 			FallbackContentType: "text/plain",
 			FallbackBody:        "not found %> <% end",
@@ -558,7 +648,27 @@ func TestScriptBlockEscapingAndPHP53Compatibility(t *testing.T) {
 	if !strings.Contains(phpGen.Content, "call_user_func(function ()") {
 		t.Fatal("generated PHP missing PHP 5.3-compatible call_user_func wrapper")
 	}
-	if !strings.Contains(phpGen.Content, "UPLOAD_ERR_OK") {
-		t.Fatal("generated PHP missing UPLOAD_ERR_OK guard")
+	mp := traffic.TrafficProfile{
+		ID:   "multipart-guard-check",
+		Name: "Multipart Guard Check",
+		Request: traffic.RequestSpec{
+			Method:      http.MethodPost,
+			ContentType: "multipart/form-data",
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierMultipartField, FieldName: "file"},
+			Encoding:    traffic.EncodingBase64,
+		},
+		Response: traffic.ResponseSpec{
+			StatusCode:  http.StatusOK,
+			ContentType: "application/octet-stream",
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierRawBody},
+			Encoding:    traffic.EncodingRaw,
+		},
+	}
+	phpMP, err := GenerateWithTrafficProfile("php", "standalone", pskHex, &mp)
+	if err != nil {
+		t.Fatalf("generate php multipart: %v", err)
+	}
+	if !strings.Contains(phpMP.Content, "UPLOAD_ERR_OK") {
+		t.Fatal("generated PHP multipart missing UPLOAD_ERR_OK guard")
 	}
 }

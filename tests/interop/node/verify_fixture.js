@@ -1,54 +1,42 @@
 'use strict';
 
-/**
- * Node.js 16+ Interop Verifier against Go-generated deterministic fixture.json.
- * Usage: node verify_fixture.js ../testdata/fixture.json ../testdata/out_node.json
- */
 const fs = require('fs');
 const path = require('path');
-const { NoOneConnector } = require('../../../internal/assets/dist/NoOneConnector.js');
+const { NoOneConnector, encodeNTLV, decodeNTLV } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
 
-const fixturePath = process.argv[2] || path.join(__dirname, '..', 'testdata', 'fixture.json');
+const fixturePath = process.argv[2] || path.join(__dirname, '..', 'testdata', 'vectors.json');
 const outPath = process.argv[3] || path.join(__dirname, '..', 'testdata', 'out_node.json');
-
 const fix = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
-const psk = Buffer.from(fix.psk_hex, 'hex');
-const nowUnix = fix.timestamp_unix >>> 0;
-const pingReq = Buffer.from(fix.ping_req_wire_hex, 'hex');
-const echoReq = Buffer.from(fix.echo_req_wire_hex, 'hex');
-const relayReq = Buffer.from(fix.relay_req_wire_hex, 'hex');
+const psk = Buffer.from(fix.keys.psk_hex, 'hex');
+const base = Buffer.from(fix.keys.site_base_id_hex, 'hex');
+const worker = Buffer.from(fix.keys.worker_sub_id_hex, 'hex');
+const now = fix.frames.timestamp_unix;
+const connector = new NoOneConnector(psk, base, worker);
 
-const node = new NoOneConnector(psk);
-
-const passThroughOk = node.handleInboundFrame(Buffer.from('hello standard http'), nowUnix) === null;
-const pingResp = node.handleInboundFrame(pingReq, nowUnix);
-const echoResp = node.handleInboundFrame(echoReq, nowUnix);
-const relayResp = node.handleInboundFrame(relayReq, nowUnix);
-
-const tampered = Buffer.from(echoReq);
-tampered[16] ^= 0x01;
-const tamperOk = node.handleInboundFrame(tampered, nowUnix) === null;
-const replayOk = node.handleInboundFrame(echoReq, nowUnix + 600) === null;
-
-const loops = 200;
-const t0 = process.hrtime.bigint();
-for (let i = 0; i < loops; i++) {
-  if (node.handleInboundFrame(echoReq, nowUnix) === null) {
-    throw new Error('bench frame failed');
-  }
+for (const [name, expected] of Object.entries(fix.ntlv)) {
+  const raw = Buffer.from(expected, 'hex');
+  const value = decodeNTLV(raw, true);
+  if (!value || !encodeNTLV(value).equals(raw)) throw new Error('NTLV vector mismatch: ' + name);
 }
-const avgMicros = Number((process.hrtime.bigint() - t0) / BigInt(loops * 1000));
+const all = decodeNTLV(Buffer.from(fix.ntlv.all_tags_hex, 'hex'), true);
+if (all.i64 !== 9007199254740991n || all.map.nested_n !== -9007199254740991n || !Buffer.isBuffer(all.bin)) throw new Error('NTLV scalar mismatch');
+if (decodeNTLV(Buffer.from(fix.negative.ntlv_depth_exceeded_hex, 'hex'), true) !== null) throw new Error('accepted excessive NTLV depth');
+if (decodeNTLV(Buffer.from(fix.negative.ntlv_length_overflow_hex, 'hex'), true) !== null) throw new Error('accepted NTLV length overflow');
+if (connector.handleInboundFrame(Buffer.from(fix.frames.handshake_req_wire_hex, 'hex'), now) === null) throw new Error('handshake rejected');
+if (connector.handleInboundFrame(Buffer.from(fix.frames.unary_echo_req_wire_hex, 'hex'), now) === null) throw new Error('echo rejected');
+if (connector.handleInboundFrame(Buffer.from(fix.frames.unary_echo_req_wire_hex, 'hex'), now) !== null) throw new Error('replay accepted');
+for (const key of ['tampered_aad_wire_hex', 'tampered_ciphertext_wire_hex', 'tampered_tag_wire_hex']) {
+  if (connector.handleInboundFrame(Buffer.from(fix.negative[key], 'hex'), now) !== null) throw new Error('tamper accepted: ' + key);
+}
+if (connector.handleInboundFrame(Buffer.from(fix.frames.handshake_req_wire_hex, 'hex'), fix.negative.expired_timestamp_unix) !== null) throw new Error('expired frame accepted');
 
 const result = {
-  runtime_name: 'Node.js ' + process.version + ' (single-file zero-dep)',
-  pass_through_rejected: passThroughOk,
-  tamper_rejected: tamperOk,
-  replay_rejected: replayOk,
-  ping_resp_wire_hex: pingResp.toString('hex'),
-  echo_resp_wire_hex: echoResp.toString('hex'),
-  relay_resp_wire_hex: relayResp.toString('hex'),
-  avg_op_micros: avgMicros,
+  runtime_name: 'Node.js ' + process.version + ' NNEP/2.0',
+  protocol_version: 2,
+  ntlv_vectors_verified: Object.keys(fix.ntlv).length,
+  negative_vectors_verified: 5,
+  handshake_verified: true,
+  replay_rejected: true,
 };
-
 fs.writeFileSync(outPath, JSON.stringify(result, null, 2));
-console.log('Verified Node.js ' + process.version + ' (avg=' + avgMicros + ' us/round-trip)');
+console.log(JSON.stringify(result));

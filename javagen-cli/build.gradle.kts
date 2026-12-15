@@ -1,6 +1,17 @@
 import org.cyclonedx.gradle.CyclonedxDirectTask
 import java.security.MessageDigest
 
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath("org.ow2.asm:asm:9.10.1")
+        classpath("org.ow2.asm:asm-tree:9.10.1")
+        classpath("org.ow2.asm:asm-commons:9.10.1")
+    }
+}
+
 plugins {
     java
     application
@@ -41,7 +52,6 @@ dependencies {
     implementation("io.github.reajason:memshell-party-server-spring-webmvc")
     implementation("io.github.reajason:memshell-party-server-spring-webflux")
     implementation("io.github.reajason:memshell-party-server-xxljob")
-    implementation("io.github.reajason:memshell-party-server-struts2")
     implementation("io.github.reajason:memshell-party-packer")
     implementation("com.google.code.gson:gson:2.11.0")
 
@@ -61,6 +71,7 @@ dependencies {
     testImplementation("org.springframework:spring-webmvc:5.3.39")
     testImplementation("org.springframework:spring-webflux:5.3.39")
     testImplementation("io.projectreactor:reactor-core:3.5.20")
+    testImplementation("io.projectreactor.netty:reactor-netty-http:1.1.25")
     testImplementation("org.apache.tomcat.embed:tomcat-embed-core:9.0.98")
     testImplementation("org.eclipse.jetty:jetty-server:9.4.54.v20240208")
     testImplementation("org.eclipse.jetty:jetty-servlet:9.4.54.v20240208")
@@ -76,8 +87,175 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.named<JavaCompile>("compileJava") {
-    // Compile adapters for Java 8 bytecode compatibility when relocated to Java 6/8/17+
     options.release.set(8)
+    outputs.cacheIf { false }
+    doLast {
+        val baseClass = destinationDirectory.get().file(
+            "com/noone/javagen/adapter/NoOneAdapterBase.class"
+        ).asFile
+        val node = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
+        org.objectweb.asm.ClassReader(baseClass.readBytes()).accept(node, 0)
+        node.version = org.objectweb.asm.Opcodes.V1_6
+        val writer = org.objectweb.asm.ClassWriter(0)
+        node.accept(writer)
+        baseClass.writeBytes(writer.toByteArray())
+
+        val bridgeFiles = destinationDirectory.get().dir("com/noone/javagen/bridge").asFile
+            .listFiles { file -> file.isFile && file.extension == "class" }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+        val expectedBridges = setOf(
+            "NoOneServletStreamBridge.class",
+            "NoOneWebFluxStreamBridge.class",
+            "NoOneNettyStreamBridge.class",
+        )
+        if (bridgeFiles.map { it.name }.toSet() != expectedBridges) {
+            throw GradleException("Stream bridges must compile to exactly three independent classes: $bridgeFiles")
+        }
+        for (bridge in bridgeFiles) {
+            val bridgeNode = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
+            org.objectweb.asm.ClassReader(bridge.readBytes()).accept(bridgeNode, 0)
+            if (bridgeNode.innerClasses.isNotEmpty()) {
+                bridgeNode.innerClasses.clear()
+                bridgeNode.nestMembers = null
+                bridgeNode.nestHostClass = null
+            }
+            bridgeNode.version = when (bridge.name) {
+                "NoOneServletStreamBridge.class" -> org.objectweb.asm.Opcodes.V1_6
+                else -> org.objectweb.asm.Opcodes.V1_8
+            }
+            val bridgeWriter = org.objectweb.asm.ClassWriter(0)
+            bridgeNode.accept(bridgeWriter)
+            bridge.writeBytes(bridgeWriter.toByteArray())
+        }
+    }
+}
+
+val exportedStreamBridgesDir = layout.buildDirectory.dir("stream-bridges")
+
+fun exportStreamBridgeClass(bytes: ByteArray, internalName: String, version: Int): ByteArray {
+    val node = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
+    org.objectweb.asm.ClassReader(bytes).accept(node, 0)
+    if (node.innerClasses.isNotEmpty() || node.nestMembers != null || node.nestHostClass != null) {
+        throw GradleException("Nested stream bridge classes are forbidden: $internalName")
+    }
+    val originalName = node.name
+    node.name = internalName
+    node.version = version
+    val writer = org.objectweb.asm.ClassWriter(0)
+    val remapper = org.objectweb.asm.commons.ClassRemapper(
+        writer,
+        org.objectweb.asm.commons.SimpleRemapper(org.objectweb.asm.Opcodes.ASM9, mapOf(originalName to internalName)),
+    )
+    node.accept(remapper)
+    return writer.toByteArray()
+}
+
+val exportStreamBridges by tasks.registering {
+    group = "distribution"
+    description = "Exports single-class Java Servlet, Jakarta Servlet, WebFlux and Netty stream bridges"
+    dependsOn(tasks.named("compileJava"))
+    val outputDirectory = providers.gradleProperty("streamBridgeOut").map { file(it) }
+        .orElse(exportedStreamBridgesDir.map { it.asFile })
+    inputs.files(
+        "build/classes/java/main/com/noone/javagen/bridge/NoOneServletStreamBridge.class",
+        "build/classes/java/main/com/noone/javagen/bridge/NoOneWebFluxStreamBridge.class",
+        "build/classes/java/main/com/noone/javagen/bridge/NoOneNettyStreamBridge.class",
+    )
+    outputs.dir(outputDirectory)
+    doLast {
+        val classesDir = tasks.named<JavaCompile>("compileJava").get().destinationDirectory.get().asFile
+        val bridgeDir = File(classesDir, "com/noone/javagen/bridge")
+        val compiled = bridgeDir.listFiles { file -> file.isFile && file.extension == "class" }
+            ?.map { it.name }?.toSet() ?: emptySet()
+        val expected = setOf(
+            "NoOneServletStreamBridge.class",
+            "NoOneWebFluxStreamBridge.class",
+            "NoOneNettyStreamBridge.class",
+        )
+        if (compiled != expected) throw GradleException("Unexpected stream bridge class files: $compiled")
+        val servlet = exportStreamBridgeClass(
+            File(bridgeDir, "NoOneServletStreamBridge.class").readBytes(),
+            "ServletStreamBridge",
+            org.objectweb.asm.Opcodes.V1_6,
+        )
+        val jakartaWriter = org.objectweb.asm.ClassWriter(0)
+        val remapper = org.objectweb.asm.commons.ClassRemapper(
+            jakartaWriter,
+            object : org.objectweb.asm.commons.Remapper(org.objectweb.asm.Opcodes.ASM9) {
+                override fun map(internalName: String): String {
+                    if (internalName.startsWith("javax/servlet/")) {
+                        return "jakarta/servlet/" + internalName.removePrefix("javax/servlet/")
+                    }
+                    if (internalName == "ServletStreamBridge") return "JakartaServletStreamBridge"
+                    return internalName
+                }
+            },
+        )
+        org.objectweb.asm.ClassReader(servlet).accept(remapper, 0)
+        val jakarta = jakartaWriter.toByteArray()
+        val exported = linkedMapOf(
+            "ServletStreamBridge.class" to servlet,
+            "JakartaServletStreamBridge.class" to jakarta,
+            "WebFluxStreamBridge.class" to exportStreamBridgeClass(
+                File(bridgeDir, "NoOneWebFluxStreamBridge.class").readBytes(),
+                "WebFluxStreamBridge",
+                org.objectweb.asm.Opcodes.V1_8,
+            ),
+            "NettyStreamBridge.class" to exportStreamBridgeClass(
+                File(bridgeDir, "NoOneNettyStreamBridge.class").readBytes(),
+                "NettyStreamBridge",
+                org.objectweb.asm.Opcodes.V1_8,
+            ),
+        )
+        val out = outputDirectory.get()
+        out.mkdirs()
+        out.listFiles()?.forEach { existing ->
+            if (existing.name.endsWith(".class") && !exported.containsKey(existing.name)) {
+                throw GradleException("Unexpected stream bridge output: ${existing.absolutePath}")
+            }
+        }
+        for ((name, bytes) in exported) {
+            val node = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
+            org.objectweb.asm.ClassReader(bytes).accept(node, 0)
+            val expectedName = name.removeSuffix(".class")
+            val expectedMajor = if (name == "WebFluxStreamBridge.class" || name == "NettyStreamBridge.class") 52 else 50
+            if (node.name != expectedName || node.version != expectedMajor || node.innerClasses.isNotEmpty()) {
+                throw GradleException("Invalid single-class stream bridge export: $name")
+            }
+            val reader = org.objectweb.asm.ClassReader(bytes)
+            for (index in 1 until reader.itemCount) {
+                val offset = reader.getItem(index)
+                if (offset <= 0 || (bytes[offset - 1].toInt() and 0xff) != 1) continue
+                val value = String(bytes, offset + 2, reader.readUnsignedShort(offset), Charsets.UTF_8)
+                if (value.contains("com/noone/javagen/")) {
+                    throw GradleException("Stream bridge is not self-contained: $name references $value")
+                }
+                if (name == "ServletStreamBridge.class" && (
+                        value.contains("jakarta/servlet/") || value.contains("reactor/") ||
+                            value.contains("io/netty/") || value.contains("org/springframework/web/server/"))) {
+                    throw GradleException("Servlet stream bridge has incompatible dependency: $value")
+                }
+                if (name == "JakartaServletStreamBridge.class" && value.contains("javax/servlet/")) {
+                    throw GradleException("Jakarta stream bridge retains javax.servlet reference: $value")
+                }
+            }
+            File(out, name).writeBytes(bytes)
+        }
+    }
+}
+
+tasks.register<JavaCompile>("compileConnectorFixtures") {
+    source = fileTree("src/test/java") {
+        include("com/noone/javagen/adapter/AdapterTestConnector.java")
+    }
+    classpath = files()
+    destinationDirectory.set(layout.buildDirectory.dir("classes/connectorFixtures"))
+    options.release.set(8)
+}
+
+tasks.named("processTestResources") {
+    dependsOn("compileConnectorFixtures", "exportStreamBridges")
 }
 
 tasks.test {
@@ -126,6 +304,9 @@ val stageConnectorResource by tasks.registering {
 sourceSets {
     main {
         resources.srcDir(generatedResourcesDir)
+    }
+    test {
+        resources.srcDir(layout.buildDirectory.dir("classes/connectorFixtures"))
     }
 }
 

@@ -5,11 +5,10 @@ import com.reajason.javaweb.memshell.config.ShellToolConfig;
 public class NoOneConnectorToolConfig extends ShellToolConfig {
 
     private String pskHex;
+    private String siteBaseIdHex = "";
     private String trafficMode;
     private String trafficName;
     private String trafficValue;
-    private String connectorBase64;
-    private String connectorClassName;
 
     private String requestMethod = "POST";
     private String requestContentType = "";
@@ -25,7 +24,7 @@ public class NoOneConnectorToolConfig extends ShellToolConfig {
     private String[] reqExtraFields = new String[0];
     private String reqFileName = "";
     private String reqPartContentType = "";
-    private int maxEncodedBodyBytes = 5 * 1024 * 1024;
+    private int maxEncodedBodyBytes = 1048648;
 
     private int respStatus = 200;
     private String respContentType = "application/octet-stream";
@@ -53,6 +52,8 @@ public class NoOneConnectorToolConfig extends ShellToolConfig {
 
     public String getPskHex() { return pskHex; }
     public void setPskHex(String pskHex) { this.pskHex = pskHex; }
+    public String getSiteBaseIdHex() { return siteBaseIdHex; }
+    public void setSiteBaseIdHex(String siteBaseIdHex) { this.siteBaseIdHex = siteBaseIdHex; }
 
     public String getTrafficMode() { return trafficMode; }
     public void setTrafficMode(String trafficMode) { this.trafficMode = trafficMode; }
@@ -62,12 +63,6 @@ public class NoOneConnectorToolConfig extends ShellToolConfig {
 
     public String getTrafficValue() { return trafficValue; }
     public void setTrafficValue(String trafficValue) { this.trafficValue = trafficValue; }
-
-    public String getConnectorBase64() { return connectorBase64; }
-    public void setConnectorBase64(String connectorBase64) { this.connectorBase64 = connectorBase64; }
-
-    public String getConnectorClassName() { return connectorClassName; }
-    public void setConnectorClassName(String connectorClassName) { this.connectorClassName = connectorClassName; }
 
     public String getRequestMethod() { return requestMethod; }
     public void setRequestMethod(String requestMethod) { this.requestMethod = requestMethod; }
@@ -173,8 +168,8 @@ public class NoOneConnectorToolConfig extends ShellToolConfig {
         if (pskHex == null || !pskHex.matches("^[0-9a-fA-F]{64}$")) {
             throw new IllegalArgumentException("psk_hex must be 64 hex characters");
         }
-        if (connectorBase64 == null || connectorBase64.isEmpty()) {
-            throw new IllegalArgumentException("connectorBase64 is required");
+        if (siteBaseIdHex != null && !siteBaseIdHex.isEmpty() && !siteBaseIdHex.matches("^[0-9a-fA-F]{24}$")) {
+            throw new IllegalArgumentException("site_base_id_hex must be empty or 24 hex characters");
         }
     }
 }

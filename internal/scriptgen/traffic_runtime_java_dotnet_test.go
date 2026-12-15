@@ -4,18 +4,30 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/hex"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"noone/internal/nnep"
+	"noone/internal/builder/hooks"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
+	"noone/internal/javaclass"
 )
 
 func splitGeneratedJSP(content string) (decls, body string, err error) {
@@ -42,6 +54,18 @@ func splitGeneratedJSP(content string) (decls, body string, err error) {
 }
 
 func TestJavaJSPRealRuntimeEndToEnd(t *testing.T) {
+	testJavaJSPRealRuntime(t, false, false)
+}
+
+func TestJavaJSPStagedBridgeRealRuntime(t *testing.T) {
+	for _, jakarta := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jakarta_%t", jakarta), func(t *testing.T) {
+			testJavaJSPRealRuntime(t, true, jakarta)
+		})
+	}
+}
+
+func testJavaJSPRealRuntime(t *testing.T, staged bool, jakarta bool) {
 	if testing.Short() {
 		t.Skip("skipping javac/java runtime test in -short mode")
 	}
@@ -55,13 +79,12 @@ func TestJavaJSPRealRuntimeEndToEnd(t *testing.T) {
 	}
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	pskBytes, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskBytes)
+	_, keys := runtimeTestIdentity(t, pskHex)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	profiles := append(nnep.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
+	profiles := append(traffic.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
 	tmpDir := t.TempDir()
 
 	writeFile := func(rel, content string) string {
@@ -85,7 +108,7 @@ import java.util.Enumeration;
 public interface HttpServletRequest {
     String getMethod();
     String getContentType();
-    long getContentLengthLong();
+    int getContentLength();
     String getHeader(String name);
     Enumeration<String> getHeaders(String name);
     String getQueryString();
@@ -110,7 +133,12 @@ public interface HttpServletResponse {
 public interface ServletContext {
     Object getAttribute(String name);
     void setAttribute(String name, Object value);
+    void removeAttribute(String name);
     void log(String msg, Throwable t);
+}
+`,
+		"jakarta/servlet/http/HttpServletRequest.java": `package jakarta.servlet.http;
+public interface HttpServletRequest extends jspapi.HttpServletRequest {
 }
 `,
 		"jspapi/JspWriter.java": `package jspapi;
@@ -161,7 +189,10 @@ public class NoOneJsp implements JspPage {
 import jspapi.*;
 import java.io.*;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
+import java.lang.reflect.Method;
+import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -171,10 +202,10 @@ public class JspHarness {
         BridgeRequest(HttpExchange ex) { this.ex = ex; }
         @Override public String getMethod() { return ex.getRequestMethod(); }
         @Override public String getContentType() { return ex.getRequestHeaders().getFirst("Content-Type"); }
-        @Override public long getContentLengthLong() {
+        @Override public int getContentLength() {
             String cl = ex.getRequestHeaders().getFirst("Content-Length");
-            if (cl == null) return -1L;
-            try { return Long.parseLong(cl.trim()); } catch (Exception e) { return -1L; }
+            if (cl == null) return -1;
+            try { return Integer.parseInt(cl.trim()); } catch (Exception e) { return -1; }
         }
         @Override public String getHeader(String name) { return ex.getRequestHeaders().getFirst(name); }
         @Override public Enumeration<String> getHeaders(String name) {
@@ -186,23 +217,56 @@ public class JspHarness {
         @Override public InputStream getInputStream() { return ex.getRequestBody(); }
     }
 
+    static class JakartaBridgeRequest extends BridgeRequest implements jakarta.servlet.http.HttpServletRequest {
+        JakartaBridgeRequest(HttpExchange ex) { super(ex); }
+    }
+
     static class BridgeResponse implements HttpServletResponse, JspWriter {
         private final HttpExchange ex;
         private int status = 200;
+        private int contentLength = -1;
         private final ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        private final OutputStream output = new BridgeOutputStream();
+        private OutputStream streaming;
         BridgeResponse(HttpExchange ex) { this.ex = ex; }
         @Override public void setStatus(int sc) { this.status = sc; }
         @Override public void setHeader(String name, String value) { ex.getResponseHeaders().set(name, value); }
         @Override public void addHeader(String name, String value) { ex.getResponseHeaders().add(name, value); }
         @Override public void setContentType(String type) { ex.getResponseHeaders().set("Content-Type", type); }
-        @Override public void setContentLength(int len) {}
-        @Override public void resetBuffer() { buf.reset(); }
-        @Override public void clearBuffer() { buf.reset(); }
+        @Override public void setContentLength(int len) { this.contentLength = len; }
+        @Override public void resetBuffer() { if (streaming == null) buf.reset(); }
+        @Override public void clearBuffer() { if (streaming == null) buf.reset(); }
         @Override public void print(String s) throws IOException {
             if (s != null) buf.write(s.getBytes(StandardCharsets.UTF_8));
         }
-        @Override public OutputStream getOutputStream() { return buf; }
+        @Override public OutputStream getOutputStream() { return output; }
+        private void startStreaming() throws IOException {
+            if (streaming != null) return;
+            ex.sendResponseHeaders(status, contentLength >= 0 ? contentLength : 0);
+            streaming = ex.getResponseBody();
+            if (buf.size() > 0) streaming.write(buf.toByteArray());
+            buf.reset();
+        }
+        private class BridgeOutputStream extends OutputStream {
+            @Override public void write(int value) throws IOException {
+                startStreaming();
+                streaming.write(value);
+            }
+            @Override public void write(byte[] value, int offset, int length) throws IOException {
+                startStreaming();
+                streaming.write(value, offset, length);
+            }
+            @Override public void flush() throws IOException {
+                startStreaming();
+                streaming.flush();
+            }
+        }
         void commit() throws IOException {
+            if (streaming != null) {
+                streaming.close();
+                ex.close();
+                return;
+            }
             byte[] out = buf.toByteArray();
             ex.sendResponseHeaders(status, out.length == 0 ? -1 : out.length);
             if (out.length > 0) {
@@ -212,6 +276,22 @@ public class JspHarness {
         }
     }
 
+    static void installBridge(ServletContext application) throws Exception {
+        String key = "noone.connector." + System.getenv("NOONE_TEST_KEY_TAG");
+        Object connector = application.getAttribute(key);
+        if (connector == null || application.getAttribute(key + ".stream_bridge") != null) return;
+application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
+        Field hookField = connector.getClass().getDeclaredField("hostHook");
+        hookField.setAccessible(true);
+        Object bridgeHook = hookField.get(connector);
+        Field flagsField = connector.getClass().getDeclaredField("runtimeFlags");
+        flagsField.setAccessible(true);
+        int expectedFlags = "1".equals(System.getenv("NOONE_TEST_JAKARTA")) ? 128 : 64;
+        if (flagsField.getInt(connector) != expectedFlags) throw new AssertionError("JSP track mismatch: " + flagsField.getInt(connector));
+        byte[] bytecode = Files.readAllBytes(new java.io.File(System.getenv("NOONE_TEST_BRIDGE_PATH")).toPath());
+        if (!bridgeHook.equals((Object) new Object[]{"install_bridge", System.getenv("NOONE_TEST_BRIDGE"), bytecode, connector})) throw new AssertionError("bridge installation failed");
+    }
+
     public static void main(String[] args) throws Exception {
         final Map<String, JspPage> pages = new HashMap<String, JspPage>();
 %s
@@ -219,6 +299,7 @@ public class JspHarness {
         final ServletContext appCtx = new ServletContext() {
             @Override public Object getAttribute(String name) { return attrs.get(name); }
             @Override public void setAttribute(String name, Object value) { attrs.put(name, value); }
+            @Override public void removeAttribute(String name) { attrs.remove(name); }
             @Override public void log(String msg, Throwable t) {
                 System.err.println(msg);
                 if (t != null) t.printStackTrace(System.err);
@@ -235,7 +316,12 @@ public class JspHarness {
                     ex.close();
                     return;
                 }
-                BridgeRequest req = new BridgeRequest(ex);
+                try {
+                    if (System.getenv("NOONE_TEST_BRIDGE") != null && appCtx.getAttribute("noone.bootstrap.tested") == null) installBridge(appCtx);
+                } catch (Exception failure) {
+                    throw new IOException("bridge installation", failure);
+                }
+                BridgeRequest req = "1".equals(System.getenv("NOONE_TEST_JAKARTA")) ? new JakartaBridgeRequest(ex) : new BridgeRequest(ex);
                 BridgeResponse resp = new BridgeResponse(ex);
                 try {
                     page.service(req, resp, appCtx, resp);
@@ -248,6 +334,30 @@ public class JspHarness {
         });
         server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         server.start();
+        if (System.getenv("NOONE_TEST_BRIDGE") != null) {
+            server.createContext("/__bridge_verify", new HttpHandler() {
+                public void handle(HttpExchange exchange) throws IOException {
+                    Object installed = appCtx.getAttribute("noone.connector." + System.getenv("NOONE_TEST_KEY_TAG") + ".stream_bridge");
+                    boolean valid = installed != null && installed.getClass().getClassLoader() != JspHarness.class.getClassLoader() && installed.equals((Object) new Object[]{"verify"});
+                    exchange.sendResponseHeaders(valid ? 200 : 500, -1);
+                    exchange.close();
+                }
+            });
+            server.createContext("/__bridge_uninstall", new HttpHandler() {
+                public void handle(HttpExchange exchange) throws IOException {
+                    Object connector = appCtx.getAttribute("noone.connector." + System.getenv("NOONE_TEST_KEY_TAG"));
+                    try {
+                        Field hookField = connector.getClass().getDeclaredField("hostHook");
+                        hookField.setAccessible(true);
+                        boolean valid = hookField.get(connector).equals(new Object[]{"uninstall_bridge"});
+                        exchange.sendResponseHeaders(valid ? 200 : 500, -1);
+                    } catch (Exception failure) {
+                        exchange.sendResponseHeaders(500, -1);
+                    }
+                    exchange.close();
+                }
+            });
+        }
         System.out.println("READY:" + server.getAddress().getPort());
         System.out.flush();
     }
@@ -255,6 +365,44 @@ public class JspHarness {
 `, pageInitLines.String())
 
 	javaFiles = append(javaFiles, writeFile("JspHarness.java", harnessSrc))
+	if staged {
+		bridgeSource := `package fixture;
+import java.io.*;
+import java.util.*;
+import jspapi.*;
+public class StagedBridge {
+    private Object connector;
+    private int handles;
+    public boolean equals(Object value) {
+        if (!(value instanceof Object[])) return super.equals(value);
+        Object[] args = (Object[]) value;
+        if (args.length == 0 || !(args[0] instanceof String)) return false;
+        if ("init".equals(args[0])) { connector = args[1]; return true; }
+        if ("shutdown".equals(args[0])) { connector = null; return true; }
+        if ("is_stream".equals(args[0])) {
+            return ((HttpServletRequest) args[1]).getHeader("X-Stream-Test") != null;
+        }
+        if ("handle".equals(args[0])) {
+            handles++;
+            try {
+                HttpServletResponse response = (HttpServletResponse) args[2];
+                response.setStatus(299);
+                response.setContentType("text/plain");
+                byte[] body = "bridge".getBytes("UTF-8");
+                response.setContentLength(body.length);
+                OutputStream output = response.getOutputStream();
+                output.write(body);
+                output.flush();
+                return true;
+            } catch (IOException failed) { return false; }
+        }
+        if ("verify".equals(args[0])) return handles == 1 && connector != null;
+        return false;
+    }
+}
+`
+		javaFiles = append(javaFiles, writeFile("fixture/StagedBridge.java", bridgeSource))
+	}
 
 	javacArgs := append([]string{"-d", tmpDir}, javaFiles...)
 	if out, err := exec.Command(javacBin, javacArgs...).CombinedOutput(); err != nil {
@@ -264,6 +412,15 @@ public class JspHarness {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, javaBin, "-Xmx256m", "-cp", tmpDir, "JspHarness")
+	cmd.Env = os.Environ()
+	if staged {
+		keyTag := fmt.Sprintf("%x", sha256.Sum256([]byte("noone-key-tag:"+pskHex)))[:12]
+		jakartaRequest := "0"
+		if jakarta {
+			jakartaRequest = "1"
+		}
+		cmd.Env = append(cmd.Env, "NOONE_TEST_BRIDGE=fixture.StagedBridge", "NOONE_TEST_BRIDGE_PATH="+filepath.Join(tmpDir, "fixture", "StagedBridge.class"), "NOONE_TEST_JAKARTA="+jakartaRequest, "NOONE_TEST_KEY_TAG="+keyTag)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -296,11 +453,7 @@ public class JspHarness {
 		}
 		t.Run("ping_"+tp.ID, func(t *testing.T) {
 			ep := fmt.Sprintf("http://127.0.0.1:%s/p%d", port, i)
-			rt, err := nnep.Ping(ctx, keys, nnep.HTTPTransportOptions{
-				Endpoint:       ep,
-				TrafficProfile: &tp,
-				Timeout:        10 * time.Second,
-			})
+			rt, err := pingRuntime(ctx, pskHex, ep, tp, 10*time.Second)
 			if err != nil {
 				t.Fatalf("Java JSP Ping(%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
 			}
@@ -310,14 +463,14 @@ public class JspHarness {
 		})
 	}
 
-	// 2. 4.5 MiB encoding expansion echo round-trip under base64url (JSON) and hex
-	largeData := deterministicPayload(4*1024*1024 + 512*1024)
+	// 2. 1 MiB 上限附近 encoding expansion echo round-trip under base64url (JSON) and hex
+	largeData := deterministicPayload(envelope.MaxFramePayloadBytes - 4096)
 	for _, idx := range []int{jsonIdx, hexIdx} {
 		tp := profiles[idx]
 		t.Run("large_echo_"+tp.ID, func(t *testing.T) {
 			ep := fmt.Sprintf("http://127.0.0.1:%s/p%d", port, idx)
 			if err := roundTripEchoFrame(ctx, keys, ep, tp, largeData); err != nil {
-				t.Fatalf("Java JSP 4.5 MiB echo (%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
+				t.Fatalf("Java JSP 1 MiB 上限附近 echo (%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
 			}
 		})
 	}
@@ -336,6 +489,719 @@ public class JspHarness {
 	if string(decoyBody) != profiles[jsonIdx].Response.FallbackBody {
 		t.Fatalf("fallback body = %q, want %q", string(decoyBody), profiles[jsonIdx].Response.FallbackBody)
 	}
+
+	if staged {
+		profile := profiles[jsonIdx]
+		endpoint, headers, query := runtimeTestConnection(jsonEP, profile)
+		if len(query) > 0 {
+			values := make([]string, 0, len(query))
+			for key, value := range query {
+				values = append(values, key+"="+value)
+			}
+			endpoint += "?" + strings.Join(values, "&")
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range headers {
+			request.Header.Set(key, value)
+		}
+		request.Header.Set("X-Stream-Test", "yes")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != 299 || string(body) != "bridge" {
+			t.Fatalf("staged bridge response = %d %q (stderr=%s)", response.StatusCode, body, stderr.String())
+		}
+		verify, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/__bridge_verify", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify.Body.Close()
+		if verify.StatusCode != http.StatusOK {
+			t.Fatalf("staged bridge did not receive stream detection and handle calls: %d (stderr=%s)", verify.StatusCode, stderr.String())
+		}
+		for _, blocked := range []func(*http.Request){
+			func(request *http.Request) { request.Header.Del("X-Api-Channel") },
+			func(request *http.Request) { request.Header.Del("X-Stream-Test") },
+		} {
+			blockedRequest := request.Clone(ctx)
+			blocked(blockedRequest)
+			blockedResponse, err := http.DefaultClient.Do(blockedRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockedBody, err := io.ReadAll(blockedResponse.Body)
+			blockedResponse.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if blockedResponse.StatusCode != profile.Response.FallbackStatus || string(blockedBody) != profile.Response.FallbackBody {
+				t.Fatalf("blocked staged request = %d %q", blockedResponse.StatusCode, blockedBody)
+			}
+		}
+		uninstall, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/__bridge_uninstall", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		uninstall.Body.Close()
+		if uninstall.StatusCode != http.StatusOK {
+			t.Fatalf("bridge uninstall status = %d", uninstall.StatusCode)
+		}
+		uninstalledResponse, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uninstalledBody, err := io.ReadAll(uninstalledResponse.Body)
+		uninstalledResponse.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uninstalledResponse.StatusCode != profile.Response.FallbackStatus || string(uninstalledBody) != profile.Response.FallbackBody {
+			t.Fatalf("uninstalled stream response = %d %q", uninstalledResponse.StatusCode, uninstalledBody)
+		}
+		return
+	}
+
+	t.Run("lightweight_first_packet_rejects_unstaged_duplex", func(t *testing.T) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, jsonEP, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-NNEP-"+"Duplex", "down")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != profiles[jsonIdx].Response.FallbackStatus || string(body) != profiles[jsonIdx].Response.FallbackBody {
+			t.Fatalf("unstaged duplex response = %d %q", response.StatusCode, body)
+		}
+	})
+
+}
+
+type jspFlushWriter struct {
+	writer  io.Writer
+	flusher http.Flusher
+}
+
+func (w jspFlushWriter) Write(p []byte) (int, error) {
+	count, err := w.writer.Write(p)
+	w.flusher.Flush()
+	return count, err
+}
+
+type jspSSEValidationReader struct {
+	reader    *bufio.Reader
+	pending   string
+	invalid   *atomic.Bool
+	events    *atomic.Int32
+	validated *atomic.Bool
+}
+
+func (r *jspSSEValidationReader) Read(p []byte) (int, error) {
+	if r.pending == "" {
+		line, err := r.reader.ReadString('\n')
+		if len(line) == 0 {
+			return 0, err
+		}
+		r.pending = line
+	}
+	line := r.pending
+	if len(line) <= len(p) {
+		r.pending = ""
+	} else {
+		r.pending = line[len(p):]
+		line = line[:len(p)]
+	}
+	copy(p, line)
+	trimmed := strings.TrimRight(line, "\r\n")
+	if strings.HasPrefix(trimmed, "data:") {
+		payload := strings.TrimPrefix(trimmed, "data:")
+		payload = strings.TrimPrefix(payload, " ")
+		if !json.Valid([]byte(payload)) {
+			r.invalid.Store(true)
+		} else {
+			var event struct {
+				Data string `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(payload), &event); err != nil {
+				r.invalid.Store(true)
+			} else if wire, err := base64.RawURLEncoding.DecodeString(event.Data); err != nil || len(wire) < envelope.MinFrameSize {
+				r.invalid.Store(true)
+			} else {
+				r.events.Add(1)
+			}
+		}
+		r.validated.Store(true)
+	}
+	return len(line), nil
+}
+
+func TestJavaJspRealRuntimeHTTPDuplexJSONEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real JSP HTTPDuplex runtime test in -short mode")
+	}
+	javacBin, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("javac not installed")
+	}
+	javaBin, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("java not installed")
+	}
+
+	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	psk, keys := runtimeTestIdentity(t, pskHex)
+	var profile traffic.TrafficProfile
+	for _, builtin := range traffic.BuiltinTrafficProfiles() {
+		if builtin.ID == "nnep-json-api-v1" {
+			profile = builtin
+			break
+		}
+	}
+	if profile.ID != "nnep-json-api-v1" {
+		t.Fatal("nnep-json-api-v1 profile not found")
+	}
+	profile.Request.Headers = map[string]string{"X-Api-Channel": "sync"}
+	profile.Response.Headers = map[string]string{
+		"X-Api-Result":  "accepted",
+		"Cache-Control": "private",
+	}
+	profile, err = profile.WithHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated, err := GenerateWithTrafficProfile("java", "jsp", pskHex, &profile)
+	if err != nil {
+		t.Fatalf("GenerateWithTrafficProfile(java/jsp): %v", err)
+	}
+	if generated.Filename != "noone.jsp" {
+		t.Fatalf("generated filename = %q", generated.Filename)
+	}
+	decls, body, err := splitGeneratedJSP(generated.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpDir := t.TempDir()
+	javaFiles := make([]string, 0, 8)
+	writeJava := func(rel, source string) {
+		path := filepath.Join(tmpDir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Ext(path) == ".java" {
+			javaFiles = append(javaFiles, path)
+		}
+	}
+	for rel, source := range map[string]string{
+		"javax/servlet/ServletContext.java": `package javax.servlet;
+public interface ServletContext {
+    Object getAttribute(String name);
+    void setAttribute(String name, Object value);
+    void removeAttribute(String name);
+    void log(String message, Throwable failure);
+}
+`,
+		"javax/servlet/ServletInputStream.java": `package javax.servlet;
+import java.io.InputStream;
+public abstract class ServletInputStream extends InputStream {}
+`,
+		"javax/servlet/ServletOutputStream.java": `package javax.servlet;
+import java.io.OutputStream;
+public abstract class ServletOutputStream extends OutputStream {}
+`,
+		"javax/servlet/http/HttpServletRequest.java": `package javax.servlet.http;
+import java.io.IOException;
+import java.util.Enumeration;
+import javax.servlet.ServletInputStream;
+public interface HttpServletRequest {
+    String getMethod();
+    String getContentType();
+    int getContentLength();
+    String getHeader(String name);
+    Enumeration<String> getHeaders(String name);
+    String getQueryString();
+    String getRequestURI();
+    ServletInputStream getInputStream() throws IOException;
+}
+`,
+		"javax/servlet/http/HttpServletResponse.java": `package javax.servlet.http;
+import java.io.IOException;
+import javax.servlet.ServletOutputStream;
+public interface HttpServletResponse {
+    int SC_FORBIDDEN = 403;
+    int SC_INTERNAL_SERVER_ERROR = 500;
+    void setStatus(int status);
+    void setHeader(String name, String value);
+    void addHeader(String name, String value);
+    void setContentType(String contentType);
+    void setContentLength(int length);
+    void resetBuffer();
+    boolean isCommitted();
+    void flushBuffer() throws IOException;
+    ServletOutputStream getOutputStream() throws IOException;
+}
+`,
+		"javax/servlet/jsp/JspWriter.java": `package javax.servlet.jsp;
+import java.io.IOException;
+public abstract class JspWriter {
+    public abstract void clearBuffer() throws IOException;
+    public abstract void print(String value) throws IOException;
+}
+`,
+	} {
+		writeJava(rel, source)
+	}
+	writeJava("noone.jsp", generated.Content)
+	writeJava("NoOneJsp.java", fmt.Sprintf(`import java.io.*;
+import java.util.*;
+import javax.servlet.*;
+import javax.servlet.http.*;
+import javax.servlet.jsp.*;
+public final class NoOneJsp {
+%s
+    public void service(HttpServletRequest request, HttpServletResponse response, ServletContext application, JspWriter out) throws Exception {
+%s
+    }
+}
+`, decls, body))
+	writeJava("JspHttpDuplexHarness.java", `import com.sun.net.httpserver.*;
+import java.io.*;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.servlet.*;
+import javax.servlet.http.*;
+import javax.servlet.jsp.*;
+
+public final class JspHttpDuplexHarness {
+    private static final class RequestAdapter implements HttpServletRequest {
+        private final HttpExchange exchange;
+        private final ServletInputStream input;
+        RequestAdapter(HttpExchange exchange) {
+            this.exchange = exchange;
+            this.input = new ServletInputStream() {
+                @Override public int read() throws IOException { return exchange.getRequestBody().read(); }
+                @Override public int read(byte[] data, int offset, int length) throws IOException {
+                    return exchange.getRequestBody().read(data, offset, length);
+                }
+            };
+        }
+        @Override public String getMethod() { return exchange.getRequestMethod(); }
+        @Override public String getContentType() { return exchange.getRequestHeaders().getFirst("Content-Type"); }
+        @Override public int getContentLength() {
+            String value = exchange.getRequestHeaders().getFirst("Content-Length");
+            if (value == null) return -1;
+            try { return Integer.parseInt(value); } catch (NumberFormatException invalid) { return -1; }
+        }
+        @Override public String getHeader(String name) { return exchange.getRequestHeaders().getFirst(name); }
+        @Override public Enumeration<String> getHeaders(String name) {
+            List<String> values = exchange.getRequestHeaders().get(name);
+            return values == null ? Collections.emptyEnumeration() : Collections.enumeration(values);
+        }
+        @Override public String getQueryString() { return exchange.getRequestURI().getRawQuery(); }
+        @Override public String getRequestURI() { return exchange.getRequestURI().getRawPath(); }
+        @Override public ServletInputStream getInputStream() { return input; }
+    }
+
+    private static final class ResponseAdapter extends JspWriter implements HttpServletResponse {
+        private final HttpExchange exchange;
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private final ServletOutputStream output = new ServletOutputStream() {
+            @Override public void write(int value) throws IOException {
+                start();
+                exchange.getResponseBody().write(value);
+            }
+            @Override public void write(byte[] data, int offset, int length) throws IOException {
+                start();
+                exchange.getResponseBody().write(data, offset, length);
+            }
+            @Override public void flush() throws IOException {
+                start();
+                exchange.getResponseBody().flush();
+            }
+        };
+        private int status = 200;
+        private int contentLength = -1;
+        private boolean committed;
+        ResponseAdapter(HttpExchange exchange) { this.exchange = exchange; }
+        @Override public void setStatus(int value) { if (!committed) status = value; }
+        @Override public void setHeader(String name, String value) {
+            if (!committed) exchange.getResponseHeaders().set(name, value);
+        }
+        @Override public void addHeader(String name, String value) {
+            if (!committed) exchange.getResponseHeaders().add(name, value);
+        }
+        @Override public void setContentType(String value) { setHeader("Content-Type", value); }
+        @Override public void setContentLength(int value) { if (!committed) contentLength = value; }
+        @Override public void resetBuffer() { if (!committed) buffer.reset(); }
+        @Override public boolean isCommitted() { return committed; }
+        @Override public void flushBuffer() throws IOException { start(); }
+        @Override public ServletOutputStream getOutputStream() { return output; }
+        @Override public void clearBuffer() { resetBuffer(); }
+        @Override public void print(String value) throws IOException {
+            if (!committed && value != null) buffer.write(value.getBytes(StandardCharsets.UTF_8));
+        }
+        private void start() throws IOException {
+            if (committed) return;
+            committed = true;
+            exchange.sendResponseHeaders(status, contentLength >= 0 ? contentLength : 0);
+            if (buffer.size() > 0) exchange.getResponseBody().write(buffer.toByteArray());
+            buffer.reset();
+        }
+        private void finish() throws IOException {
+            if (committed) {
+                exchange.getResponseBody().close();
+                exchange.close();
+                return;
+            }
+            byte[] data = buffer.toByteArray();
+            int length = contentLength >= 0 ? contentLength : data.length;
+            exchange.sendResponseHeaders(status, length == 0 ? -1 : length);
+            if (length > 0) exchange.getResponseBody().write(data);
+            exchange.close();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        final NoOneJsp page = new NoOneJsp();
+        final Map<String, Object> attributes = new ConcurrentHashMap<String, Object>();
+        final ServletContext application = new ServletContext() {
+            @Override public Object getAttribute(String name) { return attributes.get(name); }
+            @Override public void setAttribute(String name, Object value) { attributes.put(name, value); }
+            @Override public void removeAttribute(String name) { attributes.remove(name); }
+            @Override public void log(String message, Throwable failure) {
+                System.err.println(message);
+                if (failure != null) failure.printStackTrace(System.err);
+            }
+        };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/noone.jsp", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                ResponseAdapter response = new ResponseAdapter(exchange);
+                try {
+                    page.service(new RequestAdapter(exchange), response, application, response);
+                } catch (Throwable failure) {
+                    failure.printStackTrace(System.err);
+                    if (!response.isCommitted()) response.setStatus(500);
+                }
+                response.finish();
+            }
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.start();
+        System.out.println("READY:" + server.getAddress().getPort());
+        System.out.flush();
+    }
+}
+`)
+	javacArgs := append([]string{"-d", tmpDir}, javaFiles...)
+	if output, err := exec.Command(javacBin, javacArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("compile generated JSP: %v\n%s", err, output)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, javaBin, "-Xmx256m", "-cp", tmpDir, "JspHttpDuplexHarness")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	ready, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || !strings.HasPrefix(ready, "READY:") {
+		t.Fatalf("JSP server startup: ready=%q err=%v stderr=%s", ready, err, stderr.String())
+	}
+	directEndpoint := "http://127.0.0.1:" + strings.TrimSpace(strings.TrimPrefix(ready, "READY:")) + "/noone.jsp"
+	target, err := url.Parse(directEndpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var requests atomic.Int32
+	var duplexDown atomic.Bool
+	var duplexUp atomic.Bool
+	var invalidHeaders atomic.Bool
+	var invalidBody atomic.Bool
+	var invalidSSE atomic.Bool
+	var invalidACK atomic.Bool
+	var sseValidated atomic.Bool
+	var sseEvents atomic.Int32
+	profileJSON := func(t *testing.T, data []byte) {
+		t.Helper()
+		if !json.Valid(data) {
+			invalidBody.Store(true)
+			t.Errorf("request body is not JSON: %q", data)
+		}
+	}
+	decodeRequest := func(t *testing.T, body []byte) ([]byte, map[string]any) {
+		t.Helper()
+		var request struct {
+			Data string `json:"data"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			t.Errorf("decode JSON request: %v", err)
+			return nil, nil
+		}
+		wire, err := base64.RawURLEncoding.DecodeString(request.Data)
+		if err != nil {
+			t.Errorf("decode request frame: %v", err)
+			return nil, nil
+		}
+		header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if err != nil {
+			return nil, nil
+		}
+		if header.Flags == envelope.FlagDuplex && (header.Mode != envelope.ModeUnaryRPC || header.StreamID != 0) {
+			t.Errorf("unexpected duplex control header: %+v", header)
+		}
+		if header.Mode != envelope.ModeUnaryRPC || (header.Flags != 0 && header.Flags != envelope.FlagDuplex) {
+			return header.TraceID[:], nil
+		}
+		control, err := ntlv.DecodeMap(plain)
+		if err != nil {
+			t.Errorf("decode request NTLV: %v", err)
+			return nil, nil
+		}
+		op, _ := ntlv.GetString(control, "op")
+		if op == "transport_stage" {
+			muxPayload, _ := ntlv.GetBytes(control, "mux_payload")
+			bridgePayload, _ := ntlv.GetBytes(control, "bridge_payload")
+			muxDigest, _ := ntlv.GetBytes(control, "mux_sha256")
+			bridgeDigest, _ := ntlv.GetBytes(control, "bridge_sha256")
+			muxClass, _ := ntlv.GetString(control, "mux_class")
+			bridgeClass, _ := ntlv.GetString(control, "bridge_class")
+			muxSum := sha256.Sum256(muxPayload)
+			bridgeSum := sha256.Sum256(bridgePayload)
+			embeddedMux, err := os.ReadFile(filepath.Join("..", "assets", "dist", "mux", "NoOneMuxEngine.class"))
+			if err != nil {
+				t.Error(err)
+			}
+			embeddedBridge, err := os.ReadFile(filepath.Join("..", "assets", "dist", "mux", "ServletStreamBridge.class"))
+			if err != nil {
+				t.Error(err)
+			}
+			muxClassName, muxNameErr := javaclass.ReadClassName(muxPayload)
+			bridgeClassName, bridgeNameErr := javaclass.ReadClassName(bridgePayload)
+			expectedMux, muxRenameErr := javaclass.RenameClass(embeddedMux, muxClass)
+			expectedBridge, bridgeRenameErr := javaclass.RenameClass(embeddedBridge, bridgeClass)
+			if len(muxDigest) != sha256.Size || len(bridgeDigest) != sha256.Size ||
+				!bytes.Equal(muxDigest, muxSum[:]) || !bytes.Equal(bridgeDigest, bridgeSum[:]) ||
+				muxRenameErr != nil || bridgeRenameErr != nil ||
+				!bytes.Equal(muxPayload, expectedMux) || !bytes.Equal(bridgePayload, expectedBridge) ||
+				muxNameErr != nil || bridgeNameErr != nil || muxClass != muxClassName || bridgeClass != bridgeClassName {
+				t.Errorf("unexpected staged Java stream extension: mux=%q bridge=%q", muxClass, bridgeClass)
+			}
+		}
+		return header.TraceID[:], control
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = http.DefaultTransport
+	observed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		requestBody, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		request.Body = io.NopCloser(bytes.NewReader(requestBody))
+		profileJSON(t, requestBody)
+		traceID, control := decodeRequest(t, requestBody)
+		op, _ := ntlv.GetString(control, "op")
+		if op != "duplex_down" && op != "duplex_up" {
+			proxy.ServeHTTP(w, request)
+			return
+		}
+		for name := range request.Header {
+			if strings.HasPrefix(strings.ToLower(name), "x-nnep-") {
+				invalidHeaders.Store(true)
+			}
+		}
+		if request.Header.Get("Content-Type") != "application/json" || request.Header.Get("X-Api-Channel") != "sync" {
+			invalidHeaders.Store(true)
+		}
+		if op == "duplex_down" {
+			duplexDown.Store(true)
+			outbound := request.Clone(request.Context())
+			outbound.URL.Scheme = target.Scheme
+			outbound.URL.Host = target.Host
+			outbound.RequestURI = ""
+			outbound.Host = target.Host
+			response, err := proxy.Transport.RoundTrip(outbound)
+			if err != nil {
+				t.Errorf("proxy duplex_down: %v", err)
+				return
+			}
+			if response.Header.Get("Content-Type") != "text/event-stream" ||
+				response.Header.Get("Cache-Control") != "no-store, no-transform" ||
+				response.Header.Get("X-Api-Result") != "accepted" ||
+				response.Header.Get("X-NNEP-Channel") != "" || response.ContentLength >= 0 {
+				invalidSSE.Store(true)
+			}
+			for name, values := range response.Header {
+				for _, value := range values {
+					w.Header().Add(name, value)
+				}
+			}
+			w.WriteHeader(response.StatusCode)
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				response.Body.Close()
+				t.Error("observation proxy does not support streaming")
+				return
+			}
+			flusher.Flush()
+			validatedBody := &jspSSEValidationReader{
+				reader:    bufio.NewReader(response.Body),
+				invalid:   &invalidSSE,
+				events:    &sseEvents,
+				validated: &sseValidated,
+			}
+			_, _ = io.Copy(jspFlushWriter{writer: w, flusher: flusher}, validatedBody)
+			response.Body.Close()
+			return
+		}
+		duplexUp.Store(true)
+		recorder := httptest.NewRecorder()
+		proxy.ServeHTTP(recorder, request)
+		response := recorder.Result()
+		responseBody, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || !json.Valid(responseBody) || response.Header.Get("Content-Type") != "application/json" {
+			invalidACK.Store(true)
+		} else {
+			ackWire, err := (traffic.HTTPFrameCodec{Profile: profile}).DecodeResponse(traffic.FrameResponse{
+				StatusCode: response.StatusCode,
+				Headers:    response.Header,
+				Body:       responseBody,
+			})
+			if err != nil {
+				invalidACK.Store(true)
+			} else {
+				header, plain, err := envelope.UnpackFrame(keys, ackWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
+				ack, decodeErr := ntlv.DecodeMap(plain)
+				status, _ := ntlv.GetString(ack, "status")
+				if err != nil || decodeErr != nil || header.Flags != envelope.FlagResponse|envelope.FlagDuplex || !bytes.Equal(header.TraceID[:], traceID) || status != "ok" {
+					invalidACK.Store(true)
+				}
+			}
+		}
+		for name, values := range response.Header {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		w.WriteHeader(response.StatusCode)
+		_, _ = w.Write(responseBody)
+	}))
+	defer observed.Close()
+
+	unstagedWire := make([]byte, envelope.MinFrameSize)
+	unstagedWire[3] = envelope.FlagDuplex
+	encoded, err := (traffic.HTTPFrameCodec{Profile: profile}).EncodeRequest(unstagedWire, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unstagedRequest, err := http.NewRequestWithContext(ctx, encoded.Method, observed.URL, bytes.NewReader(encoded.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unstagedRequest.Header.Set("Content-Type", encoded.ContentType)
+	for name, value := range encoded.Headers {
+		unstagedRequest.Header.Set(name, value)
+	}
+	unstagedResponse, err := http.DefaultClient.Do(unstagedRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unstagedBody, err := io.ReadAll(unstagedResponse.Body)
+	unstagedResponse.Body.Close()
+	if err != nil || unstagedResponse.StatusCode != profile.Response.FallbackStatus || string(unstagedBody) != profile.Response.FallbackBody {
+		t.Fatalf("unstaged in-band duplex response = %d %q err=%v", unstagedResponse.StatusCode, unstagedBody, err)
+	}
+	legacyRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, observed.URL, bytes.NewReader(encoded.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRequest.Header.Set("Content-Type", "application/json")
+	legacyRequest.Header.Set("X-Api-Channel", "sync")
+	legacyRequest.Header.Set("X-NNEP-Duplex", "down")
+	legacyResponse, err := http.DefaultClient.Do(legacyRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBody, err := io.ReadAll(legacyResponse.Body)
+	legacyResponse.Body.Close()
+	if err != nil || legacyResponse.StatusCode != profile.Response.FallbackStatus || string(legacyBody) != profile.Response.FallbackBody {
+		t.Fatalf("legacy duplex response = %d %q err=%v", legacyResponse.StatusCode, legacyBody, err)
+	}
+
+	manager := session.NewManager()
+	sess, err := manager.RegisterSite(session.SiteSpec{
+		SiteID:         "java-jsp-json-http-duplex",
+		SiteBaseID:     keys.SiteBaseID,
+		PSK:            psk,
+		Endpoint:       observed.URL + "/noone.jsp",
+		TLSVerify:      true,
+		TrafficProfile: &profile,
+		Timeout:        10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex)
+	if err != nil || mode != handshake.TransportHTTPDuplex || sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("UpgradeTransport = %q, active=%q, err=%v stderr=%s", mode, sess.ActiveTransport(), err, stderr.String())
+	}
+	stream, err := sess.OpenStream(ctx, "echo", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("real-jsp-json-http-duplex-bidirectional-echo")
+	if _, err := stream.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	echo, err := io.ReadAll(stream)
+	if err != nil || !bytes.Equal(echo, payload) {
+		t.Fatalf("stream echo = %q err=%v stderr=%s", echo, err, stderr.String())
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manager.Close()
+	if !duplexDown.Load() || !duplexUp.Load() || !sseValidated.Load() || sseEvents.Load() == 0 || requests.Load() < 3 || invalidHeaders.Load() || invalidBody.Load() || invalidSSE.Load() || invalidACK.Load() {
+		t.Fatalf("wire assertions: requests=%d down=%t up=%t events=%d validated=%t headers=%t body=%t sse=%t ack=%t stderr=%s",
+			requests.Load(), duplexDown.Load(), duplexUp.Load(), sseEvents.Load(), sseValidated.Load(), invalidHeaders.Load(), invalidBody.Load(), invalidSSE.Load(), invalidACK.Load(), stderr.String())
+	}
 }
 
 func TestDotNetAspNetCoreRealRuntimeEndToEnd(t *testing.T) {
@@ -348,13 +1214,12 @@ func TestDotNetAspNetCoreRealRuntimeEndToEnd(t *testing.T) {
 	}
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	pskBytes, _ := hex.DecodeString(pskHex)
-	keys, err := nnep.DeriveKeys(pskBytes)
+	_, keys := runtimeTestIdentity(t, pskHex)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	profiles := append(nnep.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
+	profiles := append(traffic.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
 	tmpDir := t.TempDir()
 
 	csproj := `<Project Sdk="Microsoft.NET.Sdk.Web">
@@ -484,11 +1349,7 @@ await app.WaitForShutdownAsync();
 		}
 		t.Run("ping_"+tp.ID, func(t *testing.T) {
 			ep := fmt.Sprintf("%s/p%d", baseURL, i)
-			rt, err := nnep.Ping(ctx, keys, nnep.HTTPTransportOptions{
-				Endpoint:       ep,
-				TrafficProfile: &tp,
-				Timeout:        10 * time.Second,
-			})
+			rt, err := pingRuntime(ctx, pskHex, ep, tp, 10*time.Second)
 			if err != nil {
 				t.Fatalf("ASP.NET Core Ping(%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
 			}
@@ -498,14 +1359,14 @@ await app.WaitForShutdownAsync();
 		})
 	}
 
-	// 4.5 MiB encoding expansion echo under base64url (JSON) and hex
-	largeData := deterministicPayload(4*1024*1024 + 512*1024)
+	// 1 MiB 上限附近 encoding expansion echo under base64url (JSON) and hex
+	largeData := deterministicPayload(envelope.MaxFramePayloadBytes - 4096)
 	for _, idx := range []int{jsonIdx, hexIdx} {
 		tp := profiles[idx]
 		t.Run("large_echo_"+tp.ID, func(t *testing.T) {
 			ep := fmt.Sprintf("%s/p%d", baseURL, idx)
 			if err := roundTripEchoFrame(ctx, keys, ep, tp, largeData); err != nil {
-				t.Fatalf("ASP.NET Core 4.5 MiB echo (%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
+				t.Fatalf("ASP.NET Core 1 MiB 上限附近 echo (%s) failed: %v (stderr=%s)", tp.ID, err, stderr.String())
 			}
 		})
 	}
@@ -567,13 +1428,13 @@ public class TrafficHelperCheck {
             + "Content-Disposition: form-data; name=\"file\"; filename=\"blob.bin\"\r\n\r\n"
             + "RIGHT_PART\r\n"
             + "--bnd123--\r\n";
-        byte[] extracted = nnExtractMultipart(mp.getBytes(StandardCharsets.UTF_8), "multipart/form-data; boundary=bnd123", "file");
+        byte[] extracted = nnMultipart(mp.getBytes(StandardCharsets.UTF_8), "multipart/form-data; boundary=bnd123", "file");
         if (extracted == null || !"RIGHT_PART".equals(new String(extracted, StandardCharsets.UTF_8))) {
             throw new AssertionError("multipart mismatch: " + (extracted == null ? "null" : new String(extracted, StandardCharsets.UTF_8)));
         }
 
         // 2. Multi-value cookies preserve order and all values
-        Map<String, List<String>> cookies = nnParseCookies("route=a; other=1; route=b");
+        Map<String, List<String>> cookies = nnCookies("route=a; other=1; route=b");
         List<String> routes = cookies.get("route");
         if (routes == null || routes.size() != 2 || !"a".equals(routes.get(0)) || !"b".equals(routes.get(1))) {
             throw new AssertionError("cookie parse failed: " + routes);
@@ -581,22 +1442,22 @@ public class TrafficHelperCheck {
 
         // 3. Base64URL unpadded round-trip and strict rejection of standard '+'/'/'
         byte[] raw = new byte[]{0, (byte) 0xfb, (byte) 0xff, 42};
-        byte[] enc = nnEncodeBytes(raw, "base64url");
+        byte[] enc = nnEncode(raw, 2);
         String encStr = new String(enc, StandardCharsets.UTF_8);
         if (encStr.contains("=") || encStr.contains("+") || encStr.contains("/")) {
             throw new AssertionError("invalid base64url encoding: " + encStr);
         }
-        byte[] dec = nnDecodeBytes(enc, "base64url");
+        byte[] dec = nnDecode(enc, 2);
         if (!Arrays.equals(raw, dec)) {
             throw new AssertionError("base64url round-trip mismatch");
         }
-        if (nnDecodeBytes("ab+c".getBytes(StandardCharsets.UTF_8), "base64url") != null) {
+        if (nnDecode("ab+c".getBytes(StandardCharsets.UTF_8), 2) != null) {
             throw new AssertionError("base64url accepted '+'");
         }
         System.out.println("JAVA_OK");
     }
 }
-`, javaTrafficHelperMethods())
+`, hooks.JavaTrafficHelperMethods())
 
 	srcPath := filepath.Join(tmpDir, "TrafficHelperCheck.java")
 	if err := os.WriteFile(srcPath, []byte(javaSrc), 0o600); err != nil {
@@ -608,6 +1469,43 @@ public class TrafficHelperCheck {
 	out, err := exec.Command(javaBin, "-cp", tmpDir, "TrafficHelperCheck").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "JAVA_OK") {
 		t.Fatalf("java check failed: err=%v out=%s", err, out)
+	}
+
+	jdk8Home := os.Getenv("JDK8_HOME")
+	if jdk8Home == "" {
+		if output, homeErr := exec.Command("/usr/libexec/java_home", "-v", "1.8").Output(); homeErr == nil {
+			jdk8Home = strings.TrimSpace(string(output))
+		}
+	}
+	if jdk8Home == "" {
+		t.Log("JDK 8 unavailable; Java 1.5 compilation check skipped")
+		return
+	}
+	compatSrc := fmt.Sprintf(`import java.util.*;
+public class TrafficHelperCompatCheck {
+%s
+    public static void main(String[] args) throws Exception {
+        byte[] raw = new byte[] {0, 1, 2, 63, 64, 65, 126, 127, -1};
+        byte[] encoded = nnEncode(raw, 2);
+        if (!Arrays.equals(raw, nnDecode(encoded, 2))) throw new AssertionError("base64url");
+        byte[] standard = nnEncode(raw, 1);
+        if (!Arrays.equals(raw, nnDecode(standard, 1))) throw new AssertionError("base64");
+        if (!"compat".equals(nnUTF8String(nnUTF8Bytes("compat"), 0, 6))) throw new AssertionError("utf8");
+        System.out.println("JAVA_15_OK");
+    }
+}
+`, hooks.JavaTrafficHelperMethods())
+	compatPath := filepath.Join(tmpDir, "TrafficHelperCompatCheck.java")
+	if err := os.WriteFile(compatPath, []byte(compatSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	javac8 := filepath.Join(jdk8Home, "bin", "javac")
+	if output, compileErr := exec.Command(javac8, "-g:none", "-source", "1.5", "-target", "1.5", "-d", tmpDir, compatPath).CombinedOutput(); compileErr != nil {
+		t.Fatalf("Java 1.5 compilation failed: %v\n%s", compileErr, output)
+	}
+	java8 := filepath.Join(jdk8Home, "bin", "java")
+	if output, runErr := exec.Command(java8, "-cp", tmpDir, "TrafficHelperCompatCheck").CombinedOutput(); runErr != nil || !strings.Contains(string(output), "JAVA_15_OK") {
+		t.Fatalf("Java 1.5 runtime check failed: %v\n%s", runErr, output)
 	}
 }
 
@@ -636,16 +1534,22 @@ using System.Text;
 
 public class Program
 {
+    const string Carrier = "query";
+    const string Left = "";
+    const string Right = "";
+    const string Field = "payload";
+    const int CarrierMax = 4096;
+    const string Output = "raw_body";
+    const string Prefix = "";
+    const string Suffix = "";
 %s
 
     public static void Main()
     {
-        // 1. Malformed percent-encoding must NOT throw UriFormatException
-        var q = ParseQuery("?bad=%%ZZ&good=hello+world");
+        var q = Query("?bad=%%ZZ&good=hello+world");
         if (!q.ContainsKey("good") || q["good"][0] != "hello world")
-            throw new Exception("ParseQuery failed on mixed malformed query");
+            throw new Exception("Query failed on mixed malformed query");
 
-        // 2. Multipart filename="file" must NOT falsely match name="file"
         string mp = "--bnd123\r\n"
             + "Content-Disposition: form-data; name=\"other\"; filename=\"file\"\r\n\r\n"
             + "WRONG_PART\r\n"
@@ -657,28 +1561,30 @@ public class Program
         if (extracted == null || Encoding.UTF8.GetString(extracted) != "RIGHT_PART")
             throw new Exception("ExtractMultipart mismatch");
 
-        // 3. Base64URL unpadded round-trip & strict rejection of '+'/'/'
         byte[] raw = new byte[] { 0, 0xfb, 0xff, 42 };
-        byte[] enc = EncodeBytes(raw, "base64url");
+        byte[] enc = EncodeCarrier(raw, "base64url");
         string encStr = Encoding.UTF8.GetString(enc);
         if (encStr.Contains("=") || encStr.Contains("+") || encStr.Contains("/"))
             throw new Exception("invalid base64url: " + encStr);
-        byte[] dec = DecodeBytes(enc, "base64url");
+        byte[] dec = DecodeCarrier(enc, "base64url");
         if (dec == null || dec.Length != raw.Length)
             throw new Exception("base64url decode failed");
         for (int i = 0; i < raw.Length; i++) if (dec[i] != raw[i]) throw new Exception("byte mismatch");
-        if (DecodeBytes(Encoding.UTF8.GetBytes("ab+c"), "base64url") != null)
+        if (DecodeCarrier(Encoding.UTF8.GetBytes("ab+c"), "base64url") != null)
             throw new Exception("base64url accepted '+'");
 
-        // 4. Multi-value cookies
-        var cookies = ParseCookies("route=a; route=b");
+        var cookies = Cookies("route=a; route=b");
         if (!cookies.ContainsKey("route") || cookies["route"].Count != 2 || cookies["route"][0] != "a" || cookies["route"][1] != "b")
-            throw new Exception("ParseCookies failed");
+            throw new Exception("Cookies failed");
+
+        byte[] selected = Select(null, cookies, Query("payload=hello+world"), null, "");
+        if (selected == null || Encoding.UTF8.GetString(selected) != "hello world")
+            throw new Exception("Select query field failed");
 
         Console.WriteLine("DOTNET_OK");
     }
 }
-`, csharpTrafficHelpers())
+`, hooks.CsharpTrafficHelpers())
 
 	if err := os.WriteFile(filepath.Join(tmpDir, "Check.csproj"), []byte(csproj), 0o600); err != nil {
 		t.Fatal(err)
