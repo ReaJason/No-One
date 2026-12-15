@@ -16,7 +16,6 @@ import { api, formatErrorHint } from '@/api';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { TerminalWireframe } from '@/components/empty/EmptyWireframes';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -783,11 +782,16 @@ export const TerminalView: React.FC<Props> = ({
           handleButtonClick(() => runCommand());
         }}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-background px-3">
-          <span className="select-none font-mono text-xs font-semibold text-primary">$</span>
-          <Input
+        <InputGroup className="h-9 flex-1 bg-background">
+          <InputGroupAddon
+            align="inline-start"
+            className="pl-3 font-mono font-semibold text-primary"
+          >
+            $
+          </InputGroupAddon>
+          <InputGroupInput
             ref={inputRef}
-            className="h-9 border-0 bg-transparent px-0 font-mono text-xs shadow-none focus-visible:ring-0"
+            className="h-full font-mono text-xs"
             data-testid="terminal-cmd-input"
             value={cmdInput}
             onChange={(e) => setCmdInput(e.target.value)}
@@ -796,7 +800,7 @@ export const TerminalView: React.FC<Props> = ({
             placeholder={t('term.placeholder')}
             autoFocus
           />
-        </div>
+        </InputGroup>
         {running && (
           <Button
             type="button"
