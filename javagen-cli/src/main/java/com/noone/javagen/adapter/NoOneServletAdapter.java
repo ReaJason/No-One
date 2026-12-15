@@ -11,9 +11,6 @@ import java.io.IOException;
 
 public class NoOneServletAdapter extends NoOneAdapterBase implements Servlet {
 
-    @Override
-    protected boolean standaloneEntry() { return true; }
-
     private transient ServletConfig config;
 
     public NoOneServletAdapter() {

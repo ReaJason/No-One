@@ -1,22 +1,19 @@
 package com.noone.javagen.adapter;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.net.URLDecoder;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.net.URLDecoder;
-import java.util.Locale;
 import java.util.Enumeration;
+import java.util.Locale;
 import java.util.zip.GZIPInputStream;
 
 public abstract class NoOneAdapterBase extends ClassLoader {
@@ -28,26 +25,50 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     private static volatile Object sharedConnector;
     private static volatile Object streamBridge;
 
+    protected static String cfgTrafficName;
+    protected static String cfgTrafficValue;
+    protected static String cfgRequestMethod;
+    protected static String cfgRequestContentType;
+    protected static String cfgRequestFieldName;
+    protected static String cfgReqLeftAnchor;
+    protected static String cfgReqRightAnchor;
+    protected static int cfgMaxEncodedBodyBytes;
+    protected static int cfgRespStatus;
+    protected static String cfgRespContentType;
+    protected static String[] cfgRespHeaders;
+    protected static boolean cfgRespHasCacheControl;
+    protected static String cfgRespCarrierField;
+    protected static String cfgRespTemplatePrefix;
+    protected static String cfgRespTemplateSuffix;
+    protected static int cfgFallbackStatus;
+    protected static String cfgFallbackContentType;
+    protected static String cfgFallbackBody;
+
+    private static final Object[] TRANSFERS = new Object[4];
+    private static final byte[][] REPLAY_NONCES = new byte[256][];
+    private static final byte[] BOOT_ID = new byte[8];
+    private static volatile byte[][] cachedKeys;
+    private static int replayCursor;
+    private static int responseCounter;
+
+    static {
+        new SecureRandom().nextBytes(BOOT_ID);
+    }
+
     protected NoOneAdapterBase() {
         super(resolveParentLoader());
     }
 
-    protected NoOneAdapterBase(ClassLoader parent) {
-        super(parent);
-    }
-
     protected static ClassLoader resolveParentLoader() {
         ClassLoader cl = NoOneAdapterBase.class.getClassLoader();
-        if (cl == null) cl = Thread.currentThread().getContextClassLoader();
-        return cl;
+        return cl != null ? cl : Thread.currentThread().getContextClassLoader();
     }
 
-    protected Class<?> defineEphemeralClass(String className, byte[] bytes) {
+    protected Class defineBootstrapClass(String className, byte[] bytes) {
         try {
             java.lang.reflect.Constructor ctor = getClass().getDeclaredConstructor(new Class[0]);
             ctor.setAccessible(true);
-            NoOneAdapterBase loader = (NoOneAdapterBase) ctor.newInstance(new Object[0]);
-            return loader.defineClass(className, bytes, 0, bytes.length);
+            return ((NoOneAdapterBase) ctor.newInstance(new Object[0])).defineClass(className, bytes, 0, bytes.length);
         } catch (Throwable error) {
             throw new IllegalStateException(error);
         }
@@ -55,10 +76,10 @@ public abstract class NoOneAdapterBase extends ClassLoader {
 
     protected boolean bootstrapConnectorCommand(Object value) {
         if (!(value instanceof Object[])) return false;
-        Object[] command = (Object[]) value;
-        if (command.length == 2 && "bootstrap_connector".equals(command[0]) && command[1] != null) {
+        Object[] cmd = (Object[]) value;
+        if (cmd.length == 2 && "bootstrap_connector".equals(cmd[0]) && cmd[1] != null) {
             synchronized (getClass()) {
-                if (sharedConnector == null) sharedConnector = command[1];
+                if (sharedConnector == null) sharedConnector = cmd[1];
                 connector = sharedConnector;
             }
             return true;
@@ -69,41 +90,34 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     protected boolean bridgeCommand(Object value) {
         if (bootstrapConnectorCommand(value)) return true;
         if (!(value instanceof Object[])) return false;
-        Object[] command = (Object[]) value;
-        if (command.length == 4 && "install_bridge".equals(command[0])
-                && command[1] instanceof String && command[2] instanceof byte[] && command[3] != null) {
+        Object[] cmd = (Object[]) value;
+        Object next = null;
+        if (cmd.length == 4 && "install_bridge".equals(cmd[0])
+                && cmd[1] instanceof String && cmd[2] instanceof byte[] && cmd[3] != null) {
             try {
-                Class<?> type = defineEphemeralClass((String) command[1], (byte[]) command[2]);
-                Object bridge = type.getConstructor(new Class[0]).newInstance(new Object[0]);
-                if (!bridge.equals(new Object[]{"init", command[3]})) return false;
-                synchronized (getClass()) {
-                    Object previous = streamBridge;
-                    streamBridge = bridge;
-                    if (previous != null) previous.equals(new Object[]{"shutdown"});
-                }
-                return true;
+                next = defineBootstrapClass((String) cmd[1], (byte[]) cmd[2])
+                        .getConstructor(new Class[0]).newInstance(new Object[0]);
+                if (!next.equals(new Object[]{"init", cmd[3]})) return false;
             } catch (Throwable error) {
                 return false;
             }
+        } else if (cmd.length != 1 || !"uninstall_bridge".equals(cmd[0])) {
+            return false;
         }
-        if (command.length == 1 && "uninstall_bridge".equals(command[0])) {
-            Object bridge;
-            synchronized (getClass()) {
-                bridge = streamBridge;
-                streamBridge = null;
-            }
-            if (bridge != null) {
-                try { bridge.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
-            }
-            return true;
+        Object prev;
+        synchronized (getClass()) {
+            prev = streamBridge;
+            streamBridge = next;
         }
-        return false;
+        if (prev != null) {
+            try { prev.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
+        }
+        return true;
     }
 
     @Override
     public boolean equals(Object value) {
-        if (bridgeCommand(value)) return true;
-        return super.equals(value);
+        return bridgeCommand(value) || super.equals(value);
     }
 
     protected static String cfgPskHex() {
@@ -118,440 +132,290 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         return 0;
     }
 
-    protected static String cfgTrafficMode() {
-        return "__NN_TRAFFIC_MODE__";
-    }
-
-    protected static String cfgTrafficName() {
-        return "__NN_TRAFFIC_NAME__";
-    }
-
-    protected static String cfgTrafficValue() {
-        return "__NN_TRAFFIC_VALUE__";
-    }
-
-    protected static String cfgRequestMethod() {
-        return "POST";
-    }
-
-    protected static String cfgRequestContentType() {
-        return "";
-    }
-
-    protected static String cfgRequestCarrierType() { return "raw_body"; }
-    protected static String cfgRequestFieldName() { return "payload"; }
-    protected static String cfgRequestEncoding() { return "raw"; }
-
-    protected static String[] cfgReqMatchRules() { return new String[0]; }
-    protected static String cfgReqLeftAnchor() { return ""; }
-    protected static String cfgReqRightAnchor() { return ""; }
-    protected static String[] cfgReqHeaders() { return new String[0]; }
-    protected static String[] cfgReqQueryParams() { return new String[0]; }
-    protected static String[] cfgReqCookies() { return new String[0]; }
-    protected static String[] cfgReqExtraFields() { return new String[0]; }
-    protected static String cfgReqFileName() { return ""; }
-    protected static String cfgReqPartContentType() { return ""; }
-    protected static int cfgMaxEncodedBodyBytes() { return NN_MAX_FRAME_SIZE; }
-    protected static int cfgRespStatus() { return 200; }
-    protected static String cfgRespContentType() { return "application/octet-stream"; }
-    protected static String[] cfgRespHeaders() { return new String[0]; }
-    protected static boolean cfgRespHasCacheControl() { return false; }
-    protected static String cfgRespCarrierType() { return "raw_body"; }
-    protected static String cfgRespCarrierField() { return ""; }
-    protected static String cfgRespTemplatePrefix() { return ""; }
-    protected static String cfgRespTemplateSuffix() { return ""; }
-    protected static String cfgRespTemplate() { return ""; }
-    protected static String cfgRespLeftAnchor() { return ""; }
-    protected static String cfgRespRightAnchor() { return ""; }
-    protected static String cfgRespFileName() { return ""; }
-    protected static String cfgRespPartContentType() { return ""; }
-    protected static String[] cfgRespExtraFields() { return new String[0]; }
-    protected static String cfgRespEncoding() { return "raw"; }
-    protected static int cfgFallbackStatus() { return 200; }
-    protected static String cfgFallbackContentType() { return "application/json"; }
-    protected static String cfgFallbackBody() { return "{\"status\":\"ok\"}"; }
-
-    protected boolean standaloneEntry() { return false; }
-
     private static Object[] duplexFormat() {
-        return new Object[]{cfgRespCarrierType(), cfgRespEncoding(), cfgRespTemplatePrefix(),
-                cfgRespTemplateSuffix(), cfgRespHeaders(), Integer.valueOf(cfgRespStatus())};
-    }
-
-    private static int b64Val(char c) {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+' || c == '-') return 62;
-        if (c == '/' || c == '_') return 63;
-        return -1;
+        return null;
     }
 
     protected static byte[] handleBootstrapFrame(byte[] wire, Object hostHook,
                                                  String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        return handle(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
-    }
-
-
-private static final int HEADER_BYTES = 56;
-    private static final int MAX_PAYLOAD_BYTES = 262144;
-    private static final int MAX_CHUNKS = 64;
-    private static final int MAX_TRANSFERS = 4;
-    private static final long TRANSFER_LIFETIME_MILLIS = 60000L;
-    private static final int FLAG_RESPONSE = 0x01;
-    private static final int FLAG_ERROR = 0x10;
-    private static final int FLAG_BOOTSTRAP = 0x20;
-    private static final int FLAG_DUPLEX = 0x40;
-    private static final int OP_STAGE_CHUNK = 1;
-    private static final int OP_STAGE_INLINE_EXEC = 2;
-
-    private static final Object[] TRANSFERS = new Object[MAX_TRANSFERS];
-    private static final byte[][] REPLAY_NONCES = new byte[256][];
-    private static final byte[] BOOT_ID = new byte[8];
-    private static volatile byte[][] cachedKeys;
-    private static int replayCursor;
-    private static int responseCounter;
-
-    static {
-        new SecureRandom().nextBytes(BOOT_ID);
-    }
-
-
-    static byte[] handle(byte[] wire, Object hostHook, String pskHex,
-                         String siteBaseIdHex, int runtimeFlags) {
-        Object[] context = authenticate(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
-        if (context == null) return null;
-        byte[] plain = (byte[]) context[8];
-        int flags = wire[3] & 255;
-        if ((flags & FLAG_BOOTSTRAP) == 0) {
-            return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
-        }
-        if ((flags & (FLAG_RESPONSE | FLAG_BOOTSTRAP)) != FLAG_BOOTSTRAP
-                || (wire[2] & 15) != 0 || java.nio.ByteBuffer.wrap(wire).getInt(48) != 0
-                || plain.length < HEADER_BYTES + 4 || !validMagic(plain)) {
-            return null;
-        }
-        int operation = plain[5] & 255;
-        if (operation != OP_STAGE_CHUNK && operation != OP_STAGE_INLINE_EXEC) {
-            return bootstrapError(context, "chunk_invalid");
-        }
-        int compression = plain[6] & 255;
-        int metadataLength = plain[7] & 255;
-        int chunkIndex = (java.nio.ByteBuffer.wrap(plain).getShort(16) & 65535);
-        int totalChunks = (java.nio.ByteBuffer.wrap(plain).getShort(18) & 65535);
-        int totalPayloadLength = java.nio.ByteBuffer.wrap(plain).getInt(20);
-        int payloadOffset = HEADER_BYTES + metadataLength;
-        String metadata = compression > 1 || totalChunks < 1 || totalChunks > MAX_CHUNKS
-                || totalPayloadLength < 0 || totalPayloadLength > MAX_PAYLOAD_BYTES || payloadOffset > plain.length
-                ? "" : new String(plain, HEADER_BYTES, metadataLength, java.nio.charset.Charset.forName("UTF-8"));
-        if (!validClassName(metadata)) {
-            return bootstrapError(context, "chunk_invalid");
-        }
-        byte[] digest = new byte[32];
-        System.arraycopy(plain, 24, digest, 0, digest.length);
-        byte[] payload = Arrays.copyOfRange(plain, payloadOffset, plain.length);
-        context[6] = metadata;
-        context[7] = digest;
-        if (operation == OP_STAGE_INLINE_EXEC) return inlineExecute(context, compression,
-                chunkIndex, totalChunks, totalPayloadLength, payload);
-        byte[] result = stageChunk(context, chunkIndex, totalChunks, totalPayloadLength, compression,
-                Arrays.copyOfRange(plain, 8, 16), payload);
-        return result == null ? loadConnector(context, compression, (byte[]) context[9]) : result;
-    }
-
-    private static Object[] authenticate(byte[] wire, Object hostHook, String pskHex, String siteBaseIdHex, int runtimeFlags) {
         if (wire == null || wire.length < 72 || ((wire[2] >>> 4) & 15) != 2
-                || (wire[2] & 15) > 7 || (wire[3] & FLAG_RESPONSE) != 0) return null;
+                || (wire[2] & 15) > 7 || (wire[3] & 1) != 0) return null;
         byte[] psk = decodeHex(pskHex, 32);
         if (psk == null) return null;
-        byte[] siteBaseId = siteBaseIdHex == null || siteBaseIdHex.length() == 0
-                ? defaultSiteBaseId(psk) : decodeHex(siteBaseIdHex, 12);
-        if (siteBaseId == null) return null;
+        byte[] siteBaseId;
+        if (siteBaseIdHex == null || siteBaseIdHex.length() == 0) {
+            try {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                md.update(utf8Bytes("NNEP2-EP"));
+                siteBaseId = Arrays.copyOf(md.digest(psk), 12);
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            }
+        } else {
+            siteBaseId = decodeHex(siteBaseIdHex, 12);
+            if (siteBaseId == null) return null;
+        }
         byte[][] keys = keys(psk, siteBaseId);
         if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
-        for (int index = 0; index < 12; index++) {
-            if (wire[index + 4] != siteBaseId[index]) return null;
+        for (int i = 0; i < 12; i++) {
+            if (wire[i + 4] != siteBaseId[i]) return null;
         }
-        int payloadLength = java.nio.ByteBuffer.wrap(wire).getInt(52);
-        if (payloadLength < 0 || payloadLength > 1048576
-                || payloadLength != wire.length - 72) return null;
-        long currentSeconds = System.currentTimeMillis() / 1000L;
-        long requestSeconds = java.nio.ByteBuffer.wrap(wire).getInt(20) & 0xffffffffL;
-        if (java.nio.ByteBuffer.wrap(wire).getInt(48) == 0 && Math.abs(currentSeconds - requestSeconds) > 120L) return null;
-        if (!MessageDigest.isEqual(Arrays.copyOf(hmac(keys[2], wire, 0, wire.length - 16), 16),
+        int payloadLen = beInt(wire, 52);
+        if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != wire.length - 72) return null;
+        int seq = beInt(wire, 48);
+        if (seq == 0 && Math.abs(System.currentTimeMillis() / 1000L - (beInt(wire, 20) & 0xffffffffL)) > 120L) {
+            return null;
+        }
+        if (!MessageDigest.isEqual(Arrays.copyOf(hmac(keys[2], wire, wire.length - 16), 16),
                 Arrays.copyOfRange(wire, wire.length - 16, wire.length))) return null;
         byte[] nonce = Arrays.copyOfRange(wire, 20, 32);
         synchronized (REPLAY_NONCES) {
-            for (byte[] previous : REPLAY_NONCES) {
-                if (Arrays.equals(nonce, previous)) return null;
+            for (int i = 0; i < 256; i++) {
+                if (Arrays.equals(nonce, REPLAY_NONCES[i])) return null;
             }
             REPLAY_NONCES[replayCursor] = nonce;
             replayCursor = (replayCursor + 1) & 255;
         }
-        byte[] plain = chacha20Xor(keys[1], 1, nonce, wire, HEADER_BYTES, payloadLength);
-        return new Object[]{wire, nonce, psk, siteBaseId, hostHook, Integer.valueOf(runtimeFlags),
-                null, null, plain, null};
+        byte[] plain = chacha20Xor(keys[1], 1, nonce, wire, 56, payloadLen);
+        int flags = wire[3] & 255;
+        if ((flags & 0x20) == 0) {
+            byte[] ch = nnbs(24, 1);
+            ch[6] = 5;
+            putBeInt(ch, 8, runtimeFlags);
+            putBeInt(ch, 12, 262144);
+            System.arraycopy(BOOT_ID, 0, ch, 16, 8);
+            return response(wire, nonce, keys, 0x30, ch);
+        }
+        if ((flags & 0x21) != 0x20 || (wire[2] & 15) != 0 || seq != 0
+                || plain.length < 60 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 1) {
+            return null;
+        }
+        int op = plain[5] & 255;
+        if (op != 1 && op != 2) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+        int comp = plain[6] & 255;
+        int metaLen = plain[7] & 255;
+        int chunkMeta = beInt(plain, 16);
+        int chunkIndex = chunkMeta >>> 16;
+        int totalChunks = chunkMeta & 65535;
+        int totalPayloadLen = beInt(plain, 20);
+        int payloadOff = 56 + metaLen;
+        String metadata = "";
+        if (comp <= 1 && totalChunks >= 1 && totalChunks <= 64
+                && totalPayloadLen >= 0 && totalPayloadLen <= 262144 && payloadOff <= plain.length) {
+            try { metadata = new String(plain, 56, metaLen, "UTF-8"); } catch (Exception ignored) { }
+        }
+        if (metadata.length() == 0 || metadata.length() > 255
+                || metadata.indexOf('/') >= 0 || metadata.indexOf('[') >= 0 || metadata.indexOf(';') >= 0) {
+            return bootstrapError(wire, nonce, keys, "chunk_invalid");
+        }
+        byte[] digest = Arrays.copyOfRange(plain, 24, 56);
+        byte[] payload = Arrays.copyOfRange(plain, payloadOff, plain.length);
+        byte[] stageBytes;
+        byte[] innerWire = null;
+        if (op == 2) {
+            if (chunkIndex != 0 || totalChunks != 1 || payload.length < 4) {
+                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+            }
+            int connLen = beInt(payload, 0);
+            if (connLen != totalPayloadLen || connLen < 0 || connLen > payload.length - 4) {
+                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+            }
+            stageBytes = Arrays.copyOfRange(payload, 4, connLen + 4);
+            innerWire = Arrays.copyOfRange(payload, connLen + 4, payload.length);
+        } else {
+            if (chunkIndex >= totalChunks || payload.length > 262144) {
+                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+            }
+            Object staged = stageChunk(plain, digest, metadata, payload);
+            if (staged instanceof String) return bootstrapError(wire, nonce, keys, (String) staged);
+            if (staged instanceof Integer) {
+                int nextIndex = ((Integer) staged).intValue();
+                if (nextIndex < 0) return response(wire, nonce, keys, 0x20, nnbs(8, 1));
+                byte[] ack = nnbs(8, 0);
+                ack[6] = (byte) (nextIndex >>> 8);
+                ack[7] = (byte) nextIndex;
+                return response(wire, nonce, keys, 0x20, ack);
+            }
+            stageBytes = (byte[]) staged;
+        }
+        try {
+            byte[] rawBytes = comp == 0 ? stageBytes : decompress(stageBytes);
+            if (!MessageDigest.isEqual(digest, MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
+                return bootstrapError(wire, nonce, keys, "digest_mismatch");
+            }
+            Class type = ((NoOneAdapterBase) hostHook).defineBootstrapClass(metadata, rawBytes);
+            Object conn = type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
+                    .newInstance(new Object[]{psk, siteBaseId, Integer.valueOf(runtimeFlags), hostHook});
+            if (op == 2) {
+                byte[][] holder = new byte[1][];
+                if (!conn.equals(new Object[]{"frame", innerWire, holder,
+                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
+                    return bootstrapError(wire, nonce, keys, "load_failed");
+                }
+                return holder[0];
+            }
+            if (!hostHook.equals(new Object[]{"bootstrap_connector", conn})) {
+                return bootstrapError(wire, nonce, keys, "load_failed");
+            }
+            return response(wire, nonce, keys, 0x20, nnbs(8, 1));
+        } catch (Throwable error) {
+            return bootstrapError(wire, nonce, keys, "load_failed");
+        }
+    }
+
+    private static Object stageChunk(byte[] plain, byte[] digest, String metadata, byte[] payload) {
+        int chunkMeta = beInt(plain, 16);
+        int chunkIndex = chunkMeta >>> 16;
+        int totalChunks = chunkMeta & 65535;
+        int totalPayloadLen = beInt(plain, 20);
+        int comp = plain[6] & 255;
+        byte[] transferId = Arrays.copyOfRange(plain, 8, 16);
+        synchronized (TRANSFERS) {
+            if (sharedConnector != null) return Integer.valueOf(-1);
+            long now = System.currentTimeMillis();
+            int slot = -1;
+            int freeSlot = -1;
+            for (int i = 0; i < 4; i++) {
+                Object[] t = (Object[]) TRANSFERS[i];
+                if (t != null && now - ((Long) t[5]).longValue() > 60000L) {
+                    TRANSFERS[i] = null;
+                    t = null;
+                }
+                if (t == null) {
+                    if (freeSlot < 0) freeSlot = i;
+                } else if (slot < 0 && Arrays.equals((byte[]) t[0], transferId)) {
+                    int[] meta = (int[]) t[2];
+                    if (Arrays.equals((byte[]) t[1], digest) && meta[0] == totalChunks
+                            && meta[1] == totalPayloadLen && meta[2] == comp && t[3].equals(metadata)) {
+                        slot = i;
+                    } else {
+                        TRANSFERS[i] = null;
+                        if (freeSlot < 0) freeSlot = i;
+                    }
+                }
+            }
+            if (slot < 0) {
+                if (freeSlot < 0) return "transfer_limit";
+                slot = freeSlot;
+                TRANSFERS[slot] = new Object[]{transferId, digest,
+                        new int[]{totalChunks, totalPayloadLen, comp}, metadata, new byte[totalChunks][], Long.valueOf(now)};
+            }
+            Object[] transfer = (Object[]) TRANSFERS[slot];
+            transfer[5] = Long.valueOf(now);
+            byte[][] chunks = (byte[][]) transfer[4];
+            if (chunks[chunkIndex] != null && !Arrays.equals(chunks[chunkIndex], payload)) {
+                TRANSFERS[slot] = null;
+                return "chunk_invalid";
+            }
+            chunks[chunkIndex] = payload;
+            int total = 0;
+            for (int i = 0; i < totalChunks; i++) {
+                if (chunks[i] == null) return Integer.valueOf(i);
+                total += chunks[i].length;
+            }
+            TRANSFERS[slot] = null;
+            if (total != totalPayloadLen) return "chunk_invalid";
+            byte[] stageBytes = new byte[totalPayloadLen];
+            for (int i = 0, off = 0; i < totalChunks; i++) {
+                System.arraycopy(chunks[i], 0, stageBytes, off, chunks[i].length);
+                off += chunks[i].length;
+            }
+            return stageBytes;
+        }
+    }
+
+    private static byte[] decompress(byte[] data) throws IOException {
+        GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(data));
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(data.length * 2, 262144));
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (out.size() + n > 262144) throw new IOException();
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
     }
 
     private static byte[][] keys(byte[] psk, byte[] siteBaseId) {
-        byte[][] current = cachedKeys;
-        if (current != null && Arrays.equals(psk, current[6]) && Arrays.equals(siteBaseId, current[7])) return current;
-        byte[] prk = hmac(siteBaseId, psk, 0, psk.length);
-        byte[][] result = new byte[][]{
-                hmac(prk, ascii("nnep2/magic\1"), 0, 12), hmac(prk, ascii("nnep2/c2e/enc\1"), 0, 14),
-                hmac(prk, ascii("nnep2/c2e/mac\1"), 0, 14), hmac(prk, ascii("nnep2/e2c/enc\1"), 0, 14),
-                hmac(prk, ascii("nnep2/e2c/mac\1"), 0, 14), prk, psk.clone(), siteBaseId.clone()};
-        cachedKeys = result;
-        return result;
+        byte[][] cur = cachedKeys;
+        if (cur != null && Arrays.equals(psk, cur[5]) && Arrays.equals(siteBaseId, cur[6])) return cur;
+        byte[] prk = hmac(siteBaseId, psk, psk.length);
+        byte[][] res = new byte[][]{
+                hmac(prk, utf8Bytes("nnep2/magic\1"), 12),
+                hmac(prk, utf8Bytes("nnep2/c2e/enc\1"), 14),
+                hmac(prk, utf8Bytes("nnep2/c2e/mac\1"), 14),
+                hmac(prk, utf8Bytes("nnep2/e2c/enc\1"), 14),
+                hmac(prk, utf8Bytes("nnep2/e2c/mac\1"), 14),
+                psk, siteBaseId};
+        cachedKeys = res;
+        return res;
     }
 
-    private static byte[] challenge(int runtimeFlags) {
-        byte[] challenge = new byte[24];
-        challenge[0] = 'N';
-        challenge[1] = 'N';
-        challenge[2] = 'B';
-        challenge[3] = 'S';
-        challenge[4] = 1;
-        challenge[5] = 1;
-        challenge[6] = 5;
-        java.nio.ByteBuffer.wrap(challenge).putInt(8, runtimeFlags);
-        java.nio.ByteBuffer.wrap(challenge).putInt(12, MAX_PAYLOAD_BYTES);
-        System.arraycopy(BOOT_ID, 0, challenge, 16, BOOT_ID.length);
-        return challenge;
+    private static byte[] nnbs(int size, int b5) {
+        byte[] b = new byte[size];
+        putBeInt(b, 0, 0x4e4e4253);
+        b[4] = 1;
+        b[5] = (byte) b5;
+        return b;
     }
 
-    private static byte[] stageChunk(Object[] context, int chunkIndex, int totalChunks,
-                                     int totalPayloadLength, int compression,
-                                     byte[] transferId, byte[] chunk) {
-        if (chunkIndex < 0 || chunkIndex >= totalChunks || chunk.length > MAX_PAYLOAD_BYTES) {
-            return bootstrapError(context, "chunk_invalid");
-        }
-        synchronized (TRANSFERS) {
-            if (sharedConnector != null) {
-                return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0});
-            }
-            long now = System.currentTimeMillis();
-            evictTransfers(now);
-            int transferSlot = -1;
-            for (int index = 0; index < TRANSFERS.length; index++) {
-                Object[] candidate = (Object[]) TRANSFERS[index];
-                if (candidate != null && Arrays.equals((byte[]) candidate[0], transferId)) {
-                    transferSlot = index;
-                    if (!matchingTransfer(candidate, (byte[]) context[7], totalChunks,
-                            totalPayloadLength, (String) context[6], compression)) {
-                        TRANSFERS[index] = null;
-                        transferSlot = -1;
-                    }
-                    break;
-                }
-            }
-            if (transferSlot < 0) {
-                transferSlot = allocateTransfer();
-                if (transferSlot < 0) return bootstrapError(context, "transfer_limit");
-                TRANSFERS[transferSlot] = new Object[]{transferId.clone(), ((byte[]) context[7]).clone(),
-                        Integer.valueOf(totalChunks), Integer.valueOf(totalPayloadLength), context[6],
-                        Integer.valueOf(compression), new byte[totalChunks][], Long.valueOf(now)};
-            }
-            Object[] transfer = (Object[]) TRANSFERS[transferSlot];
-            transfer[7] = Long.valueOf(now);
-            byte[][] chunks = (byte[][]) transfer[6];
-            if (chunks[chunkIndex] != null && !Arrays.equals(chunks[chunkIndex], chunk)) {
-                TRANSFERS[transferSlot] = null;
-                return bootstrapError(context, "chunk_invalid");
-            }
-            chunks[chunkIndex] = chunk;
-            int nextIndex = nextChunk(chunks);
-            if (nextIndex >= 0) {
-                byte[] acknowledgement = new byte[]{'N', 'N', 'B', 'S', 1, 0, 0, 0};
-                java.nio.ByteBuffer.wrap(acknowledgement).putShort(6, (short) nextIndex);
-                return response(context, FLAG_BOOTSTRAP, acknowledgement);
-            }
-            byte[] completed = join(chunks, totalPayloadLength);
-            TRANSFERS[transferSlot] = null;
-            if (completed == null) return bootstrapError(context, "chunk_invalid");
-            context[9] = completed;
-            return null;
-        }
+    private static byte[] bootstrapError(byte[] req, byte[] reqNonce, byte[][] keys, String code) {
+        byte[] msg = utf8Bytes(code);
+        byte[] plain = nnbs(6 + msg.length, 255);
+        System.arraycopy(msg, 0, plain, 6, msg.length);
+        return response(req, reqNonce, keys, 0x30, plain);
     }
 
-    private static byte[] inlineExecute(Object[] context, int compression, int chunkIndex,
-                                        int totalChunks, int totalPayloadLength, byte[] payload) {
-        if (chunkIndex != 0 || totalChunks != 1 || payload.length < 4) {
-            return bootstrapError(context, "chunk_invalid");
-        }
-        int connectorLength = java.nio.ByteBuffer.wrap(payload).getInt(0);
-        if (connectorLength != totalPayloadLength || connectorLength < 0
-                || connectorLength > payload.length - 4) return bootstrapError(context, "chunk_invalid");
-        try {
-            byte[] rawBytes = decompress(Arrays.copyOfRange(payload, 4, connectorLength + 4), compression);
-            if (!MessageDigest.isEqual((byte[]) context[7], MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
-                return bootstrapError(context, "digest_mismatch");
-            }
-            Object connector = createConnector(context, rawBytes);
-            byte[][] holder = new byte[1][];
-            byte[] innerWire = Arrays.copyOfRange(payload, connectorLength + 4, payload.length);
-            if (!connector.equals(new Object[]{"frame", innerWire, holder,
-                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                return bootstrapError(context, "load_failed");
-            }
-            return holder[0];
-        } catch (Throwable error) {
-            return bootstrapError(context, "load_failed");
-        }
-    }
-
-    private static byte[] loadConnector(Object[] context, int compression, byte[] payload) {
-        try {
-            byte[] rawBytes = decompress(payload, compression);
-            if (!MessageDigest.isEqual((byte[]) context[7], MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
-                return bootstrapError(context, "digest_mismatch");
-            }
-            Object connector = createConnector(context, rawBytes);
-            if (!context[4].equals(new Object[]{"bootstrap_connector", connector})) {
-                return bootstrapError(context, "load_failed");
-            }
-        } catch (Throwable error) {
-            return bootstrapError(context, "load_failed");
-        }
-        return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0});
-    }
-
-    private static Object createConnector(Object[] context, byte[] rawBytes) throws Exception {
-        Class<?> type = ((NoOneAdapterBase) context[4]).defineBootstrapClass((String) context[6], rawBytes);
-        return type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
-                .newInstance(new Object[]{context[2], context[3], context[5], context[4]});
-    }
-
-    protected Class<?> defineBootstrapClass(String className, byte[] bytes) {
-        return defineEphemeralClass(className, bytes);
-    }
-
-    private static byte[] decompress(byte[] payload, int compression) throws Exception {
-        if (compression == 0) return payload;
-        GZIPInputStream input = new GZIPInputStream(new ByteArrayInputStream(payload));
-        try {
-            ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(payload.length * 2, MAX_PAYLOAD_BYTES));
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = input.read(buffer)) >= 0) {
-                if (output.size() + count > MAX_PAYLOAD_BYTES) throw new IllegalArgumentException("payload_too_large");
-                output.write(buffer, 0, count);
-            }
-            return output.toByteArray();
-        } finally {
-            input.close();
-        }
-    }
-
-    private static boolean matchingTransfer(Object[] values, byte[] digest, int chunks,
-                                            int length, String metadata, int compression) {
-        return Arrays.equals((byte[]) values[1], digest) && ((Integer) values[2]).intValue() == chunks
-                && ((Integer) values[3]).intValue() == length && values[4].equals(metadata)
-                && ((Integer) values[5]).intValue() == compression;
-    }
-
-    private static int allocateTransfer() {
-        for (int index = 0; index < TRANSFERS.length; index++) if (TRANSFERS[index] == null) return index;
-        return -1;
-    }
-
-    private static void evictTransfers(long now) {
-        for (int index = 0; index < TRANSFERS.length; index++) {
-            Object[] transfer = (Object[]) TRANSFERS[index];
-            if (transfer != null && now - ((Long) transfer[7]).longValue() > TRANSFER_LIFETIME_MILLIS) {
-                TRANSFERS[index] = null;
-            }
-        }
-    }
-
-    private static int nextChunk(byte[][] chunks) {
-        for (int index = 0; index < chunks.length; index++) {
-            if (chunks[index] == null) return index;
-        }
-        return -1;
-    }
-
-    private static byte[] join(byte[][] chunks, int totalLength) {
-        byte[] output = new byte[totalLength];
-        int offset = 0;
-        for (byte[] chunk : chunks) {
-            if (chunk.length > totalLength - offset) return null;
-            System.arraycopy(chunk, 0, output, offset, chunk.length);
-            offset += chunk.length;
-        }
-        return offset == totalLength ? output : null;
-    }
-
-    private static byte[] bootstrapError(Object[] context, String errorCode) {
-        return response(context, FLAG_BOOTSTRAP | FLAG_ERROR,
-                concat(new byte[]{'N', 'N', 'B', 'S', 1, (byte) 255}, ascii(errorCode)));
-    }
-
-    private static byte[] response(Object[] context, int flags, byte[] plain) {
-        byte[] request = (byte[]) context[0];
-        byte[] requestNonce = (byte[]) context[1];
-        byte[][] keys = keys((byte[]) context[2], (byte[]) context[3]);
-        byte[] result = new byte[HEADER_BYTES + plain.length + 16];
-        System.arraycopy(keys[0], 0, result, 0, 2);
-        result[2] = (byte) (0x20 | (request[2] & 15));
-        result[3] = (byte) (FLAG_RESPONSE | flags);
-        System.arraycopy(context[3], 0, result, 4, 12);
-        System.arraycopy(request, 16, result, 16, 4);
-        System.arraycopy(request, 32, result, 32, 16);
-        java.nio.ByteBuffer.wrap(result).putInt(52, plain.length);
-        long currentTime = System.currentTimeMillis();
-        java.nio.ByteBuffer.wrap(result).putInt(20, (int) (currentTime / 1000L));
-        int counter;
+    private static byte[] response(byte[] req, byte[] reqNonce, byte[][] keys, int flags, byte[] plain) {
+        byte[] out = new byte[72 + plain.length];
+        out[0] = keys[0][0];
+        out[1] = keys[0][1];
+        out[2] = (byte) (0x20 | (req[2] & 15));
+        out[3] = (byte) (1 | flags);
+        System.arraycopy(keys[6], 0, out, 4, 12);
+        System.arraycopy(req, 16, out, 16, 4);
+        System.arraycopy(req, 32, out, 32, 16);
+        putBeInt(out, 52, plain.length);
+        long now = System.currentTimeMillis();
+        putBeInt(out, 20, (int) (now / 1000L));
+        int ctr;
         synchronized (REPLAY_NONCES) {
-            counter = ++responseCounter;
+            ctr = ++responseCounter;
         }
-        byte[] currentTimeBytes = ascii(Long.toString(currentTime));
-        byte[] nonceMaterial = Arrays.copyOf(requestNonce, requestNonce.length + currentTimeBytes.length + 4);
-        System.arraycopy(currentTimeBytes, 0, nonceMaterial, requestNonce.length, currentTimeBytes.length);
-        java.nio.ByteBuffer.wrap(nonceMaterial).putInt(nonceMaterial.length - 4, counter);
-        byte[] nonce = hmac(keys[4], nonceMaterial, 0, nonceMaterial.length);
-        System.arraycopy(nonce, 0, result, 24, 8);
-        byte[] encrypted = chacha20Xor(keys[3], 1, Arrays.copyOfRange(result, 20, 32), plain, 0, plain.length);
-        System.arraycopy(encrypted, 0, result, HEADER_BYTES, encrypted.length);
-        System.arraycopy(hmac(keys[4], result, 0, result.length - 16), 0, result, result.length - 16, 16);
-        return result;
-    }
-
-    private static boolean validMagic(byte[] plain) {
-        return plain[0] == 'N' && plain[1] == 'N' && plain[2] == 'B'
-                && plain[3] == 'S' && plain[4] == 1;
-    }
-
-    private static boolean validClassName(String value) {
-        return value.length() > 0 && value.length() <= 255 && value.indexOf('/') < 0
-                && value.indexOf('[') < 0 && value.indexOf(';') < 0;
-    }
-
-    private static byte[] defaultSiteBaseId(byte[] psk) {
-        try {
-            return Arrays.copyOf(MessageDigest.getInstance("SHA-256").digest(concat(ascii("NNEP2-EP"), psk)), 12);
-        } catch (Exception error) {
-            throw new IllegalStateException(error);
-        }
+        byte[] ts = utf8Bytes(Long.toString(now));
+        byte[] mat = Arrays.copyOf(reqNonce, reqNonce.length + ts.length + 4);
+        System.arraycopy(ts, 0, mat, reqNonce.length, ts.length);
+        putBeInt(mat, mat.length - 4, ctr);
+        System.arraycopy(hmac(keys[4], mat, mat.length), 0, out, 24, 8);
+        byte[] enc = chacha20Xor(keys[3], 1, Arrays.copyOfRange(out, 20, 32), plain, 0, plain.length);
+        System.arraycopy(enc, 0, out, 56, enc.length);
+        System.arraycopy(hmac(keys[4], out, out.length - 16), 0, out, out.length - 16, 16);
+        return out;
     }
 
     private static byte[] decodeHex(String value, int length) {
-        if (value == null || value.length() != length * 2) return null;
-        byte[] decoded = new byte[length];
-        for (int index = 0; index < length; index++) {
-            int high = Character.digit(value.charAt(index * 2), 16);
-            int low = Character.digit(value.charAt(index * 2 + 1), 16);
-            if (high < 0 || low < 0) return null;
-            decoded[index] = (byte) ((high << 4) | low);
+        if (value == null) return null;
+        int n = value.length();
+        if (length >= 0 ? n != length * 2 : (n & 1) != 0) return null;
+        byte[] out = new byte[n >>> 1];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(value.charAt(i * 2), 16);
+            int lo = Character.digit(value.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
         }
-        return decoded;
+        return out;
     }
 
-    private static byte[] hmac(byte[] key, byte[] value, int offset, int length) {
+    private static byte[] hmac(byte[] key, byte[] value, int length) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
-            mac.update(value, offset, length);
+            mac.update(value, 0, length);
             return mac.doFinal();
         } catch (Exception error) {
             throw new IllegalStateException(error);
@@ -560,172 +424,155 @@ private static final int HEADER_BYTES = 56;
 
     private static byte[] chacha20Xor(byte[] key, int counter, byte[] nonce,
                                       byte[] source, int offset, int length) {
-        byte[] destination = new byte[length];
-        int[] state = new int[16];
-        int[] working = new int[16];
-        state[0] = 0x61707865;
-        state[1] = 0x3320646e;
-        state[2] = 0x79622d32;
-        state[3] = 0x6b206574;
-        for (int index = 0; index < 8; index++) state[index + 4] = readLittleInt(key, index * 4);
-        state[13] = readLittleInt(nonce, 0);
-        state[14] = readLittleInt(nonce, 4);
-        state[15] = readLittleInt(nonce, 8);
-        byte[] block = new byte[64];
-        for (int blockOffset = 0; blockOffset < length; blockOffset += 64) {
-            state[12] = counter++;
-            System.arraycopy(state, 0, working, 0, 16);
-            for (int round = 0; round < 10; round++) {
-                quarterRound(working, 0, 4, 8, 12);
-                quarterRound(working, 1, 5, 9, 13);
-                quarterRound(working, 2, 6, 10, 14);
-                quarterRound(working, 3, 7, 11, 15);
-                quarterRound(working, 0, 5, 10, 15);
-                quarterRound(working, 1, 6, 11, 12);
-                quarterRound(working, 2, 7, 8, 13);
-                quarterRound(working, 3, 4, 9, 14);
+        byte[] dst = new byte[length];
+        int[] st = new int[16];
+        int[] wk = new int[16];
+        st[0] = 0x61707865;
+        st[1] = 0x3320646e;
+        st[2] = 0x79622d32;
+        st[3] = 0x6b206574;
+        for (int i = 0; i < 8; i++) st[i + 4] = leInt(key, i * 4);
+        st[13] = leInt(nonce, 0);
+        st[14] = leInt(nonce, 4);
+        st[15] = leInt(nonce, 8);
+        for (int off = 0; off < length; off += 64) {
+            st[12] = counter++;
+            System.arraycopy(st, 0, wk, 0, 16);
+            for (int r = 0; r < 10; r++) {
+                qr(wk, 0, 4, 8, 12);
+                qr(wk, 1, 5, 9, 13);
+                qr(wk, 2, 6, 10, 14);
+                qr(wk, 3, 7, 11, 15);
+                qr(wk, 0, 5, 10, 15);
+                qr(wk, 1, 6, 11, 12);
+                qr(wk, 2, 7, 8, 13);
+                qr(wk, 3, 4, 9, 14);
             }
-            for (int index = 0; index < 16; index++) writeLittleInt(block, index * 4, working[index] + state[index]);
-            int count = Math.min(64, length - blockOffset);
-            for (int index = 0; index < count; index++) {
-                destination[blockOffset + index] = (byte) (source[offset + blockOffset + index] ^ block[index]);
+            int cnt = Math.min(64, length - off);
+            for (int i = 0; i < cnt; i++) {
+                dst[off + i] = (byte) (source[offset + off + i] ^ ((wk[i >>> 2] + st[i >>> 2]) >>> ((i & 3) << 3)));
             }
         }
-        return destination;
+        return dst;
     }
 
-    private static void quarterRound(int[] state, int first, int second, int third, int fourth) {
-        state[first] += state[second];
-        state[fourth] = Integer.rotateLeft(state[fourth] ^ state[first], 16);
-        state[third] += state[fourth];
-        state[second] = Integer.rotateLeft(state[second] ^ state[third], 12);
-        state[first] += state[second];
-        state[fourth] = Integer.rotateLeft(state[fourth] ^ state[first], 8);
-        state[third] += state[fourth];
-        state[second] = Integer.rotateLeft(state[second] ^ state[third], 7);
+    private static void qr(int[] s, int a, int b, int c, int d) {
+        s[a] += s[b];
+        s[d] = Integer.rotateLeft(s[d] ^ s[a], 16);
+        s[c] += s[d];
+        s[b] = Integer.rotateLeft(s[b] ^ s[c], 12);
+        s[a] += s[b];
+        s[d] = Integer.rotateLeft(s[d] ^ s[a], 8);
+        s[c] += s[d];
+        s[b] = Integer.rotateLeft(s[b] ^ s[c], 7);
     }
 
-        private static int readLittleInt(byte[] value, int offset) {
-        return (value[offset] & 255) | ((value[offset + 1] & 255) << 8)
-                | ((value[offset + 2] & 255) << 16) | ((value[offset + 3] & 255) << 24);
+    private static int leInt(byte[] b, int o) {
+        return (b[o] & 255) | ((b[o + 1] & 255) << 8)
+                | ((b[o + 2] & 255) << 16) | ((b[o + 3] & 255) << 24);
     }
 
-    private static void writeLittleInt(byte[] value, int offset, int number) {
-        value[offset] = (byte) number;
-        value[offset + 1] = (byte) (number >>> 8);
-        value[offset + 2] = (byte) (number >>> 16);
-        value[offset + 3] = (byte) (number >>> 24);
+    private static int beInt(byte[] b, int o) {
+        return ((b[o] & 255) << 24) | ((b[o + 1] & 255) << 16)
+                | ((b[o + 2] & 255) << 8) | (b[o + 3] & 255);
     }
 
-    private static byte[] ascii(String value) {
-        return value.getBytes(java.nio.charset.Charset.forName("UTF-8"));
-    }
-
-    private static byte[] concat(byte[]... values) {
-        int length = 0;
-        for (byte[] value : values) length += value.length;
-        byte[] output = new byte[length];
-        int offset = 0;
-        for (byte[] value : values) {
-            System.arraycopy(value, 0, output, offset, value.length);
-            offset += value.length;
-        }
-        return output;
+    private static void putBeInt(byte[] b, int o, int v) {
+        b[o] = (byte) (v >>> 24);
+        b[o + 1] = (byte) (v >>> 16);
+        b[o + 2] = (byte) (v >>> 8);
+        b[o + 3] = (byte) v;
     }
 
     protected static byte[] decodeBase64(String value) {
-        if (value == null || value.length() == 0) return new byte[0];
-        ByteArrayOutputStream output = new ByteArrayOutputStream((value.length() * 3) / 4);
-        int buffer = 0;
-        int bits = 0;
-        for (int index = 0; index < value.length(); index++) {
-            char character = value.charAt(index);
-            if (character == '=') break;
-            int decoded = b64Val(character);
-            if (decoded < 0) continue;
-            buffer = (buffer << 6) | decoded;
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                output.write((buffer >>> bits) & 255);
-            }
-        }
-        return output.toByteArray();
+        return decodeB64(value, false);
     }
 
     protected static byte[] decodeBase64Url(String value) {
+        return decodeB64(value, true);
+    }
+
+    private static byte[] decodeB64(String value, boolean strictUrl) {
         if (value == null || value.length() == 0) return new byte[0];
-        int firstPadding = value.indexOf('=');
-        if (firstPadding >= 0) {
-            int padding = value.length() - firstPadding;
-            if (padding > 2 || value.length() % 4 != 0) return null;
-            for (int index = firstPadding; index < value.length(); index++) {
-                if (value.charAt(index) != '=') return null;
+        int len = value.length();
+        if (strictUrl) {
+            int pad = value.indexOf('=');
+            if (pad >= 0) {
+                if (len - pad > 2 || (len & 3) != 0) return null;
+                for (int i = pad; i < len; i++) {
+                    if (value.charAt(i) != '=') return null;
+                }
+            } else if ((len & 3) == 1) {
+                return null;
             }
-        } else if (value.length() % 4 == 1) {
-            return null;
         }
-        StringBuilder normalized = new StringBuilder(value);
-        while (normalized.length() % 4 != 0) normalized.append('=');
-        ByteArrayOutputStream output = new ByteArrayOutputStream((normalized.length() * 3) / 4);
-        int buffer = 0;
+        ByteArrayOutputStream out = new ByteArrayOutputStream((len * 3) / 4);
+        int buf = 0;
         int bits = 0;
-        for (int index = 0; index < normalized.length(); index++) {
-            char character = normalized.charAt(index);
-            if (character == '=') break;
-            int decoded = b64Val(character);
-            if (decoded < 0 || character == '+' || character == '/') return null;
-            buffer = (buffer << 6) | decoded;
+        for (int i = 0; i < len; i++) {
+            char c = value.charAt(i);
+            if (c == '=') break;
+            int d = c >= 'A' && c <= 'Z' ? c - 'A'
+                    : c >= 'a' && c <= 'z' ? c - 'a' + 26
+                    : c >= '0' && c <= '9' ? c - '0' + 52
+                    : (c == '+' || c == '-') ? 62
+                    : (c == '/' || c == '_') ? 63 : -1;
+            if (d < 0 || (strictUrl && (c == '+' || c == '/'))) {
+                if (strictUrl) return null;
+                continue;
+            }
+            buf = (buf << 6) | d;
             bits += 6;
             if (bits >= 8) {
                 bits -= 8;
-                output.write((buffer >>> bits) & 255);
+                out.write((buf >>> bits) & 255);
             }
         }
-        return output.toByteArray();
+        return out.toByteArray();
     }
 
     protected static String encodeBase64Url(byte[] value) {
+        return encodeB64(value, true);
+    }
+
+    private static String encodeB64(byte[] value, boolean url) {
         if (value == null || value.length == 0) return "";
-        char[] alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toCharArray();
-        StringBuilder output = new StringBuilder((value.length * 4 + 2) / 3);
-        int index = 0;
-        while (index + 2 < value.length) {
-            int first = value[index++] & 255;
-            int second = value[index++] & 255;
-            int third = value[index++] & 255;
-            output.append(alphabet[first >>> 2]);
-            output.append(alphabet[((first & 3) << 4) | (second >>> 4)]);
-            output.append(alphabet[((second & 15) << 2) | (third >>> 6)]);
-            output.append(alphabet[third & 63]);
+        String alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + (url ? "-_" : "+/");
+        StringBuilder out = new StringBuilder((value.length * 4 + 2) / 3);
+        int i = 0;
+        while (i + 2 < value.length) {
+            int a = value[i++] & 255;
+            int b = value[i++] & 255;
+            int c = value[i++] & 255;
+            out.append(alpha.charAt(a >>> 2))
+                    .append(alpha.charAt(((a & 3) << 4) | (b >>> 4)))
+                    .append(alpha.charAt(((b & 15) << 2) | (c >>> 6)))
+                    .append(alpha.charAt(c & 63));
         }
-        int remaining = value.length - index;
-        if (remaining == 1) {
-            int first = value[index] & 255;
-            output.append(alphabet[first >>> 2]);
-            output.append(alphabet[(first & 3) << 4]);
-        } else if (remaining == 2) {
-            int first = value[index++] & 255;
-            int second = value[index] & 255;
-            output.append(alphabet[first >>> 2]);
-            output.append(alphabet[((first & 3) << 4) | (second >>> 4)]);
-            output.append(alphabet[(second & 15) << 2]);
+        int rem = value.length - i;
+        if (rem == 1) {
+            int a = value[i] & 255;
+            out.append(alpha.charAt(a >>> 2)).append(alpha.charAt((a & 3) << 4));
+            if (!url) out.append("==");
+        } else if (rem == 2) {
+            int a = value[i++] & 255;
+            int b = value[i] & 255;
+            out.append(alpha.charAt(a >>> 2))
+                    .append(alpha.charAt(((a & 3) << 4) | (b >>> 4)))
+                    .append(alpha.charAt((b & 15) << 2));
+            if (!url) out.append('=');
         }
-        return output.toString();
+        return out.toString();
     }
 
     protected boolean matchesTraffic(HttpServletRequest req) {
-        return matchesTrafficNone(req);
-    }
-
-    protected boolean matchesTrafficNone(HttpServletRequest req) {
         return matchesRequestShape(req);
     }
 
     protected boolean matchesTrafficHeader(HttpServletRequest req) {
         if (!matchesRequestShape(req)) return false;
-        String name = cfgTrafficName();
-        String expected = cfgTrafficValue();
+        String name = cfgTrafficName;
+        String expected = cfgTrafficValue;
         if (name == null || name.length() == 0) return false;
         Enumeration values = req.getHeaders(name);
         if (values != null) {
@@ -743,52 +590,34 @@ private static final int HEADER_BYTES = 56;
     }
 
     protected boolean matchesTrafficQuery(HttpServletRequest req) {
-        if (!matchesRequestShape(req)) return false;
-        String name = cfgTrafficName();
-        if (name == null || name.length() == 0) return false;
-        return matchQuery(req.getQueryString(), name, "exact", cfgTrafficValue());
+        String name = cfgTrafficName;
+        return matchesRequestShape(req) && name != null && name.length() > 0
+                && matchQuery(req.getQueryString(), name, "exact", cfgTrafficValue);
     }
 
     protected boolean matchesTrafficReject(HttpServletRequest req) {
         return false;
     }
 
-    protected boolean matchesTrafficRules(HttpServletRequest req) {
-        if (!matchesRequestShape(req)) return false;
-        String[] rules = cfgReqMatchRules();
-        for (int i = 0; rules != null && i + 3 < rules.length; i += 4) {
-            String location = rules[i] == null ? "" : rules[i].toLowerCase();
-            String name = rules[i + 1] == null ? "" : rules[i + 1];
-            String op = rules[i + 2] == null ? "exact" : rules[i + 2].toLowerCase();
-            String expected = rules[i + 3] == null ? "" : rules[i + 3];
-            if (!matchRule(req, location, name, op, expected)) return false;
-        }
-        return true;
-    }
-
     protected boolean matchesRequestShape(HttpServletRequest req) {
-        return matchesRequestShapeAny(req);
-    }
-
-    protected static boolean matchesRequestShapeAny(HttpServletRequest req) {
         return true;
     }
 
     protected boolean matchesRequestShapeMethod(HttpServletRequest req) {
-        return streamRequest(req) || cfgRequestMethod().equalsIgnoreCase(req.getMethod());
+        return streamRequest(req) || cfgRequestMethod.equalsIgnoreCase(req.getMethod());
     }
 
     protected boolean matchesRequestShapeContent(HttpServletRequest req) {
         if (streamRequest(req)) return true;
         String actual = req.getContentType();
-        return actual != null && mediaType(actual).equalsIgnoreCase(mediaType(cfgRequestContentType()));
+        return actual != null && mediaType(actual).equalsIgnoreCase(mediaType(cfgRequestContentType));
     }
 
     protected boolean matchesRequestShapeMethodContent(HttpServletRequest req) {
         if (streamRequest(req)) return true;
-        if (!cfgRequestMethod().equalsIgnoreCase(req.getMethod())) return false;
+        if (!cfgRequestMethod.equalsIgnoreCase(req.getMethod())) return false;
         String actual = req.getContentType();
-        return actual != null && mediaType(actual).equalsIgnoreCase(mediaType(cfgRequestContentType()));
+        return actual != null && mediaType(actual).equalsIgnoreCase(mediaType(cfgRequestContentType));
     }
 
     protected static String mediaType(String value) {
@@ -802,23 +631,26 @@ private static final int HEADER_BYTES = 56;
         if ("header".equals(location)) {
             Enumeration values = req.getHeaders(name);
             boolean seen = false;
-            if (values != null) while (values.hasMoreElements()) {
-                Object value = values.nextElement();
-                if (value != null) { seen = true; if (matchValue(value.toString(), op, expected)) return true; }
+            if (values != null) {
+                while (values.hasMoreElements()) {
+                    Object value = values.nextElement();
+                    if (value != null) {
+                        seen = true;
+                        if (matchValue(value.toString(), op, expected)) return true;
+                    }
+                }
             }
-            if (!seen) return matchValue(req.getHeader(name), op, expected);
-            return false;
+            return !seen && matchValue(req.getHeader(name), op, expected);
         }
         if ("cookie".equals(location)) {
             javax.servlet.http.Cookie[] cookies = req.getCookies();
-            if (cookies == null) return false;
-            for (int i = 0; i < cookies.length; i++) {
-                if (cookies[i] != null && name.equals(cookies[i].getName()) && matchValue(cookies[i].getValue(), op, expected)) return true;
+            for (int i = 0; cookies != null && i < cookies.length; i++) {
+                if (cookies[i] != null && name.equals(cookies[i].getName())
+                        && matchValue(cookies[i].getValue(), op, expected)) return true;
             }
             return false;
         }
-		if ("query".equals(location)) return matchQuery(req.getQueryString(), name, op, expected);
-        return false;
+        return "query".equals(location) && matchQuery(req.getQueryString(), name, op, expected);
     }
 
     protected static boolean matchValue(String actual, String op, String expected) {
@@ -826,76 +658,65 @@ private static final int HEADER_BYTES = 56;
         if (actual == null) return false;
         if ("exact".equals(op)) return actual.equals(expected);
         if ("prefix".equals(op)) return expected.length() == 0 || actual.startsWith(expected);
-        if ("contains".equals(op)) return expected.length() == 0 || actual.indexOf(expected) >= 0;
-        return false;
+        return "contains".equals(op) && (expected.length() == 0 || actual.indexOf(expected) >= 0);
     }
 
     protected static byte[] readBody(HttpServletRequest req) throws IOException {
-        return readBodyRaw(req);
-    }
-
-    protected static byte[] readBodyRaw(HttpServletRequest req) throws IOException {
         return decodeConfiguredPayload(readStreamBody(req));
     }
 
     protected static byte[] readBodyTemplate(HttpServletRequest req) throws IOException {
         byte[] raw = readStreamBody(req);
-        return raw == null ? null : decodeConfiguredPayload(extractAnchored(raw, cfgReqLeftAnchor(), cfgReqRightAnchor()));
+        return raw == null ? null : decodeConfiguredPayload(extractAnchored(raw, cfgReqLeftAnchor, cfgReqRightAnchor));
     }
 
     protected static byte[] readBodyHeader(HttpServletRequest req) throws IOException {
-        String value = req.getHeader(cfgRequestFieldName());
-        if (value == null || value.length() > 4096) return null;
-        return decodeConfiguredPayload(value.getBytes("UTF-8"));
+        String value = req.getHeader(cfgRequestFieldName);
+        return value == null || value.length() > 4096 ? null : decodeConfiguredPayload(utf8Bytes(value));
     }
 
     protected static byte[] readBodyCookie(HttpServletRequest req) throws IOException {
         javax.servlet.http.Cookie[] cookies = req.getCookies();
-        if (cookies == null) return null;
-        for (int i = 0; i < cookies.length; i++) {
-            if (cookies[i] != null && cfgRequestFieldName().equals(cookies[i].getName())) {
+        for (int i = 0; cookies != null && i < cookies.length; i++) {
+            if (cookies[i] != null && cfgRequestFieldName.equals(cookies[i].getName())) {
                 String value = cookies[i].getValue();
-                if (value == null || value.length() > 4096) return null;
-                return decodeConfiguredPayload(value.getBytes("UTF-8"));
+                return value == null || value.length() > 4096 ? null : decodeConfiguredPayload(utf8Bytes(value));
             }
         }
         return null;
     }
 
     protected static byte[] readBodyQuery(HttpServletRequest req) throws IOException {
-        String value = queryValue(req.getQueryString(), cfgRequestFieldName());
-        if (value == null || value.length() > 4096) return null;
-        return decodeConfiguredPayload(value.getBytes("UTF-8"));
+        String value = queryValue(req.getQueryString(), cfgRequestFieldName);
+        return value == null || value.length() > 4096 ? null : decodeConfiguredPayload(utf8Bytes(value));
     }
 
     protected static byte[] readBodyForm(HttpServletRequest req) throws IOException {
         String contentType = req.getContentType();
         if (contentType != null && contentType.toLowerCase().indexOf("application/x-www-form-urlencoded") >= 0) {
-            String parameter = req.getParameter(cfgRequestFieldName());
-            if (parameter != null) {
-                byte[] value = decodeConfiguredPayload(parameter.getBytes("UTF-8"));
-                if (value != null && value.length >= NN_MIN_FRAME_SIZE && value.length <= NN_MAX_FRAME_SIZE) return value;
-            }
+            byte[] param = decodeFormParameter(req);
+            if (param != null) return param;
         }
         byte[] raw = readStreamBody(req);
-        if (raw == null) {
-            String parameter = req.getParameter(cfgRequestFieldName());
-            if (parameter == null) return null;
-            byte[] value = decodeConfiguredPayload(parameter.getBytes("UTF-8"));
-            return value != null && value.length >= NN_MIN_FRAME_SIZE && value.length <= NN_MAX_FRAME_SIZE ? value : null;
-        }
+        if (raw == null) return decodeFormParameter(req);
         String text;
         try { text = new String(raw, "UTF-8"); } catch (Exception e) { return null; }
         String[] pairs = text.split("&");
         for (int i = 0; i < pairs.length; i++) {
             int eq = pairs[i].indexOf('=');
             String key = eq < 0 ? pairs[i] : pairs[i].substring(0, eq);
-            if (cfgRequestFieldName().equals(urlDecode(key))) {
-                String val = eq < 0 ? "" : pairs[i].substring(eq + 1);
-                return decodeConfiguredPayload(utf8Bytes(urlDecode(val)));
+            if (cfgRequestFieldName.equals(urlDecode(key))) {
+                return decodeConfiguredPayload(utf8Bytes(urlDecode(eq < 0 ? "" : pairs[i].substring(eq + 1))));
             }
         }
         return null;
+    }
+
+    private static byte[] decodeFormParameter(HttpServletRequest req) {
+        String parameter = req.getParameter(cfgRequestFieldName);
+        if (parameter == null) return null;
+        byte[] value = decodeConfiguredPayload(utf8Bytes(parameter));
+        return value != null && value.length >= 72 && value.length <= 1048648 ? value : null;
     }
 
     protected static byte[] readBodyMultipart(HttpServletRequest req) throws IOException {
@@ -905,10 +726,10 @@ private static final int HEADER_BYTES = 56;
             if (part != null) return decodeConfiguredPayload(part);
         }
         byte[] raw = readStreamBody(req);
-        return raw == null ? null : decodeConfiguredPayload(extractRawMultipartPart(raw, cfgRequestFieldName(), req.getContentType()));
+        return raw == null ? null : decodeConfiguredPayload(extractRawMultipartPart(raw, cfgRequestFieldName, contentType));
     }
 
-    protected static byte[] decodeConfiguredPayloadRaw(byte[] value) {
+    protected static byte[] decodeConfiguredPayload(byte[] value) {
         return value;
     }
 
@@ -924,62 +745,21 @@ private static final int HEADER_BYTES = 56;
 
     protected static byte[] decodeConfiguredPayloadHex(byte[] value) {
         if (value == null) return null;
-        String text;
-        try { text = new String(value, "UTF-8"); } catch (Exception ignored) { return null; }
-        if ((text.length() & 1) != 0) return null;
-        ByteArrayOutputStream out = new ByteArrayOutputStream(text.length() / 2);
-        for (int i = 0; i < text.length(); i += 2) {
-            int hi = Character.digit(text.charAt(i), 16);
-            int lo = Character.digit(text.charAt(i + 1), 16);
-            if (hi < 0 || lo < 0) return null;
-            out.write((hi << 4) | lo);
-        }
-        return out.toByteArray();
+        try { return decodeHex(new String(value, "UTF-8"), -1); } catch (Exception ignored) { return null; }
     }
 
     private static byte[] readStreamBody(HttpServletRequest req) throws IOException {
-        int declared = req.getContentLength();
-        if (declared >= 0) {
-            if (declared < NN_MIN_FRAME_SIZE || declared > cfgMaxEncodedBodyBytes()) return null;
-        } else {
-            String clHeader = req.getHeader("Content-Length");
-            if (clHeader != null) {
-                String trimmed = clHeader.trim();
-                if (trimmed.length() > 0) {
-                    try {
-                        long declaredLong = Long.parseLong(trimmed);
-                        if (declaredLong < NN_MIN_FRAME_SIZE || declaredLong > cfgMaxEncodedBodyBytes()) return null;
-                    } catch (NumberFormatException ignored) {
-                        return null;
-                    }
-                }
+        long len = req.getContentLength();
+        boolean hasLen = len >= 0;
+        if (!hasLen) {
+            String h = req.getHeader("Content-Length");
+            if (h != null && (h = h.trim()).length() > 0) {
+                try { len = Long.parseLong(h); } catch (NumberFormatException ignored) { return null; }
+                hasLen = true;
             }
         }
-        return readStreamCapped(req.getInputStream(), declared > 0 && declared < 65536 ? declared : 8192);
-    }
-
-    private static byte[] decodeAndExtract(HttpServletRequest req, byte[] raw) {
-        byte[] carrier = raw;
-        if ("template".equalsIgnoreCase(cfgRequestCarrierType())) carrier = extractAnchored(raw, cfgReqLeftAnchor(), cfgReqRightAnchor());
-        if ("form_field".equalsIgnoreCase(cfgRequestCarrierType())) {
-            String text;
-            try { text = new String(raw, "UTF-8"); } catch (Exception e) { return null; }
-            String[] pairs = text.split("&");
-            carrier = null;
-            for (int i = 0; i < pairs.length; i++) {
-                int eq = pairs[i].indexOf('=');
-                String key = eq < 0 ? pairs[i] : pairs[i].substring(0, eq);
-                if (cfgRequestFieldName().equals(urlDecode(key))) {
-                    String val = eq < 0 ? "" : pairs[i].substring(eq + 1);
-                    carrier = utf8Bytes(urlDecode(val));
-                    break;
-                }
-            }
-        }
-        if ("multipart_field".equalsIgnoreCase(cfgRequestCarrierType())) {
-            carrier = extractRawMultipartPart(raw, cfgRequestFieldName(), req.getContentType());
-        }
-        return carrier == null ? null : decodeConfiguredPayload(carrier);
+        if (hasLen && (len < 72 || len > cfgMaxEncodedBodyBytes)) return null;
+        return readStreamCapped(req.getInputStream(), len > 0 && len < 65536 ? (int) len : 8192);
     }
 
     private static String urlDecode(String value) {
@@ -988,22 +768,13 @@ private static final int HEADER_BYTES = 56;
 
     protected static byte[] extractAnchored(byte[] raw, String left, String right) {
         if (raw == null) return null;
-        byte[] leftBytes;
-        byte[] rightBytes;
-        try {
-            leftBytes = left == null ? new byte[0] : left.getBytes("UTF-8");
-            rightBytes = right == null ? new byte[0] : right.getBytes("UTF-8");
-        } catch (Exception e) {
-            return null;
-        }
+        byte[] leftBytes = left == null ? new byte[0] : utf8Bytes(left);
+        byte[] rightBytes = right == null ? new byte[0] : utf8Bytes(right);
         int start = leftBytes.length == 0 ? 0 : indexOf(raw, leftBytes, 0);
         if (start < 0) return null;
-        if (leftBytes.length > 0) start += leftBytes.length;
+        start += leftBytes.length;
         int end = rightBytes.length == 0 ? raw.length : indexOf(raw, rightBytes, start);
-        if (end < 0 || end < start) return null;
-        byte[] out = new byte[end - start];
-        System.arraycopy(raw, start, out, 0, out.length);
-        return out;
+        return end < start ? null : Arrays.copyOfRange(raw, start, end);
     }
 
     protected static String queryValue(String query, String name) {
@@ -1013,28 +784,17 @@ private static final int HEADER_BYTES = 56;
             int amp = query.indexOf('&', start);
             int end = amp < 0 ? query.length() : amp;
             if (end > start) {
-                String pair = query.substring(start, end);
-                int eq = pair.indexOf('=');
-                String key = eq < 0 ? pair : pair.substring(0, eq);
-                String value = eq < 0 ? "" : pair.substring(eq + 1);
+                int eq = query.indexOf('=', start);
+                boolean hasEq = eq >= 0 && eq < end;
                 try {
-                    if (name.equals(URLDecoder.decode(key, "UTF-8"))) return URLDecoder.decode(value, "UTF-8");
+                    if (name.equals(URLDecoder.decode(query.substring(start, hasEq ? eq : end), "UTF-8"))) {
+                        return hasEq ? URLDecoder.decode(query.substring(eq + 1, end), "UTF-8") : "";
+                    }
                 } catch (Exception ignored) {
                 }
             }
             if (amp < 0) break;
             start = amp + 1;
-        }
-        return null;
-    }
-
-    protected static String cookieValue(String header, String name) {
-        if (header == null || name == null) return null;
-        String[] parts = header.split(";");
-        for (int i = 0; i < parts.length; i++) {
-            String part = parts[i].trim();
-            int eq = part.indexOf('=');
-            if (eq > 0 && name.equals(part.substring(0, eq).trim())) return part.substring(eq + 1).trim();
         }
         return null;
     }
@@ -1046,12 +806,13 @@ private static final int HEADER_BYTES = 56;
             int amp = query.indexOf('&', start);
             int end = amp < 0 ? query.length() : amp;
             if (end > start) {
-                String pair = query.substring(start, end);
-                int eq = pair.indexOf('=');
-                String key = eq < 0 ? pair : pair.substring(0, eq);
-                String value = eq < 0 ? "" : pair.substring(eq + 1);
+                int eq = query.indexOf('=', start);
+                boolean hasEq = eq >= 0 && eq < end;
                 try {
-                    if (name.equals(URLDecoder.decode(key, "UTF-8")) && matchValue(URLDecoder.decode(value, "UTF-8"), op, expected)) return true;
+                    if (name.equals(URLDecoder.decode(query.substring(start, hasEq ? eq : end), "UTF-8"))
+                            && matchValue(hasEq ? URLDecoder.decode(query.substring(eq + 1, end), "UTF-8") : "", op, expected)) {
+                        return true;
+                    }
                 } catch (Exception ignored) {
                 }
             }
@@ -1063,8 +824,7 @@ private static final int HEADER_BYTES = 56;
 
     protected static byte[] extractRawMultipartPart(byte[] raw, String fieldName, String contentType) {
         if (raw == null || contentType == null) return null;
-        String lower = contentType.toLowerCase(Locale.ENGLISH);
-        int boundaryIndex = lower.indexOf("boundary=");
+        int boundaryIndex = contentType.toLowerCase(Locale.ENGLISH).indexOf("boundary=");
         if (boundaryIndex < 0) return null;
         String boundary = contentType.substring(boundaryIndex + 9).trim();
         int semi = boundary.indexOf(';');
@@ -1074,6 +834,8 @@ private static final int HEADER_BYTES = 56;
         }
         byte[] marker;
         try { marker = ("--" + boundary).getBytes("ISO-8859-1"); } catch (Exception e) { return null; }
+        byte[] sep = new byte[]{'\r', '\n', '\r', '\n'};
+        String lowerName = fieldName.toLowerCase(Locale.ENGLISH);
         int cursor = 0;
         while (true) {
             int markerPos = indexOf(raw, marker, cursor);
@@ -1081,24 +843,23 @@ private static final int HEADER_BYTES = 56;
             int partStart = markerPos + marker.length;
             if (partStart + 1 < raw.length && raw[partStart] == '-' && raw[partStart + 1] == '-') return null;
             if (partStart + 1 < raw.length && raw[partStart] == '\r' && raw[partStart + 1] == '\n') partStart += 2;
-            int headerEnd = indexOf(raw, new byte[]{'\r','\n','\r','\n'}, partStart);
+            int headerEnd = indexOf(raw, sep, partStart);
             if (headerEnd < 0) return null;
             String headers;
             try { headers = new String(raw, partStart, headerEnd - partStart, "ISO-8859-1"); } catch (Exception e) { return null; }
             String disposition = null;
             String[] lines = headers.split("\\r\\n");
-            for (int i = 0; i < lines.length; i++) if (lines[i].toLowerCase(Locale.ENGLISH).startsWith("content-disposition:")) disposition = lines[i];
-            String quoted = "name=\"" + fieldName + "\"";
-            String unquoted = "name=" + fieldName;
-            if (disposition != null && (disposition.toLowerCase(Locale.ENGLISH).indexOf(quoted.toLowerCase(Locale.ENGLISH)) >= 0 || disposition.toLowerCase(Locale.ENGLISH).indexOf(unquoted.toLowerCase(Locale.ENGLISH)) >= 0)) {
+            for (int i = 0; i < lines.length; i++) {
+                String lowerLine = lines[i].toLowerCase(Locale.ENGLISH);
+                if (lowerLine.startsWith("content-disposition:")) disposition = lowerLine;
+            }
+            if (disposition != null && (disposition.indexOf("name=\"" + lowerName + "\"") >= 0
+                    || disposition.indexOf("name=" + lowerName) >= 0)) {
                 int bodyStart = headerEnd + 4;
-                int next = indexOf(raw, marker, bodyStart);
-                if (next < 0) return null;
-                int bodyEnd = next;
+                int bodyEnd = indexOf(raw, marker, bodyStart);
+                if (bodyEnd < 0) return null;
                 if (bodyEnd >= 2 && raw[bodyEnd - 2] == '\r' && raw[bodyEnd - 1] == '\n') bodyEnd -= 2;
-                byte[] part = new byte[bodyEnd - bodyStart];
-                System.arraycopy(raw, bodyStart, part, 0, part.length);
-                return part;
+                return Arrays.copyOfRange(raw, bodyStart, bodyEnd);
             }
             cursor = headerEnd + 4;
         }
@@ -1121,86 +882,44 @@ private static final int HEADER_BYTES = 56;
         int n;
         while ((n = in.read(buf)) != -1) {
             total += n;
-            if (total > cfgMaxEncodedBodyBytes()) {
-                return null;
-            }
+            if (total > cfgMaxEncodedBodyBytes) return null;
             out.write(buf, 0, n);
         }
-        if (total < NN_MIN_FRAME_SIZE) {
-            return null;
-        }
-        return out.toByteArray();
+        return total < 72 ? null : out.toByteArray();
     }
 
     private static byte[] readMultipartPart(HttpServletRequest req) {
         try {
-            Method getParts = req.getClass().getMethod("getParts", new Class[0]);
-            Object parts = getParts.invoke(req, new Object[0]);
-            if (!(parts instanceof Iterable)) {
-                return null;
-            }
-            java.util.Iterator iterator = ((Iterable) parts).iterator();
-            while (iterator.hasNext()) {
-                Object part = iterator.next();
-                if (part == null) {
-                    continue;
-                }
-                try {
-                    Method getName = part.getClass().getMethod("getName", new Class[0]);
-                    Object name = getName.invoke(part, new Object[0]);
-                    if (name != null && !cfgRequestFieldName().equals(name.toString())) {
-                        continue;
-                    }
-                } catch (NoSuchMethodException ignored) {
-                }
-                Method getInputStream = part.getClass().getMethod("getInputStream", new Class[0]);
-                Object stream = getInputStream.invoke(part, new Object[0]);
-                if (stream instanceof InputStream) {
-                    byte[] value = readStreamCapped((InputStream) stream, 8192);
-                    if (value != null) {
-                        return value;
-                    }
-                }
-            }
-        } catch (NoSuchMethodException ignored) {
-            return readMultipartAttribute(req);
-        } catch (IllegalAccessException ignored) {
-            return readMultipartAttribute(req);
-        } catch (InvocationTargetException ignored) {
-            return readMultipartAttribute(req);
-        } catch (IOException ignored) {
-            return readMultipartAttribute(req);
-        }
-        return readMultipartAttribute(req);
-    }
-
-    private static byte[] readMultipartAttribute(HttpServletRequest req) {
-        try {
-            Enumeration names = req.getAttributeNames();
-            while (names != null && names.hasMoreElements()) {
-                Object value = req.getAttribute(String.valueOf(names.nextElement()));
-                if (value == null) continue;
-                Method getName = null;
-                try { getName = value.getClass().getMethod("getName", new Class[0]); } catch (NoSuchMethodException ignored) { }
-                if (getName != null) {
-                    Object name = getName.invoke(value, new Object[0]);
-                    if (name != null && !cfgRequestFieldName().equals(name.toString())) continue;
-                }
-                Method getInputStream = value.getClass().getMethod("getInputStream", new Class[0]);
-                Object stream = getInputStream.invoke(value, new Object[0]);
-                if (stream instanceof InputStream) {
-                    byte[] bytes = readStreamCapped((InputStream) stream, 8192);
-                    if (bytes != null) return bytes;
+            Object parts = req.getClass().getMethod("getParts", new Class[0]).invoke(req, new Object[0]);
+            if (parts instanceof Iterable) {
+                java.util.Iterator it = ((Iterable) parts).iterator();
+                while (it.hasNext()) {
+                    byte[] value = readPartObject(it.next());
+                    if (value != null) return value;
                 }
             }
         } catch (Exception ignored) {
-            return null;
+        }
+        try {
+            Enumeration names = req.getAttributeNames();
+            while (names != null && names.hasMoreElements()) {
+                byte[] bytes = readPartObject(req.getAttribute(String.valueOf(names.nextElement())));
+                if (bytes != null) return bytes;
+            }
+        } catch (Exception ignored) {
         }
         return null;
     }
 
-    protected static byte[] decodeConfiguredPayload(byte[] value) {
-        return decodeConfiguredPayloadRaw(value);
+    private static byte[] readPartObject(Object part) throws Exception {
+        if (part == null) return null;
+        try {
+            Object name = part.getClass().getMethod("getName", new Class[0]).invoke(part, new Object[0]);
+            if (name != null && !cfgRequestFieldName.equals(name.toString())) return null;
+        } catch (NoSuchMethodException ignored) {
+        }
+        Object stream = part.getClass().getMethod("getInputStream", new Class[0]).invoke(part, new Object[0]);
+        return stream instanceof InputStream ? readStreamCapped((InputStream) stream, 8192) : null;
     }
 
     protected void handleNnep(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
@@ -1226,13 +945,13 @@ private static final int HEADER_BYTES = 56;
     }
 
     protected static boolean validUpgrade(byte[] wire) {
-        return wire != null && wire.length >= NN_MIN_FRAME_SIZE && (wire[2] & 15) == 1;
+        return wire != null && wire.length >= 72 && (wire[2] & 15) == 1;
     }
 
     protected boolean invokeUnary(byte[] body, byte[][] holder) {
         try {
             Object current = getConnector();
-            if (current == null || (body != null && body.length >= NN_MIN_FRAME_SIZE && (body[3] & FLAG_BOOTSTRAP) != 0)) {
+            if (current == null || (body != null && body.length >= 72 && (body[3] & 0x20) != 0)) {
                 byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
                 if (response == null) return false;
                 holder[0] = response;
@@ -1245,31 +964,32 @@ private static final int HEADER_BYTES = 56;
         }
     }
 
+    private boolean dispatchBody(Object httpReq, Object httpResp, byte[] body) throws Exception {
+        Object conn = getConnector();
+        byte[][] holder = new byte[1][];
+        if ((body[3] & 0x40) != 0) {
+            Object bridge = streamBridge;
+            if (bridge != null && conn != null && bridge.equals(new Object[]{"handle_duplex", body,
+                    httpReq, httpResp, duplexFormat(), holder})) {
+                if (holder[0] != null) writeConfiguredResponse((HttpServletResponse) httpResp, holder[0]);
+                return true;
+            }
+            return false;
+        }
+        if (conn == null || (body[3] & 0x20) != 0) {
+            holder[0] = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+        } else {
+            conn.equals(new Object[]{"frame", body, holder, Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+        }
+        if (holder[0] == null) return false;
+        writeConfiguredResponse((HttpServletResponse) httpResp, holder[0]);
+        return true;
+    }
+
     protected void handleNnepStandalone(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
         try {
             byte[] body = readBody(httpReq);
-            if (body == null || body.length < NN_MIN_FRAME_SIZE || body.length > NN_MAX_FRAME_SIZE) {
-                writeFallbackResponse(httpResp);
-                return;
-            }
-            Object conn = getConnector();
-            byte[][] holder = new byte[1][];
-            Integer nowSec = Integer.valueOf((int) (System.currentTimeMillis() / 1000L));
-            if ((body[3] & FLAG_DUPLEX) != 0) {
-                Object bridge = streamBridge;
-                if (bridge != null && conn != null && bridge.equals(new Object[]{"handle_duplex", body,
-                        httpReq, httpResp, duplexFormat(), holder})) {
-                    if (holder[0] != null) writeConfiguredResponse(httpResp, holder[0]);
-                    return;
-                }
-                writeFallbackResponse(httpResp);
-                return;
-            }
-            if (conn == null || (body[3] & FLAG_BOOTSTRAP) != 0) holder[0] = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            else conn.equals(new Object[]{"frame", body, holder, nowSec});
-            if (holder[0] != null) {
-                writeConfiguredResponse(httpResp, holder[0]);
-            } else {
+            if (body == null || body.length < 72 || body.length > 1048648 || !dispatchBody(httpReq, httpResp, body)) {
                 writeFallbackResponse(httpResp);
             }
         } catch (Throwable t) {
@@ -1280,119 +1000,86 @@ private static final int HEADER_BYTES = 56;
     protected void handleNnepPipeline(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
         try {
             byte[] body = readBody(httpReq);
-            if (body == null || body.length < NN_MIN_FRAME_SIZE || body.length > NN_MAX_FRAME_SIZE) {
-                writeNnepResponse(httpResp, HttpServletResponse.SC_BAD_REQUEST, null);
-                return;
-            }
-            Object conn = getConnector();
-            byte[][] holder = new byte[1][];
-            Integer nowSec = Integer.valueOf((int) (System.currentTimeMillis() / 1000L));
-            if ((body[3] & FLAG_DUPLEX) != 0) {
-                Object bridge = streamBridge;
-                if (bridge != null && conn != null && bridge.equals(new Object[]{"handle_duplex", body,
-                        httpReq, httpResp, duplexFormat(), holder})) {
-                    if (holder[0] != null) writeConfiguredResponse(httpResp, holder[0]);
-                    return;
-                }
-                writeNnepResponse(httpResp, HttpServletResponse.SC_FORBIDDEN, null);
-                return;
-            }
-            if (conn == null || (body[3] & FLAG_BOOTSTRAP) != 0) holder[0] = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            else conn.equals(new Object[]{"frame", body, holder, nowSec});
-            if (holder[0] != null) {
-                writeConfiguredResponse(httpResp, holder[0]);
-            } else {
-                writeNnepResponse(httpResp, HttpServletResponse.SC_FORBIDDEN, null);
+            if (body == null || body.length < 72 || body.length > 1048648) {
+                writeNnepResponse(httpResp, 400, null);
+            } else if (!dispatchBody(httpReq, httpResp, body)) {
+                writeNnepResponse(httpResp, 403, null);
             }
         } catch (Throwable t) {
-            if (!httpResp.isCommitted()) writeNnepResponse(httpResp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, null);
+            if (!httpResp.isCommitted()) writeNnepResponse(httpResp, 500, null);
         }
     }
 
     protected static void writeFallbackResponse(HttpServletResponse resp) throws IOException {
-        int status = cfgFallbackStatus() <= 0 ? 200 : cfgFallbackStatus();
-        String contentType = cfgFallbackContentType();
-        String body = cfgFallbackBody();
         if (!resp.isCommitted()) resp.resetBuffer();
-        resp.setStatus(status);
+        resp.setStatus(cfgFallbackStatus);
+        String contentType = cfgFallbackContentType;
         if (contentType != null && contentType.length() > 0) resp.setContentType(contentType);
-        byte[] bytes = body == null ? new byte[0] : body.getBytes("UTF-8");
+        byte[] bytes = cfgFallbackBody == null ? new byte[0] : utf8Bytes(cfgFallbackBody);
         resp.setContentLength(bytes.length);
         if (bytes.length > 0) resp.getOutputStream().write(bytes);
         resp.flushBuffer();
     }
 
     private static void writeConfiguredResponse(HttpServletResponse resp, byte[] wire) throws IOException {
-        writeConfiguredResponseRawBody(resp, wire);
-    }
-
-    protected static void writeConfiguredResponseRawBody(HttpServletResponse resp, byte[] wire) throws IOException {
-        writeResponseBody(resp, encodeConfiguredPayload(wire, null));
+        writeResponseBody(resp, encodeConfiguredPayload(wire, null), cfgRespStatus);
     }
 
     protected static void writeConfiguredResponseTemplate(HttpServletResponse resp, byte[] wire) throws IOException {
         byte[] encoded = encodeConfiguredPayload(wire, null);
-        byte[] prefix = cfgRespTemplatePrefix().getBytes("UTF-8");
-        byte[] suffix = cfgRespTemplateSuffix().getBytes("UTF-8");
+        byte[] prefix = utf8Bytes(cfgRespTemplatePrefix);
+        byte[] suffix = utf8Bytes(cfgRespTemplateSuffix);
         byte[] body = new byte[prefix.length + encoded.length + suffix.length];
         System.arraycopy(prefix, 0, body, 0, prefix.length);
         System.arraycopy(encoded, 0, body, prefix.length, encoded.length);
         System.arraycopy(suffix, 0, body, prefix.length + encoded.length, suffix.length);
-        writeResponseBody(resp, body);
+        writeResponseBody(resp, body, cfgRespStatus);
     }
 
     protected static void writeConfiguredResponseHeader(HttpServletResponse resp, byte[] wire) throws IOException {
         byte[] encoded = encodeConfiguredPayload(wire, null);
         if (encoded.length > 4096) {
-            writeResponseBody(resp, new byte[0], HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            writeResponseBody(resp, new byte[0], 500);
             return;
         }
-        resp.setHeader(cfgRespCarrierField(), new String(encoded, "UTF-8"));
-        writeResponseBody(resp, new byte[0]);
+        resp.setHeader(cfgRespCarrierField, new String(encoded, "UTF-8"));
+        writeResponseBody(resp, new byte[0], cfgRespStatus);
     }
 
     protected static void writeConfiguredResponseCookie(HttpServletResponse resp, byte[] wire) throws IOException {
         byte[] encoded = encodeConfiguredPayload(wire, null);
         if (encoded.length > 4096) {
-            writeResponseBody(resp, new byte[0], HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            writeResponseBody(resp, new byte[0], 500);
             return;
         }
-        resp.setHeader("Set-Cookie", cfgRespCarrierField() + "=" + new String(encoded, "UTF-8") + "; Path=/; HttpOnly");
-        writeResponseBody(resp, new byte[0]);
-    }
-
-    private static void writeResponseBody(HttpServletResponse resp, byte[] body) throws IOException {
-        writeResponseBody(resp, body, cfgRespStatus() <= 0 ? 200 : cfgRespStatus());
+        resp.setHeader("Set-Cookie", cfgRespCarrierField + "=" + new String(encoded, "UTF-8") + "; Path=/; HttpOnly");
+        writeResponseBody(resp, new byte[0], cfgRespStatus);
     }
 
     private static void writeResponseBody(HttpServletResponse resp, byte[] body, int status) throws IOException {
         if (!resp.isCommitted()) resp.resetBuffer();
         resp.setStatus(status);
-        String contentType = cfgRespContentType();
+        String contentType = cfgRespContentType;
         if (contentType != null && contentType.length() > 0) resp.setContentType(contentType);
-        String[] headers = cfgRespHeaders();
+        String[] headers = cfgRespHeaders;
         for (int i = 0; headers != null && i + 1 < headers.length; i += 2) resp.setHeader(headers[i], headers[i + 1]);
         // Use Servlet 2.0 containsHeader instead of Servlet 3.0 getHeader for Tomcat 5.5/6 compatibility.
-        if (!cfgRespHasCacheControl() && !resp.containsHeader("Cache-Control")) resp.setHeader("Cache-Control", "no-store");
+        if (!cfgRespHasCacheControl && !resp.containsHeader("Cache-Control")) resp.setHeader("Cache-Control", "no-store");
         resp.setContentLength(body.length);
         if (body.length > 0) resp.getOutputStream().write(body);
         resp.flushBuffer();
     }
 
     protected static byte[] encodeConfiguredPayload(byte[] value, String encoding) {
-        return encodeConfiguredPayloadRaw(value, encoding);
-    }
-
-    protected static byte[] encodeConfiguredPayloadRaw(byte[] value, String ignored) {
         return value == null ? new byte[0] : value;
     }
 
     protected static byte[] encodeConfiguredPayloadBase64(byte[] value, String ignored) {
-        return utf8Bytes(encodeBase64(value == null ? new byte[0] : value));
+        return utf8Bytes(encodeB64(value, false));
     }
 
     protected static byte[] encodeConfiguredPayloadBase64Url(byte[] value, String ignored) {
-        return utf8Bytes(encodeBase64Url(value == null ? new byte[0] : value));
+        return utf8Bytes(encodeB64(value, true));
     }
 
     protected static byte[] encodeConfiguredPayloadHex(byte[] value, String ignored) {
@@ -1410,30 +1097,13 @@ private static final int HEADER_BYTES = 56;
         try { return value.getBytes("UTF-8"); } catch (Exception e) { return new byte[0]; }
     }
 
-    private static String encodeBase64(byte[] value) {
-        final char[] alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
-        StringBuilder out = new StringBuilder((value.length * 4 + 2) / 3);
-        int i = 0;
-        while (i + 2 < value.length) { int a = value[i++] & 255, b = value[i++] & 255, c = value[i++] & 255; out.append(alphabet[a >>> 2]).append(alphabet[((a & 3) << 4) | (b >>> 4)]).append(alphabet[((b & 15) << 2) | (c >>> 6)]).append(alphabet[c & 63]); }
-        int rem = value.length - i;
-        if (rem == 1) { int a = value[i] & 255; out.append(alphabet[a >>> 2]).append(alphabet[(a & 3) << 4]).append("=="); }
-        else if (rem == 2) { int a = value[i++] & 255, b = value[i] & 255; out.append(alphabet[a >>> 2]).append(alphabet[((a & 3) << 4) | (b >>> 4)]).append(alphabet[(b & 15) << 2]).append('='); }
-        return out.toString();
-    }
-
     protected static void writeNnepResponse(HttpServletResponse resp, int status, byte[] body) throws IOException {
-        if (!resp.isCommitted()) {
-            resp.resetBuffer();
-        }
+        if (!resp.isCommitted()) resp.resetBuffer();
         resp.setStatus(status);
         resp.setContentType("application/octet-stream");
-        int length = body == null ? 0 : body.length;
-        resp.setContentLength(length);
-        OutputStream os = resp.getOutputStream();
-        if (body != null) {
-            os.write(body);
-        }
-        os.flush();
+        int len = body == null ? 0 : body.length;
+        resp.setContentLength(len);
+        if (len > 0) resp.getOutputStream().write(body);
         resp.flushBuffer();
     }
 }

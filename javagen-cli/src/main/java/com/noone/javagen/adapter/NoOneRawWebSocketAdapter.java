@@ -130,7 +130,7 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
     }
 
     public void onReadText(Object helper, String message) {
-        onReadBinary(helper, message.getBytes(java.nio.charset.Charset.forName("UTF-8")));
+        onReadBinary(helper, utf8Bytes(message));
     }
 
     public void onReadBinary(Object helper, byte[] message) {

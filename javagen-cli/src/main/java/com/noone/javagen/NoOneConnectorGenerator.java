@@ -245,13 +245,14 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
             specializeRawWebSocketCommands(childNode);
         }
-        if (!BASE_INTERNAL.equals(baseInternal) || (preferJdkChacha && templateClassName.endsWith("NoOneRawWebSocketAdapter"))) {
+        if (!BASE_INTERNAL.equals(baseInternal) || preferJdkChacha) {
             useJdkChacha(childNode, baseInternal);
         }
         pruneUnreachableMethods(childNode, childMethods);
-        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
-            pruneUnusedFields(childNode);
+        if (BASE_INTERNAL.equals(baseInternal)) {
+            inlineAdapterConfigFields(childNode, config, baseInternal);
         }
+        pruneUnusedFields(childNode);
 
         // Rewrite super() call in concrete adapter constructor:
         //   INVOKESPECIAL NoOneAdapterBase.<init>()V
@@ -392,24 +393,45 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
 
         boolean rawWebSocket = templateClassName.endsWith("NoOneRawWebSocketAdapter");
         if (rawWebSocket) {
-            replaceMethod(childNode, baseNode, "matchesTraffic", matchMethod);
             if ("matchesTrafficRules".equals(matchMethod)) {
                 specializeMatchRules(childNode, config.getReqMatchRules(), baseInternal);
+            } else {
+                replaceMethod(childNode, baseNode, "matchesTraffic", "matchesTrafficNone".equals(matchMethod) ? "matchesTraffic" : matchMethod);
             }
             return;
         }
         boolean standalone = templateClassName.endsWith("NoOneServletAdapter")
                 || templateClassName.endsWith("NoOneSpringControllerAdapter");
-        replaceMethod(childNode, baseNode, "handleNnepPipeline", standalone ? "handleNnepStandalone" : "handleNnepPipeline");
-        replaceMethod(childNode, baseNode, "matchesRequestShape", requestShapeMethod(requestMethod, requestContentType));
-        replaceMethod(childNode, baseNode, "matchesTraffic", matchMethod);
+        if (standalone) {
+            replaceMethod(childNode, baseNode, "handleNnepPipeline", "handleNnepStandalone");
+        }
+        String shapeMethod = requestShapeMethod(requestMethod, requestContentType);
+        if (!"matchesRequestShapeAny".equals(shapeMethod)) {
+            replaceMethod(childNode, baseNode, "matchesRequestShape", shapeMethod);
+        }
         if ("matchesTrafficRules".equals(matchMethod)) {
             specializeMatchRules(childNode, config.getReqMatchRules(), baseInternal);
+        } else if (!"matchesTrafficNone".equals(matchMethod)) {
+            replaceMethod(childNode, baseNode, "matchesTraffic", matchMethod);
         }
-        replaceMethod(childNode, baseNode, "readBody", readMethod);
-        replaceMethod(childNode, baseNode, "decodeConfiguredPayload", decodeMethod);
-        replaceMethod(childNode, baseNode, "encodeConfiguredPayload", encodeMethod);
-        replaceMethod(childNode, baseNode, "writeConfiguredResponse", responseMethod);
+        if ("readBodyRaw".equals(readMethod) && "raw".equals(encoding)) {
+            replaceMethod(childNode, baseNode, "readBody", "readStreamBody");
+        } else if (!"readBodyRaw".equals(readMethod)) {
+            replaceMethod(childNode, baseNode, "readBody", readMethod);
+        }
+        if (!"decodeConfiguredPayloadRaw".equals(decodeMethod)) {
+            replaceMethod(childNode, baseNode, "decodeConfiguredPayload", decodeMethod);
+        } else {
+            stripIdentityDecodeCalls(childNode);
+        }
+        if (!"encodeConfiguredPayloadRaw".equals(encodeMethod)) {
+            replaceMethod(childNode, baseNode, "encodeConfiguredPayload", encodeMethod);
+        } else {
+            stripIdentityEncodeCalls(childNode);
+        }
+        if (!"writeConfiguredResponseRawBody".equals(responseMethod)) {
+            replaceMethod(childNode, baseNode, "writeConfiguredResponse", responseMethod);
+        }
         specializeDuplexFormat(childNode, config);
     }
 
@@ -771,6 +793,119 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             }
         }
         node.methods = kept;
+    }
+
+    private static void stripIdentityDecodeCalls(ClassNode node) {
+        for (MethodNode method : node.methods) {
+            if (method.instructions == null) continue;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; ) {
+                AbstractInsnNode next = insn.getNext();
+                if (insn.getOpcode() == Opcodes.INVOKESTATIC && insn instanceof MethodInsnNode) {
+                    MethodInsnNode call = (MethodInsnNode) insn;
+                    if (isAdapterOwner(node, call.owner)
+                            && "decodeConfiguredPayload".equals(call.name) && "([B)[B".equals(call.desc)) {
+                        method.instructions.remove(call);
+                    }
+                }
+                insn = next;
+            }
+        }
+    }
+
+    private static void stripIdentityEncodeCalls(ClassNode node) {
+        for (MethodNode method : node.methods) {
+            if (method.instructions == null) continue;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; ) {
+                AbstractInsnNode next = insn.getNext();
+                if (insn.getOpcode() == Opcodes.INVOKESTATIC && insn instanceof MethodInsnNode) {
+                    MethodInsnNode call = (MethodInsnNode) insn;
+                    if (isAdapterOwner(node, call.owner)
+                            && "encodeConfiguredPayload".equals(call.name)
+                            && "([BLjava/lang/String;)[B".equals(call.desc)) {
+                        AbstractInsnNode prev = call.getPrevious();
+                        if (prev != null && prev.getOpcode() == Opcodes.ACONST_NULL) {
+                            method.instructions.remove(prev);
+                            method.instructions.remove(call);
+                        }
+                    }
+                }
+                insn = next;
+            }
+        }
+    }
+
+    private static void inlineAdapterConfigFields(ClassNode node, NoOneConnectorToolConfig config, String baseInternal) {
+        Map<String, Object> scalars = new HashMap<String, Object>();
+        scalars.put("cfgTrafficName", valueOrDefault(config.getTrafficName(), ""));
+        scalars.put("cfgTrafficValue", valueOrDefault(config.getTrafficValue(), ""));
+        scalars.put("cfgRequestMethod", valueOrDefault(config.getRequestMethod(), "POST"));
+        scalars.put("cfgRequestContentType", valueOrDefault(config.getRequestContentType(), ""));
+        scalars.put("cfgRequestFieldName", valueOrDefault(config.getRequestFieldName(), "payload"));
+        scalars.put("cfgReqLeftAnchor", valueOrDefault(config.getRequestLeftAnchor(), ""));
+        scalars.put("cfgReqRightAnchor", valueOrDefault(config.getRequestRightAnchor(), ""));
+        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048648 : config.getMaxEncodedBodyBytes()));
+        scalars.put("cfgRespStatus", Integer.valueOf(config.getRespStatus() <= 0 ? 200 : config.getRespStatus()));
+        scalars.put("cfgRespContentType", valueOrDefault(config.getRespContentType(), "application/octet-stream"));
+        scalars.put("cfgRespHasCacheControl", Integer.valueOf(config.isRespHasCacheControl() ? 1 : 0));
+        scalars.put("cfgRespCarrierField", valueOrDefault(config.getRespCarrierField(), ""));
+        scalars.put("cfgRespTemplatePrefix", valueOrDefault(config.getRespTemplatePrefix(), ""));
+        scalars.put("cfgRespTemplateSuffix", valueOrDefault(config.getRespTemplateSuffix(), ""));
+        scalars.put("cfgFallbackStatus", Integer.valueOf(config.getFallbackStatus() <= 0 ? 200 : config.getFallbackStatus()));
+        scalars.put("cfgFallbackContentType", valueOrDefault(config.getFallbackContentType(), "application/json"));
+        scalars.put("cfgFallbackBody", valueOrDefault(config.getFallbackBody(), "{\"status\":\"ok\"}"));
+
+        String[] respHeaders = config.getRespHeaders() == null ? new String[0] : config.getRespHeaders();
+        boolean usesRespHeadersField = false;
+
+        for (MethodNode method : node.methods) {
+            if (method.instructions == null) continue;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; ) {
+                AbstractInsnNode next = insn.getNext();
+                if (insn.getOpcode() == Opcodes.GETSTATIC && insn instanceof FieldInsnNode) {
+                    FieldInsnNode field = (FieldInsnNode) insn;
+                    if (isAdapterOwner(node, field.owner)) {
+                        if (scalars.containsKey(field.name)) {
+                            Object val = scalars.get(field.name);
+                            if (val instanceof String) {
+                                method.instructions.set(field, new LdcInsnNode(val));
+                            } else {
+                                InsnList replacement = new InsnList();
+                                pushAsmInt(replacement, ((Integer) val).intValue());
+                                method.instructions.insertBefore(field, replacement);
+                                method.instructions.remove(field);
+                            }
+                        } else if ("cfgRespHeaders".equals(field.name)) {
+                            if (respHeaders.length == 0) {
+                                method.instructions.set(field, new InsnNode(Opcodes.ACONST_NULL));
+                            } else {
+                                usesRespHeadersField = true;
+                            }
+                        }
+                    }
+                }
+                insn = next;
+            }
+        }
+
+        if (usesRespHeadersField) {
+            MethodNode initializer = findMethodByNameAndDesc(node, "<clinit>", "()V");
+            if (initializer == null) {
+                initializer = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+                initializer.instructions.add(new InsnNode(Opcodes.RETURN));
+                node.methods.add(initializer);
+            }
+            InsnList init = new InsnList();
+            pushAsmInt(init, respHeaders.length);
+            init.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
+            for (int i = 0; i < respHeaders.length; i++) {
+                init.add(new InsnNode(Opcodes.DUP));
+                pushAsmInt(init, i);
+                init.add(new LdcInsnNode(respHeaders[i]));
+                init.add(new InsnNode(Opcodes.AASTORE));
+            }
+            init.add(new FieldInsnNode(Opcodes.PUTSTATIC, baseInternal, "cfgRespHeaders", "[Ljava/lang/String;"));
+            initializer.instructions.insert(init);
+        }
     }
 
     private static void pruneUnusedFields(ClassNode node) {

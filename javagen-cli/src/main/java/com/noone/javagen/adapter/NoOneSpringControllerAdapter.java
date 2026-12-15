@@ -8,9 +8,6 @@ import javax.servlet.http.HttpServletResponse;
 
 public class NoOneSpringControllerAdapter extends NoOneAdapterBase implements Controller {
 
-    @Override
-    protected boolean standaloneEntry() { return true; }
-
     public NoOneSpringControllerAdapter() {
         super();
     }
