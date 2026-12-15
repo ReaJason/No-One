@@ -202,8 +202,7 @@ func (s *Server) Handler() http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 4*1024*1024)
 			bodyBytes, err := io.ReadAll(r.Body)
 			if err != nil {
-				var maxErr *http.MaxBytesError
-				if errors.As(err, &maxErr) {
+				if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 					http.Error(w, "request body exceeds 4 MiB limit", http.StatusRequestEntityTooLarge)
 					return
 				}

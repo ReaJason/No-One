@@ -25,7 +25,7 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 	if opts.TrafficProfile != nil {
 		withHash, err := opts.TrafficProfile.WithHash()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		trafficProfile = withHash
 		opts.TrafficProfile = &trafficProfile

@@ -67,9 +67,7 @@ func TestMuxWindowBackpressureLargeTransfer(t *testing.T) {
 	var wg sync.WaitGroup
 	var received []byte
 	var recvErr error
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		sStream, err := server.AcceptStream(ctx)
 		if err != nil {
 			recvErr = err
@@ -85,7 +83,7 @@ func TestMuxWindowBackpressureLargeTransfer(t *testing.T) {
 		}
 		_, _ = sStream.Write([]byte("OK"))
 		_ = sStream.Close()
-	}()
+	})
 
 	cStream, err := client.OpenStream(ctx, "fs.upload", map[string]any{"path": "/tmp/a.bin"})
 	if err != nil {
@@ -199,7 +197,7 @@ func TestMuxIdleTimeoutAndRevocation(t *testing.T) {
 	// 2. Revocation immediately terminates active session & streams.
 	var revoked atomic.Bool
 	c2, s2 := newTestPair(t, func(c *Config) {
-		c.CheckRevoked = func() bool { return revoked.Load() }
+		c.CheckRevoked = revoked.Load
 	}, nil)
 	st2, err := c2.OpenStream(ctx, "log.tail", nil)
 	if err != nil {
@@ -312,9 +310,7 @@ func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing
 
 	var wg sync.WaitGroup
 	var srvErr error
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		sStream, err := server.AcceptStream(ctx)
 		if err != nil {
 			srvErr = err
@@ -325,7 +321,7 @@ func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing
 			return
 		}
 		_ = sStream.Close()
-	}()
+	})
 
 	cStream, err := client.OpenStream(ctx, "fs.download", map[string]any{"path": "/tmp/big.bin"})
 	if err != nil {

@@ -92,7 +92,7 @@ func (s *Server) SetWindowManager(wm WindowManager) { s.windowMgr = wm }
 
 func (s *Server) SetThemeController(tc ThemeController) { s.themeCtrl = tc }
 
-func (s *Server) SetFileSaver(fs FileSaver) { s.fileSaver = fs }
+func (s *Server) SetFileSaver(saver FileSaver) { s.fileSaver = saver }
 
 func (s *Server) SetAPIURL(raw string) { s.apiURL = strings.TrimRight(strings.TrimSpace(raw), "/") }
 
@@ -622,11 +622,12 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 	switch {
 	case strings.HasPrefix(ep, "https://"):
 		v.Protocol = "https"
-		if strings.TrimSpace(st.CACertPEM) != "" {
+		switch {
+		case strings.TrimSpace(st.CACertPEM) != "":
 			v.TLSMode = "https_custom_ca"
-		} else if st.TLSVerify {
+		case st.TLSVerify:
 			v.TLSMode = "https_strict"
-		} else {
+		default:
 			v.TLSMode = "https_insecure"
 		}
 	case strings.HasPrefix(ep, "http://"):
@@ -634,11 +635,12 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 		v.TLSMode = "http"
 	case strings.HasPrefix(ep, "wss://"):
 		v.Protocol = "wss"
-		if strings.TrimSpace(st.CACertPEM) != "" {
+		switch {
+		case strings.TrimSpace(st.CACertPEM) != "":
 			v.TLSMode = "wss_custom_ca"
-		} else if st.TLSVerify {
+		case st.TLSVerify:
 			v.TLSMode = "wss_strict"
-		} else {
+		default:
 			v.TLSMode = "wss_insecure"
 		}
 	case strings.HasPrefix(ep, "ws://"):
@@ -1218,8 +1220,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxSyncUploadBodyBytes)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "upload exceeds 32 MiB limit; use async chunked transfer")
 			return
 		}
@@ -1626,10 +1627,8 @@ func (s *Server) serveIndexWithToken(w http.ResponseWriter, fsys fs.FS) {
 			HttpOnly: true,
 			SameSite: http.SameSiteStrictMode,
 		})
-		meta := fmt.Sprintf(`<meta name="noone-token" content="%s" />`, s.sessionToken)
-		if strings.Contains(html, "</head>") {
-			html = strings.Replace(html, "</head>", "  "+meta+"\n  </head>", 1)
-		}
+		meta := `<meta name="noone-token" content="` + s.sessionToken + `" />`
+		html = strings.Replace(html, "</head>", "  "+meta+"\n  </head>", 1)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -1736,9 +1735,9 @@ func formatContentDisposition(name string) string {
 		asciiName = "download.bin"
 	}
 	if !hasNonASCII {
-		return fmt.Sprintf(`attachment; filename="%s"`, asciiName)
+		return `attachment; filename="` + asciiName + `"`
 	}
-	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(safe))
+	return `attachment; filename="` + asciiName + `"; filename*=UTF-8''` + url.PathEscape(safe)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -1758,8 +1757,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	if err == nil {
 		return
 	}
-	var te *carrier.TransportError
-	if errors.As(err, &te) {
+	if te, ok := errors.AsType[*carrier.TransportError](err); ok {
 		status := http.StatusBadGateway
 		switch te.Code {
 		case carrier.TransportErrTimeout:
@@ -1769,11 +1767,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		case carrier.TransportErrInvalidEndpoint, carrier.TransportErrInvalidCACert, carrier.TransportErrInvalidProxy, carrier.TransportErrInvalidHeaders:
 			status = http.StatusBadRequest
 		}
-		writeErrCode(w, status, string(te.Code), te.Message)
+		writeErrCode(w, status, te.Code, te.Message)
 		return
 	}
-	var fe *fsmanager.Error
-	if errors.As(err, &fe) {
+	if fe, ok := errors.AsType[*fsmanager.Error](err); ok {
 		status := http.StatusBadRequest
 		switch fe.Code {
 		case "path_not_found":
@@ -1790,8 +1787,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, status, fe.Code, fe.Message)
 		return
 	}
-	var ce *cmdexec.Error
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*cmdexec.Error](err); ok {
 		status := http.StatusBadRequest
 		switch ce.Code {
 		case "exec_disabled", "unsupported_runtime":
@@ -1804,8 +1800,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, status, ce.Code, ce.Message)
 		return
 	}
-	var se *session.SessionError
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*session.SessionError](err); ok {
 		status := http.StatusConflict
 		if se.Code == session.ErrCodeCapabilityUnsupported || se.Code == session.ErrCodeStreamUnsupported {
 			status = http.StatusBadRequest
@@ -1813,8 +1808,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, status, se.Code, se.Error())
 		return
 	}
-	var pe *session.PluginError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*session.PluginError](err); ok {
 		writeErrCode(w, http.StatusBadGateway, pe.Code, pe.Error())
 		return
 	}

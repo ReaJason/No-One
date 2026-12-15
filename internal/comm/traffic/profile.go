@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -637,9 +638,10 @@ func normalizeTemplateCarrier(c CarrierSpec) CarrierSpec {
 	if c.LeftAnchor != "" || c.RightAnchor != "" || strings.Count(c.Template, "{{payload}}") != 1 {
 		return c
 	}
-	idx := strings.Index(c.Template, "{{payload}}")
-	left := c.Template[:idx]
-	right := c.Template[idx+len("{{payload}}"):]
+	left, right, ok := strings.Cut(c.Template, "{{payload}}")
+	if !ok {
+		return c
+	}
 	if marker := strings.LastIndex(left, "}}"); marker >= 0 {
 		left = left[marker+2:]
 	}
@@ -1036,9 +1038,9 @@ func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameReques
 			}
 		}
 		partHeader := make(textproto.MIMEHeader)
-		disposition := fmt.Sprintf(`form-data; name="%s"`, escapeQuoted(carrier.FieldName))
+		disposition := `form-data; name="` + escapeQuoted(carrier.FieldName) + `"`
 		if carrier.FileName != "" {
-			disposition += fmt.Sprintf(`; filename="%s"`, escapeQuoted(carrier.FileName))
+			disposition += `; filename="` + escapeQuoted(carrier.FileName) + `"`
 		}
 		partHeader.Set("Content-Disposition", disposition)
 		if carrier.PartContentType != "" {
@@ -1244,9 +1246,7 @@ func cloneMap(values map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	result := make(map[string]string, len(values))
-	for key, value := range values {
-		result[key] = value
-	}
+	maps.Copy(result, values)
 	return result
 }
 

@@ -97,10 +97,7 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		args["shell"] = []byte(sh)
 	}
 
-	pluginTimeout := uint32(timeoutMS + 4000)
-	if pluginTimeout > session.MaxTimeoutMS {
-		pluginTimeout = session.MaxTimeoutMS
-	}
+	pluginTimeout := min(uint32(timeoutMS+4000), session.MaxTimeoutMS)
 
 	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
 		PluginID:  PluginID,

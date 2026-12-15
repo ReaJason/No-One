@@ -29,17 +29,19 @@ func extractCatalogObjectBlock(t *testing.T, src, declName string) string {
 			continue
 		}
 		if inSingle {
-			if c == '\\' {
+			switch c {
+			case '\\':
 				escaped = true
-			} else if c == '\'' {
+			case '\'':
 				inSingle = false
 			}
 			continue
 		}
 		if inDouble {
-			if c == '\\' {
+			switch c {
+			case '\\':
 				escaped = true
-			} else if c == '"' {
+			case '"':
 				inDouble = false
 			}
 			continue

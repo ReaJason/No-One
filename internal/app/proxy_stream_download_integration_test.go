@@ -103,7 +103,7 @@ func (t *proxyIntegrationDuplexTransport) WriteFrame(ctx context.Context, wire [
 	} else {
 		payload = base64.RawURLEncoding.EncodeToString(wire)
 	}
-	for _, line := range strings.Split(payload, "\n") {
+	for line := range strings.SplitSeq(payload, "\n") {
 		if _, err := io.WriteString(t.w, "data: "+strings.TrimSuffix(line, "\r")+"\n"); err != nil {
 			return err
 		}
@@ -408,10 +408,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				if cs <= 0 {
 					cs = fsmanager.DefaultChunkSize
 				}
-				end := off + cs
-				if end > len(fx.data) {
-					end = len(fx.data)
-				}
+				end := min(off+cs, len(fx.data))
 				eof := "0"
 				if end >= len(fx.data) {
 					eof = "1"
@@ -546,7 +543,11 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				upCh := val.(chan []byte)
+				upCh, ok := val.(chan []byte)
+				if !ok {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				frames, _ := reqMap["frames"].([]any)
 				for _, item := range frames {
 					frame, ok := item.([]byte)

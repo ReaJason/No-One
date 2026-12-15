@@ -9,7 +9,7 @@ import (
 	"noone/internal/comm/ntlv"
 )
 
-func packConnectorRequest(t *testing.T, keys envelope.DerivedKeys, mode uint8, flags uint8, payload map[string]any) []byte {
+func packConnectorRequest(t *testing.T, keys envelope.DerivedKeys, mode, flags uint8, payload map[string]any) []byte {
 	t.Helper()
 	plain, err := ntlv.EncodeMap(payload)
 	if err != nil {

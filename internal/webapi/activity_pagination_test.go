@@ -65,7 +65,7 @@ func TestActivityPaginationAndFilters(t *testing.T) {
 
 	fetch := func(query string) activityPageResp {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/activity?"+query, nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/activity?"+query, http.NoBody)
 		req.Header.Set("X-NoOne-Token", token)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -238,7 +238,7 @@ func TestActivityInvestigationFiltersDetailsAndExport(t *testing.T) {
 
 	doGet := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760"+path, nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760"+path, http.NoBody)
 		req.Header.Set("X-NoOne-Token", token)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)

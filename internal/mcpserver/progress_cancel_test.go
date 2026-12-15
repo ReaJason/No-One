@@ -138,8 +138,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	downloadSHA := hex.EncodeToString(downloadSum[:])
 
 	fakeTarget := startFakeNNEPServer(t, psk, func(_ context.Context, kv map[string][]byte) (map[string][]byte, bool) {
-		switch string(kv["op"]) {
-		case session.OpPluginExec:
+		if string(kv["op"]) == session.OpPluginExec {
 			pid := string(kv["plugin_id"])
 			switch pid {
 			case "diag.sys_info":
@@ -454,7 +453,10 @@ func TestMCPClientDisconnectCancelsDownstreamRequest(t *testing.T) {
 		t.Fatal("downstream NNEP request was not canceled when MCP client disconnected")
 	}
 	select {
-	case <-done:
+	case callErr := <-done:
+		if callErr == nil {
+			t.Fatal("expected CallTool to return an error after cancellation")
+		}
 	case <-time.After(1500 * time.Millisecond):
 		t.Fatal("CallTool did not return promptly after cancellation")
 	}

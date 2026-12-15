@@ -59,7 +59,7 @@ func (pg *procGroup) Attach(cmd *exec.Cmd) {
 		_ = windows.CloseHandle(job)
 		return
 	}
-	defer windows.CloseHandle(procHandle)
+	defer func() { _ = windows.CloseHandle(procHandle) }()
 
 	if err := windows.AssignProcessToJobObject(job, procHandle); err != nil {
 		_ = windows.CloseHandle(job)

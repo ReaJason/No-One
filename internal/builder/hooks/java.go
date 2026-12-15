@@ -2,9 +2,10 @@ package hooks
 
 import (
 	"fmt"
-	"noone/internal/comm/traffic"
 	"regexp"
 	"strings"
+
+	"noone/internal/comm/traffic"
 )
 
 var javaTemplateIndentation = regexp.MustCompile(`(?m)^[\t ]+`)

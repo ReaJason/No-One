@@ -51,7 +51,7 @@ func (t *integrationWSFrameTransport) Close() error {
 	return t.conn.Close(websocket.StatusNormalClosure, "closed")
 }
 
-func startRawWSIntegrationEndpoint(t *testing.T, pskHex string, gateHeader, gateValue string, useTLS bool) (*httptest.Server, string, string) {
+func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue string, useTLS bool) (*httptest.Server, string, string) {
 	t.Helper()
 	pskRaw, err := hex.DecodeString(pskHex)
 	if err != nil {
@@ -257,7 +257,11 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CallTool(%s): %v", name, err)
 		}
-		raw := res.Content[0].(*mcp.TextContent).Text
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("CallTool(%s) unexpected content type %T", name, res.Content[0])
+		}
+		raw := tc.Text
 		var parsed map[string]any
 		_ = json.Unmarshal([]byte(raw), &parsed)
 		return parsed, res.IsError, raw
@@ -301,7 +305,14 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 			if isErr {
 				t.Fatalf("create_site failed: %s", raw)
 			}
-			siteID := createOut["site"].(map[string]any)["id"].(string)
+			siteObj, ok := createOut["site"].(map[string]any)
+			if !ok {
+				t.Fatalf("create_site missing site object: %s", raw)
+			}
+			siteID, ok := siteObj["id"].(string)
+			if !ok {
+				t.Fatalf("create_site missing site id: %s", raw)
+			}
 
 			storedSite, err := env.svc.GetSite(ctx, siteID)
 			if err != nil {
@@ -331,8 +342,14 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 			if isErr {
 				t.Fatalf("download_script(%s) failed: %s", tc.component, raw)
 			}
-			patchObj := dlOut["connection_patch"].(map[string]any)
-			suggestedHeadersRaw := patchObj["suggested_headers"].(map[string]any)
+			patchObj, ok := dlOut["connection_patch"].(map[string]any)
+			if !ok {
+				t.Fatalf("download_script(%s) missing connection_patch: %s", tc.component, raw)
+			}
+			suggestedHeadersRaw, ok := patchObj["suggested_headers"].(map[string]any)
+			if !ok {
+				t.Fatalf("download_script(%s) missing suggested_headers: %s", tc.component, raw)
+			}
 			suggestedHeaders := make(map[string]string, len(suggestedHeadersRaw))
 			for k, v := range suggestedHeadersRaw {
 				suggestedHeaders[k], _ = v.(string)

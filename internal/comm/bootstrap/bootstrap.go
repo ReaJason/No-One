@@ -86,7 +86,7 @@ func ParseChallenge(plain []byte) (Challenge, bool) {
 	return challenge, true
 }
 
-func PrepareConnectorBundle(runtimeCode uint8, stubCaps uint8) (ConnectorBundle, error) {
+func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error) {
 	runtimeName := map[uint8]string{
 		RuntimeJava: "java", RuntimeDotNet: "dotnet", RuntimeNodeJS: "nodejs",
 		RuntimePHP: "php", RuntimeASP: "asp",
@@ -175,10 +175,7 @@ func extractASPCore(source []byte) []byte {
 }
 
 func ComputeMaxChunkPayload(profile traffic.TrafficProfile, stubMax uint32, metaLen int) int {
-	maxPayload := int(stubMax)
-	if maxPayload > MaxRawBytes {
-		maxPayload = MaxRawBytes
-	}
+	maxPayload := min(int(stubMax), MaxRawBytes)
 	if traffic.IsBodyCarrier(profile.Request.Carrier.Type) {
 		if maxPayload > 196608 {
 			maxPayload = 196608
@@ -242,11 +239,8 @@ func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 	if _, err = rand.Read(transferID[:]); err != nil {
 		return nil, err
 	}
-	for index := 0; index < totalChunks; index++ {
-		end := (index + 1) * chunkCapacity
-		if end > len(bundle.Payload) {
-			end = len(bundle.Payload)
-		}
+	for index := range totalChunks {
+		end := min((index+1)*chunkCapacity, len(bundle.Payload))
 		payload := encodeStageRequest(OpStageChunk, bundle, transferID, index, totalChunks, bundle.Payload[index*chunkCapacity:end])
 		response, stageErr := sendBootstrap(ctx, req, payload)
 		if stageErr != nil {
@@ -285,7 +279,7 @@ func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 	return response, nil
 }
 
-func encodeStageRequest(operation uint8, bundle ConnectorBundle, transferID [8]byte, index int, total int, payload []byte) []byte {
+func encodeStageRequest(operation uint8, bundle ConnectorBundle, transferID [8]byte, index, total int, payload []byte) []byte {
 	header := make([]byte, StageHeadSize+len(bundle.Meta))
 	copy(header[:5], "NNBS\x01")
 	header[5] = operation
@@ -370,7 +364,7 @@ func unpackBootstrap(keys envelope.DerivedKeys, wire []byte, traceID [envelope.T
 	return header, plain, nil
 }
 
-func validateStageAck(plain []byte, index int, total int) (bool, error) {
+func validateStageAck(plain []byte, index, total int) (bool, error) {
 	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 1, 1, 0, 0}) {
 		return true, nil
 	}

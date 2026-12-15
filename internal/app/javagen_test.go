@@ -15,12 +15,13 @@ import (
 	"testing"
 
 	"encoding/json"
+	"runtime"
+
 	"noone/internal/assets"
 	"noone/internal/comm/traffic"
 	"noone/internal/javagen"
 	"noone/internal/scriptgen"
 	"noone/internal/secrets"
-	"runtime"
 )
 
 func openAppForJavaGenTest(t *testing.T) *Service {

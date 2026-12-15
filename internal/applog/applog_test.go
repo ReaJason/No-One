@@ -76,7 +76,7 @@ func TestRotationRedactionAndUncleanExitDetection(t *testing.T) {
 
 	log.Printf("startup token=noone_supersecretvalue12345 proxy=http://alice:hunter2@127.0.0.1:8080")
 	// Trigger rotation with several lines exceeding 200 bytes.
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		log.Printf("line-%d payload=%s", i, strings.Repeat("x", 45))
 	}
 

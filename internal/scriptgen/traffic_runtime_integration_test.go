@@ -460,10 +460,7 @@ server.listen(0, '127.0.0.1', () => {
 					chunk := bytes.Repeat([]byte("x"), 64*1024)
 					remaining := overflowSize
 					for remaining > 0 {
-						n := len(chunk)
-						if remaining < n {
-							n = remaining
-						}
+						n := min(remaining, len(chunk))
 						if _, werr := pw.Write(chunk[:n]); werr != nil {
 							_ = pw.CloseWithError(werr)
 							return

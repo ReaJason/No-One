@@ -478,7 +478,7 @@ func SanitizeControlChars(s string, preserveNewline bool) string {
 		if c == 0 {
 			continue
 		}
-		if c < 0x20 && c != '\t' && !(preserveNewline && (c == '\n' || c == '\r')) {
+		if c < 0x20 && c != '\t' && (!preserveNewline || (c != '\n' && c != '\r')) {
 			continue
 		}
 		b.WriteByte(c)
@@ -486,9 +486,9 @@ func SanitizeControlChars(s string, preserveNewline bool) string {
 	return b.String()
 }
 
-func sanitizePtr(p *string, preserveNewline bool) {
+func sanitizePtr(p *string) {
 	if p != nil {
-		*p = SanitizeControlChars(*p, preserveNewline)
+		*p = SanitizeControlChars(*p, false)
 	}
 }
 
@@ -604,9 +604,9 @@ func parseVersionNumbers(lang, raw string) (int, int, int) {
 	// Legacy Java "1.8.0_381" -> major=8, minor=0, patch=381
 	if lang == "java" && len(nums) >= 2 && nums[0] == 1 {
 		maj := nums[1]
-		min, pat := 0, 0
+		minor, pat := 0, 0
 		if len(nums) >= 3 {
-			min = nums[2]
+			minor = nums[2]
 		}
 		if len(nums) >= 4 {
 			pat = nums[3]
@@ -614,12 +614,12 @@ func parseVersionNumbers(lang, raw string) (int, int, int) {
 		if maj < 1 {
 			maj = 1
 		}
-		return maj, min, pat
+		return maj, minor, pat
 	}
 	maj := nums[0]
-	min, pat := 0, 0
+	minor, pat := 0, 0
 	if len(nums) >= 2 {
-		min = nums[1]
+		minor = nums[1]
 	}
 	if len(nums) >= 3 {
 		pat = nums[2]
@@ -627,7 +627,7 @@ func parseVersionNumbers(lang, raw string) (int, int, int) {
 	if maj < 1 {
 		maj = 1
 	}
-	return maj, min, pat
+	return maj, minor, pat
 }
 
 func normalizeOSFamily(osFamily, osName string) string {
@@ -752,14 +752,15 @@ func applyRawLinux(snap *SysInfoSnapshot) {
 
 	// Process metrics from /proc/self/status
 	if rl.SelfStatus != "" && snap.Process != nil {
-		for _, line := range strings.Split(rl.SelfStatus, "\n") {
-			if strings.HasPrefix(line, "PPid:") && snap.Process.PPID == nil {
+		for line := range strings.SplitSeq(rl.SelfStatus, "\n") {
+			switch {
+			case strings.HasPrefix(line, "PPid:") && snap.Process.PPID == nil:
 				if f := strings.Fields(strings.TrimPrefix(line, "PPid:")); len(f) > 0 {
 					if v, err := strconv.Atoi(f[0]); err == nil {
 						snap.Process.PPID = &v
 					}
 				}
-			} else if strings.HasPrefix(line, "Uid:") && snap.Process.UID == nil {
+			case strings.HasPrefix(line, "Uid:") && snap.Process.UID == nil:
 				if f := strings.Fields(strings.TrimPrefix(line, "Uid:")); len(f) > 0 {
 					if v, err := strconv.Atoi(f[0]); err == nil {
 						snap.Process.UID = &v
@@ -767,7 +768,7 @@ func applyRawLinux(snap *SysInfoSnapshot) {
 						snap.Process.IsPrivileged = &priv
 					}
 				}
-			} else if strings.HasPrefix(line, "Gid:") && snap.Process.GID == nil {
+			case strings.HasPrefix(line, "Gid:") && snap.Process.GID == nil:
 				if f := strings.Fields(strings.TrimPrefix(line, "Gid:")); len(f) > 0 {
 					if v, err := strconv.Atoi(f[0]); err == nil {
 						snap.Process.GID = &v
@@ -959,9 +960,9 @@ func NormalizeSnapshot(snap *SysInfoSnapshot, opts ParseDiagOptions) {
 
 	// 2. Normalize Runtime version, OS family, arch, bitness
 	if snap.Runtime.Major < 1 {
-		maj, min, pat := parseVersionNumbers(snap.Runtime.Language, snap.Runtime.LanguageVersion)
+		maj, minor, pat := parseVersionNumbers(snap.Runtime.Language, snap.Runtime.LanguageVersion)
 		snap.Runtime.Major = maj
-		snap.Runtime.Minor = &min
+		snap.Runtime.Minor = &minor
 		snap.Runtime.Patch = &pat
 	}
 	osNameStr := ""
@@ -1076,11 +1077,12 @@ func NormalizeSnapshot(snap *SysInfoSnapshot, opts ParseDiagOptions) {
 		snap.Capabilities.ConnectionMode = "inbound_mount"
 	}
 	if snap.Capabilities.StagingMode == "" {
-		if snap.Capabilities.MemoryResident {
+		switch {
+		case snap.Capabilities.MemoryResident:
 			snap.Capabilities.StagingMode = "memory"
-		} else if snap.Capabilities.SharedMemory != nil && *snap.Capabilities.SharedMemory != "" {
+		case snap.Capabilities.SharedMemory != nil && *snap.Capabilities.SharedMemory != "":
 			snap.Capabilities.StagingMode = "shared_memory"
-		} else {
+		default:
 			snap.Capabilities.StagingMode = "stageless"
 		}
 	}
@@ -1202,17 +1204,17 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	sanitizeSlice(snap.Meta.ProbeWarnings)
 
 	snap.Identity.InstanceFingerprint = SanitizeControlChars(snap.Identity.InstanceFingerprint, false)
-	sanitizePtr(snap.Identity.HostInstanceID, false)
-	sanitizePtr(snap.Identity.WorkerID, false)
+	sanitizePtr(snap.Identity.HostInstanceID)
+	sanitizePtr(snap.Identity.WorkerID)
 
 	snap.Runtime.LanguageVersion = SanitizeControlChars(snap.Runtime.LanguageVersion, false)
-	sanitizePtr(snap.Runtime.Implementation, false)
-	sanitizePtr(snap.Runtime.Vendor, false)
+	sanitizePtr(snap.Runtime.Implementation)
+	sanitizePtr(snap.Runtime.Vendor)
 	snap.Runtime.Framework = SanitizeControlChars(snap.Runtime.Framework, false)
-	sanitizePtr(snap.Runtime.Container, false)
+	sanitizePtr(snap.Runtime.Container)
 	snap.Runtime.SAPIOrHost = SanitizeControlChars(snap.Runtime.SAPIOrHost, false)
-	sanitizePtr(snap.Runtime.Charset, false)
-	sanitizePtr(snap.Runtime.Timezone, false)
+	sanitizePtr(snap.Runtime.Charset)
+	sanitizePtr(snap.Runtime.Timezone)
 	sanitizeSlice(snap.Runtime.ConfigPaths)
 
 	if snap.Runtime.Details != nil && snap.Runtime.Details.JVM != nil {
@@ -1220,26 +1222,26 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	}
 
 	snap.Host.Hostname = SanitizeControlChars(snap.Host.Hostname, false)
-	sanitizePtr(snap.Host.OSName, false)
-	sanitizePtr(snap.Host.OSVersion, false)
-	sanitizePtr(snap.Host.KernelVersion, false)
+	sanitizePtr(snap.Host.OSName)
+	sanitizePtr(snap.Host.OSVersion)
+	sanitizePtr(snap.Host.KernelVersion)
 
 	if snap.Process != nil {
-		sanitizePtr(snap.Process.User, false)
-		sanitizePtr(snap.Process.Group, false)
+		sanitizePtr(snap.Process.User)
+		sanitizePtr(snap.Process.Group)
 	}
 	if snap.Container != nil {
-		sanitizePtr(snap.Container.ContainerID, false)
-		sanitizePtr(snap.Container.K8sNamespace, false)
-		sanitizePtr(snap.Container.K8sPodName, false)
+		sanitizePtr(snap.Container.ContainerID)
+		sanitizePtr(snap.Container.K8sNamespace)
+		sanitizePtr(snap.Container.K8sPodName)
 	}
 	if snap.Filesystem != nil {
 		snap.Filesystem.PathSeparator = SanitizeControlChars(snap.Filesystem.PathSeparator, false)
 		snap.Filesystem.LineSeparator = SanitizeControlChars(snap.Filesystem.LineSeparator, true)
-		sanitizePtr(snap.Filesystem.WorkingDir, false)
-		sanitizePtr(snap.Filesystem.AppRoot, false)
-		sanitizePtr(snap.Filesystem.TempDir, false)
-		sanitizePtr(snap.Filesystem.OpenBasedir, false)
+		sanitizePtr(snap.Filesystem.WorkingDir)
+		sanitizePtr(snap.Filesystem.AppRoot)
+		sanitizePtr(snap.Filesystem.TempDir)
+		sanitizePtr(snap.Filesystem.OpenBasedir)
 		sanitizeSlice(snap.Filesystem.KnownLogDirs)
 		for i := range snap.Filesystem.Mounts {
 			snap.Filesystem.Mounts[i].Path = SanitizeControlChars(snap.Filesystem.Mounts[i].Path, false)
@@ -1247,8 +1249,8 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	}
 	if snap.Network != nil {
 		sanitizeSlice(snap.Network.LocalIPs)
-		sanitizePtr(snap.Network.HTTPServerSoftware, false)
-		sanitizePtr(snap.Network.HTTPProtocol, false)
+		sanitizePtr(snap.Network.HTTPServerSoftware)
+		sanitizePtr(snap.Network.HTTPProtocol)
 		sanitizeSlice(snap.Network.ProxyHeaderNames)
 		sanitizeSlice(snap.Network.AffinityCookieNames)
 		snap.Network.OutboundProxy = nil
@@ -1506,9 +1508,10 @@ func ToLegacySnapshot(s *SysInfoSnapshot) LegacySnapshot {
 		Major:      s.Runtime.Major,
 	}
 	if s.Memory != nil {
-		if s.Memory.Model == MemoryModelProcessHeap {
+		switch s.Memory.Model {
+		case MemoryModelProcessHeap:
 			out.HeapUsedBytes = s.Memory.HeapUsedBytes
-		} else if s.Memory.Model == MemoryModelRequestScoped {
+		case MemoryModelRequestScoped:
 			out.RequestAllocatedBytes = s.Memory.RequestAllocatedBytes
 		}
 	}

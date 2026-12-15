@@ -96,7 +96,7 @@ func newPluginTestServer(t *testing.T) *pluginTestServer {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		flags := uint8(envelope.FlagResponse)
+		flags := envelope.FlagResponse
 		if status, _ := ntlv.GetString(response, "status"); status == "error" {
 			flags |= envelope.FlagError
 		}
@@ -166,18 +166,6 @@ func (s *pluginTestServer) request(t *testing.T, index int) pluginTestRequest {
 		t.Fatalf("request %d missing; recorded %d", index, len(s.requests))
 	}
 	return s.requests[index]
-}
-
-func (s *pluginTestServer) requestCount(op string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	count := 0
-	for _, request := range s.requests {
-		if request.op == op {
-			count++
-		}
-	}
-	return count
 }
 
 func (s *pluginTestServer) session(t *testing.T) EndpointSession {
@@ -340,8 +328,14 @@ func TestPluginErrorMetadataAndConcurrentRegistration(t *testing.T) {
 	if replaced == sessions[0] {
 		t.Fatal("changed endpoint must replace session")
 	}
-	old := sessions[0].(*endpointSession)
-	newSession := replaced.(*endpointSession)
+	old, ok := sessions[0].(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected session type %T", sessions[0])
+	}
+	newSession, ok := replaced.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected replacement session type %T", replaced)
+	}
 	if old.instances == newSession.instances {
 		t.Fatal("replacement must not retain the old instance cache")
 	}

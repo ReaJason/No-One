@@ -67,7 +67,7 @@ func TestNTLVRoundTripAllTagsAndBoundaries(t *testing.T) {
 func TestNTLVDoSGuardrails(t *testing.T) {
 	// 1. Depth exceeded (17 nested lists)
 	depthRaw := make([]byte, 0, 18*5+1)
-	for i := 0; i < MaxNTLVDepth+1; i++ {
+	for range MaxNTLVDepth + 1 {
 		depthRaw = append(depthRaw, TagList, 0, 0, 0, 1)
 	}
 	depthRaw = append(depthRaw, TagNull)
@@ -77,7 +77,7 @@ func TestNTLVDoSGuardrails(t *testing.T) {
 
 	// 2. Exact MaxNTLVDepth (16) succeeds
 	okDepth := make([]byte, 0, 17*5+1)
-	for i := 0; i < MaxNTLVDepth; i++ {
+	for range MaxNTLVDepth {
 		okDepth = append(okDepth, TagList, 0, 0, 0, 1)
 	}
 	okDepth = append(okDepth, TagNull)
@@ -101,7 +101,7 @@ func TestNTLVDoSGuardrails(t *testing.T) {
 	// 4. MaxElements exceeded
 	tooMany := make([]byte, 0, 5+MaxNTLVElements+1)
 	tooMany = append(tooMany, TagList, 0x00, 0x00, byte((MaxNTLVElements>>8)&0xff), byte(MaxNTLVElements&0xff))
-	for i := 0; i < MaxNTLVElements; i++ {
+	for range MaxNTLVElements {
 		tooMany = append(tooMany, TagNull)
 	}
 	// Root list (1) + MaxNTLVElements children = MaxNTLVElements + 1

@@ -69,12 +69,11 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		if spec.InputType == nil || spec.InputType.Kind() != reflect.Struct {
 			t.Errorf("tool %q InputType must be a struct, got %v", spec.Name, spec.InputType)
 		} else {
-			for i := 0; i < spec.InputType.NumField(); i++ {
-				field := spec.InputType.Field(i)
+			for field := range spec.InputType.Fields() {
 				if !field.IsExported() {
 					continue
 				}
-				jsonTag := strings.Split(field.Tag.Get("json"), ",")[0]
+				jsonTag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 				if jsonTag == "" || jsonTag == "-" {
 					t.Errorf("tool %q arg field %s missing json tag", spec.Name, field.Name)
 				}
@@ -214,12 +213,11 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		if schemaDoc.Type != "object" {
 			t.Errorf("tool %q InputSchema.type = %q, want object", spec.Name, schemaDoc.Type)
 		}
-		for i := 0; i < spec.InputType.NumField(); i++ {
-			field := spec.InputType.Field(i)
+		for field := range spec.InputType.Fields() {
 			if !field.IsExported() {
 				continue
 			}
-			jsonName := strings.Split(field.Tag.Get("json"), ",")[0]
+			jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			prop, ok := schemaDoc.Properties[jsonName]
 			if !ok {
 				t.Errorf("tool %q InputSchema missing property %q", spec.Name, jsonName)

@@ -168,7 +168,7 @@ func TestFileStoreConcurrentAccess(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 8*40)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		wg.Add(1)
 		payload := pskA
 		if i%2 == 1 {
@@ -176,7 +176,7 @@ func TestFileStoreConcurrentAccess(t *testing.T) {
 		}
 		go func(p []byte) {
 			defer wg.Done()
-			for j := 0; j < 20; j++ {
+			for range 20 {
 				if err := store.Put("site", p); err != nil {
 					errCh <- err
 					return

@@ -55,7 +55,7 @@ func writeInteropJSON(t *testing.T, path string, value any) {
 	if err != nil {
 		t.Fatalf("marshal %s: %v", path, err)
 	}
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
@@ -134,7 +134,7 @@ func TestGeneratePluginFixtures(t *testing.T) {
 		}
 		return data
 	}
-	if err := os.MkdirAll(testdataDir(), 0755); err != nil {
+	if err := os.MkdirAll(testdataDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fixture := buildDotNetPluginFixture(t,
@@ -146,7 +146,7 @@ func TestGeneratePluginFixtures(t *testing.T) {
 }
 
 func TestGenerateGoldenVectorPluginInputs(t *testing.T) {
-	if err := os.MkdirAll(testdataDir(), 0755); err != nil {
+	if err := os.MkdirAll(testdataDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, runtime := range []string{"php", "asp"} {
@@ -156,7 +156,7 @@ func TestGenerateGoldenVectorPluginInputs(t *testing.T) {
 			t.Fatalf("read golden vectors: %v", err)
 		}
 		path := filepath.Join(testdataDir(), "plugin_fixture_"+runtime+".json")
-		if err := os.WriteFile(path, data, 0644); err != nil {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -260,7 +260,7 @@ type nodeBridge struct {
 	stdout  io.ReadCloser
 	lines   chan string
 	errors  chan error
-	done    chan error
+	done    chan struct{}
 	address string
 }
 
@@ -303,9 +303,14 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.clos
 	vectors, _ := goldenVectors(t)
 	command := exec.Command("node", "-e", bridge)
 	command.Dir = repoRoot()
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = listener.Close()
+		t.Fatalf("unexpected listener address type %T", listener.Addr())
+	}
 	command.Env = append(os.Environ(),
 		"NNEP_PSK="+vectors.Keys.PSKHex, "NNEP_BASE="+vectors.Keys.SiteBaseIDHex,
-		"NNEP_PORT="+fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
+		"NNEP_PORT="+fmt.Sprint(tcpAddr.Port),
 		"APP_ENV=lab-isolated", testSecretEnvKey+"="+testSecretEnvVal,
 	)
 	stdin, err := command.StdinPipe()
@@ -323,7 +328,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.clos
 		_ = listener.Close()
 		t.Fatal(err)
 	}
-	bridgeState := &nodeBridge{command: command, stdin: stdin, stdout: stdout, lines: make(chan string), errors: make(chan error, 1), done: make(chan error, 1), address: listener.Addr().String()}
+	bridgeState := &nodeBridge{command: command, stdin: stdin, stdout: stdout, lines: make(chan string), errors: make(chan error, 1), done: make(chan struct{}), address: listener.Addr().String()}
 	go func() {
 		buffer := make([]byte, 64)
 		for {
@@ -337,7 +342,10 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.clos
 			}
 		}
 	}()
-	go func() { bridgeState.done <- command.Wait() }()
+	go func() {
+		_ = command.Wait()
+		close(bridgeState.done)
+	}()
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +401,7 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 	tempDir := t.TempDir()
 	path := filepath.Join(tempDir, "sample.bin")
 	content := []byte{'N', 'N', 'E', 'P', 2, 0, 0xfe, 0xff}
-	if err := os.WriteFile(path, content, 0600); err != nil {
+	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stat, err := endpoint.CallAPI(ctx, "fs.stat_read", map[string]any{"path": path, "offset": int64(2), "limit": int64(3)})
@@ -443,15 +451,15 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diag, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
+	diagResult, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
 		PluginID: diag.DiagPluginID, PluginVer: diag.DiagPluginVersion, Payload: diagPayload,
 		Args: map[string]any{"scope": "basic", "options": map[string]any{"include_env": true}},
 	})
-	if err != nil || !diag.OK {
-		t.Fatalf("diag.sys_info invocation: %+v err=%v", diag, err)
+	if err != nil || !diagResult.OK {
+		t.Fatalf("diag.sys_info invocation: %+v err=%v", diagResult, err)
 	}
-	if snapshot, _ := ntlv.GetString(diag.Data, "data"); !strings.Contains(snapshot, `"language":"nodejs"`) {
-		t.Fatalf("diagnostic runtime mismatch: %v", diag.Data)
+	if snapshot, _ := ntlv.GetString(diagResult.Data, "data"); !strings.Contains(snapshot, `"language":"nodejs"`) {
+		t.Fatalf("diagnostic runtime mismatch: %v", diagResult.Data)
 	}
 	unloaded, err := endpoint.PluginUnload(ctx, "*")
 	if err != nil || unloaded.Unloaded != 2 {
@@ -517,7 +525,7 @@ func TestLiveNodeWebSocketStreams(t *testing.T) {
 	for i := range content {
 		content[i] = byte(i * 31)
 	}
-	if err := os.WriteFile(path, content, 0600); err != nil {
+	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fsPayload, err := os.ReadFile(filepath.Join(repoRoot(), "internal", "assets", "dist", "plugins", "fs_manager.js"))

@@ -96,7 +96,7 @@ func (k *KeychainStore) Delete(ref string) error {
 	return nil
 }
 
-func (k *KeychainStore) PutSecret(ref string, value string) error {
+func (k *KeychainStore) PutSecret(ref, value string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("keychain store requires macOS")
 	}
@@ -262,7 +262,7 @@ func (f *FileStore) Delete(ref string) error {
 	return err
 }
 
-func (f *FileStore) PutSecret(ref string, value string) error {
+func (f *FileStore) PutSecret(ref, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := writeSecretFileAtomic(f.PathFor(ref), []byte(hex.EncodeToString([]byte(value)))); err != nil {

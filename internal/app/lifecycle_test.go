@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -75,7 +76,7 @@ func TestDraftPSKExpirationAndEviction(t *testing.T) {
 
 	// Exceeding maxActiveDraftPSKs evicts oldest entries while keeping newest valid
 	var firstID, lastID string
-	for i := 0; i < maxActiveDraftPSKs+3; i++ {
+	for i := range maxActiveDraftPSKs + 3 {
 		id, _, err := svc.createDraftPSK()
 		if err != nil {
 			t.Fatalf("createDraftPSK[%d]: %v", i, err)
@@ -255,9 +256,7 @@ func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 		}
 		mu.Lock()
 		counts := map[string]int{}
-		for pid, count := range pluginPayloads {
-			counts[pid] = count
-		}
+		maps.Copy(counts, pluginPayloads)
 		mu.Unlock()
 		t.Fatalf("timed out waiting for concurrent plugin executions: errors=%v payload_counts=%v", execErrors, counts)
 	}

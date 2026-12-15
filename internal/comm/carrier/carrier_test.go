@@ -10,14 +10,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"noone/internal/comm/bootstrap"
-	"noone/internal/comm/ntlv"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"noone/internal/comm/bootstrap"
+	"noone/internal/comm/ntlv"
 
 	"github.com/coder/websocket"
 

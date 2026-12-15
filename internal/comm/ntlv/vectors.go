@@ -321,7 +321,7 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 
 	// Build a 17-level nested list (> MaxNTLVDepth=16) manually.
 	depthBytes := make([]byte, 0, 18*5+1)
-	for i := 0; i < MaxNTLVDepth+1; i++ {
+	for range MaxNTLVDepth + 1 {
 		depthBytes = append(depthBytes, TagList, 0x00, 0x00, 0x00, 0x01)
 	}
 	depthBytes = append(depthBytes, TagNull)
@@ -392,5 +392,5 @@ func WriteGoldenVectorsJSON(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return os.WriteFile(path, data, 0o644)
 }

@@ -321,7 +321,7 @@ func (s *endpointSession) Capabilities(ctx context.Context) (*handshake.Endpoint
 	return s.Handshake(ctx)
 }
 
-func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bootID string, now time.Time) bool {
+func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bootID string, now time.Time) {
 	restarted := s.instances.Observe(epID, bootID, now)
 	s.mu.Lock()
 	if s.caps != nil && bootID != "" && s.caps.BootInstanceID != "" && s.caps.BootInstanceID != bootID {
@@ -341,7 +341,6 @@ func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bo
 	if restarted {
 		s.closeMux()
 	}
-	return restarted
 }
 
 func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCapabilities, error) {
@@ -784,8 +783,8 @@ func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID 
 	}
 }
 
-func (s *endpointSession) unaryRPC(ctx context.Context, mode, flags uint8, payloadMap map[string]any) (envelope.Header, map[string]any, error) {
-	return s.unaryRPCWithCarrier(ctx, mode, flags, payloadMap, false)
+func (s *endpointSession) unaryRPC(ctx context.Context, payloadMap map[string]any) (envelope.Header, map[string]any, error) {
+	return s.unaryRPCWithCarrier(ctx, envelope.ModeUnaryRPC, 0, payloadMap, false)
 }
 
 func (s *endpointSession) unaryRPCWithCarrier(ctx context.Context, mode, flags uint8, payloadMap map[string]any, unaryOnly bool) (envelope.Header, map[string]any, error) {

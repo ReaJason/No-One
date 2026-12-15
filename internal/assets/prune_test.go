@@ -1,6 +1,7 @@
 package assets_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,7 +20,7 @@ func TestPruneMuxSource(t *testing.T) {
 	if err != nil || got != source {
 		t.Fatalf("PruneMuxSource resident = %q, %v", got, err)
 	}
-	if _, err := assets.PruneMuxSource("@mux:begin\n", true); err != assets.ErrUnbalancedMuxMarkers {
+	if _, err := assets.PruneMuxSource("@mux:begin\n", true); !errors.Is(err, assets.ErrUnbalancedMuxMarkers) {
 		t.Fatalf("unbalanced marker error = %v, want %v", err, assets.ErrUnbalancedMuxMarkers)
 	}
 }
@@ -52,7 +53,7 @@ func TestPruneMuxSourceRejectsCommentMarkerImbalance(t *testing.T) {
 		"/* @mux:begin */\ncode\n",
 		"code\n/* @mux:end */\n",
 	} {
-		if _, err := assets.PruneMuxSource(source, true); err != assets.ErrUnbalancedMuxMarkers {
+		if _, err := assets.PruneMuxSource(source, true); !errors.Is(err, assets.ErrUnbalancedMuxMarkers) {
 			t.Fatalf("PruneMuxSource(%q) error = %v", source, err)
 		}
 	}

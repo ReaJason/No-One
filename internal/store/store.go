@@ -578,7 +578,7 @@ func (s *Store) hasColumnBeforeMigration(table, column string) bool {
 			return true
 		}
 	}
-	return false
+	return rows.Err() != nil
 }
 
 // ensureSitesRuntimeSupportsASP upgrades legacy sites tables whose CHECK constraint omitted 'asp'.
@@ -850,19 +850,19 @@ func (s *Store) DeleteSiteGroupCascade(ctx context.Context, id string) ([]string
 	if err != nil {
 		return nil, 0, err
 	}
+	defer func() { _ = rows.Close() }()
 	deletedIDs := []string{}
 	for rows.Next() {
 		var gid string
 		if err := rows.Scan(&gid); err != nil {
-			_ = rows.Close()
 			return nil, 0, err
 		}
 		deletedIDs = append(deletedIDs, gid)
 	}
-	if err := rows.Close(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Close(); err != nil {
 		return nil, 0, err
 	}
 
@@ -1292,7 +1292,7 @@ func (s *Store) GetTrafficProfile(ctx context.Context, id string) (*TrafficProfi
 func (s *Store) CreateTrafficProfile(ctx context.Context, profile TrafficProfileRecord) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO traffic_profiles (id, name, description, builtin, spec_json, contract_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, profile.ID, profile.Name, profile.Description, boolToInt(profile.Builtin), profile.SpecJSON, profile.ContractHash, profile.CreatedAt, profile.UpdatedAt)
 	if err != nil && sqlitedb.IsUniqueConstraint(err) {
-		return fmt.Errorf("%w: %v", ErrConflict, err)
+		return fmt.Errorf("%w: %w", ErrConflict, err)
 	}
 	return err
 }
@@ -1318,7 +1318,7 @@ func (s *Store) UpdateTrafficProfile(ctx context.Context, profile TrafficProfile
 	res, err := s.db.ExecContext(ctx, `UPDATE traffic_profiles SET name = ?, description = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 0`, profile.Name, profile.Description, profile.SpecJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
 	if err != nil {
 		if sqlitedb.IsUniqueConstraint(err) {
-			return fmt.Errorf("%w: %v", ErrConflict, err)
+			return fmt.Errorf("%w: %w", ErrConflict, err)
 		}
 		return err
 	}
@@ -1906,10 +1906,7 @@ func (s *Store) ListActivityFiltered(ctx context.Context, f ActivityFilter) ([]A
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	offset := f.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(f.Offset, 0)
 	whereClause, args := buildActivityWhere(f)
 	args = append(args, limit, offset)
 	q := `SELECT id, created_at, actor_type, client_id, request_id, action, target_site_id, target_path, decision, result_code, details_json
@@ -1980,11 +1977,4 @@ func nonNilStrings(s []string) []string {
 		return []string{}
 	}
 	return s
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

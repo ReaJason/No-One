@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -224,7 +225,7 @@ type cachedPluginClient struct {
 	javaPayloads map[string][]byte
 }
 
-func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys envelope.DerivedKeys, pluginID string) (payload []byte, entry string, pluginVer string, err error) {
+func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys envelope.DerivedKeys, pluginID string) (payload []byte, entry, pluginVer string, err error) {
 	switch pluginID {
 	case diag.DiagPluginID:
 		payload, entry, err = assets.DiagPluginArtifact(site.Runtime)
@@ -385,7 +386,7 @@ func Open(opts Options) (*Service, error) {
 	if err := svc.recoverLegacyQueryParamNames(context.Background()); err != nil {
 		if markErr := svc.Store().MarkSchemaMigrationPending(); markErr != nil {
 			_ = svc.Close()
-			return nil, fmt.Errorf("recover legacy query parameter names: %w (mark migration pending: %v)", err, markErr)
+			return nil, fmt.Errorf("recover legacy query parameter names: %w (mark migration pending: %w)", err, markErr)
 		}
 		_ = svc.Close()
 		return nil, fmt.Errorf("recover legacy query parameter names: %w", err)
@@ -648,11 +649,10 @@ func (s *Service) recoverLegacyQueryParamNames(ctx context.Context) error {
 	for _, id := range ids {
 		raw, err := s.getCustomQueryParams(id)
 		if err != nil {
-			if errors.Is(err, secrets.ErrNotFound) {
-				raw = map[string]string{}
-			} else {
+			if !errors.Is(err, secrets.ErrNotFound) {
 				return fmt.Errorf("site %s: %w", id, err)
 			}
+			raw = map[string]string{}
 		}
 		names := carrier.SortedQueryParamNames(raw)
 		if err := s.store.RecoverQueryParamMetadata(ctx, id, names); err != nil {
@@ -774,14 +774,14 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	}
 	if in.TrafficProfile != nil {
 		if err := in.TrafficProfile.ValidateForStorage(); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
 			in.TrafficProfile.ID = newID("traffic")
 		}
 		profile, profileErr := in.TrafficProfile.WithHash()
 		if profileErr != nil {
-			return nil, fmt.Errorf("%w: invalid traffic profile: %v", ErrInvalidInput, profileErr)
+			return nil, fmt.Errorf("%w: invalid traffic profile: %w", ErrInvalidInput, profileErr)
 		}
 		in.TrafficProfile = &profile
 	}
@@ -797,19 +797,20 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	credRef := "noone:site:" + id
 	var psk []byte
 	draftID := strings.TrimSpace(in.DraftID)
-	if strings.TrimSpace(in.PSKHex) != "" {
+	switch {
+	case strings.TrimSpace(in.PSKHex) != "":
 		decoded, decodeErr := hex.DecodeString(strings.TrimSpace(in.PSKHex))
 		if decodeErr != nil || len(decoded) != 32 {
 			return nil, fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
 		}
 		psk = decoded
-	} else if draftID != "" {
+	case draftID != "":
 		resolved, resErr := s.resolveDraftPSK(draftID)
 		if resErr != nil {
 			return nil, resErr
 		}
 		psk = resolved
-	} else {
+	default:
 		var genErr error
 		psk, genErr = secrets.GeneratePSK()
 		if genErr != nil {
@@ -997,14 +998,14 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	}
 	if in.TrafficProfile != nil {
 		if err := in.TrafficProfile.ValidateForStorage(); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
 			in.TrafficProfile.ID = site.ID + "-traffic"
 		}
 		profile, profileErr := in.TrafficProfile.WithHash()
 		if profileErr != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, profileErr)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, profileErr)
 		}
 		site.TrafficProfile = &profile
 		site.TrafficProfileID = profile.ID
@@ -1194,7 +1195,8 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 	}
 	hexStr := hex.EncodeToString(psk)
 	var gen *scriptgen.GeneratedScript
-	if rt == "java" && javaOpts != nil {
+	switch {
+	case rt == "java" && javaOpts != nil:
 		options := *javaOpts
 		if trafficProfile != nil {
 			options.TrafficProfile = trafficProfile
@@ -1203,9 +1205,9 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 			options.TrafficProfile = &defaultProfile
 		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, rt, profile, hexStr, &options)
-	} else if trafficProfile == nil || isDefaultTrafficProfile(trafficProfile) {
+	case trafficProfile == nil || isDefaultTrafficProfile(trafficProfile):
 		gen, err = scriptgen.GenerateWithProfile(rt, profile, hexStr)
-	} else {
+	default:
 		gen, err = scriptgen.GenerateWithTrafficProfile(rt, profile, hexStr, trafficProfile)
 	}
 	if err != nil {
@@ -1549,7 +1551,7 @@ func (s *Service) resolveSiteScriptTrafficProfile(ctx context.Context, siteID st
 	if override != nil {
 		withHash, err := override.WithHash()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		return &withHash, nil
 	}
@@ -1613,7 +1615,7 @@ func decodeArtifactBytes(art scriptgen.ScriptArtifact) ([]byte, error) {
 	case "base64":
 		decoded, err := base64.StdEncoding.DecodeString(art.Content)
 		if err != nil {
-			return nil, fmt.Errorf("%w: decode base64 artifact %q: %v", javagen.ErrIntegrity, art.Filename, err)
+			return nil, fmt.Errorf("%w: decode base64 artifact %q: %w", javagen.ErrIntegrity, art.Filename, err)
 		}
 		return decoded, nil
 	default:
@@ -1629,7 +1631,8 @@ func sanitizeArtifactFilename(name string) (string, error) {
 	return trimmed, nil
 }
 
-func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(dest string, data []byte) error {
+	const perm = 0o600
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -1701,7 +1704,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 
 	if len(gen.Artifacts) == 0 {
 		contentBytes := []byte(gen.Content)
-		if err := writeFileAtomic(safeDest, contentBytes, 0o600); err != nil {
+		if err := writeFileAtomic(safeDest, contentBytes); err != nil {
 			return nil, "", err
 		}
 		return &DownloadedScript{
@@ -1736,7 +1739,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 
 	if len(decoded) == 1 {
 		item := decoded[0]
-		if err := writeFileAtomic(safeDest, item.data, 0o600); err != nil {
+		if err := writeFileAtomic(safeDest, item.data); err != nil {
 			return nil, "", err
 		}
 		return &DownloadedScript{
@@ -1760,7 +1763,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 		if err != nil {
 			return nil, "", err
 		}
-		if err := writeFileAtomic(safeDest, zipBytes, 0o600); err != nil {
+		if err := writeFileAtomic(safeDest, zipBytes); err != nil {
 			return nil, "", err
 		}
 		entries := make([]DownloadedArtifact, len(decoded))
@@ -1810,7 +1813,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 
 	written := make([]DownloadedArtifact, len(decoded))
 	for i, item := range decoded {
-		if err := writeFileAtomic(destPaths[i], item.data, 0o600); err != nil {
+		if err := writeFileAtomic(destPaths[i], item.data); err != nil {
 			return nil, "", err
 		}
 		written[i] = DownloadedArtifact{
@@ -2352,8 +2355,8 @@ func (s *Service) failRun(ctx context.Context, actor Actor, runID, siteID string
 		Decision:     "allow",
 		ResultCode:   code,
 	}
-	// Use background context so DB update succeeds even when caller ctx timed out
-	_ = s.store.FailCollectionRun(context.Background(), runID, siteID, code, detail, act)
+	// Use detached context so DB update succeeds even when caller ctx timed out
+	_ = s.store.FailCollectionRun(detachedContext(ctx), runID, siteID, code, detail, act)
 }
 
 func buildCompactSummary(runID, collectedAt string, snap *diag.SysInfoSnapshot) string {
@@ -2361,10 +2364,7 @@ func buildCompactSummary(runID, collectedAt string, snap *diag.SysInfoSnapshot) 
 	if snap == nil {
 		return header
 	}
-	budget := 2048 - len(header)
-	if budget < 256 {
-		budget = 256
-	}
+	budget := max(2048-len(header), 256)
 	compact, err := diag.BuildLLMCompactView(snap, budget)
 	if err != nil {
 		return header
@@ -2613,8 +2613,7 @@ func (s *Service) FilePathExistsWithRoots(ctx context.Context, siteID, remotePat
 	if err == nil {
 		return true, nil
 	}
-	var fsErr *fsmanager.Error
-	if errors.As(err, &fsErr) {
+	if fsErr, ok := errors.AsType[*fsmanager.Error](err); ok {
 		switch fsErr.Code {
 		case "path_not_found":
 			return false, nil
@@ -3812,16 +3811,14 @@ func (s *Service) AuthorizeMCPPlugin(ctx context.Context, siteID, requiredScope 
 	if IsMCPSitePermissionExpired(perm, time.Now().UTC()) {
 		return nil, ErrPluginAuthExpired
 	}
-	for _, sc := range perm.Scopes {
-		if sc == requiredScope {
-			return perm.AllowedRoots, nil
-		}
+	if slices.Contains(perm.Scopes, requiredScope) {
+		return perm.AllowedRoots, nil
 	}
 	return nil, ErrPluginNotAuthorized
 }
 
 // EffectiveSitePluginPermission returns active scopes & roots for a site (empty if ungranted or expired).
-func (s *Service) EffectiveSitePluginPermission(ctx context.Context, siteID string) (scopes []string, roots []string, expiresAt *string, expired bool) {
+func (s *Service) EffectiveSitePluginPermission(ctx context.Context, siteID string) (scopes, roots []string, expiresAt *string, expired bool) {
 	perm, err := s.store.GetMCPSitePermission(ctx, siteID)
 	if err != nil || perm == nil {
 		return []string{}, []string{}, nil, false
@@ -3885,12 +3882,19 @@ func (s *Service) LogActivity(ctx context.Context, actor Actor, action, siteID, 
 	s.logActivity(ctx, actor, action, siteID, "", "allow", resultCode)
 }
 
+func detachedContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
+}
+
 func (s *Service) logActivity(ctx context.Context, actor Actor, action, siteID, targetPath, decision, resultCode string) {
 	actType := actor.Type
 	if actType != "mcp" {
 		actType = "admin"
 	}
-	_ = s.store.AppendActivity(context.Background(), store.ActivityEntry{
+	_ = s.store.AppendActivity(detachedContext(ctx), store.ActivityEntry{
 		ID:           newID("act"),
 		CreatedAt:    nowRFC3339(),
 		ActorType:    actType,
@@ -3945,20 +3949,16 @@ func errorCodeOf(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}
-	var te *carrier.TransportError
-	if errors.As(err, &te) {
-		return string(te.Code)
+	if te, ok := errors.AsType[*carrier.TransportError](err); ok {
+		return te.Code
 	}
-	var fe *fsmanager.Error
-	if errors.As(err, &fe) {
+	if fe, ok := errors.AsType[*fsmanager.Error](err); ok {
 		return fe.Code
 	}
-	var ce *cmdexec.Error
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*cmdexec.Error](err); ok {
 		return ce.Code
 	}
-	var pe *session.PluginError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*session.PluginError](err); ok {
 		return pe.Code
 	}
 	switch {

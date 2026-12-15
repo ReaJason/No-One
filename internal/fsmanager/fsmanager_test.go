@@ -244,10 +244,7 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 				return map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("disk interrupted")}
 			}
 			cs, _ := strconv.Atoi(string(args["chunk_size"]))
-			end := off + cs
-			if end > len(data) {
-				end = len(data)
-			}
+			end := min(off+cs, len(data))
 			eof := "0"
 			shaHex := ""
 			if end >= len(data) {
@@ -554,10 +551,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 			}
 			off, _ := strconv.Atoi(string(args["offset"]))
 			cs, _ := strconv.Atoi(string(args["chunk_size"]))
-			end := off + cs
-			if end > len(data) {
-				end = len(data)
-			}
+			end := min(off+cs, len(data))
 			eof := "0"
 			resp := map[string][]byte{
 				"ok":            []byte("1"),
@@ -917,10 +911,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 			if off > len(data) {
 				off = len(data)
 			}
-			end := off + cs
-			if end > len(data) {
-				end = len(data)
-			}
+			end := min(off+cs, len(data))
 			eof := "0"
 			if end >= len(data) {
 				eof = "1"
@@ -1091,10 +1082,7 @@ func TestOneMiBChunkTransferClampsFrameAndDowngradesDownload(t *testing.T) {
 				}
 			}
 			off, _ := strconv.Atoi(string(args["offset"]))
-			end := off + cs
-			if end > len(stored) {
-				end = len(stored)
-			}
+			end := min(off+cs, len(stored))
 			chunk := stored[off:end]
 			eof := end >= len(stored)
 			out := map[string][]byte{
@@ -1284,10 +1272,7 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 				unaryDownloadCalls.Add(1)
 				off, _ := strconv.Atoi(stringValue(args, "offset"))
 				cs, _ := strconv.Atoi(stringValue(args, "chunk_size"))
-				end := off + cs
-				if end > len(payload) {
-					end = len(payload)
-				}
+				end := min(off+cs, len(payload))
 				chunk := payload[off:end]
 				eof := end >= len(payload)
 				data := map[string]any{
@@ -1395,7 +1380,11 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				upCh := value.(chan []byte)
+				upCh, ok := value.(chan []byte)
+				if !ok {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				frames, ok := control["frames"].([]any)
 				if !ok {
 					w.WriteHeader(http.StatusBadRequest)
@@ -2038,7 +2027,11 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				upCh := value.(chan []byte)
+				upCh, ok := value.(chan []byte)
+				if !ok {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				frames, _ := control["frames"].([]any)
 				for _, item := range frames {
 					frame, ok := item.([]byte)
@@ -2274,10 +2267,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 				}
 				off, _ := strconv.Atoi(stringValue(args, "offset"))
 				cs, _ := strconv.Atoi(stringValue(args, "chunk_size"))
-				end := off + cs
-				if end > len(payload) {
-					end = len(payload)
-				}
+				end := min(off+cs, len(payload))
 				eof := "0"
 				if end >= len(payload) {
 					eof = "1"
@@ -2400,7 +2390,11 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				upCh := value.(chan []byte)
+				upCh, ok := value.(chan []byte)
+				if !ok {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				frames, ok := control["frames"].([]any)
 				if !ok {
 					w.WriteHeader(http.StatusBadRequest)

@@ -286,13 +286,13 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	}
 	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid site identity: %v", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: invalid site identity: %w", ErrInvalidInput, err)
 	}
 	siteBaseIDHex := hex.EncodeToString(siteBaseID[:])
 	if opts.TrafficProfile != nil {
 		withHash, hashErr := opts.TrafficProfile.WithHash()
 		if hashErr != nil {
-			return nil, fmt.Errorf("%w: traffic_profile: %v", ErrInvalidInput, hashErr)
+			return nil, fmt.Errorf("%w: traffic_profile: %w", ErrInvalidInput, hashErr)
 		}
 		opts.TrafficProfile = &withHash
 	}
@@ -361,7 +361,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	if opts.TrafficProfile != nil {
 		withHash, hashErr := opts.TrafficProfile.WithHash()
 		if hashErr != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, hashErr)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, hashErr)
 		}
 		expectedProfileID = withHash.ID
 		expectedProfileHash = withHash.Hash
@@ -398,10 +398,10 @@ func ValidateOptions(opts JavaOptions) error {
 	}
 	if opts.TrafficProfile != nil {
 		if err := opts.TrafficProfile.Validate(); err != nil {
-			return fmt.Errorf("%w: traffic_profile: %v", ErrInvalidInput, err)
+			return fmt.Errorf("%w: traffic_profile: %w", ErrInvalidInput, err)
 		}
 		if err := validateJavaTrafficProfile(*opts.TrafficProfile, comp); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 	}
 
@@ -454,7 +454,7 @@ func validateJavaTrafficProfile(profile traffic.TrafficProfile, component string
 		p.Protocol = traffic.ProtocolWS
 		p.Hash = ""
 		if err := p.Validate(); err != nil {
-			return fmt.Errorf("unsupported_combination raw_websocket: %v", err)
+			return fmt.Errorf("unsupported_combination raw_websocket: %w", err)
 		}
 	}
 	for _, rule := range profile.Request.Match {
@@ -704,7 +704,7 @@ func validateResponse(resp *Response, expectedConnSHA, expectedProfileID, expect
 			var err error
 			raw, err = base64.StdEncoding.DecodeString(art.Content)
 			if err != nil {
-				return fmt.Errorf("%w: artifact[%d] (%s) invalid base64: %v", ErrIntegrity, i, art.Filename, err)
+				return fmt.Errorf("%w: artifact[%d] (%s) invalid base64: %w", ErrIntegrity, i, art.Filename, err)
 			}
 		default:
 			return fmt.Errorf("%w: artifact[%d] (%s) unsupported encoding: %q", ErrIntegrity, i, art.Filename, art.Encoding)
@@ -722,11 +722,11 @@ func verifyRuntimeIntegrity(dir, expectedConnSHA string) error {
 	manifestPath := filepath.Join(dir, manifestName)
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return fmt.Errorf("%w: read %s: %v", ErrIntegrity, manifestName, err)
+		return fmt.Errorf("%w: read %s: %w", ErrIntegrity, manifestName, err)
 	}
 	var mf Manifest
 	if err := json.Unmarshal(raw, &mf); err != nil {
-		return fmt.Errorf("%w: parse %s: %v", ErrIntegrity, manifestName, err)
+		return fmt.Errorf("%w: parse %s: %w", ErrIntegrity, manifestName, err)
 	}
 	if strings.TrimSpace(mf.SchemaVersion) != SchemaVersion {
 		return fmt.Errorf("%w: manifest schema_version mismatch: got %q, want %q", ErrIntegrity, mf.SchemaVersion, SchemaVersion)
@@ -740,7 +740,7 @@ func verifyRuntimeIntegrity(dir, expectedConnSHA string) error {
 	}
 	gotJarSHA, err := fileSHA256Hex(filepath.Join(dir, cliJarName))
 	if err != nil {
-		return fmt.Errorf("%w: hash %s: %v", ErrIntegrity, cliJarName, err)
+		return fmt.Errorf("%w: hash %s: %w", ErrIntegrity, cliJarName, err)
 	}
 	if !strings.EqualFold(gotJarSHA, wantJarSHA) {
 		return fmt.Errorf("%w: %s sha256 mismatch: got %s, want %s", ErrIntegrity, cliJarName, gotJarSHA, wantJarSHA)
@@ -752,7 +752,7 @@ func verifyManifestLibs(libDir string, declared map[string]string) error {
 	entries, readLibErr := os.ReadDir(libDir)
 	if readLibErr != nil {
 		if !errors.Is(readLibErr, os.ErrNotExist) || len(declared) > 0 {
-			return fmt.Errorf("%w: read lib directory: %v", ErrIntegrity, readLibErr)
+			return fmt.Errorf("%w: read lib directory: %w", ErrIntegrity, readLibErr)
 		}
 		return nil
 	}
@@ -781,7 +781,7 @@ func verifyManifestLibs(libDir string, declared map[string]string) error {
 		}
 		gotSHA, err := fileSHA256Hex(filepath.Join(libDir, name))
 		if err != nil {
-			return fmt.Errorf("%w: hash lib/%s: %v", ErrIntegrity, name, err)
+			return fmt.Errorf("%w: hash lib/%s: %w", ErrIntegrity, name, err)
 		}
 		if !strings.EqualFold(gotSHA, wantSHA) {
 			return fmt.Errorf("%w: lib/%s sha256 mismatch: got %s, want %s", ErrIntegrity, name, gotSHA, wantSHA)

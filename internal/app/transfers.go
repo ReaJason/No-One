@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -461,7 +462,7 @@ func (m *transferManager) pruneFinishedForSiteLocked(siteID string) []string {
 	}
 	toDrop := make(map[string]bool, excess)
 	var removePaths []string
-	for i := 0; i < excess; i++ {
+	for i := range excess {
 		id := finishedIDs[i]
 		toDrop[id] = true
 		if e := m.tasks[id]; e != nil {
@@ -1107,8 +1108,8 @@ func (s *Service) ListFileTransfers(ctx context.Context, siteID, directionFilter
 
 	s.transfers.mu.Lock()
 	// Newest tasks first
-	for i := len(s.transfers.order) - 1; i >= 0; i-- {
-		entry := s.transfers.tasks[s.transfers.order[i]]
+	for _, v := range slices.Backward(s.transfers.order) {
+		entry := s.transfers.tasks[v]
 		if entry == nil || entry.task.SiteID != siteID {
 			continue
 		}

@@ -134,7 +134,7 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 			return nil, err
 		}
 		if header.Flags&envelope.FlagBootstrap == 0 {
-			if !staged || string(plain) != string(originalPlain) || header.Mode != originalHeader.Mode || header.TraceID != traceID {
+			if !staged || !bytes.Equal(plain, originalPlain) || header.Mode != originalHeader.Mode || header.TraceID != traceID {
 				return nil, errors.New("business retry did not preserve original request")
 			}
 			return sealTestResponse(t, keys, epID, header, []byte("business-response")), nil

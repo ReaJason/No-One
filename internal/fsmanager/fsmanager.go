@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -453,11 +454,12 @@ func EnsureWithinLocalDir(baseDir, destPath string) (string, error) {
 		absBase = realBase
 	}
 	var candidate string
-	if filepath.IsAbs(destPath) {
+	switch {
+	case filepath.IsAbs(destPath):
 		candidate = filepath.Clean(destPath)
-	} else if strings.HasPrefix(destPath, "/") || strings.HasPrefix(destPath, `\`) || isWindowsDrivePath(destPath) {
+	case strings.HasPrefix(destPath, "/") || strings.HasPrefix(destPath, `\`) || isWindowsDrivePath(destPath):
 		return "", &Error{Code: "permission_denied", Message: "local destination escapes workspace download directory"}
-	} else {
+	default:
 		candidate = filepath.Clean(filepath.Join(absBase, destPath))
 	}
 	// Resolve existing ancestor symlinks so a symlink inside baseDir cannot escape outside
@@ -474,8 +476,8 @@ func resolveLocalRealOrParent(p string) string {
 	if err != nil {
 		return p
 	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		return real
+	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+		return realPath
 	}
 	var tail []string
 	cur := abs
@@ -1199,10 +1201,7 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		}
 		chunks++
 		if onProgress != nil {
-			totalChunks := calcTotalChunks(expectedSize, effectiveChunkSize)
-			if totalChunks < chunks {
-				totalChunks = chunks
-			}
+			totalChunks := max(calcTotalChunks(expectedSize, effectiveChunkSize), chunks)
 			onProgress(TransferProgress{
 				TransferredBytes: offset,
 				TotalBytes:       expectedSize,
@@ -1239,36 +1238,35 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		hashResp, hashErr := c.hashFileContextWithOptions(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots, forceUnary)
 		if hashErr != nil {
 			var fe *Error
-			if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
-				// Fallback for older plugins without dedicated hash action: request trailing 0-byte EOF chunk with digest.
-				fbArgs := map[string]any{
-					"action":     []byte("download"),
-					"path":       []byte(remotePath),
-					"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
-					"chunk_size": []byte("1"),
-				}
-				if opts.ChecksumAlgorithm == ChecksumSHA256 {
-					fbArgs["with_sha256"] = []byte("1")
-				} else {
-					fbArgs["with_md5"] = []byte("1")
-				}
-				fbRes, fbErr := c.execContextWithOptions(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS, forceUnary)
-				if fbErr != nil {
-					_ = os.Remove(partPath)
-					return nil, fbErr
-				}
-				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
-				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
-				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
-					_ = os.Remove(partPath)
-					return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
-				}
-				remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
-				remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
-			} else {
+			if !errors.As(hashErr, &fe) || (fe.Code != "invalid_argument" && fe.Code != "invalid_action") {
 				_ = os.Remove(partPath)
 				return nil, hashErr
 			}
+			// Fallback for older plugins without dedicated hash action: request trailing 0-byte EOF chunk with digest.
+			fbArgs := map[string]any{
+				"action":     []byte("download"),
+				"path":       []byte(remotePath),
+				"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
+				"chunk_size": []byte("1"),
+			}
+			if opts.ChecksumAlgorithm == ChecksumSHA256 {
+				fbArgs["with_sha256"] = []byte("1")
+			} else {
+				fbArgs["with_md5"] = []byte("1")
+			}
+			fbRes, fbErr := c.execContextWithOptions(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS, forceUnary)
+			if fbErr != nil {
+				_ = os.Remove(partPath)
+				return nil, fbErr
+			}
+			fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
+			fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
+			if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
+				_ = os.Remove(partPath)
+				return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			}
+			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
+			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
 		} else {
 			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
 				_ = os.Remove(partPath)
@@ -1385,8 +1383,7 @@ func isStreamTransportFallbackError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var resetErr *mux.StreamResetError
-	if errors.As(err, &resetErr) {
+	if resetErr, ok := errors.AsType[*mux.StreamResetError](err); ok {
 		switch resetErr.Code {
 		case "stream_unsupported", "plugin_not_staged", "unsupported_stream":
 			return true
@@ -1651,35 +1648,34 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		hashResp, hashErr := c.HashFileContext(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots)
 		if hashErr != nil {
 			var fe *Error
-			if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
-				fbArgs := map[string]any{
-					"action":     []byte("download"),
-					"path":       []byte(remotePath),
-					"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
-					"chunk_size": []byte("1"),
-				}
-				if opts.ChecksumAlgorithm == ChecksumSHA256 {
-					fbArgs["with_sha256"] = []byte("1")
-				} else {
-					fbArgs["with_md5"] = []byte("1")
-				}
-				fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
-				if fbErr != nil {
-					_ = os.Remove(partPath)
-					return nil, true, false, fbErr
-				}
-				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
-				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
-				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
-					_ = os.Remove(partPath)
-					return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
-				}
-				remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
-				remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
-			} else {
+			if !errors.As(hashErr, &fe) || (fe.Code != "invalid_argument" && fe.Code != "invalid_action") {
 				_ = os.Remove(partPath)
 				return nil, true, false, hashErr
 			}
+			fbArgs := map[string]any{
+				"action":     []byte("download"),
+				"path":       []byte(remotePath),
+				"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
+				"chunk_size": []byte("1"),
+			}
+			if opts.ChecksumAlgorithm == ChecksumSHA256 {
+				fbArgs["with_sha256"] = []byte("1")
+			} else {
+				fbArgs["with_md5"] = []byte("1")
+			}
+			fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
+			if fbErr != nil {
+				_ = os.Remove(partPath)
+				return nil, true, false, fbErr
+			}
+			fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
+			fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
+			if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
+				_ = os.Remove(partPath)
+				return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			}
+			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
+			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
 		} else {
 			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
 				_ = os.Remove(partPath)
@@ -1753,12 +1749,7 @@ func (c *Client) supportsDeclarativeFS(ctx context.Context) bool {
 	if err != nil || caps == nil {
 		return false
 	}
-	for _, api := range caps.BuiltinAPIs {
-		if api == "fs.stat_read" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(caps.BuiltinAPIs, "fs.stat_read")
 }
 
 func (c *Client) callDeclarativeFS(ctx context.Context, args map[string]any, allowedRoots []string, timeout time.Duration) (map[string]any, bool, error) {
@@ -1783,8 +1774,7 @@ func (c *Client) callDeclarativeFS(ctx context.Context, args map[string]any, all
 		if ctx.Err() != nil {
 			return nil, true, ctx.Err()
 		}
-		var sessErr *session.SessionError
-		if errors.As(err, &sessErr) {
+		if sessErr, ok := errors.AsType[*session.SessionError](err); ok {
 			switch sessErr.Code {
 			case "unknown_api", "invalid_method", "unsupported", "capability_unsupported", "operation_denied":
 				return nil, false, nil
@@ -1816,10 +1806,8 @@ func detectBinaryContent(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
-	for _, b := range data {
-		if b == 0 {
-			return true
-		}
+	if slices.Contains(data, 0) {
+		return true
 	}
 	return !utf8.Valid(data)
 }
@@ -1849,7 +1837,9 @@ func (c *Client) listViaDeclarativeAPI(ctx context.Context, req ListRequest, pag
 	}
 	var entries []Entry
 	if raw := entriesJSON(res, "entries"); len(raw) > 0 {
-		if err := json.Unmarshal(raw, &entries); err != nil {
+		var ok bool
+		entries, ok = parseDeclarativeEntries(raw)
+		if !ok {
 			return nil, false, nil
 		}
 	}
@@ -1988,12 +1978,12 @@ func (c *Client) hashViaDeclarativeAPI(ctx context.Context, remotePath string, a
 	if fileSizeStr == "" {
 		fileSizeStr = strings.TrimSpace(stringValue(res, "size"))
 	}
-	fileSize, sizeErr := strconv.ParseInt(fileSizeStr, 10, 64)
-	if sizeErr != nil || fileSize < 0 {
+	fileSize, ok := parseDeclarativeInt64(fileSizeStr)
+	if !ok || fileSize < 0 {
 		return nil, false, nil
 	}
-	mtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
-	if mtimeErr != nil {
+	mtime, ok := parseDeclarativeInt64(strings.TrimSpace(stringValue(res, "mtime")))
+	if !ok {
 		return nil, false, nil
 	}
 	out := &HashResponse{
@@ -2019,6 +2009,22 @@ func (c *Client) hashViaDeclarativeAPI(ctx context.Context, remotePath string, a
 		out.Checksum = sum
 	}
 	return out, true, nil
+}
+
+func parseDeclarativeEntries(raw []byte) ([]Entry, bool) {
+	var entries []Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, false
+	}
+	return entries, true
+}
+
+func parseDeclarativeInt64(raw string) (int64, bool) {
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 func (c *Client) ensurePluginLoadedForStream(ctx context.Context) {
@@ -2104,10 +2110,7 @@ func (c *Client) uploadReaderStream(ctx context.Context, remotePath string, r io
 		_ = st.Close()
 	}()
 
-	chunkSize := opts.ChunkSize
-	if chunkSize > mux.MaxStreamDataChunk {
-		chunkSize = mux.MaxStreamDataChunk
-	}
+	chunkSize := min(opts.ChunkSize, mux.MaxStreamDataChunk)
 	buf := make([]byte, chunkSize)
 	hasher := newTransferHasher(opts.ChecksumAlgorithm)
 	totalChunks := 0
@@ -2139,10 +2142,7 @@ func (c *Client) uploadReaderStream(ctx context.Context, remotePath string, r io
 			offset += int64(n)
 			chunks++
 			if onProgress != nil {
-				reportedChunks := totalChunks
-				if reportedChunks < chunks {
-					reportedChunks = chunks
-				}
+				reportedChunks := max(totalChunks, chunks)
 				onProgress(TransferProgress{
 					TransferredBytes: offset,
 					TotalBytes:       totalSize,
@@ -2252,8 +2252,7 @@ func mapUploadStreamError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var resetErr *mux.StreamResetError
-	if errors.As(err, &resetErr) {
+	if resetErr, ok := errors.AsType[*mux.StreamResetError](err); ok {
 		code := resetErr.Code
 		if code == "file_exists" {
 			code = "already_exists"
@@ -2364,10 +2363,7 @@ func randomHex(nBytes int) string {
 }
 
 func (c *Client) effectiveUploadChunkSize(requested int) int {
-	maxChunk := envelope.MaxFramePayloadBytes - maxUnaryUploadHeadroomBytes - len(c.payload)
-	if maxChunk < MinChunkSize {
-		maxChunk = MinChunkSize
-	}
+	maxChunk := max(envelope.MaxFramePayloadBytes-maxUnaryUploadHeadroomBytes-len(c.payload), MinChunkSize)
 	if requested > maxChunk {
 		return maxChunk
 	}
@@ -2394,8 +2390,7 @@ func shouldDowngradeDownloadChunkSize(err error) bool {
 	if errors.As(err, &sessErr) && sessErr.Code == "payload_too_large" {
 		return true
 	}
-	var trErr *carrier.TransportError
-	if errors.As(err, &trErr) {
+	if trErr, ok := errors.AsType[*carrier.TransportError](err); ok {
 		switch trErr.Code {
 		case carrier.ErrCodeTimeout, carrier.ErrCodeHTTPStatus, carrier.ErrCodeProtocolError:
 			return true

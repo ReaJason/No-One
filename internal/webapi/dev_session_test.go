@@ -14,7 +14,7 @@ func TestDevBrowserSessionDisabledByDefault(t *testing.T) {
 	h := srv.Handler()
 
 	// Unauthenticated /api/workspace reports api_url, workspace_dir, dev_mode=false, authenticated=false
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/workspace", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/workspace", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -37,7 +37,7 @@ func TestDevBrowserSessionDisabledByDefault(t *testing.T) {
 	}
 
 	// Authenticated /api/workspace reports authenticated=true
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/workspace", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/workspace", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -51,7 +51,7 @@ func TestDevBrowserSessionDisabledByDefault(t *testing.T) {
 	}
 
 	// POST /api/dev/session without token is rejected with 401 when dev mode is disabled
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/dev/session", nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/dev/session", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Dev-Entry", "1")
 	rec = httptest.NewRecorder()
@@ -61,7 +61,7 @@ func TestDevBrowserSessionDisabledByDefault(t *testing.T) {
 	}
 
 	// POST /api/dev/session even with valid token returns 404 when dev mode is disabled
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/dev/session", nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/dev/session", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	req.Header.Set("X-NoOne-Dev-Entry", "1")
@@ -79,7 +79,7 @@ func TestDevBrowserSessionEnabledWithDevOrigin(t *testing.T) {
 	h := srv.Handler()
 
 	// 1. /api/workspace advertises dev_mode & dev_browser_entry
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5173/api/workspace", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5173/api/workspace", http.NoBody)
 	req.Host = "127.0.0.1:5173"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -107,7 +107,7 @@ func TestDevBrowserSessionEnabledWithDevOrigin(t *testing.T) {
 		{name: "other loopback port", origin: "http://127.0.0.1:9999", devHeader: "1", wantCode: http.StatusForbidden},
 		{name: "missing entry header", origin: "http://127.0.0.1:5173", devHeader: "", wantCode: http.StatusBadRequest},
 	} {
-		req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5173/api/dev/session", nil)
+		req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5173/api/dev/session", http.NoBody)
 		req.Host = "127.0.0.1:5173"
 		if tc.origin != "" {
 			req.Header.Set("Origin", tc.origin)
@@ -126,7 +126,7 @@ func TestDevBrowserSessionEnabledWithDevOrigin(t *testing.T) {
 	}
 
 	// 3. Valid dev browser entry from configured dev origin returns token + sets cookie
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5173/api/dev/session", nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5173/api/dev/session", http.NoBody)
 	req.Host = "127.0.0.1:5173"
 	req.Header.Set("Origin", "http://127.0.0.1:5173")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -161,7 +161,7 @@ func TestDevBrowserSessionEnabledWithDevOrigin(t *testing.T) {
 	}
 
 	// 4. Returned token authenticates protected API calls
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5173/api/sites", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5173/api/sites", http.NoBody)
 	req.Host = "127.0.0.1:5173"
 	req.Header.Set("X-NoOne-Token", sessionResp.Token)
 	rec = httptest.NewRecorder()

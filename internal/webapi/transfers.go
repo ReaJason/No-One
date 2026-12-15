@@ -139,8 +139,7 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 			break
 		}
 		if err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "upload exceeds 512 MiB limit")
 				return
 			}
@@ -165,8 +164,7 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 			closeErr := tmpFile.Close()
 			_ = part.Close()
 			if copyErr != nil {
-				var maxErr *http.MaxBytesError
-				if errors.As(copyErr, &maxErr) {
+				if _, ok := errors.AsType[*http.MaxBytesError](copyErr); ok {
 					writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "upload exceeds 512 MiB limit")
 					return
 				}
@@ -186,8 +184,7 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 		rawVal, readErr := io.ReadAll(io.LimitReader(part, 64*1024))
 		_ = part.Close()
 		if readErr != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(readErr, &maxErr) {
+			if _, ok := errors.AsType[*http.MaxBytesError](readErr); ok {
 				writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "upload exceeds 512 MiB limit")
 				return
 			}

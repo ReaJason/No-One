@@ -59,7 +59,7 @@ func TestStreamExtensionForTrackUsesRealEmbeddedArtifacts(t *testing.T) {
 	}
 }
 
-func assertJavaClass(t *testing.T, payload []byte, name string, suffix string, major uint16) {
+func assertJavaClass(t *testing.T, payload []byte, name, suffix string, major uint16) {
 	t.Helper()
 	if !strings.HasSuffix(name, suffix) || strings.Contains(name, "NoOne") {
 		t.Fatalf("class name %q does not use randomized %s naming", name, suffix)

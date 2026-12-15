@@ -48,7 +48,7 @@ func extractMarkdownLinks(content string) []string {
 	inFence := false
 	fenceChar := byte(0)
 
-	for _, rawLine := range strings.Split(content, "\n") {
+	for rawLine := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(rawLine)
 		if len(trimmed) >= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
 			ch := trimmed[0]

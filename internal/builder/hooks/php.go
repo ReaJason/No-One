@@ -2,8 +2,9 @@ package hooks
 
 import (
 	"fmt"
-	"noone/internal/comm/traffic"
 	"strings"
+
+	"noone/internal/comm/traffic"
 )
 
 func GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex string, prependMode bool, tp traffic.TrafficProfile) *BuildResult {

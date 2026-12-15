@@ -65,7 +65,7 @@ func TestJavaJSPStagedBridgeRealRuntime(t *testing.T) {
 	}
 }
 
-func testJavaJSPRealRuntime(t *testing.T, staged bool, jakarta bool) {
+func testJavaJSPRealRuntime(t *testing.T, staged, jakarta bool) {
 	if testing.Short() {
 		t.Skip("skipping javac/java runtime test in -short mode")
 	}
@@ -80,9 +80,6 @@ func testJavaJSPRealRuntime(t *testing.T, staged bool, jakarta bool) {
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	_, keys := runtimeTestIdentity(t, pskHex)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	profiles := append(traffic.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
 	tmpDir := t.TempDir()
@@ -500,7 +497,7 @@ public class StagedBridge {
 			}
 			endpoint += "?" + strings.Join(values, "&")
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -571,7 +568,7 @@ public class StagedBridge {
 	}
 
 	t.Run("lightweight_first_packet_rejects_unstaged_duplex", func(t *testing.T) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, jsonEP, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, jsonEP, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -614,7 +611,7 @@ type jspSSEValidationReader struct {
 func (r *jspSSEValidationReader) Read(p []byte) (int, error) {
 	if r.pending == "" {
 		line, err := r.reader.ReadString('\n')
-		if len(line) == 0 {
+		if line == "" {
 			return 0, err
 		}
 		r.pending = line
@@ -628,8 +625,8 @@ func (r *jspSSEValidationReader) Read(p []byte) (int, error) {
 	}
 	copy(p, line)
 	trimmed := strings.TrimRight(line, "\r\n")
-	if strings.HasPrefix(trimmed, "data:") {
-		payload := strings.TrimPrefix(trimmed, "data:")
+	if after, ok := strings.CutPrefix(trimmed, "data:"); ok {
+		payload := after
 		payload = strings.TrimPrefix(payload, " ")
 		if !json.Valid([]byte(payload)) {
 			r.invalid.Store(true)
@@ -1215,9 +1212,6 @@ func TestDotNetAspNetCoreRealRuntimeEndToEnd(t *testing.T) {
 
 	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	_, keys := runtimeTestIdentity(t, pskHex)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	profiles := append(traffic.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
 	tmpDir := t.TempDir()
@@ -1332,8 +1326,8 @@ await app.WaitForShutdownAsync();
 		if rerr != nil {
 			t.Fatalf("dotnet harness failed to become ready: err=%v stderr=%s", rerr, stderr.String())
 		}
-		if strings.HasPrefix(line, "READY:") {
-			baseURL = strings.TrimSpace(strings.TrimPrefix(line, "READY:"))
+		if after, ok := strings.CutPrefix(line, "READY:"); ok {
+			baseURL = strings.TrimSpace(after)
 			break
 		}
 	}

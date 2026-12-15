@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -103,10 +104,16 @@ func generateSessionToken() string {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// The CLI generates bindings by running the app with MYGO_GENERATE set.
 	// NoOne uses its typed REST client, not mygo.Bind, so skip app startup.
 	if os.Getenv("MYGO_GENERATE") != "" {
-		return
+		return nil
 	}
 
 	home, _ := os.UserHomeDir()
@@ -142,16 +149,19 @@ func main() {
 	if err != nil {
 		log.Printf("warning: persistent log unavailable: %v", err)
 	}
+	var closeLoggerOnce sync.Once
 	closeLogger := func() {
-		if appLogger != nil {
-			_ = appLogger.Close()
-		}
+		closeLoggerOnce.Do(func() {
+			if appLogger != nil {
+				_ = appLogger.Close()
+			}
+		})
 	}
 	defer closeLogger()
 
 	uiBaseURL, err := frontendDevURL(*frontendURL)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	listenAddr := *httpAddr
@@ -165,14 +175,14 @@ func main() {
 
 	host, _, err := net.SplitHostPort(listenAddr)
 	if err != nil || !isLoopbackHost(host) {
-		log.Fatalf("refusing to bind Desktop API to non-loopback address %q (must be 127.0.0.1, localhost, or ::1)", listenAddr)
+		return fmt.Errorf("refusing to bind Desktop API to non-loopback address %q (must be 127.0.0.1, localhost, or ::1)", listenAddr)
 	}
 
 	var secStore secrets.Store
 	if *secretMode == "file" {
 		secStore, err = secrets.NewFileStore(filepath.Join(*workspaceDir, "keyring"))
 		if err != nil {
-			log.Fatalf("init file secret store: %v", err)
+			return fmt.Errorf("init file secret store: %w", err)
 		}
 	} else {
 		secStore = secrets.NewKeychainStore("io.noone.desktop.psk")
@@ -183,7 +193,7 @@ func main() {
 		SecretStore:  secStore,
 	})
 	if err != nil {
-		log.Fatalf("open workspace: %v", err)
+		return fmt.Errorf("open workspace: %w", err)
 	}
 	defer appSvc.Close()
 
@@ -198,14 +208,14 @@ func main() {
 	}
 
 	if desktopGUIAvailable && !*headless && *staticDir != "" {
-		log.Fatal("-static-dir requires -headless; the desktop frontend is embedded by mygo build")
+		return errors.New("-static-dir requires -headless; the desktop frontend is embedded by mygo build")
 	}
 
 	sessionToken := generateSessionToken()
 	apiSrv := webapi.NewWithToken(appSvc, mcpSrv, embeddedUI, *staticDir, sessionToken)
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		log.Fatalf("listen %s: %v", listenAddr, err)
+		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 	httpSrv := &http.Server{
 		Handler:           apiSrv.Handler(),
@@ -231,7 +241,7 @@ func main() {
 			fmt.Printf("NoOne Dev Workspace: %s\n", *workspaceDir)
 		}
 		log.Printf("NoOne Desktop API listening on %s (headless=%v dev=%v)", apiURL, *headless, uiBaseURL != "")
-		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("http server error: %v", err)
 		}
 	}()
@@ -265,17 +275,15 @@ func main() {
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		shutdownServers()
-		return
+		return nil
 	}
 
-	if err := runDesktopApp(desktopRunConfig{
+	return runDesktopApp(desktopRunConfig{
 		uiBaseURL:    uiBaseURL,
 		uiURL:        uiURL,
 		apiURL:       apiURL,
 		sessionToken: sessionToken,
 		apiSrv:       apiSrv,
 		shutdown:     shutdownServers,
-	}); err != nil {
-		log.Fatal(err)
-	}
+	})
 }

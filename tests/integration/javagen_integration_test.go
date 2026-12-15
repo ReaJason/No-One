@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	_ "noone/internal/sqlitedb"
 
 	"noone/internal/app"
@@ -106,12 +107,6 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 }
 
-func newTestAppAndWeb(t *testing.T) (*app.Service, *mcpserver.Server, *httptest.Server, string) {
-	t.Helper()
-	env := newTestEnv(t)
-	return env.svc, env.mcpSrv, env.ts, env.token
-}
-
 func newMockNNEPPingServer(t *testing.T, pskHex string, gateCheck func(r *http.Request) bool) *httptest.Server {
 	t.Helper()
 	pskRaw, err := hex.DecodeString(pskHex)
@@ -182,12 +177,12 @@ func javaAdapterMatchesQuery(rawQuery, name, expected string) bool {
 	if rawQuery == "" {
 		return false
 	}
-	for _, pair := range strings.Split(rawQuery, "&") {
-		idx := strings.IndexByte(pair, '=')
+	for pair := range strings.SplitSeq(rawQuery, "&") {
+		before, after, ok := strings.Cut(pair, "=")
 		var k, v string
-		if idx >= 0 {
-			k = pair[:idx]
-			v = pair[idx+1:]
+		if ok {
+			k = before
+			v = after
 		} else {
 			k = pair
 		}
@@ -557,8 +552,11 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatalf("MCP download_script failed: err=%v res=%+v", err, res)
 	}
 	var dlOut map[string]any
-	rawText := res.Content[0].(*mcp.TextContent).Text
-	if err := json.Unmarshal([]byte(rawText), &dlOut); err != nil {
+	textContent, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("unexpected MCP content type %T", res.Content[0])
+	}
+	if err := json.Unmarshal([]byte(textContent.Text), &dlOut); err != nil {
 		t.Fatal(err)
 	}
 	localPath, _ := dlOut["local_path"].(string)
@@ -850,6 +848,9 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 	if len(gotParams) != 2 || gotParams["nn_gate"] != "gate-v1" || gotParams["extra"] != "alpha" {
 		t.Fatalf("omitting custom_query_params did not preserve values: %+v", gotParams)
 	}
+	if len(gotNames) != 2 || gotNames[0] != "extra" || gotNames[1] != "nn_gate" {
+		t.Fatalf("omitting custom_query_params did not preserve names: %+v", gotNames)
+	}
 
 	// 4. UpdateSite replacing custom_query_params updates values and names
 	setExpectedGate("gate-v2")
@@ -1118,7 +1119,11 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 		if callErr != nil {
 			t.Fatalf("MCP %s transport error: %v", name, callErr)
 		}
-		raw := res.Content[0].(*mcp.TextContent).Text
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("MCP %s unexpected content type %T", name, res.Content[0])
+		}
+		raw := tc.Text
 		var parsed map[string]any
 		_ = json.Unmarshal([]byte(raw), &parsed)
 		return parsed, res.IsError, raw
@@ -1188,8 +1193,14 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 			if isErr {
 				t.Fatalf("create_site failed: %s", raw)
 			}
-			siteObj := createOut["site"].(map[string]any)
-			siteID := siteObj["id"].(string)
+			siteObj, ok := createOut["site"].(map[string]any)
+			if !ok {
+				t.Fatalf("create_site missing site object: %s", raw)
+			}
+			siteID, ok := siteObj["id"].(string)
+			if !ok {
+				t.Fatalf("create_site missing site id: %s", raw)
+			}
 
 			storedSite, err := env.svc.GetSite(ctx, siteID)
 			if err != nil {

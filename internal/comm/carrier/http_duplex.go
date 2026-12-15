@@ -120,15 +120,18 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 		resp *http.Response
 		err  error
 	}
-	resultCh := make(chan dialResult, 1)
+	resultCh := make(chan dialResult)
 	go func() {
 		resp, doErr := downClient.Do(req)
-		resultCh <- dialResult{resp: resp, err: doErr}
+		select {
+		case resultCh <- dialResult{resp: resp, err: doErr}:
+		case <-downCtx.Done():
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}
 	}()
-	dialTimeout := upTimeout
-	if dialTimeout > DefaultTimeout {
-		dialTimeout = DefaultTimeout
-	}
+	dialTimeout := min(upTimeout, DefaultTimeout)
 	timer := time.NewTimer(dialTimeout)
 	defer timer.Stop()
 	var resp *http.Response
@@ -323,16 +326,17 @@ func (t *httpDuplexTransport) uplinkLoop() {
 	collect:
 		for {
 			var item uplinkItem
-			if t.pending != nil {
+			switch {
+			case t.pending != nil:
 				item = *t.pending
 				t.pending = nil
-			} else if len(batch) == 0 {
+			case len(batch) == 0:
 				select {
 				case item = <-t.upCh:
 				case <-t.doneCh:
 					return
 				}
-			} else {
+			default:
 				select {
 				case item = <-t.upCh:
 				default:

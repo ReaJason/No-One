@@ -343,13 +343,11 @@ func TestGenerateConcurrencySemaphore(t *testing.T) {
 	errCh := make(chan error, 3)
 
 	// Start 2 blocking requests to saturate maxConcurrency = 2.
-	for i := 0; i < maxConcurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range maxConcurrency {
+		wg.Go(func() {
 			_, genErr := r.Generate(context.Background(), testPSK, opts)
 			errCh <- genErr
-		}()
+		})
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -379,13 +377,11 @@ func TestGenerateConcurrencySemaphore(t *testing.T) {
 
 	// Queue a 3rd blocking request that waits until the first two are released, then proceeds.
 	thirdDone := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer close(thirdDone)
 		_, genErr := r.Generate(context.Background(), testPSK, opts)
 		errCh <- genErr
-	}()
+	})
 
 	time.Sleep(100 * time.Millisecond)
 	select {
@@ -438,7 +434,7 @@ func TestGenerateRejectsStdoutOverflow(t *testing.T) {
 	var lb limitedBuffer
 	lb.limit = maxStdoutBytes
 	chunk := make([]byte, 1024*1024)
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		if _, werr := lb.Write(chunk); werr != nil {
 			t.Fatal(werr)
 		}

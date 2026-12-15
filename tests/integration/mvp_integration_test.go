@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	_ "noone/internal/sqlitedb"
 
 	"noone/internal/app"
@@ -124,7 +125,7 @@ func assertBusinessOK(t *testing.T, url string) {
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 || !strings.Contains(string(b), `"business_ok":true`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"business_ok":true`) {
 		t.Fatalf("business page %s unexpected status=%d body=%s", url, resp.StatusCode, string(b))
 	}
 }
@@ -327,7 +328,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		if !res.AutoCollected || res.InitialSnapshot == nil {
 			t.Fatalf("A03 connect %s expected auto-collected initial snapshot, got collected=%v err=%s", st.Name, res.AutoCollected, res.AutoCollectErr)
 		}
-		if len(res.InitialSnapshot.SummaryText) == 0 || len(res.InitialSnapshot.SummaryText) > 2048 {
+		if res.InitialSnapshot.SummaryText == "" || len(res.InitialSnapshot.SummaryText) > 2048 {
 			t.Fatalf("A03 %s summary length %d out of (0,2048]", st.Name, len(res.InitialSnapshot.SummaryText))
 		}
 		if !strings.Contains(res.InitialSnapshot.SummaryText, res.InitialSnapshot.RunID) {
@@ -431,7 +432,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		var targetHits atomic.Int32
 		targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			targetHits.Add(1)
-			w.WriteHeader(200)
+			w.WriteHeader(http.StatusOK)
 		}))
 		defer targetSrv.Close()
 		redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -472,7 +473,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		var missHits atomic.Int32
 		missSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			missHits.Add(1)
-			w.WriteHeader(200)
+			w.WriteHeader(http.StatusOK)
 		}))
 		defer missSrv.Close()
 		sMiss, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "MissingCred", Runtime: "php", Endpoint: missSrv.URL})
@@ -601,7 +602,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			hits.Add(1)
 			entered <- struct{}{}
 			<-barrier
-			w.WriteHeader(200)
+			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("plain"))
 		}))
 		defer barrierSrv.Close()
@@ -611,11 +612,9 @@ func TestFullMVPLifecycle(t *testing.T) {
 		s1, _ := cSvc.CreateSite(ctx, app.CreateSiteInput{Name: "Barrier1", Runtime: "php", Endpoint: barrierSrv.URL})
 
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _, _ = cSvc.CollectSnapshot(ctx, app.AdminActor(), s1.ID, "")
-		}()
+		})
 		<-entered // First collect is in-flight!
 
 		// Second concurrent collect on same site must be rejected with ErrAlreadyRunning and NOT hit server
@@ -653,7 +652,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		var newAddrHits atomic.Int32
 		newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			newAddrHits.Add(1)
-			w.WriteHeader(200)
+			w.WriteHeader(http.StatusOK)
 		}))
 		defer newSrv.Close()
 
@@ -706,7 +705,6 @@ func TestFullMVPLifecycle(t *testing.T) {
 	uploadShaHex := hex.EncodeToString(uploadSum[:])
 
 	for _, st := range allSites {
-		st := st
 		t.Run("GroupB_"+st.Runtime, func(t *testing.T) {
 			// B01: Directory listing, pagination (>250 files, page_size=50), sorting, subdir & error handling
 			seenNames := map[string]bool{}
@@ -1405,7 +1403,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode != 401 {
+		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("old rotated platform key expected HTTP 401, got %d", resp.StatusCode)
 		}
 
@@ -1445,8 +1443,12 @@ func TestFullMVPLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = rows.Close() }()
 		if rows.Next() {
 			t.Fatalf("foreign_key_check reported violations")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("foreign_key_check rows err: %v", err)
 		}
 		_ = rows.Close()
 
@@ -1477,7 +1479,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		apiSrv := webapi.NewWithToken(svc, mcpSrv, nil, "", "test-desktop-token-123")
 		handler := apiSrv.Handler()
 
-		reqBadHost := httptest.NewRequest(http.MethodGet, "http://evil.example.com/api/sites", nil)
+		reqBadHost := httptest.NewRequest(http.MethodGet, "http://evil.example.com/api/sites", http.NoBody)
 		reqBadHost.Host = "evil.example.com"
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, reqBadHost)

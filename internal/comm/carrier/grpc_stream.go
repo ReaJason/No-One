@@ -125,10 +125,16 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 		resp *http.Response
 		err  error
 	}
-	resCh := make(chan dialRes, 1)
+	resCh := make(chan dialRes)
 	go func() {
 		resp, doErr := client.Do(req)
-		resCh <- dialRes{resp: resp, err: doErr}
+		select {
+		case resCh <- dialRes{resp: resp, err: doErr}:
+		case <-reqCtx.Done():
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}
 	}()
 
 	select {
@@ -182,31 +188,29 @@ type grpcFrameTransport struct {
 
 func (t *grpcFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	maxLen := envelope.MinFrameSize + envelope.MaxFramePayloadBytes
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		flag, payload, err := ReadLPMFrame(t.resp.Body, maxLen)
-		if err != nil {
-			if errors.Is(err, io.EOF) && !t.grpcWeb {
-				if st := strings.TrimSpace(t.resp.Trailer.Get("grpc-status")); st != "" && st != "0" {
-					return nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("grpc-status %s", st)}
-				}
-			}
-			return nil, err
-		}
-		if (flag & LPMFlagTrailer) != 0 {
-			// gRPC-Web end-of-stream trailer frame
-			if err := checkGRPCWebTrailers(payload); err != nil {
-				return nil, err
-			}
-			return nil, io.EOF
-		}
-		if flag != LPMFlagData {
-			return nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("unsupported grpc LPM flag 0x%02x", flag)}
-		}
-		return payload, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	flag, payload, err := ReadLPMFrame(t.resp.Body, maxLen)
+	if err != nil {
+		if errors.Is(err, io.EOF) && !t.grpcWeb {
+			if st := strings.TrimSpace(t.resp.Trailer.Get("grpc-status")); st != "" && st != "0" {
+				return nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("grpc-status %s", st)}
+			}
+		}
+		return nil, err
+	}
+	if (flag & LPMFlagTrailer) != 0 {
+		// gRPC-Web end-of-stream trailer frame
+		if err := checkGRPCWebTrailers(payload); err != nil {
+			return nil, err
+		}
+		return nil, io.EOF
+	}
+	if flag != LPMFlagData {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("unsupported grpc LPM flag 0x%02x", flag)}
+	}
+	return payload, nil
 }
 
 func (t *grpcFrameTransport) WriteFrame(ctx context.Context, wire []byte) error {
@@ -228,7 +232,7 @@ func (t *grpcFrameTransport) Close() error {
 }
 
 func checkGRPCWebTrailers(raw []byte) error {
-	for _, line := range bytes.Split(raw, []byte("\n")) {
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
 		trimmed := strings.TrimSpace(string(line))
 		if trimmed == "" {
 			continue

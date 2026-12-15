@@ -67,14 +67,22 @@ func (c *UnaryHTTPCarrier) Exchange(ctx context.Context, wire []byte) ([]byte, e
 	return exchangeWithBootstrap(ctx, c.cfg, c.profile, wire, c.exchangeOnce)
 }
 
+func isBootstrapChallenge(wire, respWire []byte) (envelope.Header, bool) {
+	reqHdr, reqErr := envelope.DecodeHeader(wire)
+	respHdr, respErr := envelope.DecodeHeader(respWire)
+	if reqErr != nil || respErr != nil || reqHdr.Flags&envelope.FlagBootstrap != 0 || respHdr.Flags != bootstrap.FlagChallenge || respHdr.TraceID != reqHdr.TraceID {
+		return envelope.Header{}, false
+	}
+	return respHdr, true
+}
+
 func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traffic.TrafficProfile, wire []byte, exchange bootstrap.ExchangeFunc) ([]byte, error) {
 	respWire, err := exchange(ctx, wire)
 	if err != nil {
 		return nil, err
 	}
-	reqHdr, reqErr := envelope.DecodeHeader(wire)
-	respHdr, respErr := envelope.DecodeHeader(respWire)
-	if reqErr != nil || respErr != nil || reqHdr.Flags&envelope.FlagBootstrap != 0 || respHdr.Flags != bootstrap.FlagChallenge || respHdr.TraceID != reqHdr.TraceID {
+	respHdr, ok := isBootstrapChallenge(wire, respWire)
+	if !ok {
 		return respWire, nil
 	}
 	challenge, unpackedReqHdr, originalPlain, err := parseBootstrapChallenge(cfg.Keys, wire, respWire)
@@ -176,7 +184,7 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 		code := ErrCodeProtocolError
 		if resp.StatusCode != c.profile.Response.StatusCode {
 			code = ErrCodeHTTPStatus
-			if resp.StatusCode == 401 || resp.StatusCode == 403 {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint rejected authentication", Err: err}
 			}
 		}
@@ -195,7 +203,7 @@ func mergeCookieHeader(siteRaw string, profileCookies map[string]string) string 
 	ordered := make([]string, 0)
 	vals := make(map[string]string)
 	if siteRaw != "" {
-		for _, pair := range strings.Split(siteRaw, ";") {
+		for pair := range strings.SplitSeq(siteRaw, ";") {
 			pair = strings.TrimSpace(pair)
 			if pair == "" {
 				continue

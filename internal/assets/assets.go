@@ -134,8 +134,7 @@ type StreamExtensionBundle struct {
 }
 
 func StreamExtensionForTrack(hostTrack string) (*StreamExtensionBundle, error) {
-	muxPath := ""
-	bridgePath := ""
+	var muxPath, bridgePath string
 	switch hostTrack {
 	case "java_servlet", "java_jsp":
 		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/ServletStreamBridge.class"

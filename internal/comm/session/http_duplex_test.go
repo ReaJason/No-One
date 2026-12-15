@@ -85,7 +85,11 @@ func handleTestHTTPDuplex(
 		w.WriteHeader(http.StatusNotFound)
 		return true
 	}
-	upCh := value.(chan []byte)
+	upCh, ok := value.(chan []byte)
+	if !ok {
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
 	for _, value := range control.frames {
 		frame, ok := value.([]byte)
 		if !ok {

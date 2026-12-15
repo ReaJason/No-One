@@ -2,8 +2,9 @@ package hooks
 
 import (
 	"fmt"
-	"noone/internal/comm/traffic"
 	"strings"
+
+	"noone/internal/comm/traffic"
 )
 
 // ==================== .NET (ASP.NET Core 8+ & IIS .ashx) ====================

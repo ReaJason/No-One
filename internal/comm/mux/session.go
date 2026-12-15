@@ -463,9 +463,7 @@ func (s *Session) dispatchFrame(hdr envelope.Header, plain []byte) error {
 			if err != nil {
 				return err
 			}
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
+			s.wg.Go(func() {
 				respMap, respFlags, hErr := s.cfg.UnaryHandler(s.ctx, hdr, reqMap)
 				if hErr != nil {
 					respMap = map[string]any{"status": "error", "error": hErr.Error()}
@@ -476,7 +474,7 @@ func (s *Session) dispatchFrame(hdr envelope.Header, plain []byte) error {
 					return
 				}
 				_ = s.sendFrame(hdr.Mode, respFlags, 0, hdr.TraceID, respBytes)
-			}()
+			})
 			return nil
 		default:
 			return nil

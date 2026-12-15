@@ -75,7 +75,7 @@ func (c *UnaryWebSocketCarrier) exchangeOnTransport(ctx context.Context, tr mux.
 	}
 	reqHdr, reqHdrErr := envelope.DecodeHeader(wire)
 	var zeroTrace [envelope.TraceIDSize]byte
-	for attempt := 0; attempt < 2; attempt++ {
+	for range 2 {
 		respWire, err := tr.ReadFrame(ctx)
 		if err != nil {
 			return nil, classifyNetError(err)

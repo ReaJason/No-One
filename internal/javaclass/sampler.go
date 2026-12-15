@@ -123,16 +123,16 @@ func parseDomainWords(raw, source string) ([]string, map[string][]string, error)
 	seen := make(map[string]map[string]struct{})
 	out := make(map[string][]string)
 
-	for _, line := range strings.Split(raw, "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		colon := strings.IndexByte(trimmed, ':')
-		if colon < 0 {
+		before, after, ok := strings.Cut(trimmed, ":")
+		if !ok {
 			return nil, nil, fmt.Errorf("javaclass: missing ':' in %s line %q", source, trimmed)
 		}
-		domain := strings.TrimSpace(trimmed[:colon])
+		domain := strings.TrimSpace(before)
 		if !reDomain.MatchString(domain) {
 			return nil, nil, fmt.Errorf("javaclass: invalid domain %q in %s", domain, source)
 		}
@@ -140,7 +140,7 @@ func parseDomainWords(raw, source string) ([]string, map[string][]string, error)
 			order = append(order, domain)
 			seen[domain] = make(map[string]struct{})
 		}
-		for _, part := range strings.Split(trimmed[colon+1:], ",") {
+		for part := range strings.SplitSeq(after, ",") {
 			word := strings.TrimSpace(part)
 			if word == "" {
 				continue
@@ -187,18 +187,18 @@ func buildPools(source map[string][]string) map[string][]string {
 }
 
 func minWordLen(m map[string][]string) int {
-	min := -1
+	minLen := -1
 	for _, words := range m {
 		for _, w := range words {
-			if min < 0 || len(w) < min {
-				min = len(w)
+			if minLen < 0 || len(w) < minLen {
+				minLen = len(w)
 			}
 		}
 	}
-	if min < 0 {
+	if minLen < 0 {
 		return 0
 	}
-	return min
+	return minLen
 }
 
 func validateSuffix(suffix string, minAffix int) error {

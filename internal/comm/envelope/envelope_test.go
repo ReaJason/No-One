@@ -158,7 +158,7 @@ func TestPackUnpackStatelessAndTamperRejection(t *testing.T) {
 func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 	rc := NewReplayCache()
 	var first [NonceSize]byte
-	for i := 0; i < ReplayRingSlots; i++ {
+	for i := range ReplayRingSlots {
 		var n [NonceSize]byte
 		n[0] = byte(i >> 8)
 		n[1] = byte(i)
@@ -185,11 +185,11 @@ func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 	// Concurrent stress test under -race
 	rc2 := NewReplayCache()
 	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
+	for g := range 8 {
 		wg.Add(1)
 		go func(id byte) {
 			defer wg.Done()
-			for i := 0; i < 64; i++ {
+			for i := range 64 {
 				var n [NonceSize]byte
 				n[0] = id
 				n[1] = byte(i)

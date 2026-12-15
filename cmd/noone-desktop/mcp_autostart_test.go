@@ -56,7 +56,7 @@ func waitForMCPStatus(t *testing.T, apiBase string) mcpStatusResp {
 		if resp.StatusCode == http.StatusOK && decErr == nil {
 			return ws.MCPStatus
 		}
-		lastErr = fmt.Errorf("status=%d decodeErr=%v", resp.StatusCode, decErr)
+		lastErr = fmt.Errorf("status=%d decodeErr=%w", resp.StatusCode, decErr)
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s/api/workspace: %v", apiBase, lastErr)

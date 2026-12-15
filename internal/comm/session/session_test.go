@@ -40,6 +40,10 @@ func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
 	var wsAttempts atomic.Int32
 	var bootID atomic.Value
 	bootID.Store("boot-1")
+	getBootID := func() string {
+		v, _ := bootID.Load().(string)
+		return v
+	}
 	var staged sync.Map // plugin_id -> bool
 	var channels sync.Map
 
@@ -47,7 +51,7 @@ func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
 		if hdr.Mode == envelope.ModeHandshake {
 			raw, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
 				Status:         "ok",
-				BootInstanceID: bootID.Load().(string),
+				BootInstanceID: getBootID(),
 				Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
 				Capabilities: handshake.Capabilities{
 					MemoryResident:   true,
@@ -69,14 +73,14 @@ func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
 			staged := op == "transport_stage"
 			return map[string]any{
 				"status": "ok", "stream_staged": staged,
-				"boot_instance_id": bootID.Load().(string),
+				"boot_instance_id": getBootID(),
 				"capabilities":     map[string]any{"memory_resident": true, "stream_staged": staged, "host_track": "test", "websocket_upgrade": true, "chunked_streaming": true},
 			}, 0
 		case "api.call":
 			method, _ := ntlv.GetString(reqMap, "method")
 			return map[string]any{
 				"status":           "ok",
-				"boot_instance_id": bootID.Load().(string),
+				"boot_instance_id": getBootID(),
 				"data":             map[string]any{"method": method},
 			}, 0
 		case "plugin_exec":
@@ -89,12 +93,12 @@ func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
 				return map[string]any{
 					"status":           "error",
 					"error_code":       ErrCodePluginNotStaged,
-					"boot_instance_id": bootID.Load().(string),
+					"boot_instance_id": getBootID(),
 				}, envelope.FlagError
 			}
 			return map[string]any{
 				"status":           "ok",
-				"boot_instance_id": bootID.Load().(string),
+				"boot_instance_id": getBootID(),
 				"data":             map[string]any{"staged_payload_sent": hasPayload},
 			}, 0
 		default:
@@ -148,7 +152,7 @@ func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
 		reqMap, _ := ntlv.DecodeMap(plain)
 		respMap, extraFlags := handleUnary(hdr, reqMap)
 		respPlain, _ := ntlv.EncodeMap(respMap)
-		respFlags := uint8(envelope.FlagResponse) | extraFlags
+		respFlags := envelope.FlagResponse | extraFlags
 
 		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		respWire, _ := envelope.PackFrame(keys, envelope.Header{
@@ -739,7 +743,11 @@ func TestSessionPreferredSwitchAndCallAPIRestartReset(t *testing.T) {
 	bootMu.Lock()
 	bootID = "boot-v2"
 	bootMu.Unlock()
-	sess.(*endpointSession).closeMux()
+	esRestart, ok := sess.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected session type %T", sess)
+	}
+	esRestart.closeMux()
 	if _, err := sess.CallAPI(ctx, "sys.env_probe", nil); err != nil {
 		t.Fatalf("CallAPI after restart: %v", err)
 	}
@@ -1195,7 +1203,10 @@ func TestSessionConcurrentReplaceDoesNotHoldMutexDuringClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	es := sess.(*endpointSession)
+	es, ok := sess.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected session type %T", sess)
+	}
 	es.mu.Lock()
 	es.muxSess = firstMux
 	es.endpointID = ep

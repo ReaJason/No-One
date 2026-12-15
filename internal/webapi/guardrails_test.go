@@ -158,7 +158,7 @@ func TestAllAPIRoutesRequireSessionTokenExceptWorkspace(t *testing.T) {
 
 		for _, rt := range srv.Routes() {
 			path := reParam.ReplaceAllString(rt.Path, "test-id")
-			req := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, nil)
+			req := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, http.NoBody)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 
@@ -177,7 +177,7 @@ func TestAllAPIRoutesRequireSessionTokenExceptWorkspace(t *testing.T) {
 				t.Errorf("%s without token: error_code = %q, want unauthorized", rt.Pattern(), errBody.ErrorCode)
 			}
 
-			badReq := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, nil)
+			badReq := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, http.NoBody)
 			badReq.Header.Set("X-NoOne-Token", "invalid-session-token")
 			badRec := httptest.NewRecorder()
 			h.ServeHTTP(badRec, badReq)
@@ -194,7 +194,7 @@ func TestAllAPIRoutesRequireSessionTokenExceptWorkspace(t *testing.T) {
 
 		for _, rt := range srv.Routes() {
 			path := reParam.ReplaceAllString(rt.Path, "test-id")
-			req := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, nil)
+			req := httptest.NewRequest(rt.Method, "http://127.0.0.1:18760"+path, http.NoBody)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 
@@ -217,12 +217,12 @@ func TestAllAPIRoutesRequireSessionTokenExceptWorkspace(t *testing.T) {
 }
 
 func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
-	srv, _, token := newTestServer(t)
+	srv, _, sessionToken := newTestServer(t)
 	h := srv.Handler()
 
 	send := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(body))
-		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("X-NoOne-Token", sessionToken)
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
@@ -354,12 +354,12 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 
 func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	ctx := context.Background()
-	srv, svc, token := newTestServer(t)
+	srv, svc, sessionToken := newTestServer(t)
 	h := srv.Handler()
 
 	send := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(body))
-		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("X-NoOne-Token", sessionToken)
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}

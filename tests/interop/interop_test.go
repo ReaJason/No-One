@@ -41,7 +41,7 @@ func goldenVectors(t *testing.T) (ntlv.GoldenVectors, envelope.DerivedKeys) {
 }
 
 func TestGenerateFixture(t *testing.T) {
-	if err := os.MkdirAll(testdataDir(), 0755); err != nil {
+	if err := os.MkdirAll(testdataDir(), 0o755); err != nil {
 		t.Fatalf("mkdir testdata: %v", err)
 	}
 	if err := ntlv.WriteGoldenVectorsJSON(filepath.Join(testdataDir(), "vectors.json")); err != nil {
@@ -233,10 +233,7 @@ func generateJavaStreamFixture(t *testing.T) error {
 	const uploadSize = 400002
 	remaining := uploadSize
 	for offset := 0; remaining > 0; {
-		length := remaining
-		if length > 65536 {
-			length = 65536
-		}
+		length := min(remaining, 65536)
 		chunk := make([]byte, length)
 		for i := range chunk {
 			chunk[i] = byte((offset + i) * 31)
@@ -260,7 +257,7 @@ func generateJavaStreamFixture(t *testing.T) error {
 		output.WriteString(hex.EncodeToString(frame))
 		output.WriteByte('\n')
 	}
-	return os.WriteFile(filepath.Join(testdataDir(), "java_stream_frames.hex"), output.Bytes(), 0644)
+	return os.WriteFile(filepath.Join(testdataDir(), "java_stream_frames.hex"), output.Bytes(), 0o644)
 }
 
 func TestVerifyJava8Interop(t *testing.T) {

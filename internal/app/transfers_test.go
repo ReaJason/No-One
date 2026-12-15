@@ -108,15 +108,16 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 		switch action {
 		case "upload":
 			uid := string(args["upload_id"])
-			if string(args["abort"]) == "1" {
+			switch {
+			case string(args["abort"]) == "1":
 				delete(uploads, uid)
 				abortedUploads[uid] = true
 				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
-			} else if failUploadOnce && string(args["is_last"]) == "1" {
+			case failUploadOnce && string(args["is_last"]) == "1":
 				failUploadOnce = false
 				delete(uploads, uid)
 				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("transient disk error")}
-			} else {
+			default:
 				buf, ok := uploads[uid]
 				if !ok {
 					buf = &bytes.Buffer{}
@@ -153,10 +154,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 			} else {
 				off, _ := strconv.Atoi(string(args["offset"]))
 				cs, _ := strconv.Atoi(string(args["chunk_size"]))
-				end := off + cs
-				if end > len(data) {
-					end = len(data)
-				}
+				end := min(off+cs, len(data))
 				eof := "0"
 				res = map[string][]byte{
 					"ok":            []byte("1"),
@@ -232,9 +230,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartFileUploadTransfer: %v", err)
 	}
-	doneUp := waitForTransferStatus(t, svc, site.ID, upTask.ID, func(st TransferStatus) bool {
-		return isTerminalTransferStatus(st)
-	})
+	doneUp := waitForTransferStatus(t, svc, site.ID, upTask.ID, isTerminalTransferStatus)
 	if doneUp.Status != TransferStatusCompleted || doneUp.CompletedChunks != 5 || doneUp.MD5 != wantMD5 || !doneUp.ChecksumVerified {
 		t.Fatalf("unexpected upload completion: %+v", doneUp)
 	}

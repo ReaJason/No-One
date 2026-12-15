@@ -60,7 +60,7 @@ func CandidateTransportsForSite(site *store.Site) []string {
 	return out
 }
 
-func (s *Service) UpgradeSiteTransport(ctx context.Context, actor Actor, siteID string, preferred string) (TransportStatusResult, error) {
+func (s *Service) UpgradeSiteTransport(ctx context.Context, actor Actor, siteID, preferred string) (TransportStatusResult, error) {
 	preferred = strings.TrimSpace(preferred)
 	if preferred == "" {
 		preferred = "auto"

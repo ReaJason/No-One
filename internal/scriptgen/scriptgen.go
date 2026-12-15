@@ -36,9 +36,7 @@ func redactScriptPreview(content, pskHex string) string {
 func ProfilesForRuntime(runtime string) []ScriptProfile {
 	profiles := generator.ProfilesForRuntime(runtime)
 	out := make([]ScriptProfile, len(profiles))
-	for i, profile := range profiles {
-		out[i] = ScriptProfile{ID: profile.ID, Label: profile.Label, Filename: profile.Filename}
-	}
+	copy(out, profiles)
 	return out
 }
 

@@ -170,7 +170,7 @@ func stripJavaCommentsAndStrings(src string) string {
 		}
 		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
 			i += 2
-			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+			for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
 				i++
 			}
 			i += 2
@@ -587,7 +587,7 @@ func TestJavaAdapterDualTrackIsolation(t *testing.T) {
 	}
 }
 
-func checkPHP53Source(path string, text string) error {
+func checkPHP53Source(path, text string) error {
 	shortArray := regexp.MustCompile(`(?:return|=|\(|,)\s*\[`)
 	packedInteger := regexp.MustCompile(`(?i)(?:pack|unpack)\s*\(\s*['"][^'"]*[JQPE]`)
 	if shortArray.MatchString(stripPHPLiterals(text)) {
@@ -714,7 +714,7 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 		t.Fatalf("read %s: %v (run ./scripts/build-assets.sh)", manifestPath, err)
 	}
 	recorded := make(map[string]string)
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
 			continue
@@ -797,7 +797,7 @@ func TestGitignoreDoesNotIgnoreEmbeddedDist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read .gitignore: %v", err)
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.TrimSpace(line) == "dist/" {
 			t.Fatalf(".gitignore contains bare 'dist/' which ignores embedded internal/assets/dist/; use '/dist/' instead")
 		}

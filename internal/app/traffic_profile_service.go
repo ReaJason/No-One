@@ -41,7 +41,7 @@ func (s *Service) CreateTrafficProfile(ctx context.Context, profile traffic.Traf
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
 	if err := profile.ValidateForStorage(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if strings.TrimSpace(profile.ID) == "" {
 		profile.ID = newID("traffic")
@@ -49,7 +49,7 @@ func (s *Service) CreateTrafficProfile(ctx context.Context, profile traffic.Traf
 	profile.Builtin = false
 	withHash, err := profile.WithHash()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	raw, err := json.Marshal(withHash)
 	if err != nil {
@@ -77,11 +77,11 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
 	if err := profile.ValidateForStorage(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	withHash, err := profile.WithHash()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	raw, err := json.Marshal(withHash)
 	if err != nil {
@@ -112,7 +112,7 @@ func (s *Service) DeleteTrafficProfile(ctx context.Context, id string) error {
 func (s *Service) PreviewTrafficProfile(profile traffic.TrafficProfile, sample []byte, now time.Time) (traffic.HTTPExchangePreview, error) {
 	preview, err := traffic.PreviewHTTPExchange(profile, sample, now)
 	if err != nil {
-		return traffic.HTTPExchangePreview{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return traffic.HTTPExchangePreview{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	return preview, nil
 }

@@ -117,7 +117,7 @@ func (s *Service) logActivityWithDetails(ctx context.Context, actor Actor, actio
 			details.HighRisk = true
 		}
 	}
-	_ = s.store.AppendActivity(context.Background(), store.ActivityEntry{
+	_ = s.store.AppendActivity(detachedContext(ctx), store.ActivityEntry{
 		ID:           newID("act"),
 		CreatedAt:    nowRFC3339(),
 		ActorType:    actType,

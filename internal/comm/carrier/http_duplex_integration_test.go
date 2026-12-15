@@ -139,7 +139,11 @@ func (b *profileDuplexTestBackend) handleUplink(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	upstream := registered.(chan []byte)
+	upstream, ok := registered.(chan []byte)
+	if !ok {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	frames, ok := control["frames"].([]any)
 	if !ok || len(frames) == 0 {
 		w.WriteHeader(http.StatusBadRequest)
@@ -213,7 +217,7 @@ func (s *serverDuplexTransport) writeSSE(wire []byte) error {
 	if s.profile.Response.Carrier.Type == traffic.CarrierTemplate || (s.profile.Response.Carrier.Type == traffic.CarrierRawBody && s.profile.Response.Encoding != traffic.EncodingRaw) {
 		payload = encodeProfileTestResponse(s.profile, wire)
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\n") {
 		if _, err := fmt.Fprintf(s.w, "data: %s\n", line); err != nil {
 			return err
 		}
@@ -630,7 +634,12 @@ func TestHTTPDuplexWriteFrameCanceledBeforeSendNotDispatched(t *testing.T) {
 		isFirst := false
 		mu.Lock()
 		for _, item := range frames {
-			frame := item.([]byte)
+			frame, ok := item.([]byte)
+			if !ok {
+				mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			received = append(received, append([]byte(nil), frame...))
 			if string(frame) == "first-frame" {
 				isFirst = true

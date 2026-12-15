@@ -3,9 +3,10 @@ package hooks
 import (
 	"errors"
 	"fmt"
-	"noone/internal/comm/traffic"
 	"sort"
 	"strings"
+
+	"noone/internal/comm/traffic"
 )
 
 func isHookDeploymentProfile(runtime, profile string) bool {

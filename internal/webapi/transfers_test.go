@@ -135,10 +135,7 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 				off, _ := strconv.Atoi(string(args["offset"]))
 				cs, _ := strconv.Atoi(string(args["chunk_size"]))
 				seenChunkSizes = append(seenChunkSizes, cs)
-				end := off + cs
-				if end > len(data) {
-					end = len(data)
-				}
+				end := min(off+cs, len(data))
 				eof := "0"
 				res = map[string][]byte{
 					"ok":            []byte("1"),

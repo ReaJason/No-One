@@ -194,7 +194,7 @@ func applyLocalTestcontainersEnv(t *testing.T) {
 		if val == "" || strings.TrimSpace(os.Getenv(key)) != "" {
 			return
 		}
-		if err := os.Setenv(key, val); err != nil {
+		if err := os.Setenv(key, val); err != nil { //nolint:usetesting // parent test spawns t.Parallel() subtests, which Go forbids after t.Setenv
 			t.Fatalf("set %s: %v", key, err)
 		}
 		t.Cleanup(func() { _ = os.Unsetenv(key) })
@@ -270,7 +270,7 @@ func javaMatrixRequireJavaGen(t *testing.T) {
 	dir := locateJavaGenDir(t)
 	// Avoid t.Setenv on the parent test because Go forbids child t.Parallel() after t.Setenv.
 	if strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")) == "" {
-		if err := os.Setenv("NOONE_JAVAGEN_DIR", dir); err != nil {
+		if err := os.Setenv("NOONE_JAVAGEN_DIR", dir); err != nil { //nolint:usetesting // parent test spawns t.Parallel() subtests, which Go forbids after t.Setenv
 			t.Fatalf("set NOONE_JAVAGEN_DIR: %v", err)
 		}
 		t.Cleanup(func() { _ = os.Unsetenv("NOONE_JAVAGEN_DIR") })
@@ -324,12 +324,12 @@ func javaMatrixConcurrency(t *testing.T, envVar string) int {
 	return n
 }
 
-func javaMatrixWaitHTTP(ctx context.Context, url string, timeout time.Duration, ok func(int) bool) bool {
+func javaMatrixWaitHTTP(ctx context.Context, targetURL string, timeout time.Duration, ok func(int) bool) bool {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	client := &http.Client{Timeout: javaMatrixExecTimeout}
 	for {
-		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, targetURL, http.NoBody)
 		if err != nil {
 			return false
 		}

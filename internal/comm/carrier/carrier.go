@@ -382,8 +382,7 @@ func classifyNetError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var te *TransportError
-	if errors.As(err, &te) {
+	if _, ok := errors.AsType[*TransportError](err); ok {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

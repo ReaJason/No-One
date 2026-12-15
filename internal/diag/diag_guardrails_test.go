@@ -2,6 +2,7 @@ package diag
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,7 @@ func TestDiagSchemaInvariantsAndLLMSummaryBudget(t *testing.T) {
 			"CUSTOM_FLAG": "keep-value",
 		},
 	}
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		validPHP.Extensions.Modules = append(validPHP.Extensions.Modules, fmt.Sprintf("module_%03d_%s", i, strings.Repeat("x", 40)))
 		validPHP.Meta.ProbeWarnings = append(validPHP.Meta.ProbeWarnings, fmt.Sprintf("warning_%03d_%s", i, strings.Repeat("w", 50)))
 	}
@@ -136,13 +137,7 @@ func TestDiagPreservesAndSanitizesJavaSystemProperties(t *testing.T) {
 	if v, ok := snap.Properties["empty.flag"]; !ok || v != "" {
 		t.Fatalf("empty.flag = (%q, %v), want (\"\", true)", v, ok)
 	}
-	hasPropsSection := false
-	for _, sec := range snap.Meta.SectionsIncluded {
-		if sec == "properties" {
-			hasPropsSection = true
-			break
-		}
-	}
+	hasPropsSection := slices.Contains(snap.Meta.SectionsIncluded, "properties")
 	if !hasPropsSection {
 		t.Fatalf("sections_included = %v, want properties included", snap.Meta.SectionsIncluded)
 	}

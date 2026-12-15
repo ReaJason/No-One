@@ -242,7 +242,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			func(ctx context.Context, _ *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
 				site, err := s.app.GetSite(ctx, args.SiteID)
 				if err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil
+					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // unknown site denies uniformly as MCP tool error result
 				}
 				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
 			},
@@ -594,7 +594,7 @@ func (s *Server) diagTools() []ToolSpec {
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, args listSnapshotsArgs) (*mcp.CallToolResult, map[string]any, error) {
 				if _, err := s.app.GetSite(ctx, args.SiteID); err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil
+					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // unknown site denies uniformly as MCP tool error result
 				}
 				limit := args.Limit
 				if limit <= 0 {
@@ -627,11 +627,11 @@ func (s *Server) diagTools() []ToolSpec {
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, args getSnapshotArgs) (*mcp.CallToolResult, map[string]any, error) {
 				if _, err := s.app.GetSite(ctx, args.SiteID); err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil
+					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // unknown site denies uniformly as MCP tool error result
 				}
 				sn, err := s.app.GetSnapshot(ctx, args.SiteID, args.SnapshotID)
 				if err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil
+					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // missing snapshot denies uniformly as MCP tool error result
 				}
 				format := strings.ToLower(strings.TrimSpace(args.Format))
 				if format == "" {

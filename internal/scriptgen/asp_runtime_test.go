@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -29,11 +30,6 @@ type aspVMResult struct {
 	ContentType string              `json:"content_type"`
 	Headers     map[string][]string `json:"headers"`
 	BodyB64     string              `json:"body_b64"`
-}
-
-func runClassicASPVM(t *testing.T, node, script, pskHex, method, contentType string, body []byte, headers, query, cookies map[string]string) aspVMResult {
-	t.Helper()
-	return runClassicASPVMSession(t, node, script, pskHex, method, contentType, body, headers, query, cookies, map[string]string{}, true)
 }
 
 func runClassicASPVMSession(t *testing.T, node, script, pskHex, method, contentType string, body []byte, headers, query, cookies, application map[string]string, allowApplication bool) aspVMResult {
@@ -98,9 +94,7 @@ process.stdout.write(JSON.stringify({ application: storage, status: sandbox.Resp
 	for key := range application {
 		delete(application, key)
 	}
-	for key, value := range decoded.Application {
-		application[key] = value
-	}
+	maps.Copy(application, decoded.Application)
 	return decoded.aspVMResult
 }
 
@@ -189,7 +183,6 @@ func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
 	_, keys := runtimeTestIdentity(t, pskHex)
 	siteBaseIDHex := hex.EncodeToString(keys.SiteBaseID[:])
 	for _, profile := range traffic.BuiltinTrafficProfiles() {
-		profile := profile
 		t.Run(profile.ID, func(t *testing.T) {
 			generated := hooks.GenerateASPWithTrafficProfile(pskHex, siteBaseIDHex, profile)
 			if len(generated.Content) > 24576 || strings.Contains(generated.Content, "NoOneConnector.prototype._dispatch") {
@@ -216,11 +209,8 @@ func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
 			chunkSize := bootstrap.ComputeMaxChunkPayload(profile, challenge.MaxChunkBytes, len(bundle.Meta))
 			total := (len(bundle.Payload) + chunkSize - 1) / chunkSize
 			transferID := []byte("asp-test")
-			for index := 0; index < total; index++ {
-				end := (index + 1) * chunkSize
-				if end > len(bundle.Payload) {
-					end = len(bundle.Payload)
-				}
+			for index := range total {
+				end := min((index+1)*chunkSize, len(bundle.Payload))
 				stage := make([]byte, 56)
 				copy(stage, "NNBS\x01")
 				stage[5] = 1
@@ -399,7 +389,7 @@ Math.random = function () { return 0.5; };
 			nonceStateBefore[k] = v
 		}
 	}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		bizWire := aspVMExchange(t, node, generated.Content, pskHex, profile, aspRequest(t, keys, 0, plain), application, true)
 		_, bizPlain, err := envelope.UnpackFrame(keys, bizWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
 		if err != nil {

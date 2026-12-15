@@ -103,7 +103,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// 1. SPA route /sites/{id} injects session token meta and cookie
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/sites/"+site.ID, nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/sites/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -115,7 +115,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// 2. Unauthenticated POST /api/windows/site/{id} is rejected with 401
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/"+site.ID, nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -124,7 +124,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// 3. Headless mode returns mode=browser and desktop_mode=false
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/workspace", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/workspace", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -165,7 +165,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// Unknown site -> 404
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/site_missing", nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/site_missing", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -193,7 +193,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// Second desktop open -> focused_existing=true
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/"+site.ID, nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -205,7 +205,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// GET /api/windows lists open site IDs
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/windows", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/windows", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -220,7 +220,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	}
 
 	// POST /api/windows/main focuses main window
-	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/main", nil)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/main", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -310,7 +310,7 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	_, _ = wm.OpenSiteWindow(site.ID, "Disposable PHP [PHP] — NoOne", "")
 
 	// Unauthenticated DELETE rejected
-	req := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, nil)
+	req := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -319,7 +319,7 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	}
 
 	// Authenticated DELETE removes site, cascades MCP permissions, closes open window, logs audit
-	req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, nil)
+	req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -348,7 +348,7 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	}
 
 	// Deleting again returns 404
-	req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, nil)
+	req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -547,7 +547,7 @@ func TestSnapshotListOmitsBodyAndAtomicUpdatesPreserveRuntimeStatus(t *testing.T
 	}
 
 	// 2. GET /api/sites/{id} omits unused latest_snapshot and latest_run
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+site.ID, nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+site.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec := httptest.NewRecorder()
@@ -560,7 +560,7 @@ func TestSnapshotListOmitsBodyAndAtomicUpdatesPreserveRuntimeStatus(t *testing.T
 	}
 
 	// 3. GET /api/sites/{id}/snapshots omits body_json; GET /api/sites/{id}/snapshots/{runId} includes it
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+site.ID+"/snapshots", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+site.ID+"/snapshots", http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -572,7 +572,7 @@ func TestSnapshotListOmitsBodyAndAtomicUpdatesPreserveRuntimeStatus(t *testing.T
 		t.Fatalf("GET snapshots list should return summary_text without body_json: %s", rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+site.ID+"/snapshots/"+run.ID, nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+site.ID+"/snapshots/"+run.ID, http.NoBody)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()

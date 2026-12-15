@@ -116,15 +116,13 @@ func TestAdvancedJavaGenerationSharesConcurrencyLimit(t *testing.T) {
 	errs := make(chan error, calls)
 	var wg sync.WaitGroup
 	for range calls {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			generated, err := GenerateWithOptions(ctx, "java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", &opts)
 			if err == nil && generated.Profile != "javagen:tomcat-filter-jsp" {
 				err = os.ErrInvalid
 			}
 			errs <- err
-		}()
+		})
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for startedCount() < 2 && time.Now().Before(deadline) {

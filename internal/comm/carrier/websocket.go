@@ -61,6 +61,9 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (mux.FrameTransport, error)
 		HTTPClient: client,
 		HTTPHeader: hdrs,
 	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 			return nil, &TransportError{

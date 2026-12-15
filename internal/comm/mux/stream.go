@@ -72,10 +72,7 @@ func (r *ringBuffer) write(p []byte) error {
 		return ErrWindowViolation
 	}
 	tail := (r.head + r.size) % len(r.buf)
-	first := len(r.buf) - tail
-	if first > len(p) {
-		first = len(p)
-	}
+	first := min(len(r.buf)-tail, len(p))
 	copy(r.buf[tail:tail+first], p[:first])
 	if len(p) > first {
 		copy(r.buf[0:len(p)-first], p[first:])
@@ -88,14 +85,8 @@ func (r *ringBuffer) read(p []byte) int {
 	if r.size == 0 || len(p) == 0 {
 		return 0
 	}
-	n := r.size
-	if n > len(p) {
-		n = len(p)
-	}
-	first := len(r.buf) - r.head
-	if first > n {
-		first = n
-	}
+	n := min(r.size, len(p))
+	first := min(len(r.buf)-r.head, n)
 	copy(p[:first], r.buf[r.head:r.head+first])
 	if n > first {
 		copy(p[first:n], r.buf[0:n-first])
@@ -111,10 +102,7 @@ func (r *ringBuffer) grow(newCap int) {
 	}
 	next := make([]byte, newCap)
 	if r.size > 0 {
-		first := len(r.buf) - r.head
-		if first > r.size {
-			first = r.size
-		}
+		first := min(len(r.buf)-r.head, r.size)
 		copy(next[:first], r.buf[r.head:r.head+first])
 		if r.size > first {
 			copy(next[first:r.size], r.buf[:r.size-first])
@@ -149,10 +137,7 @@ type Stream struct {
 func newStream(sess *Session, id uint32, target string, args map[string]any, traceID [envelope.TraceIDSize]byte, initialWindow int) *Stream {
 	threshold := WindowUpdateThreshold
 	if initialWindow > 0 && initialWindow/4 < threshold {
-		threshold = initialWindow / 4
-		if threshold < 1 {
-			threshold = 1
-		}
+		threshold = max(initialWindow/4, 1)
 	}
 	return &Stream{
 		id:              id,
@@ -305,13 +290,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		chunkSize := len(p) - written
-		if chunkSize > avail {
-			chunkSize = avail
-		}
-		if chunkSize > MaxStreamDataChunk {
-			chunkSize = MaxStreamDataChunk
-		}
+		chunkSize := min(len(p)-written, avail, MaxStreamDataChunk)
 		s.sendWin -= chunkSize
 		s.mu.Unlock()
 
@@ -482,7 +461,7 @@ func signalChan(ch chan struct{}) {
 	}
 }
 
-func waitWithDeadline(notify <-chan struct{}, closedCh <-chan struct{}, deadline time.Time) error {
+func waitWithDeadline(notify, closedCh <-chan struct{}, deadline time.Time) error {
 	if deadline.IsZero() {
 		select {
 		case <-notify:

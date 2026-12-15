@@ -66,14 +66,15 @@ func findMuxMarkers(source string) []muxMarker {
 			lineEnd = len(source)
 		}
 		line := strings.TrimSpace(source[position:lineEnd])
-		if line == "@mux:begin" || line == "@mux:end" {
+		switch {
+		case line == "@mux:begin" || line == "@mux:end":
 			markers = append(markers, muxMarker{index: position, end: next, begin: line == "@mux:begin"})
-		} else if strings.HasPrefix(line, "//") {
+		case strings.HasPrefix(line, "//"):
 			body := strings.TrimSpace(line[2:])
 			if body == "@mux:begin" || body == "@mux:end" {
 				markers = append(markers, muxMarker{index: position, end: next, begin: body == "@mux:begin"})
 			}
-		} else if strings.HasPrefix(line, "/*") {
+		case strings.HasPrefix(line, "/*"):
 			end := strings.Index(line, "*/")
 			if end >= 0 {
 				body := strings.TrimSpace(line[2:end])

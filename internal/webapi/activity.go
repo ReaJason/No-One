@@ -81,10 +81,7 @@ func (s *Server) handleListActivity(w http.ResponseWriter, r *http.Request) {
 		pageSize = 500
 	}
 
-	page := queryInt(r, "page", 1)
-	if page < 1 {
-		page = 1
-	}
+	page := max(queryInt(r, "page", 1), 1)
 
 	offset := (page - 1) * pageSize
 	if rawOffset := strings.TrimSpace(r.URL.Query().Get("offset")); rawOffset != "" {
@@ -315,7 +312,7 @@ func (s *Server) handleExportActivity(w http.ResponseWriter, r *http.Request) {
 	})
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("X-Export-Count", strconv.Itoa(len(items)))
 	w.Header().Set("X-Export-Truncated", strconv.FormatBool(truncated))
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Export-Count, X-Export-Truncated")

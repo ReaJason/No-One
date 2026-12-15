@@ -117,7 +117,7 @@ func (s *endpointSession) CallAPI(ctx context.Context, method string, args map[s
 		"method": method,
 		"args":   args,
 	}
-	respHdr, respMap, err := s.unaryRPC(ctx, envelope.ModeUnaryRPC, 0, reqMap)
+	respHdr, respMap, err := s.unaryRPC(ctx, reqMap)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,7 @@ func (s *endpointSession) PluginLoad(ctx context.Context, req PluginLoadRequest)
 	if req.Entry != "" {
 		reqMap["entry"] = req.Entry
 	}
-	respHdr, respMap, err := s.unaryRPC(ctx, envelope.ModeUnaryRPC, 0, reqMap)
+	respHdr, respMap, err := s.unaryRPC(ctx, reqMap)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ func (s *endpointSession) PluginList(ctx context.Context) (*PluginListResponse, 
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
-	respHdr, respMap, err := s.unaryRPC(ctx, envelope.ModeUnaryRPC, 0, map[string]any{"op": "plugin_list"})
+	respHdr, respMap, err := s.unaryRPC(ctx, map[string]any{"op": "plugin_list"})
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +335,7 @@ func (s *endpointSession) PluginUnload(ctx context.Context, pluginID string) (*P
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
-	respHdr, respMap, err := s.unaryRPC(ctx, envelope.ModeUnaryRPC, 0, map[string]any{
+	respHdr, respMap, err := s.unaryRPC(ctx, map[string]any{
 		"op":        "plugin_unload",
 		"plugin_id": pluginID,
 	})
@@ -443,7 +443,7 @@ func decodeLegacyPluginList(raw string) ([]CachedPluginInfo, error) {
 		return nil, nil
 	}
 	var out []CachedPluginInfo
-	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
 		parts := strings.Split(line, "\t")
 		if len(parts) != 5 {
 			return nil, errors.New("session: malformed legacy plugin list")

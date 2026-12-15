@@ -11,7 +11,7 @@ import (
 func TestDesktopOriginCORSAndAuthentication(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 	req.Header.Set("Origin", "mygo://localhost")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -22,7 +22,7 @@ func TestDesktopOriginCORSAndAuthentication(t *testing.T) {
 		t.Fatalf("Access-Control-Allow-Origin = %q", got)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 	req.Header.Set("Origin", "mygo://localhost")
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
@@ -35,7 +35,7 @@ func TestDesktopOriginCORSAndAuthentication(t *testing.T) {
 func TestDesktopOriginPreflight(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	h := srv.Handler()
-	req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1/api/sites", nil)
+	req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1/api/sites", http.NoBody)
 	req.Header.Set("Origin", "mygo://localhost")
 	req.Header.Set("Access-Control-Request-Method", "POST")
 	req.Header.Set("Access-Control-Request-Headers", "content-type,x-noone-token")
@@ -53,7 +53,7 @@ func TestForeignOriginsRejected(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
 	for _, origin := range []string{"https://example.com", "mygo://evil.test", "null"} {
-		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-NoOne-Token", token)
 		rec := httptest.NewRecorder()
@@ -71,7 +71,7 @@ func TestNonLoopbackHostHeaderRejected(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
 	for _, host := range []string{"example.com", "evil.test:18760", "192.168.1.5:18760", "0.0.0.0:18760"} {
-		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 		req.Host = host
 		req.Header.Set("X-NoOne-Token", token)
 		rec := httptest.NewRecorder()
@@ -92,7 +92,7 @@ func TestNonLoopbackHostHeaderRejected(t *testing.T) {
 func TestCrossSiteSecFetchSiteRejectedOnAPI(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("X-NoOne-Token", token)
 	rec := httptest.NewRecorder()
@@ -107,7 +107,7 @@ func TestSessionCookieAllowsGETOnlyAndRejectsWriteMethods(t *testing.T) {
 	h := srv.Handler()
 
 	// GET with only noone_session cookie succeeds
-	getReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", nil)
+	getReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 	getReq.AddCookie(&http.Cookie{Name: "noone_session", Value: token})
 	getRec := httptest.NewRecorder()
 	h.ServeHTTP(getRec, getReq)

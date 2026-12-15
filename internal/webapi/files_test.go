@@ -58,10 +58,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_range")}
 					break
 				}
-				end := off + limit
-				if end > len(data) {
-					end = len(data)
-				}
+				end := min(off+limit, len(data))
 				chunk := data[off:end]
 				isBin := "0"
 				enc := "utf-8"
@@ -182,7 +179,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 	}
 
 	// 4. Streaming browser download via GET returns exact file bytes, honors save_as, and encodes RFC 5987 UTF-8 filenames
-	dlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=/sandbox/uploaded.txt&save_as=custom-name.txt", nil)
+	dlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=/sandbox/uploaded.txt&save_as=custom-name.txt", http.NoBody)
 	dlReq.Header.Set("X-NoOne-Token", token)
 	dlRec := httptest.NewRecorder()
 	h.ServeHTTP(dlRec, dlReq)
@@ -193,7 +190,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		t.Fatalf("GET /files/download Content-Disposition = %q, want custom-name.txt", cd)
 	}
 
-	winDlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=C%3A%5Cinetpub%5Cwwwroot%5C%E4%B8%AD%E6%96%87%E6%8A%A5%E5%91%8A.txt", nil)
+	winDlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/download?path=C%3A%5Cinetpub%5Cwwwroot%5C%E4%B8%AD%E6%96%87%E6%8A%A5%E5%91%8A.txt", http.NoBody)
 	winDlReq.Header.Set("X-NoOne-Token", token)
 	winDlRec := httptest.NewRecorder()
 	h.ServeHTTP(winDlRec, winDlReq)
@@ -259,7 +256,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 	// 7. Concurrent uploads to distinct paths succeed cleanly under -race
 	var wg sync.WaitGroup
 	errCh := make(chan int, 8)
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -284,7 +281,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 	// 8. WebAPI binary file read returns full chunk content_hex matching requested limit (64 KiB vs 128 KiB)
 	for _, wantLimit := range []int{65536, 131072} {
 		readURL := "http://127.0.0.1:18760/api/sites/" + siteID + "/files/read?path=/sandbox/archive.war&mode=bytes&offset=0&limit=" + strconv.Itoa(wantLimit)
-		r := httptest.NewRequest(http.MethodGet, readURL, nil)
+		r := httptest.NewRequest(http.MethodGet, readURL, http.NoBody)
 		r.Header.Set("X-NoOne-Token", token)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)

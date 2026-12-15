@@ -144,8 +144,7 @@ func NormalizeErrorCode(err error) (string, string) {
 	if err == nil {
 		return "", ""
 	}
-	var te *TransportError
-	if errors.As(err, &te) {
+	if te, ok := errors.AsType[*TransportError](err); ok {
 		code := te.Code
 		switch code {
 		case ErrCodeInvalidTLSCA:
@@ -178,8 +177,7 @@ func classifyNetworkErrorCode(err error) string {
 	if err == nil {
 		return TransportErrNetwork
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return TransportErrDNSFailed
 	}
 	var opErr *net.OpError

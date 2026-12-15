@@ -70,9 +70,9 @@ build-macos *args:
 build-release *args:
     ./scripts/build-cross-platform.sh "$@"
 
-# 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 前端单测 + go vet + oxlint + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 前端单测 + go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check frontend-fmt-check test frontend-test vet frontend-lint check-i18n frontend-build
+check: fmt-check frontend-fmt-check test frontend-test vet lint frontend-lint check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -102,6 +102,27 @@ frontend-lint:
 [group('check')]
 vet *args:
     if [ $# -eq 0 ]; then go vet ./cmd/... ./internal/...; else go vet "$@"; fi
+
+# 运行 Go 综合代码检查（golangci-lint，默认 ./...，可传入自定义参数）
+[group('check')]
+lint *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v golangci-lint || true)"
+    if [ -z "$bin" ] && [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
+        bin="$(go env GOPATH)/bin/golangci-lint"
+    fi
+    if [ -z "$bin" ]; then
+        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+        echo "未找到 golangci-lint，请先安装："
+        echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"
+        exit 1
+    fi
+    if [ $# -eq 0 ]; then
+        CGO_ENABLED=0 "$bin" run ./...
+    else
+        CGO_ENABLED=0 "$bin" run "$@"
+    fi
 
 # 运行 mygo vet（Go vet + 原生 UI 检查）
 [group('check')]

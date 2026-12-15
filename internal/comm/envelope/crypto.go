@@ -121,7 +121,7 @@ func chacha20Core(k0, k1, k2, k3, k4, k5, k6, k7, counter, n0, n1, n2 uint32, ou
 	x8, x9, x10, x11 := k4, k5, k6, k7
 	x12, x13, x14, x15 := counter, n0, n1, n2
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		x0 += x4
 		x12 = bits.RotateLeft32(x12^x0, 16)
 		x8 += x12

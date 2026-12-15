@@ -159,12 +159,12 @@ func TestEmptyQueryParametersDoNotReadSecretStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if _, err := svc.CheckConnection(ctx, AdminActor(), site.ID); err == nil {
 			t.Fatal("test server unexpectedly produced a valid NNEP response")
 		}
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if _, err := svc.GetSiteCustomQueryParams(ctx, site.ID); err != nil {
 			t.Fatal(err)
 		}
