@@ -83,11 +83,12 @@ func (tc ashxRuntimeToolchain) buildCommand(exePath string, sources ...string) *
 	return exec.Command(tc.compiler, args...)
 }
 
-func (tc ashxRuntimeToolchain) runCommand(ctx context.Context, exePath string) *exec.Cmd {
+func (tc ashxRuntimeToolchain) runCommand(ctx context.Context, exePath string, args ...string) *exec.Cmd {
 	if tc.runner == "" {
-		return exec.CommandContext(ctx, exePath)
+		return exec.CommandContext(ctx, exePath, args...)
 	}
-	return exec.CommandContext(ctx, tc.runner, exePath)
+	fullArgs := append([]string{exePath}, args...)
+	return exec.CommandContext(ctx, tc.runner, fullArgs...)
 }
 
 func TestDotNetIisAshxMonoRealRuntimeEndToEnd(t *testing.T) {
@@ -123,6 +124,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -132,8 +134,49 @@ public sealed class MonoAshxRouterHost
 {
     private static readonly Dictionary<string, IHttpHandler> Handlers = new Dictionary<string, IHttpHandler>(StringComparer.Ordinal);
 
+    private static void InitHttpRuntime(string appPath)
+    {
+        try
+        {
+            string codegenDir = Path.Combine(appPath, "_codegen");
+            Directory.CreateDirectory(codegenDir);
+            FieldInfo runtimeField = typeof(HttpRuntime).GetField("_theRuntime", BindingFlags.Static | BindingFlags.NonPublic);
+            object runtime = runtimeField != null ? runtimeField.GetValue(null) : null;
+            if (runtime == null) return;
+            Type rtType = typeof(HttpRuntime);
+            FieldInfo codegenField = rtType.GetField("_codegenDir", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (codegenField != null && string.IsNullOrEmpty(codegenField.GetValue(runtime) as string))
+                codegenField.SetValue(runtime, codegenDir);
+            FieldInfo appPathField = rtType.GetField("_appDomainAppPath", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (appPathField != null && string.IsNullOrEmpty(appPathField.GetValue(runtime) as string))
+                appPathField.SetValue(runtime, appPath);
+            FieldInfo appIdField = rtType.GetField("_appDomainAppId", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (appIdField != null && string.IsNullOrEmpty(appIdField.GetValue(runtime) as string))
+                appIdField.SetValue(runtime, "noone-ashx-router");
+            FieldInfo appVPathField = rtType.GetField("_appDomainAppVPath", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (appVPathField != null && appVPathField.GetValue(runtime) == null)
+            {
+                Type vpType = typeof(HttpRuntime).Assembly.GetType("System.Web.VirtualPath");
+                if (vpType != null)
+                {
+                    MethodInfo create = vpType.GetMethod("Create", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new Type[] { typeof(string) }, null);
+                    if (create != null) appVPathField.SetValue(runtime, create.Invoke(null, new object[] { "/" }));
+                }
+            }
+        }
+        catch { }
+    }
+
     public static int Main(string[] args)
     {
+        string appRoot = args.Length > 0 ? args[0] : Environment.CurrentDirectory;
+        string sep = Path.DirectorySeparatorChar.ToString();
+        string appPath = appRoot.EndsWith(sep) ? appRoot : (appRoot + sep);
+        AppDomain.CurrentDomain.SetData(".appDomain", "*");
+        AppDomain.CurrentDomain.SetData(".appId", "noone-ashx-router");
+        AppDomain.CurrentDomain.SetData(".appVPath", "/");
+        AppDomain.CurrentDomain.SetData(".appPath", appPath);
+        InitHttpRuntime(appPath);
 %s
         TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -330,6 +373,8 @@ public sealed class MonoAshxRouterHost
         private string statusDescription = "OK";
         private bool headersSent;
         private bool chunkedMode;
+        private bool frameworkChunked;
+        private bool sawZeroChunk;
         private bool finished;
 
         public SocketWorkerRequest(NetworkStream stream, HttpRequestData req, int port)
@@ -404,8 +449,23 @@ public sealed class MonoAshxRouterHost
             lock (writeLock)
             {
                 if (headersSent) return;
+                if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                    && value != null && value.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    frameworkChunked = true;
+                }
                 responseHeaders.Add(new KeyValuePair<string, string>(name, value ?? ""));
             }
+        }
+
+        private static bool EndsWithZeroChunk(byte[] data, int length)
+        {
+            return length >= 5
+                && data[length - 5] == (byte)'0'
+                && data[length - 4] == (byte)'\r'
+                && data[length - 3] == (byte)'\n'
+                && data[length - 2] == (byte)'\r'
+                && data[length - 1] == (byte)'\n';
         }
 
         public override void SendResponseFromMemory(byte[] data, int length)
@@ -413,6 +473,10 @@ public sealed class MonoAshxRouterHost
             if (data == null || length <= 0) return;
             lock (writeLock)
             {
+                if (frameworkChunked && EndsWithZeroChunk(data, length))
+                {
+                    sawZeroChunk = true;
+                }
                 if (headersSent)
                 {
                     if (chunkedMode) WriteChunk(data, 0, length);
@@ -453,17 +517,17 @@ public sealed class MonoAshxRouterHost
                             break;
                         }
                     }
-                    chunkedMode = !finalFlush && !hasCL;
+                    chunkedMode = !frameworkChunked && !finalFlush && !hasCL;
                     StringBuilder sb = new StringBuilder();
                     sb.Append("HTTP/1.1 ").Append(statusCode).Append(' ').Append(statusDescription).Append("\r\n");
                     foreach (KeyValuePair<string, string> kv in responseHeaders)
                     {
-                        if (chunkedMode && string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                        if ((chunkedMode || frameworkChunked) && string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
                         if (string.Equals(kv.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
                         if (string.Equals(kv.Key, "Connection", StringComparison.OrdinalIgnoreCase)) continue;
                         sb.Append(kv.Key).Append(": ").Append(kv.Value).Append("\r\n");
                     }
-                    if (chunkedMode) sb.Append("Transfer-Encoding: chunked\r\n");
+                    if (chunkedMode || frameworkChunked) sb.Append("Transfer-Encoding: chunked\r\n");
                     else if (!hasCL) sb.Append("Content-Length: ").Append(bufferedBody.Length).Append("\r\n");
                     sb.Append("Connection: close\r\n\r\n");
                     byte[] headBytes = Encoding.ASCII.GetBytes(sb.ToString());
@@ -479,7 +543,7 @@ public sealed class MonoAshxRouterHost
                 }
                 if (finalFlush)
                 {
-                    if (chunkedMode)
+                    if (chunkedMode || (frameworkChunked && !sawZeroChunk))
                     {
                         byte[] end = Encoding.ASCII.GetBytes("0\r\n\r\n");
                         stream.Write(end, 0, end.Length);
@@ -530,7 +594,7 @@ public sealed class MonoAshxRouterHost
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := tc.runCommand(ctx, exePath)
+	cmd := tc.runCommand(ctx, exePath, tmpDir)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

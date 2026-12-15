@@ -42,6 +42,14 @@ import (
 
 const nodeTestPSKHex = "4242424242424242424242424242424242424242424242424242424242424242"
 
+func nodeESMImportURL(filename string) string {
+	slashPath := filepath.ToSlash(filename)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	return (&url.URL{Scheme: "file", Path: slashPath}).String()
+}
+
 func generateNodeHost(t *testing.T, profile string) (string, envelope.DerivedKeys) {
 	t.Helper()
 	return generateNodeHostWithProfile(t, profile, traffic.DefaultTrafficProfile())
@@ -398,7 +406,7 @@ func TestNodeGeneratedHostInstallAndUnary(t *testing.T) {
 	for _, profile := range []string{"cjs", "esm"} {
 		t.Run(profile, func(t *testing.T) {
 			filename, keys := generateNodeHost(t, profile)
-			importLine := fmt.Sprintf("import mw from %q;", filename)
+			importLine := fmt.Sprintf("import mw from %q;", nodeESMImportURL(filename))
 			if profile == "cjs" {
 				importLine = fmt.Sprintf("import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); const mw = require(%q);", filename)
 			}
@@ -1524,7 +1532,7 @@ func TestNodeGeneratedHostInBandHTTPDuplex(t *testing.T) {
 				if format == "cjs" {
 					importLine = fmt.Sprintf("import {createRequire} from 'node:module';const require=createRequire(import.meta.url);const mw=require(%q);", filename)
 				} else {
-					importLine = fmt.Sprintf("import mw from %q;", filename)
+					importLine = fmt.Sprintf("import mw from %q;", nodeESMImportURL(filename))
 				}
 				server := fmt.Sprintf(`import http from 'node:http';
 %s
@@ -1624,7 +1632,7 @@ import mw from %q;
 const server = http2.createServer((req, res) => res.end('http2-downstream'));
 mw.install(server);
 server.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + server.address().port + '\n'));
-`, filename)
+`, nodeESMImportURL(filename))
 	port, stderr := startNodeServer(t, server)
 	endpoint := "http://127.0.0.1:" + port + "/"
 	client := &http.Client{Transport: &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {

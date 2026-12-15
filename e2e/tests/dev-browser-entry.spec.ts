@@ -8,6 +8,7 @@ import path from 'node:path';
 const ROOT = path.resolve(__dirname, '../..');
 const BIN = path.join(ROOT, 'bin', 'noone-desktop');
 const FRONTEND_DIR = path.join(ROOT, 'frontend');
+const VITE_BIN = path.join(FRONTEND_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
 
 async function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -118,15 +119,27 @@ test.describe('Dev Browser Entry Workflow', () => {
       expect(logContent).not.toContain(debugToken);
     }
 
-    viteProc = spawn('pnpm', ['exec', 'vite', '--host', '127.0.0.1', '--port', String(vitePort)], {
-      cwd: FRONTEND_DIR,
-      env: {
-        ...process.env,
-        NOONE_API_URL: apiUrl,
-      },
-      stdio: 'pipe',
+    let viteStderr = '';
+    viteProc = spawn(
+      process.execPath,
+      [VITE_BIN, '--host', '127.0.0.1', '--port', String(vitePort), '--bypass-lock'],
+      {
+        cwd: FRONTEND_DIR,
+        env: {
+          ...process.env,
+          NOONE_API_URL: apiUrl,
+        },
+        stdio: 'pipe',
+      }
+    );
+    viteProc.stderr?.on('data', (chunk) => {
+      viteStderr += chunk.toString('utf8');
     });
-    await waitForHTTP(`${viteUrl}/`);
+    try {
+      await waitForHTTP(`${viteUrl}/`);
+    } catch (err) {
+      throw new Error(`${String(err)}\nvite stderr:\n${viteStderr}`);
+    }
   });
 
   test.afterAll(() => {
@@ -217,16 +230,24 @@ test.describe('Dev Browser Entry Workflow', () => {
       );
       await waitForHTTP(`${nonDevApiUrl}/api/workspace`);
 
+      let nonDevViteStderr = '';
       nonDevVite = spawn(
-        'pnpm',
-        ['exec', 'vite', '--host', '127.0.0.1', '--port', String(nonDevVitePort)],
+        process.execPath,
+        [VITE_BIN, '--host', '127.0.0.1', '--port', String(nonDevVitePort), '--bypass-lock'],
         {
           cwd: FRONTEND_DIR,
           env: { ...process.env, NOONE_API_URL: nonDevApiUrl },
           stdio: 'pipe',
         }
       );
-      await waitForHTTP(`${nonDevViteUrl}/`);
+      nonDevVite.stderr?.on('data', (chunk) => {
+        nonDevViteStderr += chunk.toString('utf8');
+      });
+      try {
+        await waitForHTTP(`${nonDevViteUrl}/`);
+      } catch (err) {
+        throw new Error(`${String(err)}\nvite stderr:\n${nonDevViteStderr}`);
+      }
 
       await page.goto(nonDevViteUrl);
       await expect(page.getByTestId('session-token-guide')).toBeVisible();

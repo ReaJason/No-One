@@ -126,10 +126,17 @@ class NoOneListenerAdapterTest {
     void generatedListenerLoadsAgainstServlet25() throws Exception {
         byte[] bytes = generatedListener("tomcat", true);
         assertNoServlet30ConstantPoolReferences(bytes);
-        URL servletApi = Path.of(System.getProperty("user.home"),
-                ".m2/repository/javax/servlet/servlet-api/2.5/servlet-api-2.5.jar").toUri().toURL();
+        URL servletApi = ServletContextListener.class.getProtectionDomain().getCodeSource().getLocation();
         ClassLoader platform = ClassLoader.getPlatformClassLoader();
-        ClassLoader servlet25 = new URLClassLoader(new URL[]{servletApi}, platform);
+        ClassLoader servlet25 = new URLClassLoader(new URL[]{servletApi}, platform) {
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                if (isServlet30OrNewer(name)) {
+                    throw new ClassNotFoundException("Blocked Servlet 3.0+ API class: " + name);
+                }
+                return super.findClass(name);
+            }
+        };
         Class<?> generated = new ByteCodeLoader(servlet25, bytes).define(bytes);
         Object listener = generated.getConstructor().newInstance();
         assertInstanceOf(servlet25.loadClass("javax.servlet.ServletContextListener"), listener);
@@ -138,6 +145,33 @@ class NoOneListenerAdapterTest {
         assertTrue(!java.lang.reflect.InvocationHandler.class.isAssignableFrom(generated));
         assertArrayEquals(new Class<?>[]{Exception.class},
                 generated.getDeclaredMethod("getResponseFromRequest", Object.class).getExceptionTypes());
+    }
+
+    private static boolean isServlet30OrNewer(String name) {
+        return name.startsWith("javax.servlet.annotation.")
+                || name.startsWith("javax.servlet.descriptor.")
+                || name.equals("javax.servlet.AsyncContext")
+                || name.equals("javax.servlet.AsyncEvent")
+                || name.equals("javax.servlet.AsyncListener")
+                || name.equals("javax.servlet.DispatcherType")
+                || name.equals("javax.servlet.FilterRegistration")
+                || name.startsWith("javax.servlet.FilterRegistration$")
+                || name.equals("javax.servlet.HttpConstraintElement")
+                || name.equals("javax.servlet.HttpMethodConstraintElement")
+                || name.equals("javax.servlet.MultipartConfigElement")
+                || name.equals("javax.servlet.ReadListener")
+                || name.equals("javax.servlet.Registration")
+                || name.startsWith("javax.servlet.Registration$")
+                || name.equals("javax.servlet.ServletContainerInitializer")
+                || name.equals("javax.servlet.ServletRegistration")
+                || name.startsWith("javax.servlet.ServletRegistration$")
+                || name.equals("javax.servlet.ServletSecurityElement")
+                || name.equals("javax.servlet.SessionCookieConfig")
+                || name.equals("javax.servlet.SessionTrackingMode")
+                || name.equals("javax.servlet.WriteListener")
+                || name.equals("javax.servlet.http.HttpUpgradeHandler")
+                || name.equals("javax.servlet.http.Part")
+                || name.equals("javax.servlet.http.WebConnection");
     }
 
     private static void assertNoServlet30ConstantPoolReferences(byte[] bytes) {

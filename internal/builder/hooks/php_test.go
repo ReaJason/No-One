@@ -78,19 +78,20 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 		if err := os.WriteFile(reqPath, wire, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cliScript := strings.Replace(generated.Content, `'php://input'`, `'`+strings.ReplaceAll(reqPath, `'`, `\'`)+`'`, 1)
+		cliScript := strings.Replace(generated.Content, `'php://input'`, QuotePHPString(filepath.ToSlash(reqPath)), 1)
 		cliPath := filepath.Join(tmpDir, "noone_cli.php")
 		if err := os.WriteFile(cliPath, []byte(cliScript), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		cliQuoted := QuotePHPString(filepath.ToSlash(cliPath))
 		wrapper := filepath.Join(tmpDir, "invoke.php")
 		code := "<?php\n$_SERVER['REQUEST_METHOD']='POST';$_SERVER['CONTENT_TYPE']='application/octet-stream';$_SERVER['CONTENT_LENGTH']='" +
-			strconv.Itoa(len(wire)) + "';$_SERVER['SCRIPT_FILENAME']=" + `'` + cliPath + `';require ` + `'` + cliPath + `';`
+			strconv.Itoa(len(wire)) + "';$_SERVER['SCRIPT_FILENAME']=" + cliQuoted + ";require " + cliQuoted + ";"
 		if err := os.WriteFile(wrapper, []byte(code), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command(php, "-d", "sys_temp_dir="+cacheDir, "-d", "apc.enable_cli=0", wrapper)
-		cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir)
+		cmd := exec.Command(php, "-d", `sys_temp_dir="`+filepath.ToSlash(cacheDir)+`"`, "-d", "apc.enable_cli=0", wrapper)
+		cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir, "TMP="+cacheDir, "TEMP="+cacheDir)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

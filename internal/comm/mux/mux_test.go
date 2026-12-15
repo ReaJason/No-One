@@ -341,3 +341,51 @@ func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing
 		t.Fatalf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
 	}
 }
+
+func TestSessionTransportEOFDoesNotReportCleanStreamEOF(t *testing.T) {
+	client, server := newTestPair(t, nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		sStream, err := server.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		_, _ = sStream.Write([]byte("partial-chunk"))
+		// Abruptly close the server session without sending StreamClose/FIN.
+		_ = server.Close()
+	})
+
+	cStream, err := client.OpenStream(ctx, "fs.download", map[string]any{"path": "/tmp/partial.bin"})
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	wg.Wait()
+	// Ensure client readLoop has processed the transport EOF before reading.
+	<-client.closedCh
+
+	buf := make([]byte, 64)
+	var readBytes []byte
+	var finalErr error
+	for {
+		n, rErr := cStream.Read(buf)
+		if n > 0 {
+			readBytes = append(readBytes, buf[:n]...)
+		}
+		if rErr != nil {
+			finalErr = rErr
+			break
+		}
+	}
+	if string(readBytes) != "partial-chunk" {
+		t.Fatalf("readBytes = %q, want %q", readBytes, "partial-chunk")
+	}
+	if errors.Is(finalErr, io.EOF) {
+		t.Fatalf("abrupt transport EOF reported clean io.EOF instead of transport/session error")
+	}
+	if !errors.Is(finalErr, io.ErrUnexpectedEOF) && !errors.Is(finalErr, ErrSessionClosed) {
+		t.Fatalf("unexpected error after transport EOF: %v", finalErr)
+	}
+}

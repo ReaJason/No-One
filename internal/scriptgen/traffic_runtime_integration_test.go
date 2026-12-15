@@ -541,7 +541,8 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, phpBin, "-d", "sys_temp_dir="+tmpDir, "-d", "enable_post_data_reading=On", "-d", "upload_max_filesize=16M", "-d", "post_max_size=16M", "-S", addr, "-t", tmpDir)
+	cmd := exec.CommandContext(ctx, phpBin, "-d", `sys_temp_dir="`+filepath.ToSlash(tmpDir)+`"`, "-d", "enable_post_data_reading=On", "-d", "upload_max_filesize=16M", "-d", "post_max_size=16M", "-S", addr, "-t", tmpDir)
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

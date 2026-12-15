@@ -473,6 +473,9 @@ func (s *Session) readLoop() {
 	for {
 		wire, err := s.transport.ReadFrame(s.ctx)
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
 			_ = s.closeWithErr(err)
 			return
 		}

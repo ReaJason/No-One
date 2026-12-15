@@ -1467,12 +1467,17 @@ public class TrafficHelperCheck {
 
 	jdk8Home := os.Getenv("JDK8_HOME")
 	if jdk8Home == "" {
-		if output, homeErr := exec.Command("/usr/libexec/java_home", "-v", "1.8").Output(); homeErr == nil {
+		if output, homeErr := exec.Command("/usr/libexec/java_home", "-v", "1.8", "--failfast").Output(); homeErr == nil {
 			jdk8Home = strings.TrimSpace(string(output))
 		}
 	}
 	if jdk8Home == "" {
 		t.Log("JDK 8 unavailable; Java 1.5 compilation check skipped")
+		return
+	}
+	javac8 := filepath.Join(jdk8Home, "bin", "javac")
+	if verOut, verErr := exec.Command(javac8, "-version").CombinedOutput(); verErr != nil || !strings.Contains(string(verOut), "1.8.") {
+		t.Logf("JDK 8 javac unavailable (%q); Java 1.5 compilation check skipped", strings.TrimSpace(string(verOut)))
 		return
 	}
 	compatSrc := fmt.Sprintf(`import java.util.*;
@@ -1493,7 +1498,6 @@ public class TrafficHelperCompatCheck {
 	if err := os.WriteFile(compatPath, []byte(compatSrc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	javac8 := filepath.Join(jdk8Home, "bin", "javac")
 	if output, compileErr := exec.Command(javac8, "-g:none", "-source", "1.5", "-target", "1.5", "-d", tmpDir, compatPath).CombinedOutput(); compileErr != nil {
 		t.Fatalf("Java 1.5 compilation failed: %v\n%s", compileErr, output)
 	}

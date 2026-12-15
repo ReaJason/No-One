@@ -440,6 +440,9 @@ func (s *Stream) addSendWindow(increment uint32) {
 }
 
 func (s *Stream) failSession(err error) {
+	if err == nil || errors.Is(err, io.EOF) {
+		err = ErrSessionClosed
+	}
 	s.mu.Lock()
 	if s.state == StateClosed {
 		s.mu.Unlock()

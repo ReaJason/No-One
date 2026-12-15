@@ -47,7 +47,9 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
     private static final int ST_DUPLEX_STARTED = 11;
     private static final int ST_FORMAT = 12;
     private static final int ST_PENDING = 13;
-    private static final int ST_DUPLEX_LENGTH = 14;
+    private static final int ST_WS_IN_QUEUE = 14;
+    private static final int ST_WS_IN_DRAINING = 15;
+    private static final int ST_STATE_LENGTH = 16;
     private static final int CTX_MUX = 0;
     private static final int CTX_BUFFER = 1;
     private static final int CTX_READY = 2;
@@ -376,6 +378,8 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
     private static Object[] format(Object[] state) { return (Object[]) state[ST_FORMAT]; }
     private static boolean duplexStarted(Object[] state) { return ((Boolean) state[ST_DUPLEX_STARTED]).booleanValue(); }
     private static Object pending(Object[] state) { return state[ST_PENDING]; }
+    private static List wsInQueue(Object[] state) { return (List) state[ST_WS_IN_QUEUE]; }
+    private static boolean wsInDraining(Object[] state) { return ((Boolean) state[ST_WS_IN_DRAINING]).booleanValue(); }
     private static Object[] streamMux(Object[] streamCtx) { return (Object[]) streamCtx[CTX_MUX]; }
     private static ByteArrayOutputStream streamBuffer(Object[] streamCtx) { return (ByteArrayOutputStream) streamCtx[CTX_BUFFER]; }
     private static boolean streamReady(Object[] streamCtx) { return ((Boolean) streamCtx[CTX_READY]).booleanValue(); }
@@ -558,13 +562,59 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             writeResponse(ctx, request, 400, null);
             return;
         }
-        handshaker.handshake(ctx.channel(), (io.netty.handler.codec.http.FullHttpRequest) request).sync();
         Object[] state = openMux(ctx, "websocket", MODE_UPGRADE, false, null);
         if (state == null) {
             ctx.close();
             return;
         }
         webSockets.put(ctx, state);
+        try {
+            handshaker.handshake(ctx.channel(), (io.netty.handler.codec.http.FullHttpRequest) request).sync();
+        } catch (Throwable error) {
+            webSockets.remove(ctx);
+            closeMux(state);
+            throw error;
+        }
+        boolean shouldDrain = false;
+        synchronized (state) {
+            if (finished(state) || closed(state)) return;
+            state[ST_DUPLEX_STARTED] = Boolean.TRUE;
+            List pending = (List) pending(state);
+            if (pending != null) {
+                for (int i = 0; i < pending.size(); i++) {
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame(
+                            Unpooled.wrappedBuffer((byte[]) pending.get(i))));
+                }
+                state[ST_PENDING] = null;
+            }
+            List inQueue = wsInQueue(state);
+            if (inQueue != null && !inQueue.isEmpty() && !wsInDraining(state)) {
+                state[ST_WS_IN_DRAINING] = Boolean.TRUE;
+                shouldDrain = true;
+            }
+        }
+        if (shouldDrain) executor().execute(() -> drainWebSocketFrames(state));
+    }
+
+    private void drainWebSocketFrames(Object[] state) {
+        while (true) {
+            byte[] wire;
+            synchronized (state) {
+                List queue = wsInQueue(state);
+                if (finished(state) || closed(state) || queue == null || queue.isEmpty()) {
+                    state[ST_WS_IN_DRAINING] = Boolean.FALSE;
+                    return;
+                }
+                wire = (byte[]) queue.remove(0);
+            }
+            if (!feedFrame(state, wire)) {
+                closeMux(state);
+                synchronized (state) {
+                    state[ST_WS_IN_DRAINING] = Boolean.FALSE;
+                }
+                return;
+            }
+        }
     }
 
     private boolean handleFrame(Object context, Object message) {
@@ -628,9 +678,18 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
                 executor().execute(() -> closeMux(state));
                 return true;
             }
-            executor().execute(() -> {
-                if (!feedFrame(state, wire)) closeMux(state);
-            });
+            boolean shouldDrain = false;
+            synchronized (state) {
+                if (finished(state) || closed(state)) return true;
+                List queue = wsInQueue(state);
+                if (queue == null) return true;
+                queue.add(wire);
+                if (duplexStarted(state) && !wsInDraining(state)) {
+                    state[ST_WS_IN_DRAINING] = Boolean.TRUE;
+                    shouldDrain = true;
+                }
+            }
+            if (shouldDrain) executor().execute(() -> drainWebSocketFrames(state));
             return true;
         } finally {
             io.netty.util.ReferenceCountUtil.release(message);
@@ -686,11 +745,15 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
     private Object[] openMux(ChannelHandlerContext ctx, String transport, int mode, boolean grpcWeb, String channel,
                              Object[] format) {
         if (shutdown) return null;
-        Object[] state = new Object[format == null ? ST_DUPLEX_STARTED : ST_DUPLEX_LENGTH];
-        if (format != null) {
-            state[ST_DUPLEX_STARTED] = Boolean.FALSE;
+        Object[] state = new Object[ST_STATE_LENGTH];
+        state[ST_DUPLEX_STARTED] = Boolean.FALSE;
+        if (format != null || mode == MODE_UPGRADE) {
             state[ST_FORMAT] = format;
             state[ST_PENDING] = new ArrayList();
+        }
+        if (mode == MODE_UPGRADE) {
+            state[ST_WS_IN_QUEUE] = new ArrayList();
+            state[ST_WS_IN_DRAINING] = Boolean.FALSE;
         }
         state[ST_CONTEXT] = ctx;
         state[ST_MODE] = Integer.valueOf(mode);
@@ -760,8 +823,12 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             ChannelHandlerContext ctx = context(state);
             int mode = mode(state);
             if (mode == MODE_UPGRADE) {
-                ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame(Unpooled.wrappedBuffer(frame)));
-            } else if (state.length >= ST_DUPLEX_LENGTH && format(state) instanceof Object[]) {
+                if (!duplexStarted(state)) {
+                    ((List) pending(state)).add(frame);
+                } else {
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame(Unpooled.wrappedBuffer(frame)));
+                }
+            } else if (format(state) instanceof Object[]) {
                 if (!duplexStarted(state)) {
                     ((List) pending(state)).add(frame);
                 } else {
@@ -786,7 +853,9 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             int mode = mode(state);
             String grpcStatus = status(state);
             if (mode == MODE_UPGRADE) {
-                ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.CloseWebSocketFrame());
+                if (duplexStarted(state)) {
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.CloseWebSocketFrame());
+                }
             } else if (mode == MODE_GRPC && grpcWeb(state)) {
                 try {
                     byte[] trailer = ("grpc-status: " + grpcStatus + "\r\n\r\n").getBytes("US-ASCII");
