@@ -3,6 +3,7 @@ import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import { applyZhHeadingBreaks } from "@/components/ui/zh-heading-text"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Cancel01Icon } from "@hugeicons/core-free-icons"
 
@@ -84,7 +85,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-header"
-      className={cn("flex flex-col gap-0.5 p-4", className)}
+      className={cn("flex flex-col gap-1 p-4", className)}
       {...props}
     />
   )
@@ -100,16 +101,21 @@ function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
+function SheetTitle({ className, children, ...props }: SheetPrimitive.Title.Props) {
+  const isFlex = typeof className === "string" && /\bflex\b/.test(className)
+  const { content, segmented } = applyZhHeadingBreaks(children, isFlex)
   return (
     <SheetPrimitive.Title
       data-slot="sheet-title"
+      data-zh-breaks={segmented ? "true" : undefined}
       className={cn(
         "font-heading text-sm font-medium text-foreground",
         className
       )}
       {...props}
-    />
+    >
+      {content}
+    </SheetPrimitive.Title>
   )
 }
 

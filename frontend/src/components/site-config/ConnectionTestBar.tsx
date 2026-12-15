@@ -55,9 +55,9 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
 
   if (state.status === 'testing') {
     return (
-      <div className="flex flex-col gap-1.5" data-testid="create-site-testing-progress">
+      <div className="flex flex-col gap-2" data-testid="create-site-testing-progress">
         <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-          <span className="flex items-center gap-1.5">
+          <span className="flex items-center gap-2">
             <Spinner className="size-3" />
             {t('modal.testing_probe')}
           </span>
@@ -86,7 +86,7 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
           </span>
           {state.rttMs !== undefined && (
             <span className="font-mono text-[11px] tabular-nums text-status-ok">
-              {state.rttMs} ms
+              {state.rttMs}{'\u00A0'}ms
             </span>
           )}
           {state.runtimeMatch === false && (
@@ -105,7 +105,7 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
       {errorInfo ? (
         <ErrorFeedbackPanel error={errorInfo} compact />
       ) : (
-        <div className="flex items-start gap-1.5 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2.5 text-xs text-destructive">
+        <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-3 text-xs text-destructive">
           <HugeiconsIcon
             icon={AlertCircleIcon}
             strokeWidth={2}
@@ -138,7 +138,7 @@ export const ConnectionTestBar: React.FC<Props> = ({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+        <span className="flex items-center gap-2 text-xs font-medium text-foreground">
           <HugeiconsIcon
             icon={Wifi01Icon}
             strokeWidth={2}
@@ -146,7 +146,7 @@ export const ConnectionTestBar: React.FC<Props> = ({
           />
           {t('modal.connection_test')}
         </span>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {state.status === 'testing' ? (
             <Button type="button" size="xs" variant="outline" onClick={onCancel}>
               {t('modal.cancel_test')}

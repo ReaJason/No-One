@@ -9,6 +9,9 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import type { AppError } from '@/api';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { FailedState } from '@/components/empty/FailedState';
 import type { QuickPathBookmark } from '@/components/SiteWorkspaceWindow';
 import { FolderIcon, FolderOpenIcon } from '@/components/file-manager/FileIcons';
 import {
@@ -18,6 +21,7 @@ import {
   normalizeRemotePath,
 } from '@/components/file-manager/pathUtils';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
@@ -39,6 +43,8 @@ interface Props {
   offlineCachedMode?: boolean;
   quickPaths?: QuickPathBookmark[];
   cachedDirs?: Array<{ path: string; cachedAt: string }>;
+  treeError?: AppError | null;
+  onRetryTree?: () => void;
   onNavigate: (path: string) => void;
   onReload: () => void;
 }
@@ -105,6 +111,8 @@ export const RemoteFileTree: React.FC<Props> = ({
   offlineCachedMode = false,
   quickPaths = [],
   cachedDirs = [],
+  treeError = null,
+  onRetryTree,
   onNavigate,
   onReload,
 }) => {
@@ -275,7 +283,7 @@ export const RemoteFileTree: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onNavigate(node.path)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
+              className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
             >
               {isRoot ? (
                 <HugeiconsIcon
@@ -316,7 +324,7 @@ export const RemoteFileTree: React.FC<Props> = ({
         className="flex h-full min-h-0 min-w-0 flex-col bg-background"
         data-testid="fs-file-tree"
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 py-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
           <span className="truncate text-xs font-medium text-muted-foreground">
             {t('fm.directories')}
           </span>
@@ -340,11 +348,25 @@ export const RemoteFileTree: React.FC<Props> = ({
 
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto py-1">
         {treeData.length === 0 ? (
-          <div className="px-3 py-4 text-[11px] text-muted-foreground">
-            {busy ? t('common.loading') : t('common.empty')}
-          </div>
+          busy ? (
+            <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true">
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="ml-4 h-5 w-28" />
+              <Skeleton className="ml-4 h-5 w-24" />
+            </div>
+          ) : treeError ? (
+            <FailedState
+              size="card"
+              error={treeError}
+              title={t('empty.fm_tree_failed')}
+              onRetry={onRetryTree ?? onReload}
+              retrying={busy}
+            />
+          ) : (
+            <EmptyState size="row" title={t('empty.fm_no_subfolders')} />
+          )
         ) : (
-          <ul role="tree" aria-label={t('fm.remote_tree_aria')} className="flex w-full flex-col gap-0.5 px-1">
+          <ul role="tree" aria-label={t('fm.remote_tree_aria')} className="flex w-full flex-col gap-1 px-1">
             {treeData.map((node) => renderTreeNode(node, 0))}
           </ul>
         )}
@@ -353,10 +375,10 @@ export const RemoteFileTree: React.FC<Props> = ({
       {/* Quick Jump Locations (from Diagnostics Snapshot) */}
       {!offlineCachedMode && quickPaths.length > 0 && (
         <div className="shrink-0 px-2 pb-2 pt-3">
-          <div className="mb-1 px-1.5 text-[11px] font-medium text-muted-foreground">
+          <div className="mb-1 px-2 text-[11px] font-medium text-muted-foreground">
             {t('fm.locations')}
           </div>
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-1">
             {quickPaths.map((qp) => {
               const active = normalizedCurrent === normalizeRemotePath(qp.path);
               return (
@@ -365,11 +387,11 @@ export const RemoteFileTree: React.FC<Props> = ({
                     type="button"
                     onClick={() => onNavigate(qp.path)}
                     className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-muted',
+                      'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted',
                       active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
                     )}
                   >
-                    <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="flex min-w-0 items-center gap-2">
                       <FolderIcon className="size-3 shrink-0" />
                       <span className="truncate">{qp.label}</span>
                     </span>
@@ -384,11 +406,11 @@ export const RemoteFileTree: React.FC<Props> = ({
       {/* Offline Cached Directories */}
       {offlineCachedMode && cachedDirs.length > 0 && (
         <div className="shrink-0 px-2 pb-2 pt-3">
-          <div className="mb-1 flex items-center gap-1 px-1.5 text-[11px] font-medium text-muted-foreground">
+          <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
             <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-3 text-status-warn" />
             {t('fm.cached_dirs')}
           </div>
-          <div className="flex max-h-36 flex-col gap-0.5 overflow-y-auto">
+          <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
             {cachedDirs.map((cd) => {
               const active = normalizedCurrent === normalizeRemotePath(cd.path);
               return (
@@ -401,7 +423,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                     type="button"
                     onClick={() => onNavigate(cd.path)}
                     className={cn(
-                      'truncate rounded-md px-1.5 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                      'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
                       active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
                     )}
                   >

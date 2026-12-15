@@ -30,10 +30,20 @@ export function hexToBytes(hex: string): Uint8Array {
 export function formatHexAsciiDump(
   hex: string,
   baseOffset = 0,
-  bytesPerLine = 16,
-  maxBytes = 524288
+  bytesPerLineOrEmptyLabel: number | string = 16,
+  maxBytesOrEmptyLabel: number | string = 524288,
+  emptyLabel = '(empty)'
 ): string {
-  if (!hex) return '(empty)';
+  const bytesPerLine =
+    typeof bytesPerLineOrEmptyLabel === 'number' ? bytesPerLineOrEmptyLabel : 16;
+  const maxBytes = typeof maxBytesOrEmptyLabel === 'number' ? maxBytesOrEmptyLabel : 524288;
+  const resolvedEmptyLabel =
+    typeof bytesPerLineOrEmptyLabel === 'string'
+      ? bytesPerLineOrEmptyLabel
+      : typeof maxBytesOrEmptyLabel === 'string'
+        ? maxBytesOrEmptyLabel
+        : emptyLabel;
+  if (!hex) return resolvedEmptyLabel;
   const bytes = hexToBytes(hex);
   const shown = Math.min(bytes.length, maxBytes);
   const half = Math.floor(bytesPerLine / 2);

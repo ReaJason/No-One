@@ -1,9 +1,11 @@
 import React from 'react';
+import { Radio as RadioPrimitive } from '@base-ui/react/radio';
+import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Alert02Icon, AppWindowIcon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { Button } from '@/components/ui/button';
+import { TruncatedTooltip } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import type { Site } from '@/types';
 
@@ -79,60 +81,48 @@ export const SitesSummaryBar: React.FC<Props> = ({
   ];
 
   return (
-    <div className="flex flex-col gap-2.5" data-testid="sites-summary-bar">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {metrics.map((metric) => {
-            const active = statusFilter === metric.id;
-            return (
-              <Button
-                key={metric.id}
-                type="button"
-                size="xs"
-                variant="outline"
-                data-testid={`sites-filter-${metric.id}`}
-                aria-pressed={active}
-                onClick={() => onChangeStatusFilter(metric.id)}
-                className={cn(
-                  'gap-1.5',
-                  active
-                    ? 'border-primary/40 bg-primary/10 text-foreground hover:bg-primary/15 dark:border-primary/50 dark:bg-primary/15 dark:hover:bg-primary/20'
-                    : 'font-normal text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {metric.dotClass && (
-                  <span
-                    aria-hidden="true"
-                    className={cn('size-1.5 shrink-0 rounded-full', metric.dotClass)}
-                  />
-                )}
-                <span>{metric.label}</span>
-                <span className="font-mono text-[10px] tabular-nums opacity-75">
-                  {metric.count}
-                </span>
-              </Button>
-            );
-          })}
-        </div>
-
-        {counts.attention > 0 && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="sites-filter-attention"
-            aria-pressed={statusFilter === 'attention'}
-            onClick={() =>
-              onChangeStatusFilter(statusFilter === 'attention' ? 'all' : 'attention')
-            }
+    <div className="flex flex-col gap-3" data-testid="sites-summary-bar">
+      <RadioGroupPrimitive
+        value={statusFilter}
+        onValueChange={(next) => onChangeStatusFilter(next as SitesStatusFilter)}
+        aria-label={t('sites.filter_status_aria')}
+        className="flex flex-wrap items-center gap-2"
+      >
+        {metrics.map((metric) => (
+          <RadioPrimitive.Root
+            key={metric.id}
+            value={metric.id}
+            data-slot="segmented-control-item"
+            data-testid={`sites-filter-${metric.id}`}
             className={cn(
-              'ml-auto gap-1.5 text-status-warn hover:text-status-warn',
-              statusFilter === 'attention'
-                ? 'border-status-warn bg-status-warn/15 hover:bg-status-warn/20 dark:border-status-warn dark:bg-status-warn/20 dark:hover:bg-status-warn/25'
-                : 'border-status-warn/40 bg-status-warn/8 font-normal hover:bg-status-warn/15 dark:border-status-warn/40 dark:bg-status-warn/10 dark:hover:bg-status-warn/18'
+              'relative inline-flex h-6 cursor-pointer items-center justify-center gap-2 rounded-sm border border-border bg-background px-2 text-xs whitespace-nowrap transition-colors outline-none select-none after:absolute after:-inset-y-2 after:inset-x-0 hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50',
+              'font-normal text-muted-foreground data-checked:border-primary/40 data-checked:bg-primary/10 data-checked:font-medium data-checked:text-foreground data-checked:hover:bg-primary/15 dark:data-checked:border-primary/50 dark:data-checked:bg-primary/15 dark:data-checked:hover:bg-primary/20'
             )}
           >
-            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} data-icon="inline-start" />
+            {metric.dotClass && (
+              <span
+                aria-hidden="true"
+                className={cn('size-1.5 shrink-0 rounded-full', metric.dotClass)}
+              />
+            )}
+            <span>{metric.label}</span>
+            <span className="font-mono text-[10px] tabular-nums opacity-75">
+              {metric.count}
+            </span>
+          </RadioPrimitive.Root>
+        ))}
+
+        {counts.attention > 0 && (
+          <RadioPrimitive.Root
+            value="attention"
+            data-slot="segmented-control-item"
+            data-testid="sites-filter-attention"
+            className={cn(
+              'relative ml-auto inline-flex h-6 cursor-pointer items-center justify-center gap-2 rounded-sm border px-2 text-xs whitespace-nowrap text-status-warn transition-colors outline-none select-none after:absolute after:-inset-y-2 after:inset-x-0 hover:text-status-warn focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50',
+              'border-status-warn/40 bg-status-warn/8 font-normal hover:bg-status-warn/15 data-checked:border-status-warn data-checked:bg-status-warn/15 data-checked:font-medium data-checked:hover:bg-status-warn/20 dark:bg-status-warn/10 dark:hover:bg-status-warn/18 dark:data-checked:border-status-warn dark:data-checked:bg-status-warn/20 dark:data-checked:hover:bg-status-warn/25'
+            )}
+          >
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
             <span>{t('sites.summary_attention')}</span>
             <span className="font-mono text-[10px] tabular-nums opacity-85">
               {counts.attention}
@@ -147,16 +137,16 @@ export const SitesSummaryBar: React.FC<Props> = ({
                 · {t('sites.summary_rebind', { count: counts.rebind })}
               </span>
             )}
-          </Button>
+          </RadioPrimitive.Root>
         )}
-      </div>
+      </RadioGroupPrimitive>
 
       {openSites.length > 0 && (
         <div
-          className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 text-xs"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/20 p-2 text-xs"
           data-testid="sites-active-windows-bar"
         >
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
             <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-3.5" />
             {t('sites.active_windows_label')}:
           </span>
@@ -165,10 +155,12 @@ export const SitesSummaryBar: React.FC<Props> = ({
               key={st.id}
               type="button"
               onClick={() => onFocusSite(st)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+              className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
             >
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-sidebar-primary" />
-              <span className="max-w-36 truncate">{st.name}</span>
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sidebar-primary" />
+              <TruncatedTooltip focusable={false} className="max-w-36" content={st.name}>
+                {st.name}
+              </TruncatedTooltip>
             </button>
           ))}
         </div>

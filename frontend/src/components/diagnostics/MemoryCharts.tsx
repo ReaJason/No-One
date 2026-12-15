@@ -28,7 +28,11 @@ const MemoryDonut: React.FC<Readonly<DonutMetric & { compact?: boolean }>> = ({
 }) => {
   const { t } = useI18n();
   const usedRatio = total > 0 ? Math.max(0, Math.min(1, used / total)) : 0;
-  const accessibleLabel = t('diag.memory_usage_aria', { label, pct: usagePercent });
+  const hasPercent = usagePercent !== '-';
+  const displayPercent = hasPercent ? `${usagePercent}%` : '—';
+  const accessibleLabel = hasPercent
+    ? t('diag.memory_usage_aria', { label, pct: usagePercent })
+    : `${label}: —`;
 
   return (
     <div className="flex flex-col items-center gap-1">
@@ -60,7 +64,7 @@ const MemoryDonut: React.FC<Readonly<DonutMetric & { compact?: boolean }>> = ({
           />
         </svg>
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <span className="font-mono text-xs font-semibold text-foreground">{usagePercent}%</span>
+          <span className="font-mono text-xs font-semibold tabular-nums text-foreground">{displayPercent}</span>
         </div>
       </div>
       <span className="text-[11px] font-medium text-muted-foreground">

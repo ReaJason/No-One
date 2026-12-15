@@ -9,10 +9,12 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons';
 
+import { EmptyState } from '@/components/empty/EmptyState';
 import { Button } from '@/components/ui/button';
-import { Field, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
@@ -23,7 +25,11 @@ import {
   REQUEST_METHODS,
   RESPONSE_CARRIERS,
   TRAFFIC_ENCODINGS,
+  WS_MATCH_LOCATIONS,
+  WS_REQUEST_CARRIERS,
+  WS_RESPONSE_CARRIERS,
   carrierNeedsFieldName,
+  effectiveTrafficProtocol,
   formatTrafficByteLimit,
   isBodyCarrier,
   isEncodingAllowedForCarrier,
@@ -41,6 +47,7 @@ import type {
   TrafficMatchRule,
   TrafficProfile,
   TrafficProfilePreview,
+  TrafficProfileProtocol,
   TrafficRequestSpec,
 } from '@/types';
 
@@ -49,6 +56,7 @@ interface Props {
   rawJSON: string;
   jsonError: string;
   mode: 'structured' | 'json';
+  protocolMode?: TrafficProfileProtocol;
   readOnly?: boolean;
   muteDefaultGateWarning?: boolean;
   preview: TrafficProfilePreview | null;
@@ -63,6 +71,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   rawJSON,
   jsonError,
   mode,
+  protocolMode,
   readOnly = false,
   muteDefaultGateWarning = false,
   preview,
@@ -74,9 +83,15 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   const { t } = useI18n();
   const [showFallback, setShowFallback] = useState(false);
 
+  const effectiveProtocol: TrafficProfileProtocol = protocolMode || effectiveTrafficProtocol(profile);
+  const isWSMode = effectiveProtocol === 'ws';
+  const availableRequestCarriers = isWSMode ? WS_REQUEST_CARRIERS : REQUEST_CARRIERS;
+  const availableResponseCarriers = isWSMode ? WS_RESPONSE_CARRIERS : RESPONSE_CARRIERS;
+  const availableMatchLocations = isWSMode ? WS_MATCH_LOCATIONS : MATCH_LOCATIONS;
+
   const reqCarrierType = profile?.request.carrier.type || 'raw_body';
   const respCarrierType = profile?.response.carrier.type || 'raw_body';
-  const reqMethod = profile?.request.method || 'POST';
+  const reqMethod = isWSMode ? 'POST' : profile?.request.method || 'POST';
   const matchRules = profile?.request.match || [];
 
   function updateStructured(updater: (current: TrafficProfile) => TrafficProfile) {
@@ -129,81 +144,94 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <div className="flex items-center gap-1.5">
-          <span>{t('tp.mode_label')}</span>
-          <DisabledTooltipWrapper
-            reason={mode === 'json' && jsonError ? t('tp.json_fix_before_switch') : undefined}
+        <div className="flex items-center gap-2">
+          <span id="tp-edit-mode-label">{t('tp.mode_label')}</span>
+          <SegmentedControl
+            size="xs"
+            aria-labelledby="tp-edit-mode-label"
+            value={mode}
+            onValueChange={(next) => {
+              if (next === 'structured' && mode === 'json' && jsonError) return;
+              onChangeMode(next === 'json' ? 'json' : 'structured');
+            }}
           >
-            <button
-              type="button"
-              data-testid="traffic-profile-mode-structured"
-              disabled={mode === 'json' && Boolean(jsonError)}
-              className={
-                mode === 'structured'
-                  ? 'font-semibold text-primary'
-                  : 'text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40'
-              }
-              onClick={() => {
-                if (mode === 'json' && jsonError) return;
-                onChangeMode('structured');
-              }}
+            <DisabledTooltipWrapper
+              reason={mode === 'json' && jsonError ? t('tp.json_fix_before_switch') : undefined}
             >
-              {t('tp.mode_structured')}
-            </button>
-          </DisabledTooltipWrapper>
-          <span>/</span>
-          <button
-            type="button"
-            data-testid="traffic-profile-mode-json"
-            className={
-              mode === 'json'
-                ? 'font-semibold text-primary'
-                : 'text-muted-foreground hover:text-foreground'
-            }
-            onClick={() => onChangeMode('json')}
-          >
-            {t('tp.mode_json')}
-          </button>
+              <SegmentedControlItem
+                value="structured"
+                data-testid="traffic-profile-mode-structured"
+                disabled={mode === 'json' && Boolean(jsonError)}
+              >
+                {t('tp.mode_structured')}
+              </SegmentedControlItem>
+            </DisabledTooltipWrapper>
+            <SegmentedControlItem value="json" data-testid="traffic-profile-mode-json">
+              {t('tp.mode_json')}
+            </SegmentedControlItem>
+          </SegmentedControl>
         </div>
         {profile && (
           <span className="font-mono text-[10px] text-muted-foreground">
-            {profile.request.method} · {profile.request.carrier.type} ({profile.request.encoding}) →{' '}
-            {profile.response.carrier.type} ({profile.response.encoding})
+            {isWSMode ? 'WS' : profile.request.method} · {profile.request.carrier.type} (
+            {profile.request.encoding}) → {profile.response.carrier.type} ({profile.response.encoding})
           </span>
         )}
       </div>
 
       {mode === 'structured' && profile ? (
         <div className="flex flex-col gap-3">
+          {isWSMode && (
+            <div
+              className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground"
+              data-testid="tp-ws-mode-notice"
+            >
+              {t('tp.ws_mode_notice')}
+            </div>
+          )}
+
           {/* Request Spec */}
-          <div className="grid grid-cols-2 gap-2">
-            <Field>
-              <FieldLabel>{t('tp.req_method')}</FieldLabel>
-              <NativeSelect
-                data-testid="tp-req-method"
-                disabled={readOnly}
-                value={reqMethod}
-                onChange={(e) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    request: {
-                      ...cur.request,
-                      method: e.target.value as TrafficRequestSpec['method'],
-                    },
-                  }))
-                }
-              >
-                {REQUEST_METHODS.map((m) => (
-                  <NativeSelectOption key={m} value={m}>
-                    {m}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </Field>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {!isWSMode && (
+              <Field>
+                <FieldLabel id="tp-req-method-label">{t('tp.req_method')}</FieldLabel>
+                <SegmentedControl
+                  size="xs"
+                  aria-labelledby="tp-req-method-label"
+                  data-testid="tp-req-method"
+                  disabled={readOnly}
+                  value={reqMethod}
+                  onValueChange={(next) =>
+                    updateStructured((cur) => ({
+                      ...cur,
+                      request: {
+                        ...cur.request,
+                        method: next as TrafficRequestSpec['method'],
+                      },
+                    }))
+                  }
+                >
+                  {REQUEST_METHODS.map((m) => (
+                    <SegmentedControlItem
+                      key={m}
+                      value={m}
+                      data-testid={`tp-req-method-${m}`}
+                      className="font-mono"
+                    >
+                      {m}
+                    </SegmentedControlItem>
+                  ))}
+                </SegmentedControl>
+              </Field>
+            )}
 
             <Field>
-              <FieldLabel>{t('tp.req_carrier')}</FieldLabel>
+              <FieldLabel htmlFor="tp-req-carrier-select">
+                {isWSMode ? t('tp.ws_bootstrap_req_carrier') : t('tp.req_carrier')}
+              </FieldLabel>
               <NativeSelect
+                id="tp-req-carrier-select"
+                className="w-full"
                 data-testid="tp-req-carrier"
                 disabled={readOnly}
                 value={reqCarrierType}
@@ -220,44 +248,62 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                   }))
                 }
               >
-                {REQUEST_CARRIERS.map((carrier) => (
+                {availableRequestCarriers.map((carrier) => (
                   <NativeSelectOption
                     key={carrier}
                     value={carrier}
-                    disabled={!isRequestCarrierAllowed(reqMethod, carrier)}
+                    disabled={!isWSMode && !isRequestCarrierAllowed(reqMethod, carrier)}
                   >
                     {carrier}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
+              {!isWSMode && reqMethod === 'GET' && (
+                <FieldDescription>{t('tp.req_carrier_get_hint')}</FieldDescription>
+              )}
             </Field>
 
             <Field>
-              <FieldLabel>{t('tp.req_encoding')}</FieldLabel>
-              <NativeSelect
+              <FieldLabel id="tp-req-encoding-label">{t('tp.req_encoding')}</FieldLabel>
+              <SegmentedControl
+                size="xs"
+                aria-labelledby="tp-req-encoding-label"
                 data-testid="tp-req-encoding"
                 disabled={readOnly}
                 value={profile.request.encoding}
-                onChange={(e) =>
+                onValueChange={(next) =>
                   updateStructured((cur) => ({
                     ...cur,
                     request: {
                       ...cur.request,
-                      encoding: e.target.value as TrafficEncoding,
+                      encoding: next as TrafficEncoding,
                     },
                   }))
                 }
               >
-                {TRAFFIC_ENCODINGS.map((enc) => (
-                  <NativeSelectOption
-                    key={enc}
-                    value={enc}
-                    disabled={!isEncodingAllowedForCarrier(reqCarrierType, enc)}
-                  >
-                    {enc}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                {TRAFFIC_ENCODINGS.map((enc) => {
+                  const allowed = isEncodingAllowedForCarrier(reqCarrierType, enc);
+                  return (
+                    <DisabledTooltipWrapper
+                      key={enc}
+                      reason={
+                        !allowed
+                          ? t('tp.encoding_disabled_for_carrier', { carrier: reqCarrierType })
+                          : undefined
+                      }
+                    >
+                      <SegmentedControlItem
+                        value={enc}
+                        data-testid={`tp-req-encoding-${enc}`}
+                        disabled={readOnly || !allowed}
+                        className="font-mono"
+                      >
+                        {enc}
+                      </SegmentedControlItem>
+                    </DisabledTooltipWrapper>
+                  );
+                })}
+              </SegmentedControl>
             </Field>
 
             <Field>
@@ -322,7 +368,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
 
           {reqCarrierType === 'template' && (
-            <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-background/50 p-2">
+            <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
               <Field>
                 <FieldLabel>{t('tp.req_template')}</FieldLabel>
                 <Textarea
@@ -385,60 +431,82 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           )}
 
           {/* Response Spec */}
-          <div className="grid grid-cols-2 gap-2 border-t border-border/50 pt-2">
+          <div className="grid grid-cols-1 gap-3 border-t border-border/50 pt-2 sm:grid-cols-2">
             <Field>
-              <FieldLabel>{t('tp.resp_carrier')}</FieldLabel>
-              <NativeSelect
+              <FieldLabel id="tp-resp-carrier-label">{t('tp.resp_carrier')}</FieldLabel>
+              <SegmentedControl
+                size="xs"
+                aria-labelledby="tp-resp-carrier-label"
                 data-testid="tp-resp-carrier"
                 disabled={readOnly}
                 value={respCarrierType}
-                onChange={(e) =>
+                onValueChange={(next) =>
                   updateStructured((cur) => ({
                     ...cur,
                     response: {
                       ...cur.response,
                       carrier: {
                         ...cur.response.carrier,
-                        type: e.target.value as TrafficCarrierType,
+                        type: next as TrafficCarrierType,
                       },
                     },
                   }))
                 }
               >
-                {RESPONSE_CARRIERS.map((carrier) => (
-                  <NativeSelectOption key={carrier} value={carrier}>
+                {availableResponseCarriers.map((carrier) => (
+                  <SegmentedControlItem
+                    key={carrier}
+                    value={carrier}
+                    data-testid={`tp-resp-carrier-${carrier}`}
+                    className="font-mono"
+                  >
                     {carrier}
-                  </NativeSelectOption>
+                  </SegmentedControlItem>
                 ))}
-              </NativeSelect>
+              </SegmentedControl>
             </Field>
 
             <Field>
-              <FieldLabel>{t('tp.resp_encoding')}</FieldLabel>
-              <NativeSelect
+              <FieldLabel id="tp-resp-encoding-label">{t('tp.resp_encoding')}</FieldLabel>
+              <SegmentedControl
+                size="xs"
+                aria-labelledby="tp-resp-encoding-label"
                 data-testid="tp-resp-encoding"
                 disabled={readOnly}
                 value={profile.response.encoding}
-                onChange={(e) =>
+                onValueChange={(next) =>
                   updateStructured((cur) => ({
                     ...cur,
                     response: {
                       ...cur.response,
-                      encoding: e.target.value as TrafficEncoding,
+                      encoding: next as TrafficEncoding,
                     },
                   }))
                 }
               >
-                {TRAFFIC_ENCODINGS.map((enc) => (
-                  <NativeSelectOption
-                    key={enc}
-                    value={enc}
-                    disabled={!isEncodingAllowedForCarrier(respCarrierType, enc)}
-                  >
-                    {enc}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                {TRAFFIC_ENCODINGS.map((enc) => {
+                  const allowed = isEncodingAllowedForCarrier(respCarrierType, enc);
+                  return (
+                    <DisabledTooltipWrapper
+                      key={enc}
+                      reason={
+                        !allowed
+                          ? t('tp.encoding_disabled_for_carrier', { carrier: respCarrierType })
+                          : undefined
+                      }
+                    >
+                      <SegmentedControlItem
+                        value={enc}
+                        data-testid={`tp-resp-encoding-${enc}`}
+                        disabled={readOnly || !allowed}
+                        className="font-mono"
+                      >
+                        {enc}
+                      </SegmentedControlItem>
+                    </DisabledTooltipWrapper>
+                  );
+                })}
+              </SegmentedControl>
             </Field>
 
             <Field>
@@ -498,7 +566,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
 
           {respCarrierType === 'template' && (
-            <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-background/50 p-2">
+            <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
               <Field>
                 <FieldLabel>{t('tp.resp_template')}</FieldLabel>
                 <Textarea
@@ -561,14 +629,14 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           )}
 
           {/* Entry Gate Rules (Match Rules) */}
-          <div className="flex flex-col gap-1.5 border-t border-border/50 pt-2">
+          <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-foreground">{t('tp.match_rules')}</span>
               {!readOnly && (
                 <button
                   type="button"
                   data-testid="tp-add-match-rule-btn"
-                  className="inline-flex items-center gap-0.5 text-[11px] text-primary hover:underline"
+                  className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
                   onClick={addMatchRule}
                 >
                   <HugeiconsIcon icon={Add01Icon} strokeWidth={2} className="size-3" />
@@ -577,9 +645,15 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               )}
             </div>
             {matchRules.length === 0 ? (
-              <p className="text-[11px] text-muted-foreground">{t('tp.match_empty')}</p>
+              <EmptyState size="row" className="px-0" title={t('tp.match_empty')} />
             ) : (
-              <div className="flex flex-col gap-1.5" data-testid="tp-match-rules-list">
+              <div className="flex flex-col gap-2" data-testid="tp-match-rules-list">
+                <div className="grid grid-cols-12 items-center gap-1 px-0.5 text-[10px] font-medium text-muted-foreground">
+                  <span className="col-span-3">{t('tp.match_location')}</span>
+                  <span className="col-span-3">{t('tp.match_name')}</span>
+                  <span className="col-span-2">{t('tp.match_op')}</span>
+                  <span className="col-span-3">{t('tp.match_value')}</span>
+                </div>
                 {matchRules.map((rule, idx) => (
                   <div key={idx} className="grid grid-cols-12 items-center gap-1">
                     <NativeSelect
@@ -591,7 +665,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                         updateMatchRule(idx, { location: e.target.value as TrafficMatchLocation })
                       }
                     >
-                      {MATCH_LOCATIONS.map((loc) => (
+                      {availableMatchLocations.map((loc) => (
                         <NativeSelectOption key={loc} value={loc}>
                           {loc}
                         </NativeSelectOption>
@@ -659,7 +733,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               className="flex cursor-pointer items-center justify-between text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
               onClick={() => setShowFallback((v) => !v)}
             >
-              <span className="flex items-center gap-1.5">
+              <span className="flex items-center gap-2">
                 <HugeiconsIcon
                   icon={showFallback ? ArrowDown01Icon : ArrowRight01Icon}
                   strokeWidth={2}
@@ -727,7 +801,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           <Textarea
             className="min-h-48 font-mono text-[11px]"
             data-testid="traffic-profile-editor"
@@ -738,10 +812,10 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           />
           {jsonError && (
             <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
               data-testid="traffic-profile-json-error"
             >
-              <span className="flex min-w-0 flex-1 items-start gap-1.5">
+              <span className="flex min-w-0 flex-1 items-start gap-2">
                 <HugeiconsIcon
                   icon={AlertCircleIcon}
                   strokeWidth={2}
@@ -779,7 +853,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </span>
         )}
         {preview && (
-          <div className="flex flex-col gap-1.5 pt-1" data-testid="traffic-profile-preview-box">
+          <div className="flex flex-col gap-2 pt-1" data-testid="traffic-profile-preview-box">
             <div className="text-[10px] font-semibold text-foreground">{t('tp.preview_run_result')}</div>
             <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
               <span className="text-foreground">
@@ -797,8 +871,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 <span
                   className={
                     preview.json_valid
-                      ? 'rounded-sm bg-status-ok/15 px-1.5 py-0.5 text-status-ok'
-                      : 'rounded-sm bg-destructive/15 px-1.5 py-0.5 text-destructive'
+                      ? 'rounded-sm bg-status-ok/15 px-2 py-1 text-status-ok'
+                      : 'rounded-sm bg-destructive/15 px-2 py-1 text-destructive'
                   }
                   data-testid="traffic-preview-json-badge"
                 >

@@ -27,7 +27,7 @@ import {
   type AppError,
   type SessionSource,
 } from '@/api';
-import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { FailedState } from '@/components/empty/FailedState';
 import { GroupModal } from '@/components/GroupModal';
 import { HomeView } from '@/components/HomeView';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
@@ -51,8 +51,15 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TooltipGroup, TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import {
   Sidebar,
   SidebarContent,
@@ -69,7 +76,12 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar';
 import { Spinner } from '@/components/ui/spinner';
-import { Toaster, pushToast } from '@/components/ui/toast';
+import { Toaster, pushToast, pushUndoToast } from '@/components/ui/toast';
+import {
+  NotificationBell,
+  NotificationHost,
+  useDocumentTitleWithNotifications,
+} from '@/components/ui/notifications';
 import { useI18n } from '@/lib/i18n';
 import {
   getDescendantGroupIds,
@@ -209,13 +221,13 @@ function DevSessionFooterControl({
       {open && (
         <div
           data-testid="dev-session-popover"
-          className="absolute bottom-full left-0 z-30 mb-1.5 flex w-72 flex-col gap-2.5 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+          className="absolute bottom-full left-0 z-30 mb-1.5 flex w-72 flex-col gap-3 rounded-2xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
         >
           <div className="font-heading text-[11px] font-semibold text-foreground">
             {t('auth.dev_popover_title')}
           </div>
-          <dl className="flex flex-col gap-1.5 text-[11px]">
-            <div className="flex flex-col gap-0.5">
+          <dl className="flex flex-col gap-2 text-[11px]">
+            <div className="flex flex-col gap-1">
               <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
               <TruncatedTooltip
                 as="dd"
@@ -226,7 +238,7 @@ function DevSessionFooterControl({
                 {apiAddress}
               </TruncatedTooltip>
             </div>
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-1">
               <dt className="text-muted-foreground">{t('auth.status_workspace')}</dt>
               <TruncatedTooltip
                 as="dd"
@@ -237,11 +249,11 @@ function DevSessionFooterControl({
                 {workspace?.workspace_dir || '—'}
               </TruncatedTooltip>
             </div>
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-1">
               <dt className="text-muted-foreground">{t('auth.status_session')}</dt>
               <dd
                 data-testid="dev-popover-session-state"
-                className="flex items-center gap-1.5 text-foreground"
+                className="flex items-center gap-2 text-foreground"
               >
                 <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-ok" />
                 <span className="truncate">{sessionLabel}</span>
@@ -293,19 +305,17 @@ function MainControlWindow({
   const [initialLoading, setInitialLoading] = useState(true);
   const [initialErrorRaw, setInitialErrorRaw] = useState<unknown>(null);
   const [retryingInitial, setRetryingInitial] = useState(false);
-  const showInitialRetrySpinner = useDelayedLoading(retryingInitial);
   const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set());
   const [quickOpen, setQuickOpen] = useState(false);
   const [pendingCreateSite, setPendingCreateSite] = useState(false);
   const [windowsMenuOpen, setWindowsMenuOpen] = useState(false);
-  const windowsMenuRef = useRef<HTMLDivElement | null>(null);
   const pingNonceRef = useRef(0);
   const pingRepliesRef = useRef<Set<string>>(new Set());
   const pingTimerRef = useRef<number | null>(null);
   const desktopModeRef = useRef(false);
   const lastFocusRefreshAtRef = useRef(0);
 
-  const { resolvedDark, setThemeMode } = useSyncedTheme();
+  const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
   const { t, locale } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
   const sessionSource = getSessionSource();
@@ -355,25 +365,11 @@ function MainControlWindow({
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setQuickOpen((v) => !v);
-      } else if (e.key === 'Escape' && windowsMenuOpen) {
-        setWindowsMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [windowsMenuOpen]);
-
-  // Close open-windows popover on outside click
-  useEffect(() => {
-    if (!windowsMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (windowsMenuRef.current && !windowsMenuRef.current.contains(e.target as Node)) {
-        setWindowsMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [windowsMenuOpen]);
+  }, []);
 
   const refreshAll = useCallback(async (broadcastSiteId?: string) => {
     const [sRes, gRes, wRes] = await Promise.all([
@@ -455,8 +451,9 @@ function MainControlWindow({
     [refreshAll, onUnauthorized, probeBrowserSiteWindows]
   );
 
+  useDocumentTitleWithNotifications('NoOne');
+
   useEffect(() => {
-    document.title = 'NoOne';
     void loadInitialWorkspace(false);
     postSyncMessage({ type: 'site-window-query' });
   }, [loadInitialWorkspace]);
@@ -540,7 +537,7 @@ function MainControlWindow({
           tab: targetTab,
         });
         if (res.blocked) {
-          pushToast(t('sites.toast_popup_blocked', { name: site.name }), 'error', 6000, {
+          pushToast(t('sites.toast_popup_blocked', { name: site.name }), 'error', Number.POSITIVE_INFINITY, {
             label: t('sites.open_in_new_tab'),
             onClick: () => openSiteInNewTab(site.id, targetTab),
           });
@@ -639,18 +636,25 @@ function MainControlWindow({
       const site = sites.find((s) => s.id === siteId);
       const targetGroup = groups.find((g) => g.id === targetGroupId);
       if (!site || !targetGroup) return;
-      if ((site.group_id || DEFAULT_GROUP_ID) === targetGroup.id) return;
+      const previousGroupId = site.group_id || DEFAULT_GROUP_ID;
+      if (previousGroupId === targetGroup.id) return;
       try {
         await api.updateSite(site.id, { group_id: targetGroup.id });
         expandGroupAncestors(targetGroup.id, groups);
         await refreshAll(site.id);
-        pushToast(
-          t('groups.toast_site_moved', {
+        pushUndoToast({
+          message: t('groups.toast_site_moved', {
             site: site.name,
             group: getGroupDisplayName(targetGroup, defaultGroupLabel),
           }),
-          'success'
-        );
+          undoLabel: t('toast.undo'),
+          restoredMessage: t('groups.toast_site_move_restored', { site: site.name }),
+          onUndo: async () => {
+            await api.updateSite(site.id, { group_id: previousGroupId });
+            expandGroupAncestors(previousGroupId, groups);
+            await refreshAll(site.id);
+          },
+        });
       } catch (err) {
         pushToast(formatErrorHint(err), 'error', 4200);
       }
@@ -703,6 +707,7 @@ function MainControlWindow({
           <SiteGroupTree
             groups={groups}
             sites={sites}
+            loading={initialLoading}
             isHomeTab={tab === 'home'}
             isSitesTab={tab === 'sites'}
             selectedGroupId={selectedGroupId}
@@ -729,6 +734,7 @@ function MainControlWindow({
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={tab === 'traffic-profiles'}
+                    aria-current={tab === 'traffic-profiles' ? 'page' : undefined}
                     tooltip={t('nav.traffic_profiles')}
                     data-testid="nav-traffic-profiles"
                     onClick={() => switchHubTab('traffic-profiles')}
@@ -740,6 +746,7 @@ function MainControlWindow({
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={tab === 'mcp'}
+                    aria-current={tab === 'mcp' ? 'page' : undefined}
                     tooltip={t('nav.mcp')}
                     data-testid="nav-mcp"
                     onClick={() => switchHubTab('mcp')}
@@ -751,6 +758,7 @@ function MainControlWindow({
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={tab === 'local'}
+                    aria-current={tab === 'local' ? 'page' : undefined}
                     tooltip={t('nav.local_data')}
                     data-testid="nav-local"
                     onClick={() => switchHubTab('local')}
@@ -764,8 +772,8 @@ function MainControlWindow({
           </SidebarGroup>
         </SidebarContent>
 
-        <SidebarFooter className="gap-0.5 border-t border-sidebar-border/70">
-          <TooltipGroup tight side="right" sideOffset={6} className="flex flex-col gap-0.5">
+        <SidebarFooter className="gap-1 border-t border-sidebar-border/70">
+          <TooltipGroup tight side="right" sideOffset={6} className="flex flex-col gap-1">
             <TooltipLabel
               content={
                 mcpStatus?.running
@@ -847,17 +855,23 @@ function MainControlWindow({
             </Button>
 
             {openWindowCount > 0 && (
-              <div className="relative" ref={windowsMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !windowsMenuOpen;
-                    setWindowsMenuOpen(next);
-                    if (next) probeBrowserSiteWindows();
-                  }}
-                  aria-expanded={windowsMenuOpen}
-                  className="inline-flex items-center gap-1.5 px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                  data-testid="open-windows-count"
+              <DropdownMenu
+                open={windowsMenuOpen}
+                onOpenChange={(next) => {
+                  setWindowsMenuOpen(next);
+                  if (next) probeBrowserSiteWindows();
+                }}
+              >
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="gap-2 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      data-testid="open-windows-count"
+                    />
+                  }
                 >
                   <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-3.5" />
                   <span className="tabular-nums">
@@ -866,40 +880,42 @@ function MainControlWindow({
                       ? t('nav.open_window_one')
                       : t('nav.open_window_many')}
                   </span>
-                </button>
-                {windowsMenuOpen && (
-                  <div
-                    className="absolute right-0 z-30 mt-1.5 w-60 rounded-md bg-popover p-1 shadow-md ring-1 ring-foreground/10"
-                    data-testid="open-windows-menu"
-                  >
-                    {Array.from(openSiteIds).map((id) => {
-                      const st = sites.find((s) => s.id === id);
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
-                          onClick={() => {
-                            setWindowsMenuOpen(false);
-                            if (st) handleEnterSite(st);
-                          }}
-                        >
-                          <span className="truncate font-medium text-foreground">
-                            {st?.name || id}
-                          </span>
-                          <span className="font-mono text-[10px] text-muted-foreground">
-                            {st ? getRuntimeMeta(st.runtime, t).label : ''}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-60 p-1"
+                  data-testid="open-windows-menu"
+                >
+                  {Array.from(openSiteIds).map((id) => {
+                    const st = sites.find((s) => s.id === id);
+                    return (
+                      <DropdownMenuItem
+                        key={id}
+                        className="justify-between gap-2"
+                        onClick={() => {
+                          if (st) handleEnterSite(st);
+                        }}
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {st?.name || id}
+                        </span>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {st ? getRuntimeMeta(st.runtime, t).label : ''}
+                        </span>
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
-            <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-0.5">
+            <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-1.5">
+              <NotificationBell />
               <LocaleSwitcher />
-              <ThemeSwitcher resolvedDark={resolvedDark} onChange={setThemeMode} />
+              <ThemeSwitcher
+                themeMode={themeMode}
+                resolvedDark={resolvedDark}
+                onChange={setThemeMode}
+              />
               <TooltipLabel content="GitHub" side="bottom">
                 <a
                   href="https://github.com/ReaJason/No-One"
@@ -918,38 +934,50 @@ function MainControlWindow({
 
         <div className="mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6">
           {initialLoading ? (
-            <div className="flex flex-1 flex-col gap-4" data-testid="hub-initial-loading">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Skeleton className="h-20 w-full rounded-md" />
-                <Skeleton className="h-20 w-full rounded-md" />
-                <Skeleton className="h-20 w-full rounded-md" />
+            <div className="flex flex-1 flex-col gap-6" data-testid="hub-initial-loading">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                {Array.from({ length: 4 }, (_, i) => (
+                  <Skeleton key={i} className="h-24 w-full rounded-2xl" />
+                ))}
               </div>
-              <Skeleton className="h-64 w-full rounded-md" />
+              <div className="flex flex-col gap-3 border-t border-border/70 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Skeleton className="h-8 w-56 rounded-md" />
+                    <Skeleton className="h-8 w-28 rounded-md" />
+                    <Skeleton className="h-8 w-28 rounded-md" />
+                  </div>
+                  <Skeleton className="h-8 w-24 rounded-md" />
+                </div>
+                <div className="flex flex-col divide-y divide-border/70">
+                  <div className="flex items-center gap-4 py-2.5">
+                    <Skeleton className="h-3.5 w-32" />
+                    <Skeleton className="h-3.5 w-20" />
+                    <Skeleton className="h-3.5 w-44" />
+                    <Skeleton className="ml-auto h-3.5 w-20" />
+                  </div>
+                  {Array.from({ length: 4 }, (_, i) => (
+                    <div key={i} className="flex items-center gap-4 py-3">
+                      <Skeleton className="h-4 w-36" />
+                      <Skeleton className="h-4 w-16" />
+                      <Skeleton className="h-4 w-56 max-w-full flex-1" />
+                      <Skeleton className="ml-auto h-4 w-20" />
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           ) : initialError ? (
-            <div
-              className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8"
+            <FailedState
+              size="page"
+              error={initialError}
+              title={t('empty.hub_failed')}
+              reassurance={t('empty.hub_failed_safe')}
+              onRetry={() => void loadInitialWorkspace(true)}
+              retrying={retryingInitial}
               data-testid="hub-initial-error"
-            >
-              <ErrorFeedbackPanel error={initialError} />
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={retryingInitial}
-                  onClick={() => void loadInitialWorkspace(true)}
-                  data-testid="hub-initial-retry-btn"
-                >
-                  <HugeiconsIcon
-                    icon={RefreshIcon}
-                    strokeWidth={2}
-                    data-icon="inline-start"
-                    className={showInitialRetrySpinner ? 'animate-spin' : undefined}
-                  />
-                  {t('common.retry')}
-                </Button>
-              </div>
-            </div>
+              retryTestId="hub-initial-retry-btn"
+            />
           ) : (
           <div key={tab} className="noone-view-enter flex flex-1 flex-col gap-6">
             {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
@@ -1110,6 +1138,7 @@ function MainControlWindow({
         onSwitchHubTab={switchHubTab}
       />
       <Toaster />
+      <NotificationHost />
     </SidebarProvider>
   );
 }
@@ -1124,7 +1153,7 @@ function SessionTokenGuide({
   onRetry: () => void;
 }) {
   const { t } = useI18n();
-  const { resolvedDark, setThemeMode } = useSyncedTheme();
+  const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [probing, setProbing] = useState(true);
   const [enteringDev, setEnteringDev] = useState(false);
@@ -1211,17 +1240,21 @@ function SessionTokenGuide({
     >
       <div className="absolute top-4 right-4 flex items-center gap-1">
         <LocaleSwitcher />
-        <ThemeSwitcher resolvedDark={resolvedDark} onChange={setThemeMode} />
+        <ThemeSwitcher
+          themeMode={themeMode}
+          resolvedDark={resolvedDark}
+          onChange={setThemeMode}
+        />
       </div>
 
-      <div className="flex w-full max-w-xl flex-col gap-5 rounded-md border border-border bg-card p-6 shadow-sm">
+      <div className="flex w-full max-w-xl flex-col gap-5 rounded-4xl border border-border bg-card p-6 shadow-sm">
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-primary">
             <HugeiconsIcon icon={Key01Icon} strokeWidth={2} className="size-4" />
           </div>
           <div className="flex flex-col gap-1">
             <h1 className="font-heading text-base font-semibold tracking-tight">
-              {t('auth.token_title')}
+              <ZhHeadingText>{t('auth.token_title')}</ZhHeadingText>
             </h1>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t('auth.token_desc')}
@@ -1231,7 +1264,7 @@ function SessionTokenGuide({
 
         <dl
           data-testid="session-status-panel"
-          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-md border border-border bg-muted/25 px-3.5 py-3 text-xs"
+          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-md border border-border bg-muted/25 px-4 py-3 text-xs"
         >
           <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
           <TruncatedTooltip
@@ -1267,7 +1300,7 @@ function SessionTokenGuide({
         {canEnterDevSession && (
           <div
             data-testid="dev-browser-entry-card"
-            className="flex flex-col gap-3 rounded-md border border-primary/30 bg-primary/5 p-3.5 text-xs"
+            className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-3 text-xs"
           >
             <div className="flex flex-col gap-1">
               <span className="font-medium text-foreground">
@@ -1307,7 +1340,7 @@ function SessionTokenGuide({
         )}
 
         <div className="flex flex-col gap-3 border-t border-border pt-4 text-xs">
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <span className="font-medium text-foreground">
               {t('auth.option1_title')}
             </span>
@@ -1316,11 +1349,11 @@ function SessionTokenGuide({
             </p>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <span className="font-medium text-foreground">
               {t('auth.option2_title')}
             </span>
-            <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] text-foreground">
               ./bin/noone-desktop -headless -secret-mode file -workspace /tmp/noone-ws -static-dir frontend/dist
             </pre>
             <p className="text-muted-foreground">

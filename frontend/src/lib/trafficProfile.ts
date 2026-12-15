@@ -1,4 +1,5 @@
 import type {
+  JavaComponent,
   Site,
   TrafficCarrier,
   TrafficCarrierType,
@@ -6,8 +7,12 @@ import type {
   TrafficMatchLocation,
   TrafficMatchOp,
   TrafficProfile,
+  TrafficProfileProtocol,
   TrafficRequestSpec,
 } from '@/types';
+
+export const DEFAULT_HTTP_TRAFFIC_PROFILE_ID = 'nnep-http-raw-v1';
+export const DEFAULT_WS_TRAFFIC_PROFILE_ID = 'nnep-ws-channel-v1';
 
 export const REQUEST_METHODS: Array<TrafficRequestSpec['method']> = ['POST', 'PUT', 'PATCH', 'GET'];
 
@@ -21,12 +26,16 @@ export const REQUEST_CARRIERS: TrafficCarrierType[] = [
   'query',
 ];
 
+export const WS_REQUEST_CARRIERS: TrafficCarrierType[] = ['raw_body', 'template'];
+
 export const RESPONSE_CARRIERS: TrafficCarrierType[] = [
   'raw_body',
   'template',
   'header',
   'cookie',
 ];
+
+export const WS_RESPONSE_CARRIERS: TrafficCarrierType[] = ['raw_body', 'template'];
 
 export const TRAFFIC_ENCODINGS: TrafficEncoding[] = ['raw', 'base64', 'base64url', 'hex'];
 
@@ -37,6 +46,39 @@ export const MATCH_LOCATIONS: TrafficMatchLocation[] = [
   'path',
   'content_type',
 ];
+
+export const WS_MATCH_LOCATIONS: TrafficMatchLocation[] = ['header', 'query', 'cookie', 'path'];
+
+export function effectiveTrafficProtocol(
+  profile?: Pick<TrafficProfile, 'protocol'> | null
+): TrafficProfileProtocol {
+  return profile?.protocol === 'ws' ? 'ws' : 'http';
+}
+
+export function isRawWebSocketComponent(component?: JavaComponent | string): boolean {
+  return component === 'raw_websocket' || component === 'jakarta_raw_websocket';
+}
+
+export function isWebSocketEndpointUrl(endpoint?: string): boolean {
+  return /^wss?:\/\//i.test((endpoint || '').trim());
+}
+
+export function isNativeWebSocketSite(
+  site?: Pick<Site, 'endpoint' | 'capabilities'> | null
+): boolean {
+  if (!site) return false;
+  return (
+    isWebSocketEndpointUrl(site.endpoint) ||
+    site.capabilities?.capabilities.host_track === 'java_raw_ws'
+  );
+}
+
+export function isTrafficProfileCompatibleWithProtocol(
+  profile: Pick<TrafficProfile, 'protocol'>,
+  protocol: TrafficProfileProtocol
+): boolean {
+  return effectiveTrafficProtocol(profile) === protocol;
+}
 
 export const MATCH_OPS: TrafficMatchOp[] = ['exact', 'prefix', 'contains', 'exists'];
 
@@ -152,8 +194,15 @@ function defaultCarrierFields(carrier: TrafficCarrier, isRequest: boolean): Traf
 }
 
 export function sanitizeTrafficProfile(profile: TrafficProfile): TrafficProfile {
+  const isWS = effectiveTrafficProtocol(profile) === 'ws';
+  const method = isWS ? 'POST' : profile.request.method;
+
   let reqCarrierType = profile.request.carrier.type;
-  if (!isRequestCarrierAllowed(profile.request.method, reqCarrierType)) {
+  if (isWS) {
+    if (!WS_REQUEST_CARRIERS.includes(reqCarrierType)) {
+      reqCarrierType = 'raw_body';
+    }
+  } else if (!isRequestCarrierAllowed(method, reqCarrierType)) {
     reqCarrierType = 'header';
   }
   let reqEncoding = profile.request.encoding;
@@ -166,7 +215,11 @@ export function sanitizeTrafficProfile(profile: TrafficProfile): TrafficProfile 
   );
 
   let respCarrierType = profile.response.carrier.type;
-  if (!RESPONSE_CARRIERS.includes(respCarrierType)) {
+  if (isWS) {
+    if (!WS_RESPONSE_CARRIERS.includes(respCarrierType)) {
+      respCarrierType = 'raw_body';
+    }
+  } else if (!RESPONSE_CARRIERS.includes(respCarrierType)) {
     respCarrierType = 'raw_body';
   }
   let respEncoding = profile.response.encoding;
@@ -178,10 +231,16 @@ export function sanitizeTrafficProfile(profile: TrafficProfile): TrafficProfile 
     false
   );
 
+  const matchRules = isWS
+    ? (profile.request.match || []).filter((rule) => rule.location !== 'content_type')
+    : profile.request.match;
+
   return {
     ...profile,
     request: {
       ...profile.request,
+      method,
+      match: matchRules,
       carrier: reqCarrier,
       encoding: reqEncoding,
     },
@@ -256,11 +315,47 @@ export function isSiteNonBodyCarrier(site?: Pick<Site, 'traffic_profile'> | null
   return isNonBodyCarrier(site?.traffic_profile?.request.carrier.type);
 }
 
-export function createBlankTrafficProfile(name: string, description = ''): TrafficProfile {
+export function createBlankTrafficProfile(
+  name: string,
+  description = '',
+  protocol: TrafficProfileProtocol = 'http'
+): TrafficProfile {
+  if (protocol === 'ws') {
+    return {
+      id: '',
+      name: name.trim(),
+      description: description.trim() || undefined,
+      protocol: 'ws',
+      builtin: false,
+      hash: '',
+      request: {
+        method: 'POST',
+        content_type: 'application/octet-stream',
+        headers: { 'X-WS-Channel': 'live' },
+        carrier: {
+          type: 'raw_body',
+        },
+        encoding: 'raw',
+        match: [{ location: 'header', name: 'X-WS-Channel', op: 'exact', value: 'live' }],
+      },
+      response: {
+        status_code: 200,
+        content_type: 'application/octet-stream',
+        carrier: {
+          type: 'raw_body',
+        },
+        encoding: 'raw',
+        fallback_status: 200,
+        fallback_content_type: 'application/json',
+        fallback_body: '{"status":"ok"}',
+      },
+    };
+  }
   return {
     id: '',
     name: name.trim(),
     description: description.trim() || undefined,
+    protocol: 'http',
     builtin: false,
     hash: '',
     request: {

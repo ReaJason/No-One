@@ -1,4 +1,8 @@
 import React from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { AlertCircleIcon } from '@hugeicons/core-free-icons';
+
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 import {
   AlertDialog,
@@ -40,6 +44,7 @@ interface Props {
 
   mkdirModal: boolean;
   onMkdirModalChange: (open: boolean) => void;
+  mkdirError?: string;
   mkdirPath: string;
   onMkdirPathChange: (val: string) => void;
   mkdirCreateParents: boolean;
@@ -48,6 +53,7 @@ interface Props {
 
   renameTarget: FsEntry | null;
   onCloseRename: () => void;
+  renameError?: string;
   renameNewPath: string;
   onRenameNewPathChange: (val: string) => void;
   renameOverwrite: boolean;
@@ -56,6 +62,7 @@ interface Props {
 
   newFileModal: boolean;
   onNewFileModalChange: (open: boolean) => void;
+  newFileError?: string;
   newFilePath: string;
   onNewFilePathChange: (val: string) => void;
   newFileContent: string;
@@ -73,6 +80,7 @@ interface Props {
 
   deleteTarget: FsEntry | null;
   onCloseDeleteTarget: () => void;
+  deleteError?: string;
   deleteRecursive: boolean;
   onDeleteRecursiveChange: (val: boolean) => void;
   onConfirmDelete: () => void;
@@ -91,6 +99,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
   activeFilePath,
   mkdirModal,
   onMkdirModalChange,
+  mkdirError,
   mkdirPath,
   onMkdirPathChange,
   mkdirCreateParents,
@@ -98,6 +107,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
   onMkdirSubmit,
   renameTarget,
   onCloseRename,
+  renameError,
   renameNewPath,
   onRenameNewPathChange,
   renameOverwrite,
@@ -105,6 +115,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
   onRenameSubmit,
   newFileModal,
   onNewFileModalChange,
+  newFileError,
   newFilePath,
   onNewFilePathChange,
   newFileContent,
@@ -119,6 +130,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
   onCloseOverwriteConfirm,
   deleteTarget,
   onCloseDeleteTarget,
+  deleteError,
   deleteRecursive,
   onDeleteRecursiveChange,
   onConfirmDelete,
@@ -140,6 +152,12 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.new_folder')}</DialogTitle>
           </DialogHeader>
+          {mkdirError && (
+            <Alert variant="destructive" data-testid="fs-mkdir-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{mkdirError}</AlertDescription>
+            </Alert>
+          )}
           <form onSubmit={onMkdirSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
@@ -189,6 +207,12 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.rename_move')}</DialogTitle>
           </DialogHeader>
+          {renameError && (
+            <Alert variant="destructive" data-testid="fs-rename-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{renameError}</AlertDescription>
+            </Alert>
+          )}
           <form onSubmit={onRenameSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
@@ -233,6 +257,12 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.new_file')}</DialogTitle>
           </DialogHeader>
+          {newFileError && (
+            <Alert variant="destructive" data-testid="fs-new-file-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{newFileError}</AlertDescription>
+            </Alert>
+          )}
           <form onSubmit={onCreateFileSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
@@ -350,11 +380,18 @@ export const FileManagerDialogs: React.FC<Props> = ({
               {t('fm.delete_desc', { path: deleteTarget?.path || '' })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {deleteError && (
+            <Alert variant="destructive" data-testid="fs-delete-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{deleteError}</AlertDescription>
+            </Alert>
+          )}
           {deleteTarget?.type === 'dir' && (
             <Field orientation="horizontal">
               <Checkbox
                 id="fs-delete-recursive-check"
                 data-testid="fs-delete-recursive"
+                disabled={busy}
                 checked={deleteRecursive}
                 onCheckedChange={(checked) => onDeleteRecursiveChange(Boolean(checked))}
               />
@@ -405,6 +442,8 @@ export const FileManagerDialogs: React.FC<Props> = ({
             <Field orientation="horizontal">
               <Checkbox
                 id="fs-batch-delete-recursive-check"
+                data-testid="fs-batch-delete-recursive"
+                disabled={busy}
                 checked={batchDeleteRecursive}
                 onCheckedChange={(checked) => onBatchDeleteRecursiveChange(Boolean(checked))}
               />

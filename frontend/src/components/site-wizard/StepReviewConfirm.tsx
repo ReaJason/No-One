@@ -11,6 +11,7 @@ import type { SiteConfigController } from '@/components/site-config/useSiteConfi
 import type { WizardStep } from '@/components/site-wizard/WizardStepper';
 import { Button } from '@/components/ui/button';
 import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { shortContractHash } from '@/lib/trafficProfile';
@@ -85,7 +86,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
   function renderTestStatus() {
     if (c.testState.status === 'ok') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-status-ok">
+        <span className="inline-flex items-center gap-2 text-status-ok">
           <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-3.5" />
           {t('wizard.review_test_passed', {
             rtt: c.testState.rttMs ?? 0,
@@ -96,7 +97,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
     }
     if (c.testState.status === 'error') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-destructive">
+        <span className="inline-flex items-center gap-2 text-destructive">
           <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-3.5" />
           {t('wizard.review_test_failed')}
         </span>
@@ -112,11 +113,11 @@ export const StepReviewConfirm: React.FC<Props> = ({
         tabIndex={-1}
         className="font-heading text-sm font-semibold text-foreground outline-none"
       >
-        {t('wizard.review_heading')}
+        <ZhHeadingText>{t('wizard.review_heading')}</ZhHeadingText>
       </h3>
 
       {/* Section 1: Runtime & Identity */}
-      <section className="flex flex-col gap-2 rounded-md border border-border bg-card p-3.5">
+      <section className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('wizard.review_basics')}</span>
           <Button
@@ -130,7 +131,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
             {t('wizard.review_edit_step')}
           </Button>
         </div>
-        <dl className="grid grid-cols-[120px_1fr] gap-y-1.5 text-xs">
+        <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
           <dt className="text-muted-foreground">{t('modal.site_name')}</dt>
           <dd className="font-medium text-foreground">{c.name.trim() || '—'}</dd>
           <dt className="text-muted-foreground">{t('modal.runtime')}</dt>
@@ -141,7 +142,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
       </section>
 
       {/* Section 2: Connector & Traffic Profile */}
-      <section className="flex flex-col gap-2 rounded-md border border-border bg-card p-3.5">
+      <section className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('wizard.review_script')}</span>
           <Button
@@ -155,7 +156,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
             {t('wizard.review_edit_step')}
           </Button>
         </div>
-        <dl className="grid grid-cols-[120px_1fr] gap-y-1.5 text-xs">
+        <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
           <dt className="text-muted-foreground">{t('modal.connector_script')}</dt>
           <dd className="font-mono text-foreground">{c.script?.filename || runtimeMeta.scriptFilename}</dd>
           {generatorModeSummary && (
@@ -174,7 +175,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
               >
                 <span
                   tabIndex={0}
-                  className="whitespace-nowrap rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                  className="whitespace-nowrap rounded-sm bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 >
                   {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
                 </span>
@@ -185,7 +186,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
       </section>
 
       {/* Section 3: Connection & Transport */}
-      <section className="flex flex-col gap-2 rounded-md border border-border bg-card p-3.5">
+      <section className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">
             {t('wizard.review_connection')}
@@ -201,7 +202,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
             {t('wizard.review_edit_step')}
           </Button>
         </div>
-        <dl className="grid grid-cols-[120px_1fr] gap-y-1.5 text-xs">
+        <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
           <dt className="text-muted-foreground">{t('modal.endpoint')}</dt>
           <TruncatedTooltip
             as="dd"
@@ -213,7 +214,7 @@ export const StepReviewConfirm: React.FC<Props> = ({
           <dt className="text-muted-foreground">{t('wizard.advanced_options')}</dt>
           <dd className="text-foreground">
             {advancedDetails.length > 0 ? (
-              <ul className="flex flex-col gap-0.5 font-mono text-[11px] text-foreground">
+              <ul className="flex flex-col gap-1 font-mono text-[11px] text-foreground">
                 {advancedDetails.map((detail, idx) => (
                   <TruncatedTooltip as="li" key={idx} content={detail}>
                     {detail}

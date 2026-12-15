@@ -31,7 +31,7 @@ export const WizardStepper: React.FC<Props> = ({
   return (
     <nav
       aria-label={t('wizard.step_progress', { current: currentStep, total: 4 })}
-      className="flex items-center gap-1 border-b border-border bg-muted/20 px-5 py-2.5"
+      className="flex items-center gap-1 border-b border-border bg-muted/20 px-4 py-3"
       data-testid="wizard-stepper"
     >
       {steps.map((step, index) => {

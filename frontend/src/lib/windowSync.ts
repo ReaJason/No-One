@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { api, hasSessionToken } from '@/api';
-import type { Site, SiteTab } from '@/types';
+import type { FileManagerSubView, Site, SiteTab } from '@/types';
 
 const CHANNEL_NAME = 'noone-control-sync';
 const THEME_STORAGE_KEY = 'noone-theme';
@@ -232,9 +232,18 @@ export function useSyncedTheme(): {
   return { themeMode, resolvedDark, setThemeMode };
 }
 
-export function buildSiteWindowUrl(siteId: string, tab?: SiteTab): string {
+export function buildSiteWindowUrl(
+  siteId: string,
+  tab?: SiteTab,
+  filesView?: FileManagerSubView
+): string {
   const base = `/sites/${encodeURIComponent(siteId)}`;
-  return tab ? `${base}?tab=${encodeURIComponent(tab)}` : base;
+  if (!tab) return base;
+  const params = new URLSearchParams({ tab });
+  if (tab === 'files' && filesView === 'transfers') {
+    params.set('view', 'transfers');
+  }
+  return `${base}?${params.toString()}`;
 }
 
 export async function openSiteManagementWindow(

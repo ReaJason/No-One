@@ -142,7 +142,7 @@ export const SitesToolbar: React.FC<Props> = ({
             </NativeSelect>
             <NativeSelect
               size="sm"
-              className="w-36"
+              className="w-44"
               aria-label={t('sites.filter_activity_aria')}
               data-testid="sites-activity-filter"
               value={activityFilter}

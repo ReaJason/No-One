@@ -3,7 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AlertCircleIcon,
-  ArrowDataTransferVerticalIcon,
+  ArrowLeft01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   CloudDownloadIcon,
@@ -18,7 +18,10 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { MAX_ASYNC_UPLOAD_BYTES } from '@/api';
+import { ApiError, MAX_ASYNC_UPLOAD_BYTES, classifyError } from '@/api';
+import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
+import { FilesWireframe } from '@/components/empty/EmptyWireframes';
+import { FailedState } from '@/components/empty/FailedState';
 import {
   appendDirSeparator,
   fmtSize,
@@ -47,12 +50,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Progress } from '@/components/ui/progress';
+import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
   Table,
@@ -62,7 +67,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { pushToast } from '@/components/ui/toast';
 import {
   TooltipGroup,
@@ -93,7 +97,22 @@ interface Props {
   offlineCachedMode?: boolean;
   defaultRemoteDir?: string;
   transfers: SiteTransfersController;
+  onBackToFiles?: () => void;
   onOpenPathInFiles?: (remotePath: string) => void;
+  onOpenSettings?: () => void;
+  onBackToDiagnostics?: () => void;
+  onReconnect?: () => void;
+  reconnecting?: boolean;
+}
+
+function packActions(
+  first: EmptyAction | null,
+  second: EmptyAction | null
+): readonly [EmptyAction] | readonly [EmptyAction, EmptyAction] | undefined {
+  if (first && second) return [first, second] as const;
+  if (first) return [first] as const;
+  if (second) return [second] as const;
+  return undefined;
 }
 
 function taskProgressPct(task: FileTransferTask): number {
@@ -112,9 +131,14 @@ export const FileTransfersView: React.FC<Props> = ({
   offlineCachedMode = false,
   defaultRemoteDir = '',
   transfers,
+  onBackToFiles,
   onOpenPathInFiles,
+  onOpenSettings,
+  onBackToDiagnostics,
+  onReconnect,
+  reconnecting = false,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [directionFilter, setDirectionFilter] = useState<'all' | 'upload' | 'download'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
@@ -124,6 +148,7 @@ export const FileTransfersView: React.FC<Props> = ({
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [uploadTargetDir, setUploadTargetDir] = useState('');
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadRejectedNames, setUploadRejectedNames] = useState<string[]>([]);
   const [uploadOverwrite, setUploadOverwrite] = useState(true);
   const [submittingUpload, setSubmittingUpload] = useState(false);
   const [uploadConflict, setUploadConflict] = useState<UploadConflict | null>(null);
@@ -136,6 +161,12 @@ export const FileTransfersView: React.FC<Props> = ({
     useState<Exclude<TransferDestination, 'remote'>>('workspace');
   const [downloadSaveAs, setDownloadSaveAs] = useState('');
   const [submittingDownload, setSubmittingDownload] = useState(false);
+
+  // Destructive action confirmation state
+  const [deleteTarget, setDeleteTarget] = useState<FileTransferTask | null>(null);
+  const [deletingTask, setDeletingTask] = useState(false);
+  const [clearFinishedConfirmOpen, setClearFinishedConfirmOpen] = useState(false);
+  const [clearingFinished, setClearingFinished] = useState(false);
 
   const showRefreshSpin = useDelayedLoading(transfers.loading);
   const archived = Boolean(site.archived_at);
@@ -171,10 +202,53 @@ export const FileTransfersView: React.FC<Props> = ({
 
   if (archived) {
     return (
-      <Alert className="border-status-warn/40" data-testid="transfers-archived-notice">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('sites.status_archived')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        data-testid="transfers-archived-notice"
+        picture={<FilesWireframe accent={false} locked />}
+        title={t('empty.locked_archived', { tool: t('nav.transfers') })}
+        description={t('empty.locked_archived_desc')}
+        actions={packActions(
+          onOpenSettings
+            ? { label: t('empty.open_site_settings'), onClick: onOpenSettings, variant: 'primary' }
+            : null,
+          onBackToDiagnostics
+            ? { label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }
+            : null
+        )}
+      />
+    );
+  }
+
+  if (offlineCachedMode && transfers.transfers.length === 0) {
+    return (
+      <EmptyState
+        size="page"
+        data-testid="transfers-offline-notice"
+        icon={{ name: 'offline', tone: 'accent' }}
+        title={t('empty.offline_tool', { tool: t('nav.transfers') })}
+        description={t('empty.offline_tool_desc')}
+        actions={packActions(
+          onReconnect
+            ? {
+                label: t('ws.reconnect'),
+                onClick: onReconnect,
+                variant: 'secondary',
+                icon: RefreshIcon,
+                busy: reconnecting,
+              }
+            : null,
+          onBackToFiles
+            ? {
+                label: t('xfer.back_to_files'),
+                onClick: onBackToFiles,
+                variant: 'ghost',
+                icon: ArrowLeft01Icon,
+                testId: 'xfer-back-to-files-btn',
+              }
+            : null
+        )}
+      />
     );
   }
 
@@ -203,21 +277,6 @@ export const FileTransfersView: React.FC<Props> = ({
           setUploadConflict(conflict);
         },
       });
-      if (created.length > 0) {
-        const chunk = formatChunkSize(transfers.settings.chunkSizeKiB * 1024);
-        const checksum = checksumLabel(effectiveChecksumAlgorithm(transfers.settings), t);
-        if (created.length === 1) {
-          pushToast(
-            t('xfer.toast_queued_upload', { name: created[0].file_name, chunk, checksum }),
-            'info'
-          );
-        } else {
-          pushToast(
-            t('xfer.toast_queued_uploads', { count: created.length, chunk, checksum }),
-            'info'
-          );
-        }
-      }
       return created.length > 0 || hadConflict;
     } finally {
       setSubmittingUpload(false);
@@ -252,12 +311,6 @@ export const FileTransfersView: React.FC<Props> = ({
         saveAs: downloadSaveAs.trim() || undefined,
       });
       if (task) {
-        const chunk = formatChunkSize(transfers.settings.chunkSizeKiB * 1024);
-        const checksum = checksumLabel(effectiveChecksumAlgorithm(transfers.settings), t);
-        pushToast(
-          t('xfer.toast_queued_download', { name: task.file_name, chunk, checksum }),
-          'info'
-        );
         setDownloadDialogOpen(false);
         setDownloadRemotePath('');
         setDownloadSaveAs('');
@@ -330,19 +383,34 @@ export const FileTransfersView: React.FC<Props> = ({
 
       {/* Header + Primary Actions */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
-              {t('xfer.title')}
-            </h2>
-            <Badge variant="outline" className="font-mono text-[11px]" data-testid="xfer-active-config-badge">
-              {activeConfigSummary}
-            </Badge>
+        <div className="flex items-start gap-3">
+          {onBackToFiles && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="mt-0.5 shrink-0"
+              data-testid="xfer-back-to-files-btn"
+              onClick={onBackToFiles}
+            >
+              <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('xfer.back_to_files')}
+            </Button>
+          )}
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
+                {t('xfer.title')}
+              </h2>
+              <Badge variant="outline" className="font-mono text-[11px]" data-testid="xfer-active-config-badge">
+                {activeConfigSummary}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('xfer.subtitle')}</p>
           </div>
-          <p className="text-xs text-muted-foreground">{t('xfer.subtitle')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
             data-testid="xfer-new-upload-btn"
@@ -366,8 +434,8 @@ export const FileTransfersView: React.FC<Props> = ({
             size="sm"
             variant="outline"
             data-testid="xfer-clear-finished-btn"
-            disabled={finishedCount === 0}
-            onClick={() => void transfers.clearFinished()}
+            disabled={finishedCount === 0 || clearingFinished}
+            onClick={() => setClearFinishedConfirmOpen(true)}
           >
             <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
             {t('xfer.clear_finished_btn')}
@@ -391,8 +459,8 @@ export const FileTransfersView: React.FC<Props> = ({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <div className="rounded-md border bg-card px-3.5 py-2.5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border bg-card p-3">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_active')}</div>
           <div
             className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-primary"
@@ -401,7 +469,7 @@ export const FileTransfersView: React.FC<Props> = ({
             {transfers.summary.active}
           </div>
         </div>
-        <div className="rounded-md border bg-card px-3.5 py-2.5">
+        <div className="rounded-xl border bg-card p-3">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_completed')}</div>
           <div
             className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-status-ok"
@@ -410,7 +478,7 @@ export const FileTransfersView: React.FC<Props> = ({
             {transfers.summary.completed}
           </div>
         </div>
-        <div className="rounded-md border bg-card px-3.5 py-2.5">
+        <div className="rounded-xl border bg-card p-3">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_failed')}</div>
           <div
             className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-destructive"
@@ -419,7 +487,7 @@ export const FileTransfersView: React.FC<Props> = ({
             {transfers.summary.failed + transfers.summary.canceled}
           </div>
         </div>
-        <div className="rounded-md border bg-card px-3.5 py-2.5">
+        <div className="rounded-xl border bg-card p-3">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_total')}</div>
           <div
             className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground"
@@ -431,8 +499,8 @@ export const FileTransfersView: React.FC<Props> = ({
       </div>
 
       {/* Inline Transfer Parameters Panel */}
-      <section className="rounded-md border bg-card" data-testid="xfer-settings-panel">
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+      <section className="rounded-2xl border bg-card" data-testid="xfer-settings-panel">
+        <div className="flex items-center justify-between gap-2 p-3">
           <button
             type="button"
             className="inline-flex items-center gap-2 text-xs font-semibold text-foreground"
@@ -456,7 +524,7 @@ export const FileTransfersView: React.FC<Props> = ({
           </Button>
         </div>
         {settingsExpanded && (
-          <div className="border-t px-3.5 py-3">
+          <div className="border-t p-3">
             <TransferSettingsFields
               settings={transfers.settings}
               onChange={transfers.updateSettings}
@@ -469,24 +537,24 @@ export const FileTransfersView: React.FC<Props> = ({
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs
+        <SegmentedControl
+          size="sm"
+          aria-label={t('xfer.filter_direction_aria')}
           value={directionFilter}
           onValueChange={(v) => setDirectionFilter(v as 'all' | 'upload' | 'download')}
         >
-          <TabsList>
-            <TabsTrigger value="all" data-testid="xfer-tab-all">
-              {t('xfer.filter_all')}
-            </TabsTrigger>
-            <TabsTrigger value="upload" data-testid="xfer-tab-uploads">
-              {t('xfer.filter_uploads')}
-            </TabsTrigger>
-            <TabsTrigger value="download" data-testid="xfer-tab-downloads">
-              {t('xfer.filter_downloads')}
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+          <SegmentedControlItem value="all" data-testid="xfer-tab-all">
+            {t('xfer.filter_all')}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="upload" data-testid="xfer-tab-uploads">
+            {t('xfer.filter_uploads')}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="download" data-testid="xfer-tab-downloads">
+            {t('xfer.filter_downloads')}
+          </SegmentedControlItem>
+        </SegmentedControl>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <InputGroup size="sm" className="w-52">
             <InputGroupAddon align="inline-start">
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
@@ -516,7 +584,7 @@ export const FileTransfersView: React.FC<Props> = ({
       </div>
 
       {/* Transfers Table */}
-      <div className="min-h-[220px] flex-1 overflow-auto rounded-md border bg-background">
+      <div className="min-h-[220px] flex-1 overflow-auto rounded-xl border bg-background">
         <TooltipGroup side="top" sideOffset={4}>
           <Table data-testid="xfer-table">
             <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
@@ -542,6 +610,13 @@ export const FileTransfersView: React.FC<Props> = ({
                 const isActive = task.status === 'queued' || task.status === 'running';
                 const algoLabel = checksumLabel(task.checksum_algorithm, t);
                 const remoteTarget = task.resolved_remote_path || task.remote_path;
+                const taskError =
+                  task.status === 'failed' && (task.error_code || task.error_message)
+                    ? classifyError(
+                        new ApiError(task.error_code || 'unknown', task.error_message || '', 0),
+                        locale
+                      )
+                    : null;
 
                 return (
                   <TableRow key={task.id} data-testid={`xfer-row-${task.file_name}`}>
@@ -561,12 +636,12 @@ export const FileTransfersView: React.FC<Props> = ({
                             className="size-3.5"
                           />
                         </span>
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="truncate font-mono text-xs font-medium text-foreground">
                               {task.file_name}
                             </span>
-                            <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                            <Badge variant="outline" className="h-4 px-2 text-[10px]">
                               {task.direction === 'upload'
                                 ? t('xfer.dir_upload')
                                 : task.destination === 'workspace'
@@ -585,7 +660,7 @@ export const FileTransfersView: React.FC<Props> = ({
                               <button
                                 type="button"
                                 aria-label={t('common.copy_path')}
-                                className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                                className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                                 onClick={async () => {
                                   if (await copyText(remoteTarget)) {
                                     pushToast(t('fm.toast_copied_path'), 'success');
@@ -613,7 +688,7 @@ export const FileTransfersView: React.FC<Props> = ({
                         <div className="flex flex-wrap items-center gap-1">
                           <Badge
                             variant="secondary"
-                            className="h-4 px-1.5 font-mono text-[10px] tabular-nums"
+                            className="h-4 px-2 font-mono text-[10px] tabular-nums"
                             data-testid={`xfer-chunk-${task.id}`}
                           >
                             {formatChunkSize(task.chunk_size)}
@@ -621,7 +696,7 @@ export const FileTransfersView: React.FC<Props> = ({
                           <Badge
                             variant="outline"
                             className={cn(
-                              'h-4 px-1.5 font-mono text-[10px]',
+                              'h-4 px-2 font-mono text-[10px]',
                               !task.verify_checksum && 'border-dashed text-muted-foreground'
                             )}
                             data-testid={`xfer-algo-${task.id}`}
@@ -633,7 +708,7 @@ export const FileTransfersView: React.FC<Props> = ({
                           <TooltipLabel content={t('xfer.copy_checksum', { algo: algoLabel })}>
                             <button
                               type="button"
-                              className="inline-flex w-fit items-center gap-1 rounded-xs font-mono text-[10px] text-status-ok hover:underline"
+                              className="inline-flex w-fit items-center gap-1 rounded-sm font-mono text-[10px] text-status-ok hover:underline"
                               data-testid={`xfer-checksum-${task.id}`}
                               onClick={async () => {
                                 if (await copyText(task.checksum || '')) {
@@ -683,19 +758,19 @@ export const FileTransfersView: React.FC<Props> = ({
                     <TableCell className="align-top">
                       <div className="flex flex-col gap-1">
                         {renderStatusBadge(task)}
-                        {task.error_message && task.status === 'failed' && (
+                        {taskError && (
                           <TruncatedTooltip
-                            content={task.error_message}
+                            content={taskError.technicalDetail || taskError.summary}
                             className="max-w-36 text-[10px] text-destructive"
                           >
-                            {task.error_message}
+                            {taskError.title}
                           </TruncatedTooltip>
                         )}
                       </div>
                     </TableCell>
 
                     <TableCell className="align-top">
-                      <TooltipGroupStrip className="flex items-center justify-end gap-0.5">
+                      <TooltipGroupStrip className="flex items-center justify-end gap-1">
                         {isActive && (
                           <TooltipLabel content={t('xfer.action_cancel')}>
                             <Button
@@ -766,7 +841,7 @@ export const FileTransfersView: React.FC<Props> = ({
                               variant="destructive-ghost"
                               aria-label={t('xfer.action_remove')}
                               data-testid={`xfer-delete-${task.id}`}
-                              onClick={() => void transfers.deleteTask(task.id)}
+                              onClick={() => setDeleteTarget(task)}
                             >
                               <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                             </Button>
@@ -778,24 +853,98 @@ export const FileTransfersView: React.FC<Props> = ({
                 );
               })}
 
-              {filteredTransfers.length === 0 && (
+              {transfers.initialLoading && transfers.transfers.length === 0 &&
+                Array.from({ length: 4 }, (_, idx) => (
+                  <TableRow key={`xfer-skel-${idx}`} className="hover:bg-transparent">
+                    <TableCell>
+                      <div className="flex items-start gap-2">
+                        <Skeleton className="mt-0.5 size-6 shrink-0 rounded-sm" />
+                        <div className="flex flex-1 flex-col gap-1.5">
+                          <Skeleton className="h-4 w-36" />
+                          <Skeleton className="h-3 w-48" />
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex gap-1">
+                        <Skeleton className="h-4 w-14" />
+                        <Skeleton className="h-4 w-14" />
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-1.5">
+                        <Skeleton className="h-3 w-28" />
+                        <Skeleton className="h-2 w-full" />
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Skeleton className="h-5 w-16 rounded-full" />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Skeleton className="ml-auto h-6 w-16" />
+                    </TableCell>
+                  </TableRow>
+                ))}
+
+              {!transfers.initialLoading &&
+                transfers.transfers.length === 0 &&
+                transfers.loadError && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={5} className="p-0">
+                      <FailedState
+                        size="page"
+                        error={transfers.loadError}
+                        title={t('empty.xfer_failed')}
+                        reassurance={t('empty.xfer_failed_safe')}
+                        onRetry={() => void transfers.refresh(false)}
+                        retrying={transfers.retrying}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+
+              {!transfers.initialLoading &&
+                !transfers.loadError &&
+                transfers.transfers.length === 0 && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={5} className="p-0">
+                      <EmptyState
+                        size="page"
+                        data-testid="xfer-empty-state"
+                        icon={{ name: 'transfer', tone: 'accent' }}
+                        title={t('xfer.empty_title')}
+                        description={t('xfer.empty_desc')}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+
+              {transfers.transfers.length > 0 && filteredTransfers.length === 0 && (
                 <TableRow className="hover:bg-transparent">
                   <TableCell colSpan={5} className="p-0">
-                    <Empty className="py-12" data-testid="xfer-empty-state">
-                      <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                          <HugeiconsIcon icon={ArrowDataTransferVerticalIcon} strokeWidth={2} />
-                        </EmptyMedia>
-                        <EmptyTitle>
-                          {transfers.transfers.length === 0
-                            ? t('xfer.empty_title')
-                            : t('xfer.empty_filtered')}
-                        </EmptyTitle>
-                        {transfers.transfers.length === 0 && (
-                          <EmptyDescription>{t('xfer.empty_desc')}</EmptyDescription>
-                        )}
-                      </EmptyHeader>
-                    </Empty>
+                    <EmptyState
+                      size="page"
+                      data-testid="xfer-empty-state"
+                      announce
+                      icon={{ name: 'search', tone: 'accent' }}
+                      title={
+                        query.trim()
+                          ? t('empty.xfer_no_match_query', { query: query.trim() })
+                          : t('xfer.empty_filtered')
+                      }
+                      description={t('empty.xfer_filter_desc')}
+                      actions={[
+                        {
+                          label: t('empty.clear_filters'),
+                          onClick: () => {
+                            setQuery('');
+                            setDirectionFilter('all');
+                            setStatusFilter('all');
+                          },
+                          variant: 'secondary',
+                        },
+                      ]}
+                    />
                   </TableCell>
                 </TableRow>
               )}
@@ -851,18 +1000,28 @@ export const FileTransfersView: React.FC<Props> = ({
                     onChange={(e) => {
                       const picked = Array.from(e.target.files || []);
                       const valid: File[] = [];
+                      const rejected: string[] = [];
                       for (const file of picked) {
                         if (file.size > MAX_ASYNC_UPLOAD_BYTES) {
-                          pushToast(t('fm.toast_upload_too_large', { name: file.name }), 'error', 5000);
+                          rejected.push(file.name);
                           continue;
                         }
                         valid.push(file);
                       }
+                      setUploadRejectedNames(rejected);
                       setUploadFiles(valid);
                       e.target.value = '';
                     }}
                   />
                 </div>
+                {uploadRejectedNames.length > 0 && (
+                  <Alert variant="destructive" className="mt-2" data-testid="xfer-upload-rejected-alert">
+                    <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                    <AlertDescription>
+                      {t('fm.toast_upload_too_large', { name: uploadRejectedNames.join(', ') })}
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {uploadFiles.length > 0 && (
                   <div className="mt-1 flex flex-wrap gap-1">
                     {uploadFiles.slice(0, 6).map((f, idx) => (
@@ -938,27 +1097,30 @@ export const FileTransfersView: React.FC<Props> = ({
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="xfer-download-dest-select">
+                <FieldLabel id="xfer-download-dest-label">
                   {t('xfer.download_destination')}
                 </FieldLabel>
-                <NativeSelect
-                  id="xfer-download-dest-select"
-                  size="sm"
+                <RadioGroup
+                  aria-labelledby="xfer-download-dest-label"
                   data-testid="xfer-download-dest-select"
                   value={downloadDestination}
-                  onChange={(e) =>
-                    setDownloadDestination(
-                      e.target.value === 'browser' ? 'browser' : 'workspace'
-                    )
+                  onValueChange={(val) =>
+                    setDownloadDestination(val === 'browser' ? 'browser' : 'workspace')
                   }
                 >
-                  <NativeSelectOption value="workspace">
-                    {t('xfer.dest_workspace')} — {t('xfer.download_dest_workspace_desc')}
-                  </NativeSelectOption>
-                  <NativeSelectOption value="browser">
-                    {t('xfer.dest_browser')} — {t('xfer.download_dest_browser_desc')}
-                  </NativeSelectOption>
-                </NativeSelect>
+                  <RadioOption
+                    value="workspace"
+                    testId="xfer-download-dest-workspace"
+                    label={t('xfer.dest_workspace')}
+                    description={t('xfer.download_dest_workspace_desc')}
+                  />
+                  <RadioOption
+                    value="browser"
+                    testId="xfer-download-dest-browser"
+                    label={t('xfer.dest_browser')}
+                    description={t('xfer.download_dest_browser_desc')}
+                  />
+                </RadioGroup>
               </Field>
               <Field>
                 <FieldLabel htmlFor="xfer-download-saveas-input">
@@ -994,6 +1156,94 @@ export const FileTransfersView: React.FC<Props> = ({
           </form>
         </DialogContent>
       </Dialog>
+      {/* Delete Single Transfer Confirmation */}
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deletingTask) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="xfer-delete-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('xfer.delete_title')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('xfer.delete_desc', { name: deleteTarget?.file_name || '' })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={deletingTask}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deletingTask}
+              data-testid="xfer-confirm-delete-btn"
+              onClick={async () => {
+                if (!deleteTarget) return;
+                const targetId = deleteTarget.id;
+                setDeletingTask(true);
+                try {
+                  await transfers.deleteTask(targetId);
+                  setDeleteTarget(null);
+                } finally {
+                  setDeletingTask(false);
+                }
+              }}
+            >
+              {deletingTask && <Spinner data-icon="inline-start" />}
+              {t('common.confirm_delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Clear Finished Transfers Confirmation */}
+      <AlertDialog
+        open={clearFinishedConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open && !clearingFinished) setClearFinishedConfirmOpen(false);
+        }}
+      >
+        <AlertDialogContent data-testid="xfer-clear-finished-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('xfer.clear_finished_title', { count: finishedCount })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('xfer.clear_finished_desc', { count: finishedCount })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={clearingFinished}
+              onClick={() => setClearFinishedConfirmOpen(false)}
+            >
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={clearingFinished}
+              data-testid="xfer-confirm-clear-finished-btn"
+              onClick={async () => {
+                setClearingFinished(true);
+                try {
+                  await transfers.clearFinished();
+                  setClearFinishedConfirmOpen(false);
+                } finally {
+                  setClearingFinished(false);
+                }
+              }}
+            >
+              {clearingFinished && <Spinner data-icon="inline-start" />}
+              {t('xfer.clear_finished_btn')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Upload Overwrite Conflict Confirmation */}
       <AlertDialog
         open={Boolean(uploadConflict)}

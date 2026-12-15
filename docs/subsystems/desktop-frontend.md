@@ -12,6 +12,8 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 | 前端资源嵌入层 | 通过 `-tags embedui` 将 `frontend/dist` 嵌入单一发布二进制；未带 tag 时返回 `nil` 并由 `-static-dir` 或 `-dev-url` 提供静态资源 | [`uiassets.go`](../../internal/uiassets/uiassets.go)、[`uiassets_embed.go`](../../internal/uiassets/uiassets_embed.go) |
 | 前端 API 唯一入口与核心壳 | 收口全部后端 HTTP 调用、会话令牌读取与注入（桌面 `window.__NOONE__` / `<meta>` / 开发态 `sessionStorage`）、主界面与类型定义 | [`api.ts`](../../frontend/src/api.ts)、[`App.tsx`](../../frontend/src/App.tsx)、[`types.ts`](../../frontend/src/types.ts) |
 | 前端错误分类与双语 i18n | 统一错误分类与提示映射、中英文文案字典（`EN_MESSAGES` / `ZH_MESSAGES`）与静态检查脚本 | [`errors.ts`](../../frontend/src/lib/errors.ts)、[`i18n.tsx`](../../frontend/src/lib/i18n.tsx)、[`check-i18n.mjs`](../../frontend/scripts/check-i18n.mjs) |
+| 前端空状态与失败态组件 | 四尺寸空状态容器（`page` / `card` / `row` / `menu`）、双色图标、线框插图与结构化失败回退 | [`EmptyState.tsx`](../../frontend/src/components/empty/EmptyState.tsx)、[`FailedState.tsx`](../../frontend/src/components/empty/FailedState.tsx)、[`EmptyIcon.tsx`](../../frontend/src/components/empty/EmptyIcon.tsx)、[`EmptyWireframes.tsx`](../../frontend/src/components/empty/EmptyWireframes.tsx)、[`ErrorDetailsDisclosure.tsx`](../../frontend/src/components/ErrorDetailsDisclosure.tsx) |
+| WKWebView 轻击恢复 | 处理 inverted up→down 与原生 click 丢失，对按钮、链接与 Tab 等激活元素补发一次 click | [`clickRecovery.ts`](../../frontend/src/lib/clickRecovery.ts)、[`main.tsx`](../../frontend/src/main.tsx) |
 
 ## 主运行路径与状态流转
 
@@ -27,12 +29,15 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 
 - `desktopWindowManager` 维护主窗口与各 `siteID` 工作台窗口的映射；打开同一站点时聚焦既有窗口避免重复创建，并在窗口开关时通过事件通知主窗口同步状态。
 - `SetThemeSource` 将前端主题切换（`system` / `light` / `dark`）同步到 `mygo.Theme`；`SaveFile` 与 `SaveFileFromPath` 通过互斥锁串行化原生保存对话框，以 `tmp.Sync()` 与临时文件原子替换落盘并在跨卷改名失败时回退流式覆写（`writeFileAtomically` / `copyFileAtomically`）。
-- 站点工作台窗口（[`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx)）通过 [`useSiteTransfers.ts`](../../frontend/src/hooks/useSiteTransfers.ts) 统一承载异步文件上传/下载任务链式轮询、跨窗口自动导出幂等去重与参数配置（[`transferSettings.ts`](../../frontend/src/lib/transferSettings.ts)），在 [`FileManagerView.tsx`](../../frontend/src/components/FileManagerView.tsx) 中保持非阻塞浏览、目录拖拽拦截与文件大小预检，通过 [`FileViewerPanel.tsx`](../../frontend/src/components/file-manager/FileViewerPanel.tsx) 与 [`viewerPagination.ts`](../../frontend/src/components/file-manager/viewerPagination.ts) 为大文件提供按字节/按行分段翻页查询（上一段、下一段、首段、尾段、段号/行号跳转与分段大小切换），并提供独立的传输管理页（[`FileTransfersView.tsx`](../../frontend/src/components/FileTransfersView.tsx)，对应 `transfers` 标签页）管理队列、上传覆盖冲突确认、分片大小、MD5/SHA-256 校验开关、取消、重试与本地导出。
+- 站点工作台窗口（[`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx)）通过 [`useSiteTransfers.ts`](../../frontend/src/hooks/useSiteTransfers.ts) 统一承载异步文件上传/下载任务链式轮询、跨窗口自动导出幂等去重与参数配置（[`transferSettings.ts`](../../frontend/src/lib/transferSettings.ts)），在 [`FileManagerView.tsx`](../../frontend/src/components/FileManagerView.tsx) 中保持非阻塞浏览、目录拖拽拦截与文件大小预检，通过 [`FileViewerPanel.tsx`](../../frontend/src/components/file-manager/FileViewerPanel.tsx) 与 [`viewerPagination.ts`](../../frontend/src/components/file-manager/viewerPagination.ts) 为大文件提供按字节/按行分段翻页查询（上一段、下一段、首段、尾段、段号/行号跳转与分段大小切换），并将传输管理（[`FileTransfersView.tsx`](../../frontend/src/components/FileTransfersView.tsx)）作为 [`FileManagerView.tsx`](../../frontend/src/components/FileManagerView.tsx) 内的二级子视图（经工具栏入口、活动传输横幅、通知跳转或 `?tab=files&view=transfers` / 兼容 `?tab=transfers` 进入，保持文件浏览挂载状态不丢失，并在侧边栏「文件管理」入口展示活动、失败或待导出计数角标）管理队列、上传覆盖冲突确认、分片大小、MD5/SHA-256 校验开关、取消、重试与本地导出。
+- WKWebView 轻击恢复由 [`clickRecovery.ts`](../../frontend/src/lib/clickRecovery.ts) 在 [`main.tsx`](../../frontend/src/main.tsx) 安装一次：监听 `pointerdown`/`mousedown`/`mouseup`/`click`，处理 120ms、8px 内的 inverted up→down，以及同元素按下抬起后在下一帧或下一任务仍未收到 click 的丢失，对 `button`、`a[href]`、`[role="tab"]` 等激活元素补发一次 click；侧栏导航（`data-sidebar-nav-item="true"`）与终端按钮（`data-local-click-recovery="true"`）保留各自的局部恢复并从全局路径排除。顶栏拖窗区的 no-drag 选择器与 mygo bridge 的可交互元素列表对齐，覆盖 `[role="tab"]`、`[tabindex]`、`textarea`、`summary`、`label` 等元素。
 
 ### 3. 前端请求与状态约定
 
-- 前端所有后端通信必须经由 [`api.ts`](../../frontend/src/api.ts)，自动附带 `X-NoOne-Token` 并将后端 `error_code` 转换为结构化 `ApiError` / `AppError`。
+- 前端所有后端通信必须经由 [`api.ts`](../../frontend/src/api.ts)，自动附带 `X-NoOne-Token` 并将后端 `error_code` 转换为结构化 `ApiError` / `AppError`。传输操作统一调用 `upgradeSiteTransport(siteId, preferred?)` 与 `downgradeSiteTransport(siteId)`，组件不得直接发起 HTTP 请求。
+- **站点传输状态与操作**：`Site` 的 `active_transport`、`candidate_transports` 与 `EndpointCapabilities.capabilities.stream_staged` / `host_track` 驱动工作台状态栏。[`siteBadges.tsx`](../../frontend/src/components/sites/siteBadges.tsx) 对普通 HTTP 站点默认展示 HTTP，手动升级或原生 WebSocket 站点（`ws://`/`wss://` 或 `host_track=java_raw_ws`）展示 WebSocket、gRPC Stream 或 HTTP Duplex。非原生 WebSocket 站点在线、未归档、具备内存驻留与候选流能力时，[`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx) 显示 `site-upgrade-transport-btn`，流模式激活后显示 `site-downgrade-transport-btn`；原生 WebSocket 站点本身即基于流式协议建连，不需要协议升降级，界面隐藏升降级切换按钮。操作期间禁用按钮，成功后刷新站点并显示实际生效协议，失败时保留当前传输状态并显示结构化错误。
 - 所有用户可见文本通过 [`i18n.tsx`](../../frontend/src/lib/i18n.tsx) 的 `t()` 输出，严禁在 TSX 组件中硬编码面向用户的可见文案。
+- 列表、详情面板、目录树与菜单的空状态、筛选无结果（附 `aria-live="polite"` 播报与清除操作）、能力锁定与加载失败统一通过 `EmptyState` 与 `FailedState` 渲染；首次加载阶段显示与目标内容同形的 `Skeleton`，加载失败后原位切换为 `FailedState` 并将原始错误详情收敛在 `ErrorDetailsDisclosure` 折叠区内，避免裸文本或空白区域。
 
 ## 约束与失败行为
 

@@ -2,13 +2,21 @@ import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArchiveIcon,
+  ArrowDown01Icon,
   Delete02Icon,
   Download01Icon,
+  Folder01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 
 import { Button } from '@/components/ui/button';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import type { GroupSelectOption } from '@/lib/siteGroups';
 
@@ -16,7 +24,7 @@ interface Props {
   selectedCount: number;
   hasArchivedSelected: boolean;
   bulkBusy: boolean;
-  bulkGroupId: string;
+  bulkGroupId?: string;
   groupOptions: GroupSelectOption[];
   onArchive: () => void;
   onUnarchive: () => void;
@@ -31,7 +39,6 @@ export const SitesBulkActionBar: React.FC<Props> = ({
   selectedCount,
   hasArchivedSelected,
   bulkBusy,
-  bulkGroupId,
   groupOptions,
   onArchive,
   onUnarchive,
@@ -47,7 +54,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2"
+      className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 p-2"
       data-testid="sites-bulk-toolbar"
     >
       <span className="text-xs font-medium text-foreground">
@@ -71,24 +78,37 @@ export const SitesBulkActionBar: React.FC<Props> = ({
         <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
         {t('sites.bulk_export')}
       </Button>
-      <NativeSelect
-        size="sm"
-        className="w-44"
-        aria-label={t('sites.bulk_group_aria')}
-        value={bulkGroupId}
-        disabled={bulkBusy}
-        onChange={(event) => {
-          const groupId = event.target.value;
-          if (groupId) onMoveGroup(groupId);
-        }}
-      >
-        <NativeSelectOption value="">{t('sites.bulk_group_placeholder')}</NativeSelectOption>
-        {groupOptions.map((option) => (
-          <NativeSelectOption key={option.id} value={option.id}>
-            {option.label}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
+      <DropdownMenu>
+        <DisabledTooltipWrapper reason={bulkBusy ? t('sites.bulk_busy_hint') : undefined}>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={bulkBusy}
+                aria-label={t('sites.bulk_group_aria')}
+                data-testid="sites-bulk-group-menu"
+              />
+            }
+          >
+            <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('sites.bulk_group_placeholder')}
+            <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} data-icon="inline-end" />
+          </DropdownMenuTrigger>
+        </DisabledTooltipWrapper>
+        <DropdownMenuContent align="start" className="min-w-48 p-1">
+          {groupOptions.map((option) => (
+            <DropdownMenuItem
+              key={option.id}
+              data-testid={`sites-bulk-group-option-${option.id}`}
+              onClick={() => onMoveGroup(option.id)}
+            >
+              <span className="truncate">{option.pathLabel}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Button size="xs" variant="destructive" disabled={bulkBusy} onClick={onRequestDelete}>
         <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
         {t('sites.bulk_delete')}

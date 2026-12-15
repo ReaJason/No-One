@@ -3,6 +3,13 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useSiteConnectionTest } from '@/components/site-config/hooks/useSiteConnectionTest';
 import { useSiteFormState } from '@/components/site-config/hooks/useSiteFormState';
 import { useSiteScriptPreview } from '@/components/site-config/hooks/useSiteScriptPreview';
+import {
+  DEFAULT_HTTP_TRAFFIC_PROFILE_ID,
+  DEFAULT_WS_TRAFFIC_PROFILE_ID,
+  effectiveTrafficProtocol,
+  isRawWebSocketComponent,
+  isTrafficProfileCompatibleWithProtocol,
+} from '@/lib/trafficProfile';
 import type { RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
 
 export interface SiteConfigModalProps {
@@ -98,8 +105,56 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     }
   }, [form.connectionParamsKey, testState.status, resetTestState]);
 
+  const desiredTrafficProtocol =
+    form.runtime === 'java' &&
+    preview.javaGenMode === 'advanced' &&
+    isRawWebSocketComponent(preview.javaOpts.component)
+      ? 'ws'
+      : 'http';
+
+  const prevDesiredProtocolRef = useRef(desiredTrafficProtocol);
+  useEffect(() => {
+    if (!open || form.isEdit) {
+      prevDesiredProtocolRef.current = desiredTrafficProtocol;
+      return;
+    }
+    if (prevDesiredProtocolRef.current === desiredTrafficProtocol) return;
+    prevDesiredProtocolRef.current = desiredTrafficProtocol;
+    if (form.trafficProfiles.length === 0) return;
+
+    const current = form.parsedTrafficProfile;
+    if (current && effectiveTrafficProtocol(current) === desiredTrafficProtocol) {
+      return;
+    }
+    const preferredID =
+      desiredTrafficProtocol === 'ws'
+        ? DEFAULT_WS_TRAFFIC_PROFILE_ID
+        : DEFAULT_HTTP_TRAFFIC_PROFILE_ID;
+    const replacement =
+      form.trafficProfiles.find((item) => item.id === preferredID) ||
+      form.trafficProfiles.find((item) =>
+        isTrafficProfileCompatibleWithProtocol(item, desiredTrafficProtocol)
+      );
+    if (replacement) {
+      setValidTrafficProfile(replacement);
+      setSelectedTrafficProfileID(replacement.id);
+    }
+  }, [
+    open,
+    form.isEdit,
+    desiredTrafficProtocol,
+    form.trafficProfiles,
+    form.parsedTrafficProfile,
+    setValidTrafficProfile,
+    setSelectedTrafficProfileID,
+  ]);
+
   const handleSelectTrafficProfile = useCallback(
-    (profile: TrafficProfile) => {
+    (profile: TrafficProfile | null) => {
+      if (!profile) {
+        setSelectedTrafficProfileID('');
+        return;
+      }
       setValidTrafficProfile(profile);
       setSelectedTrafficProfileID(profile.id);
       setShowTrafficProfile(true);
@@ -149,6 +204,8 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     nextRowId: form.nextRowId,
     trafficProfiles: form.trafficProfiles,
     setTrafficProfiles: form.setTrafficProfiles,
+    profilesError: form.profilesError,
+    profilesErrorRaw: form.profilesErrorRaw,
     trafficProfileJSON: form.trafficProfileJSON,
     trafficJsonError: form.trafficJsonError,
     trafficProfileMode: form.trafficProfileMode,
@@ -167,6 +224,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     handleApplyTrafficProfileToSite: form.handleApplyTrafficProfileToSite,
     handleRegenerateForEditedProfile: preview.handleRegenerateForEditedProfile,
     javaGenAvailable: preview.javaGenAvailable,
+    javaGenStatusLoading: preview.javaGenStatusLoading,
     javaGenPackers: preview.javaGenPackers,
     javaGenServers: preview.javaGenServers,
     javaGenMode: preview.javaGenMode,
@@ -185,6 +243,8 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     script: preview.script,
     setScript: preview.setScript,
     scriptLoading: preview.scriptLoading,
+    scriptError: preview.scriptError,
+    scriptErrorRaw: preview.scriptErrorRaw,
     scriptExported: preview.scriptExported,
     guideTab: preview.guideTab,
     setGuideTab: preview.setGuideTab,
@@ -192,6 +252,8 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     rotatingKey: preview.rotatingKey,
     rotateConfirmOpen: preview.rotateConfirmOpen,
     setRotateConfirmOpen: preview.setRotateConfirmOpen,
+    redeployRequiredFilename: preview.redeployRequiredFilename,
+    runtimeReexportNotice: preview.runtimeReexportNotice,
     discardConfirmOpen: form.discardConfirmOpen,
     setDiscardConfirmOpen: form.setDiscardConfirmOpen,
     confirmDiscard: form.confirmDiscard,

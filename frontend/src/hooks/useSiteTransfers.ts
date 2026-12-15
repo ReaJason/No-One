@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { ApiError, MAX_ASYNC_UPLOAD_BYTES, api, formatErrorHint } from '@/api';
+import { ApiError, MAX_ASYNC_UPLOAD_BYTES, api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { getParentRemotePath, getRemoteBaseName } from '@/components/file-manager/pathUtils';
+import { pushNotification } from '@/components/ui/notifications';
 import { pushToast } from '@/components/ui/toast';
-import { useI18n, type TranslateFn } from '@/lib/i18n';
+import { useI18n, type LocaleMode, type TranslateFn } from '@/lib/i18n';
 import {
   DEFAULT_TRANSFER_SETTINGS,
   TRANSFER_SETTINGS_STORAGE_KEY,
   chunkSizeBytesFromKiB,
   effectiveChecksumAlgorithm,
-  formatChunkSize,
   loadTransferSettings,
   normalizeTransferSettings,
   saveTransferSettings,
@@ -105,10 +105,22 @@ export function checksumLabel(algo: ChecksumAlgorithm, t: TranslateFn): string {
   return t('fm.checksum_none');
 }
 
+function formatTaskErrorHint(
+  task: Pick<FileTransferTask, 'error_code' | 'error_message'>,
+  locale: LocaleMode
+): string {
+  const code = task.error_code || 'unknown';
+  const msg = task.error_message || task.error_code || 'unknown';
+  return formatErrorHint(new ApiError(code, msg, 0), locale);
+}
+
 export interface SiteTransfersController {
   transfers: FileTransferTask[];
   summary: FileTransferSummary;
   loading: boolean;
+  initialLoading: boolean;
+  loadError: AppError | null;
+  retrying: boolean;
   settings: FileTransferSettings;
   lastUploadCompletion: { dir: string; nonce: number } | null;
   updateSettings: (patch: Partial<FileTransferSettings>) => void;
@@ -137,12 +149,15 @@ export interface SiteTransfersController {
 export function useSiteTransfers(
   site: Site | null,
   offlineCachedMode: boolean,
-  onOpenTransfersPage?: () => void
+  onOpenTransfersPage?: () => void,
+  isOnTransferSurface = true
 ): SiteTransfersController {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [transfers, setTransfers] = useState<FileTransferTask[]>([]);
   const [summary, setSummary] = useState<FileTransferSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(false);
+  const [loadErrorRaw, setLoadErrorRaw] = useState<unknown>(null);
+  const [retrying, setRetrying] = useState(false);
   const [settings, setSettings] = useState<FileTransferSettings>(loadTransferSettings);
   const [lastUploadCompletion, setLastUploadCompletion] = useState<{
     dir: string;
@@ -151,10 +166,17 @@ export function useSiteTransfers(
 
   const siteId = site?.id || '';
   const canPoll = Boolean(siteId && !site?.archived_at && site?.runtime !== 'asp' && !offlineCachedMode);
+  const [initialLoading, setInitialLoading] = useState(canPoll);
+  const loadError = useMemo(
+    () => (loadErrorRaw ? classifyError(loadErrorRaw, locale) : null),
+    [loadErrorRaw, locale]
+  );
 
   const prevStatusRef = useRef<Map<string, FileTransferTask['status']>>(new Map());
   const localEnqueuedRef = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
+  const hasAttemptedRef = useRef(false);
+  const transfersCountRef = useRef(0);
   const batchesRef = useRef<Map<string, UploadBatchTracker>>(new Map());
   const taskToBatchRef = useRef<Map<string, string>>(new Map());
   const autoExportedRef = useRef<Set<string>>(new Set());
@@ -162,6 +184,8 @@ export function useSiteTransfers(
   settingsRef.current = settings;
   const openTransfersRef = useRef(onOpenTransfersPage);
   openTransfersRef.current = onOpenTransfersPage;
+  const onTransferSurfaceRef = useRef(isOnTransferSurface);
+  onTransferSurfaceRef.current = isOnTransferSurface;
   const pollTimerRef = useRef<number | null>(null);
   const activeCountRef = useRef(0);
   const refreshSeqRef = useRef(0);
@@ -172,8 +196,13 @@ export function useSiteTransfers(
   useEffect(() => {
     deletedRef.current = false;
     refreshSeqRef.current++;
+    transfersCountRef.current = 0;
+    hasAttemptedRef.current = false;
     setTransfers([]);
     setSummary(EMPTY_SUMMARY);
+    setLoadErrorRaw(null);
+    setRetrying(false);
+    setInitialLoading(canPoll);
     setLastUploadCompletion(null);
     prevStatusRef.current.clear();
     localEnqueuedRef.current.clear();
@@ -216,7 +245,6 @@ export function useSiteTransfers(
           autoTrigger,
         });
         if (res.status === 'canceled') {
-          pushToast(t('xfer.toast_save_canceled', { name: filename }), 'info');
           return;
         }
         if (res.path) {
@@ -231,52 +259,82 @@ export function useSiteTransfers(
     [siteId, t]
   );
 
+  const retryTaskRef = useRef<(taskId: string, useCurrentSettings?: boolean) => Promise<void>>(
+    async () => {}
+  );
+
+  const shouldUseNotification = useCallback(() => {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    return hidden || !onTransferSurfaceRef.current;
+  }, []);
+
   const emitSingleUploadFinishedToast = useCallback(
     (task: FileTransferTask) => {
       if (task.status === 'completed') {
-        if (task.checksum_verified && task.checksum) {
-          pushToast(
-            t('fm.toast_uploaded_one', {
-              path: task.resolved_remote_path || task.remote_path,
-              chunks: task.completed_chunks,
-              bytes: task.total_bytes,
-              algo: checksumLabel(task.checksum_algorithm, t),
-              hash: task.checksum.slice(0, 16),
-            }),
-            'success',
-            4500
-          );
+        const message =
+          task.checksum_verified && task.checksum
+            ? t('fm.toast_uploaded_one', {
+                path: task.resolved_remote_path || task.remote_path,
+                chunks: task.completed_chunks,
+                bytes: task.total_bytes,
+                algo: checksumLabel(task.checksum_algorithm, t),
+                hash: task.checksum.slice(0, 16),
+              })
+            : t('fm.toast_uploaded_one_noverify', {
+                path: task.resolved_remote_path || task.remote_path,
+                chunks: task.completed_chunks,
+                bytes: task.total_bytes,
+              });
+
+        if (shouldUseNotification()) {
+          pushNotification({
+            id: `xfer-done-${task.id}`,
+            title: t('xfer.notif_upload_done_title'),
+            body: message,
+            tone: 'success',
+            actions: openTransfersRef.current
+              ? [
+                  {
+                    label: t('xfer.toast_open_transfers_btn'),
+                    primary: true,
+                    onClick: () => openTransfersRef.current?.(),
+                  },
+                ]
+              : undefined,
+          });
         } else {
-          pushToast(
-            t('fm.toast_uploaded_one_noverify', {
-              path: task.resolved_remote_path || task.remote_path,
-              chunks: task.completed_chunks,
-              bytes: task.total_bytes,
-            }),
-            'success',
-            4500
-          );
+          pushToast(message, 'success', 4500);
         }
         return;
       }
+
       if (task.status === 'failed') {
-        const errHint = task.error_code
-          ? formatErrorHint(new ApiError(task.error_code, task.error_message || task.error_code, 0))
-          : task.error_message || 'transfer failed';
-        pushToast(
-          t('xfer.toast_transfer_failed', { name: task.file_name, error: errHint }),
-          'error',
-          6500,
-          openTransfersRef.current
-            ? {
-                label: t('xfer.toast_open_transfers_btn'),
-                onClick: () => openTransfersRef.current?.(),
-              }
-            : undefined
-        );
+        const errHint = formatTaskErrorHint(task, locale);
+        const actions = [];
+        if (openTransfersRef.current) {
+          actions.push({
+            label: t('xfer.toast_open_transfers_btn'),
+            onClick: () => openTransfersRef.current?.(),
+          });
+        }
+        if (task.can_retry) {
+          actions.push({
+            label: t('xfer.action_retry'),
+            primary: true,
+            onClick: () => void retryTaskRef.current(task.id, true),
+          });
+        }
+        pushNotification({
+          id: `xfer-failed-${task.id}`,
+          title: t('xfer.notif_transfer_failed_title'),
+          body: t('xfer.toast_transfer_failed', { name: task.file_name, error: errHint }),
+          tone: 'error',
+          requiresDecision: true,
+          actions,
+        });
       }
     },
-    [t]
+    [locale, shouldUseNotification, t]
   );
 
   const tryFinalizeBatch = useCallback(
@@ -292,6 +350,7 @@ export function useSiteTransfers(
         return false;
       }
       batchesRef.current.delete(batchId);
+
       if (batch.total === 1) {
         const onlyTask = batch.succeeded[0] || batch.failed[0];
         if (onlyTask) {
@@ -304,38 +363,58 @@ export function useSiteTransfers(
           ? t('fm.toast_upload_partial_suffix', { count: batch.succeeded.length })
           : '';
       if (batch.failed.length > 0) {
-        pushToast(
-          t('fm.toast_upload_batch_failed', {
+        pushNotification({
+          id: `xfer-batch-failed-${batchId}`,
+          title: t('xfer.notif_transfer_failed_title'),
+          body: t('fm.toast_upload_batch_failed', {
             failed: batch.failed.length,
             total: batch.total,
-            error: batch.failed[0].error_message || batch.failed[0].error_code || '',
+            error: formatTaskErrorHint(batch.failed[0], locale),
             partial: partialSuffix,
           }),
-          'error',
-          6500,
-          openTransfersRef.current
-            ? {
-                label: t('xfer.toast_open_transfers_btn'),
-                onClick: () => openTransfersRef.current?.(),
-              }
-            : undefined
-        );
+          tone: 'error',
+          requiresDecision: true,
+          actions: openTransfersRef.current
+            ? [
+                {
+                  label: t('xfer.toast_open_transfers_btn'),
+                  primary: true,
+                  onClick: () => openTransfersRef.current?.(),
+                },
+              ]
+            : undefined,
+        });
       } else if (batch.canceled > 0) {
         pushToast(t('fm.toast_upload_cancelled', { partial: partialSuffix }), 'info', 4000);
       } else {
-        pushToast(
-          t('fm.toast_uploaded_many', {
-            ok: batch.succeeded.length,
-            total: batch.total,
-            names: batch.succeeded.map((s) => s.file_name).join(', '),
-          }),
-          'success',
-          4500
-        );
+        const message = t('fm.toast_uploaded_many', {
+          ok: batch.succeeded.length,
+          total: batch.total,
+          names: batch.succeeded.map((s) => s.file_name).join(', '),
+        });
+        if (shouldUseNotification()) {
+          pushNotification({
+            id: `xfer-batch-done-${batchId}`,
+            title: t('xfer.notif_upload_done_title'),
+            body: message,
+            tone: 'success',
+            actions: openTransfersRef.current
+              ? [
+                  {
+                    label: t('xfer.toast_open_transfers_btn'),
+                    primary: true,
+                    onClick: () => openTransfersRef.current?.(),
+                  },
+                ]
+              : undefined,
+          });
+        } else {
+          pushToast(message, 'success', 4500);
+        }
       }
       return true;
     },
-    [emitSingleUploadFinishedToast, t]
+    [emitSingleUploadFinishedToast, locale, shouldUseNotification, t]
   );
 
   const handleTaskFinished = useCallback(
@@ -367,26 +446,36 @@ export function useSiteTransfers(
         }
 
         if (task.destination === 'workspace') {
-          if (task.checksum_verified && task.checksum) {
-            pushToast(
-              t('fm.toast_saved_workspace', {
-                path: task.local_path || task.save_as || task.file_name,
-                chunks: task.completed_chunks,
-                algo: checksumLabel(task.checksum_algorithm, t),
-                hash: task.checksum.slice(0, 16),
-              }),
-              'success',
-              4500
-            );
+          const message =
+            task.checksum_verified && task.checksum
+              ? t('fm.toast_saved_workspace', {
+                  path: task.local_path || task.save_as || task.file_name,
+                  chunks: task.completed_chunks,
+                  algo: checksumLabel(task.checksum_algorithm, t),
+                  hash: task.checksum.slice(0, 16),
+                })
+              : t('fm.toast_saved_workspace_noverify', {
+                  path: task.local_path || task.save_as || task.file_name,
+                  chunks: task.completed_chunks,
+                });
+          if (shouldUseNotification()) {
+            pushNotification({
+              id: `xfer-ws-done-${task.id}`,
+              title: t('xfer.notif_download_done_title'),
+              body: message,
+              tone: 'success',
+              actions: openTransfersRef.current
+                ? [
+                    {
+                      label: t('xfer.toast_open_transfers_btn'),
+                      primary: true,
+                      onClick: () => openTransfersRef.current?.(),
+                    },
+                  ]
+                : undefined,
+            });
           } else {
-            pushToast(
-              t('fm.toast_saved_workspace_noverify', {
-                path: task.local_path || task.save_as || task.file_name,
-                chunks: task.completed_chunks,
-              }),
-              'success',
-              4500
-            );
+            pushToast(message, 'success', 4500);
           }
           return;
         }
@@ -399,15 +488,26 @@ export function useSiteTransfers(
               void exportArtifact(task, true);
             }
           } else {
-            pushToast(
-              t('xfer.toast_download_ready', { name: task.file_name }),
-              'success',
-              6000,
-              {
-                label: t('xfer.toast_save_local_btn'),
-                onClick: () => void exportArtifact(task, false),
-              }
-            );
+            const actions = [];
+            if (openTransfersRef.current) {
+              actions.push({
+                label: t('xfer.toast_open_transfers_btn'),
+                onClick: () => openTransfersRef.current?.(),
+              });
+            }
+            actions.push({
+              label: t('xfer.toast_save_local_btn'),
+              primary: true,
+              onClick: () => void exportArtifact(task, false),
+            });
+            pushNotification({
+              id: `xfer-dl-ready-${task.id}`,
+              title: t('xfer.notif_download_ready_title'),
+              body: t('xfer.toast_download_ready', { name: task.file_name }),
+              tone: 'success',
+              requiresDecision: true,
+              actions,
+            });
           }
         }
         return;
@@ -417,7 +517,7 @@ export function useSiteTransfers(
         emitSingleUploadFinishedToast(task);
       }
     },
-    [emitSingleUploadFinishedToast, exportArtifact, t, tryFinalizeBatch]
+    [emitSingleUploadFinishedToast, exportArtifact, shouldUseNotification, t, tryFinalizeBatch]
   );
 
   const applyListResponse = useCallback(
@@ -439,6 +539,7 @@ export function useSiteTransfers(
       }
       prevStatusRef.current = nextMap;
       initializedRef.current = true;
+      transfersCountRef.current = nextList.length;
       activeCountRef.current = nextSummary.active;
       setTransfers(nextList);
       setSummary(nextSummary);
@@ -451,22 +552,47 @@ export function useSiteTransfers(
       if (!canPoll || deletedRef.current) return;
       const targetSiteId = siteId;
       const seq = ++refreshSeqRef.current;
-      if (!silent) setLoading(true);
+      if (!silent) {
+        setLoading(true);
+        if (hasAttemptedRef.current) {
+          setRetrying(true);
+        }
+      }
       try {
         const res = await api.listFileTransfers(targetSiteId);
         if (seq !== refreshSeqRef.current || siteIdRef.current !== targetSiteId) return;
+        hasAttemptedRef.current = true;
+        setInitialLoading(false);
+        setLoadErrorRaw(null);
         applyListResponse(res);
-      } catch {
-        // ignore transient poll failures
+      } catch (err) {
+        if (seq !== refreshSeqRef.current || siteIdRef.current !== targetSiteId) return;
+        hasAttemptedRef.current = true;
+        if (!silent) {
+          setInitialLoading(false);
+          if (transfersCountRef.current === 0) {
+            setLoadErrorRaw(err);
+          }
+        }
       } finally {
-        if (!silent && seq === refreshSeqRef.current) setLoading(false);
+        if (!silent && seq === refreshSeqRef.current) {
+          setLoading(false);
+          setRetrying(false);
+        }
       }
     },
     [applyListResponse, canPoll, siteId]
   );
 
   useEffect(() => {
-    if (!canPoll) return;
+    if (!canPoll) {
+      setInitialLoading(false);
+      setRetrying(false);
+      return;
+    }
+    if (!hasAttemptedRef.current) {
+      setInitialLoading(true);
+    }
     void refresh(false);
   }, [canPoll, refresh]);
 
@@ -611,6 +737,11 @@ export function useSiteTransfers(
       }
 
       if (created.length > 0) {
+        const startedLabel =
+          created.length === 1
+            ? t('xfer.toast_upload_started_one', { name: created[0].file_name })
+            : t('xfer.toast_upload_started_many', { count: created.length });
+        pushToast(startedLabel, 'info');
         postSyncMessage({ type: 'transfers-changed', siteId });
         await refresh(true);
       }
@@ -644,6 +775,7 @@ export function useSiteTransfers(
         if (!prevStatusRef.current.has(transfer.id)) {
           prevStatusRef.current.set(transfer.id, isTerminal(transfer.status) ? 'running' : transfer.status);
         }
+        pushToast(t('xfer.toast_download_started', { name: transfer.file_name }), 'info');
         postSyncMessage({ type: 'transfers-changed', siteId });
         await refresh(true);
         return transfer;
@@ -652,7 +784,7 @@ export function useSiteTransfers(
         return null;
       }
     },
-    [refresh, siteId]
+    [refresh, siteId, t]
   );
 
   const cancelTask = useCallback(
@@ -693,10 +825,8 @@ export function useSiteTransfers(
         autoExportedRef.current.delete(transfer.id);
         releaseStoredAutoExport(transfer.id);
         pushToast(
-          t('xfer.toast_transfer_retried', {
+          t('xfer.toast_transfer_retried_short', {
             name: transfer.file_name,
-            chunk: formatChunkSize(transfer.chunk_size),
-            checksum: checksumLabel(transfer.checksum_algorithm, t),
           }),
           'info'
         );
@@ -708,6 +838,8 @@ export function useSiteTransfers(
     },
     [refresh, siteId, t]
   );
+
+  retryTaskRef.current = retryTask;
 
   const deleteTask = useCallback(
     async (taskId: string) => {
@@ -745,6 +877,9 @@ export function useSiteTransfers(
     transfers,
     summary,
     loading,
+    initialLoading,
+    loadError,
+    retrying,
     settings,
     lastUploadCompletion,
     updateSettings,

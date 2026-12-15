@@ -41,7 +41,13 @@ import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import { formatLocalDateTime } from '@/lib/time';
-import { hasTrafficProfileDrift, serializeTrafficProfile, shortContractHash } from '@/lib/trafficProfile';
+import {
+  hasTrafficProfileDrift,
+  isRawWebSocketComponent,
+  isWebSocketEndpointUrl,
+  serializeTrafficProfile,
+  shortContractHash,
+} from '@/lib/trafficProfile';
 import type { RuntimeType } from '@/types';
 
 type EditSiteTab = 'connection' | 'transport' | 'script' | 'maintenance';
@@ -114,7 +120,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
         className="flex max-h-[86vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
         data-testid="edit-site-modal"
       >
-        <DialogHeader className="shrink-0 border-b border-border px-5 py-3.5 pr-10">
+        <DialogHeader className="shrink-0 border-b border-border px-4 py-4 pr-12">
           <DialogTitle className="flex items-center gap-2">
             <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
             <span className="truncate">{c.localSite?.name || ''}</span>
@@ -125,6 +131,18 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           <Alert variant="destructive" className="mx-5 mt-3 w-auto shrink-0">
             <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
             <AlertDescription>{c.error}</AlertDescription>
+          </Alert>
+        )}
+
+        {c.redeployRequiredFilename && (
+          <Alert
+            className="mx-5 mt-3 w-auto shrink-0 border-status-warn/40 bg-status-warn/8"
+            data-testid="key-rotated-redeploy-banner"
+          >
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+            <AlertDescription>
+              {t('modal.toast_key_rotated', { filename: c.redeployRequiredFilename })}
+            </AlertDescription>
           </Alert>
         )}
 
@@ -160,8 +178,8 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             onValueChange={(val) => setActiveTab(val as EditSiteTab)}
             className="flex min-h-0 flex-1 flex-col gap-0"
           >
-            <div className="shrink-0 border-b border-border bg-muted/20 px-5 py-2">
-              <TabsList>
+            <div className="shrink-0 border-b border-border bg-muted/20 px-4 py-2">
+              <TabsList aria-label={t('edit_site.tabs_aria')}>
                 <TabsTrigger value="connection" data-testid="edit-site-tab-connection">
                   {t('edit_site.tab_connection')}
                 </TabsTrigger>
@@ -177,7 +195,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsList>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <TabsContent value="connection" className="mt-0 flex flex-col gap-4">
                 <FieldGroup className="gap-3">
                   <Field>
@@ -204,7 +222,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       >
                         {c.groupOptions.map((opt) => (
                           <NativeSelectOption key={opt.id} value={opt.id}>
-                            {opt.label}
+                            {opt.pathLabel}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
@@ -227,6 +245,9 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
+                      {c.runtime === 'asp' && (
+                        <FieldDescription>{t('wizard.runtime_asp_desc')}</FieldDescription>
+                      )}
                     </Field>
                   </div>
 
@@ -296,7 +317,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   </Field>
                 </FieldGroup>
 
-                <div className="rounded-md border border-border bg-card p-3.5">
+                <div className="rounded-2xl border border-border bg-card p-3">
                   <ConnectionTestBar
                     state={c.testState}
                     runtimeLabel={runtimeMeta.label}
@@ -356,7 +377,8 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   onRemoveRow={(id) =>
                     c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))
                   }
-                  emptyHint={t('modal.headers_secret_hint')}
+                  emptyTitle={t('empty.kv_headers')}
+                  helperNote={t('modal.headers_secret_hint')}
                   namePlaceholder={t('modal.header_name_placeholder')}
                   valuePlaceholder={t('modal.header_value_placeholder')}
                   removeAriaLabel={t('common.delete')}
@@ -389,6 +411,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   onRemoveRow={(id) =>
                     c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))
                   }
+                  emptyTitle={t('empty.kv_query')}
                   namePlaceholder={t('modal.query_name_placeholder')}
                   valuePlaceholder={t('modal.query_value_placeholder')}
                   nameAriaLabel={t('modal.query_name_placeholder')}
@@ -415,6 +438,14 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   rawJSON={c.trafficProfileJSON}
                   jsonError={c.trafficJsonError}
                   mode={c.trafficProfileMode}
+                  protocolFilter={
+                    isWebSocketEndpointUrl(c.endpoint) ||
+                    (c.runtime === 'java' &&
+                      c.javaGenMode === 'advanced' &&
+                      isRawWebSocketComponent(c.javaOpts.component))
+                      ? 'ws'
+                      : 'http'
+                  }
                   onChangeMode={c.setTrafficProfileMode}
                   onSelectProfile={c.handleSelectTrafficProfile}
                   onChangeProfile={c.handleChangeTrafficProfile}
@@ -427,6 +458,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       : undefined
                   }
                   referencedSiteCount={c.referencedSiteCount}
+                  profilesError={c.profilesError}
                   onError={c.setError}
                 />
               </TabsContent>
@@ -439,6 +471,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   runtimeFilename={runtimeMeta.scriptFilename}
                   script={c.script}
                   scriptLoading={c.scriptLoading}
+                  scriptError={c.scriptError}
                   scriptProfile={c.scriptProfile}
                   guideTab={c.guideTab}
                   onGuideTabChange={c.setGuideTab}
@@ -452,6 +485,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     c.refreshPreviewForRuntime(c.runtime, false, profId, null)
                   }
                   javaGenAvailable={c.javaGenAvailable}
+                  javaGenStatusLoading={c.javaGenStatusLoading}
                   javaGenPackers={c.javaGenPackers}
                   javaGenServers={c.javaGenServers}
                   javaGenMode={c.javaGenMode}
@@ -477,13 +511,13 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsContent>
 
               <TabsContent value="maintenance" className="mt-0 flex flex-col gap-4">
-                <div className="flex flex-col gap-3 rounded-md border border-border bg-card p-4 text-xs">
+                <div className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">
                       {t('edit_site.credential_status')}
                     </span>
                     {c.localSite?.credential_bound ? (
-                      <span className="inline-flex items-center gap-1.5 text-status-ok">
+                      <span className="inline-flex items-center gap-2 text-status-ok">
                         <HugeiconsIcon
                           icon={CheckmarkCircle02Icon}
                           strokeWidth={2}
@@ -492,7 +526,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                         {t('edit_site.credential_bound_ok')}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 text-status-warn">
+                      <span className="inline-flex items-center gap-2 text-status-warn">
                         <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
                         {t('edit_site.credential_unbound_warn')}
                       </span>
@@ -513,7 +547,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 </div>
 
                 {c.localSite && pendingOrDriftHash && !c.localSite.archived_at && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/5 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-status-warn/40 bg-status-warn/5 p-3 text-xs">
                     <span className="font-mono text-status-warn">
                       {t('sites.profile_drift')} · {shortContractHash(pendingOrDriftHash)}
                     </span>
@@ -532,7 +566,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 )}
 
                 {c.localSite && (
-                  <dl className="grid grid-cols-[120px_1fr] gap-y-2 rounded-md border border-border bg-muted/20 p-4 text-xs">
+                  <dl className="grid grid-cols-[120px_1fr] gap-y-2 rounded-3xl border border-border bg-muted/20 p-4 text-xs">
                     <dt className="text-muted-foreground">{t('edit_site.site_id_label')}</dt>
                     <dd className="font-mono text-foreground">{c.localSite.id}</dd>
                     <dt className="text-muted-foreground">{t('edit_site.created_at_label')}</dt>
@@ -551,7 +585,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             </div>
           )}
 
-          <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-5 py-3">
+          <DialogFooter className="shrink-0 border-t border-border bg-muted/20 p-4">
             <Button type="button" variant="outline" onClick={() => c.requestClose()} disabled={c.isBusy}>
               {t('common.cancel')}
             </Button>

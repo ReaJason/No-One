@@ -8,6 +8,7 @@ import {
   type KeyValueRow,
 } from '@/components/site-config/KeyValueListEditor';
 import { pushToast } from '@/components/ui/toast';
+import { validateEndpointUrl } from '@/lib/endpointUrl';
 import { useI18n } from '@/lib/i18n';
 import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
 import { DEFAULT_RUNTIME } from '@/lib/runtimeMeta';
@@ -71,6 +72,7 @@ export function useSiteFormState({
   const [showCustomQueryParams, setShowCustomQueryParams] = useState(false);
 
   const [trafficProfiles, setTrafficProfiles] = useState<TrafficProfile[]>([]);
+  const [profilesErrorRaw, setProfilesErrorRaw] = useState<unknown>(null);
   const [trafficProfileJSON, setTrafficProfileJSON] = useState('');
   const [lastValidTrafficJSON, setLastValidTrafficJSON] = useState('');
   const [initialTrafficProfileJSON, setInitialTrafficProfileJSON] = useState('');
@@ -91,18 +93,10 @@ export function useSiteFormState({
   const nextRowId = useCallback(() => rowIdRef.current++, []);
 
   const endpointError = useMemo(() => {
-    const trimmed = endpoint.trim();
-    if (!trimmed) return '';
-    if (!/^https?:\/\//i.test(trimmed)) {
-      return t('modal.endpoint_protocol_error');
-    }
-    try {
-      const parsed = new URL(trimmed);
-      if (!parsed.hostname) return t('modal.endpoint_invalid_error');
-      return '';
-    } catch {
-      return t('modal.endpoint_invalid_error');
-    }
+    const err = validateEndpointUrl(endpoint);
+    if (err === 'protocol') return t('modal.endpoint_protocol_error');
+    if (err === 'invalid') return t('modal.endpoint_invalid_error');
+    return '';
   }, [endpoint, t]);
 
   const headerValidation = useMemo(() => validateKeyValueRows(headerRows, true), [headerRows]);
@@ -210,6 +204,7 @@ export function useSiteFormState({
       setInitialQueryParamsJSON('{}');
       setShowCustomQueryParams(false);
       setTrafficProfiles([]);
+      setProfilesErrorRaw(null);
       setTrafficProfileJSON('');
       setLastValidTrafficJSON('');
       setInitialTrafficProfileJSON('');
@@ -228,6 +223,7 @@ export function useSiteFormState({
 
     setError('');
     setTrafficJsonError('');
+    setProfilesErrorRaw(null);
 
     const loadSeq = ++detailSeqRef.current;
     api
@@ -236,6 +232,7 @@ export function useSiteFormState({
         if (loadSeq !== detailSeqRef.current) return;
         const list = res.traffic_profiles || [];
         setTrafficProfiles(list);
+        setProfilesErrorRaw(null);
         if (!site && list.length > 0) {
           const defaultProfile =
             list.find((item) => item.id === 'nnep-http-raw-v1') ||
@@ -245,8 +242,11 @@ export function useSiteFormState({
           setSelectedTrafficProfileID(defaultProfile.id);
         }
       })
-      .catch(() => {
-        if (loadSeq === detailSeqRef.current) setTrafficProfiles([]);
+      .catch((err) => {
+        if (loadSeq === detailSeqRef.current) {
+          setTrafficProfiles([]);
+          setProfilesErrorRaw(err);
+        }
       });
 
     if (site) {
@@ -666,6 +666,8 @@ export function useSiteFormState({
     nextRowId,
     trafficProfiles,
     setTrafficProfiles,
+    profilesError: Boolean(profilesErrorRaw),
+    profilesErrorRaw,
     trafficProfileJSON,
     initialTrafficProfileJSON,
     setInitialTrafficProfileJSON,

@@ -158,13 +158,13 @@ export const SiteInspectorSheet: React.FC<Props> = ({
 
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4 text-xs">
           {/* Status & Primary Entry */}
-          <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/20 p-3.5">
+          <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/20 p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {renderStatusBadge(site, t)}
                 {rttMs !== undefined && site.status === 'connected' && (
                   <span className="font-mono text-[11px] tabular-nums text-status-ok">
-                    {rttMs} ms
+                    {rttMs}{'\u00A0'}ms
                   </span>
                 )}
               </div>
@@ -179,11 +179,11 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               </Button>
             </div>
 
-            <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5">
+            <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
               <span className="text-[11px] text-muted-foreground">
                 {t('sites.inspector_quick_tools')}
               </span>
-              <TooltipGroup side="top" sideOffset={4} className="grid grid-cols-2 gap-1.5">
+              <TooltipGroup side="top" sideOffset={4} className="grid grid-cols-2 gap-2">
                 {quickTools.map((tool) => (
                   <DisabledTooltipWrapper
                     key={tool.id}
@@ -209,7 +209,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
 
           {/* Last Connection Error */}
           {errorInfo && (
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2">
               <span className="font-medium text-foreground">{t('sites.inspector_last_error')}</span>
               <ErrorFeedbackPanel error={errorInfo} compact />
             </div>
@@ -220,9 +220,9 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_transport_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-md border border-border/80 bg-card p-3">
+            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-3">
               <dt className="text-muted-foreground">{t('sites.inspector_endpoint')}</dt>
-              <dd className="flex min-w-0 items-center gap-1.5">
+              <dd className="flex min-w-0 items-center gap-2">
                 <TruncatedTooltip
                   className="font-mono text-foreground"
                   content={site.endpoint || '—'}
@@ -270,10 +270,10 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               </dd>
 
               <dt className="text-muted-foreground">{t('sites.inspector_profile')}</dt>
-              <dd className="flex flex-wrap items-center gap-1.5 text-foreground">
+              <dd className="flex flex-wrap items-center gap-2 text-foreground">
                 <span>{site.traffic_profile?.name || t('common.none')}</span>
                 {drift && (
-                  <span className="rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn">
+                  <span className="rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn">
                     {t('sites.profile_drift')}
                   </span>
                 )}
@@ -295,7 +295,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_activity_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-md border border-border/80 bg-card p-3">
+            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-3">
               <dt className="text-muted-foreground">{t('sites.inspector_last_connected')}</dt>
               <TooltipLabel
                 content={site.last_connected_at ? formatLocalDateTime(site.last_connected_at) : undefined}
@@ -303,7 +303,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               >
                 <dd
                   tabIndex={site.last_connected_at ? 0 : undefined}
-                  className="w-fit rounded-xs tabular-nums text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                  className="w-fit rounded-sm tabular-nums text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 >
                   {formatRelativeTime(site.last_connected_at, locale)}
                 </dd>
@@ -316,7 +316,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
         </div>
 
         <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-5 py-3">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             {canPing && (
               <Button
                 type="button"

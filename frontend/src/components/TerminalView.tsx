@@ -1,25 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Alert02Icon,
   AlertCircleIcon,
-  CommandLineIcon,
   Copy01Icon,
   Delete02Icon,
   Download01Icon,
   Folder01Icon,
   PlayIcon,
+  RefreshIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { api, formatErrorHint } from '@/api';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
+import { TerminalWireframe } from '@/components/empty/EmptyWireframes';
 import { Button } from '@/components/ui/button';
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
@@ -68,6 +68,20 @@ interface Props {
   onOpenPathInFiles?: (path: string) => void;
   session?: TerminalSessionState;
   onSessionChange?: (next: TerminalSessionState) => void;
+  onOpenSettings?: () => void;
+  onBackToDiagnostics?: () => void;
+  onReconnect?: () => void;
+  reconnecting?: boolean;
+}
+
+function buildEmptyActions(
+  first: EmptyAction | false | undefined,
+  second?: EmptyAction | false | undefined
+): EmptyStateProps['actions'] {
+  if (first && second) return [first, second];
+  if (first) return [first];
+  if (second) return [second];
+  return undefined;
 }
 
 const ORPHAN_UP_DEDUPE_MS = 120;
@@ -119,6 +133,10 @@ export const TerminalView: React.FC<Props> = ({
   onOpenPathInFiles,
   session,
   onSessionChange,
+  onOpenSettings,
+  onBackToDiagnostics,
+  onReconnect,
+  reconnecting = false,
 }) => {
   const { t } = useI18n();
   const [cwd, setCwd] = useState(() => session?.cwd || defaultCwd);
@@ -259,13 +277,17 @@ export const TerminalView: React.FC<Props> = ({
       })
       .join('\n\n');
     const safeName = site.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const filename = `${safeName}-terminal.log`;
     try {
-      await saveFileWithPicker({
-        filename: `${safeName}-terminal.log`,
+      const res = await saveFileWithPicker({
+        filename,
         content: text,
         encoding: 'utf8',
         contentType: 'text/plain;charset=utf-8',
       });
+      if (res.status === 'saved') {
+        pushToast(t('term.toast_exported_transcript', { filename }), 'success');
+      }
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     }
@@ -273,28 +295,73 @@ export const TerminalView: React.FC<Props> = ({
 
   if (site.archived_at) {
     return (
-      <Alert className="border-status-warn/40" data-testid="terminal-archived-notice">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('term.archived')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        data-testid="terminal-archived-notice"
+        picture={<TerminalWireframe accent={false} locked />}
+        title={t('empty.locked_archived', { tool: t('nav.terminal') })}
+        description={t('empty.locked_archived_desc')}
+        actions={buildEmptyActions(
+          onOpenSettings && {
+            label: t('empty.open_site_settings'),
+            onClick: onOpenSettings,
+            variant: 'primary',
+          },
+          onBackToDiagnostics && {
+            label: t('empty.back_to_diagnostics'),
+            onClick: onBackToDiagnostics,
+            variant: 'ghost',
+          }
+        )}
+      />
     );
   }
 
   if (site.runtime === 'asp') {
     return (
-      <Alert className="border-status-warn/40" data-testid="terminal-unsupported-notice">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('term.unsupported')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        data-testid="terminal-unsupported-notice"
+        picture={<TerminalWireframe accent={false} locked />}
+        title={t('empty.locked_unsupported', { tool: t('nav.terminal') })}
+        description={t('empty.locked_unsupported_desc', { plugin: 'cmd.exec' })}
+        actions={
+          onBackToDiagnostics
+            ? [
+                {
+                  label: t('empty.back_to_diagnostics'),
+                  onClick: onBackToDiagnostics,
+                  variant: 'ghost',
+                },
+              ]
+            : undefined
+        }
+      />
     );
   }
 
   if (offlineCachedMode) {
     return (
-      <Alert className="border-status-warn/40" data-testid="terminal-offline-notice">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('term.offline')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        data-testid="terminal-offline-notice"
+        icon={{ name: 'offline', tone: 'accent' }}
+        title={t('empty.offline_tool', { tool: t('nav.terminal') })}
+        description={t('empty.offline_tool_desc')}
+        actions={
+          onReconnect
+            ? [
+                {
+                  label: t('ws.reconnect'),
+                  onClick: onReconnect,
+                  variant: 'secondary',
+                  icon: RefreshIcon,
+                  busy: reconnecting,
+                },
+              ]
+            : undefined
+        }
+      />
     );
   }
 
@@ -409,7 +476,7 @@ export const TerminalView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => onOpenPathInFiles(cwd)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-foreground transition-colors hover:bg-muted hover:text-primary"
+                className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-foreground transition-colors hover:bg-muted hover:text-primary"
               >
                 <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5 text-primary" />
                 <span className="max-w-md truncate" data-testid="terminal-cwd">
@@ -418,7 +485,7 @@ export const TerminalView: React.FC<Props> = ({
               </button>
             </TooltipLabel>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-foreground">
+            <span className="inline-flex items-center gap-2 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-foreground">
               <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5 text-primary" />
               {cwd ? (
                 <TruncatedTooltip
@@ -433,7 +500,7 @@ export const TerminalView: React.FC<Props> = ({
                 <TooltipLabel content={t('term.default_cwd_title')} side="bottom" touchBehavior="tap">
                   <span
                     tabIndex={0}
-                    className="max-w-md truncate rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    className="max-w-md truncate rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                     data-testid="terminal-cwd"
                   >
                     {t('term.default_cwd_label')}
@@ -447,6 +514,7 @@ export const TerminalView: React.FC<Props> = ({
               type="button"
               size="xs"
               variant="ghost"
+              data-local-click-recovery="true"
               onMouseDown={preservePromptFocusOnMouseDown}
               onMouseUp={(e) => handleButtonMouseUp(e, () => setCwd(defaultCwd))}
               onClick={() => handleButtonClick(() => setCwd(defaultCwd))}
@@ -456,7 +524,7 @@ export const TerminalView: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {entries.length > 0 && (
             <InputGroup size="sm" className="w-40">
               <InputGroupAddon align="inline-start">
@@ -469,32 +537,54 @@ export const TerminalView: React.FC<Props> = ({
               />
             </InputGroup>
           )}
-          <NativeSelect
-            size="sm"
-            aria-label={t('term.interpreter')}
-            data-testid="terminal-interpreter-select"
-            value={shell}
-            onChange={(e) => setShell(e.target.value as typeof shell)}
-          >
-            <NativeSelectOption value="auto">{t('term.interpreter_auto')}</NativeSelectOption>
-            <NativeSelectOption value="sh">/bin/sh</NativeSelectOption>
-            <NativeSelectOption value="bash">/bin/bash</NativeSelectOption>
-            <NativeSelectOption value="cmd">cmd.exe</NativeSelectOption>
-            <NativeSelectOption value="powershell">PowerShell</NativeSelectOption>
-          </NativeSelect>
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="terminal-interpreter-select"
+              className="text-[11px] text-muted-foreground"
+            >
+              {t('term.interpreter')}
+            </label>
+            <NativeSelect
+              id="terminal-interpreter-select"
+              size="sm"
+              aria-label={t('term.interpreter')}
+              data-testid="terminal-interpreter-select"
+              value={shell}
+              onChange={(e) => setShell(e.target.value as typeof shell)}
+            >
+              <NativeSelectOption value="auto">{t('term.interpreter_auto_short')}</NativeSelectOption>
+              <NativeSelectOption value="sh">/bin/sh</NativeSelectOption>
+              <NativeSelectOption value="bash">/bin/bash</NativeSelectOption>
+              <NativeSelectOption value="cmd">cmd.exe</NativeSelectOption>
+              <NativeSelectOption value="powershell">PowerShell</NativeSelectOption>
+            </NativeSelect>
+          </div>
 
-          <NativeSelect
-            size="sm"
-            aria-label={t('term.timeout')}
-            data-testid="terminal-timeout-select"
-            value={timeoutMs}
-            onChange={(e) => setTimeoutMs(Number(e.target.value))}
-          >
-            <NativeSelectOption value={5000}>5s</NativeSelectOption>
-            <NativeSelectOption value={10000}>10s</NativeSelectOption>
-            <NativeSelectOption value={25000}>25s</NativeSelectOption>
-            <NativeSelectOption value={60000}>60s</NativeSelectOption>
-          </NativeSelect>
+          <div className="flex items-center gap-1.5">
+            <span id="terminal-timeout-label" className="text-[11px] text-muted-foreground">
+              {t('term.timeout')}
+            </span>
+            <SegmentedControl
+              size="xs"
+              aria-labelledby="terminal-timeout-label"
+              data-testid="terminal-timeout-select"
+              value={String(timeoutMs)}
+              onValueChange={(v) => setTimeoutMs(Number(v))}
+            >
+              <SegmentedControlItem value="5000" data-testid="terminal-timeout-5000">
+                5s
+              </SegmentedControlItem>
+              <SegmentedControlItem value="10000" data-testid="terminal-timeout-10000">
+                10s
+              </SegmentedControlItem>
+              <SegmentedControlItem value="25000" data-testid="terminal-timeout-25000">
+                25s
+              </SegmentedControlItem>
+              <SegmentedControlItem value="60000" data-testid="terminal-timeout-60000">
+                60s
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
 
           <Button
             type="button"
@@ -512,6 +602,7 @@ export const TerminalView: React.FC<Props> = ({
             size="sm"
             variant="ghost"
             data-testid="terminal-clear-btn"
+            data-local-click-recovery="true"
             disabled={entries.length === 0}
             onMouseDown={preservePromptFocusOnMouseDown}
             onMouseUp={(e) => handleButtonMouseUp(e, () => setEntries([]))}
@@ -524,17 +615,18 @@ export const TerminalView: React.FC<Props> = ({
       </div>
 
       {/* Quick Presets */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         <span className="text-[11px] text-muted-foreground">{t('term.presets')}:</span>
         {presets.map((p) => (
           <button
             key={p.cmd}
             type="button"
             disabled={running}
+            data-local-click-recovery="true"
             onMouseDown={preservePromptFocusOnMouseDown}
             onMouseUp={(e) => handleButtonMouseUp(e, () => runCommand(p.cmd))}
             onClick={() => handleButtonClick(() => runCommand(p.cmd))}
-            className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/25 px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50"
+            className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/25 px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50"
           >
             {p.label}
           </button>
@@ -544,20 +636,33 @@ export const TerminalView: React.FC<Props> = ({
       {/* Transcript Pane */}
       <div
         ref={scrollRef}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-md border border-border/70 bg-muted/20 p-3 font-mono text-xs"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-2xl border border-border/70 bg-muted/20 p-3 font-mono text-xs"
         data-testid="terminal-transcript"
       >
-        {displayedEntries.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center">
-            <Empty className="py-10">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} />
-                </EmptyMedia>
-                <EmptyTitle>{t('term.empty_title')}</EmptyTitle>
-              </EmptyHeader>
-            </Empty>
-          </div>
+        {entries.length === 0 ? (
+          <EmptyState
+            size="page"
+            className="font-sans"
+            icon={{ name: 'terminal', tone: 'accent' }}
+            title={t('term.empty_title')}
+            description={t('empty.term_desc')}
+          />
+        ) : displayedEntries.length === 0 ? (
+          <EmptyState
+            size="page"
+            announce
+            className="font-sans"
+            icon={{ name: 'search', tone: 'accent' }}
+            title={t('empty.term_no_match', { query: outputFilter.trim() })}
+            description={t('empty.term_filter_desc')}
+            actions={[
+              {
+                label: t('empty.clear_filter'),
+                onClick: () => setOutputFilter(''),
+                variant: 'secondary',
+              },
+            ]}
+          />
         ) : (
           displayedEntries.map((entry) => {
             const resp = entry.response;
@@ -567,21 +672,21 @@ export const TerminalView: React.FC<Props> = ({
             return (
               <div
                 key={entry.id}
-                className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/80 p-2.5"
+                className="flex flex-col gap-2 rounded-md border border-border/60 bg-background/80 p-3"
                 data-testid="terminal-entry"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-1.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="text-primary">{entry.cwdBefore || '~'}</span>
                     <span className="text-muted-foreground">$</span>
-                    <span className="font-semibold text-foreground break-all">{entry.cmd}</span>
+                    <span className="font-semibold text-foreground wrap-anywhere">{entry.cmd}</span>
                   </div>
                   <div className="flex shrink-0 items-center gap-2 text-[10px]">
                     {resp && (
                       <>
                         <span
                           className={cn(
-                            'rounded-sm px-1.5 py-0.5 font-medium',
+                            'rounded-sm px-2 py-1 font-medium',
                             resp.timed_out
                               ? 'bg-status-warn/15 text-status-warn'
                               : okExit
@@ -594,7 +699,7 @@ export const TerminalView: React.FC<Props> = ({
                             : t('term.exit_code', { code: resp.exit_code })}
                         </span>
                         <span className="text-muted-foreground">{resp.backend}</span>
-                        <span className="tabular-nums text-muted-foreground">{resp.duration_ms} ms</span>
+                        <span className="tabular-nums text-muted-foreground">{resp.duration_ms}{'\u00A0'}ms</span>
                       </>
                     )}
                     {combinedOutput && (
@@ -602,6 +707,7 @@ export const TerminalView: React.FC<Props> = ({
                         <button
                           type="button"
                           aria-label={t('term.copy_output')}
+                          data-local-click-recovery="true"
                           className="cursor-pointer text-muted-foreground hover:text-foreground"
                           onMouseDown={preservePromptFocusOnMouseDown}
                           onMouseUp={(e) =>
@@ -628,19 +734,19 @@ export const TerminalView: React.FC<Props> = ({
                 </div>
 
                 {entry.error ? (
-                  <div className="flex items-start gap-1.5 font-sans text-xs text-destructive">
+                  <div className="flex items-start gap-2 font-sans text-xs text-destructive">
                     <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="mt-0.5 size-3.5 shrink-0" />
                     <span className="break-words">{entry.error}</span>
                   </div>
                 ) : (
                   <>
                     {resp?.stdout && (
-                      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs leading-relaxed text-foreground">
+                      <pre className="max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-foreground">
                         {resp.stdout}
                       </pre>
                     )}
                     {resp?.stderr && (
-                      <pre className="max-h-60 overflow-auto rounded-md bg-destructive/8 p-2 whitespace-pre-wrap break-all text-xs leading-relaxed text-destructive">
+                      <pre className="max-h-60 overflow-auto rounded-sm bg-destructive/8 p-2 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-destructive">
                         {resp.stderr}
                       </pre>
                     )}
@@ -677,7 +783,7 @@ export const TerminalView: React.FC<Props> = ({
           handleButtonClick(() => runCommand());
         }}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-background px-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-background px-3">
           <span className="select-none font-mono text-xs font-semibold text-primary">$</span>
           <Input
             ref={inputRef}
@@ -706,6 +812,7 @@ export const TerminalView: React.FC<Props> = ({
           type="submit"
           size="sm"
           data-testid="terminal-run-btn"
+          data-local-click-recovery="true"
           disabled={running || !cmdInput.trim()}
           onMouseDown={preservePromptFocusOnMouseDown}
           onMouseUp={(e) => handleButtonMouseUp(e, () => runCommand())}

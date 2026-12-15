@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons';
 
@@ -6,13 +6,21 @@ import {
   ACTION_CATEGORY_OPTIONS,
   type TimeRangePreset,
 } from '@/components/audit/auditMeta';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import {
-  NativeSelect,
-  NativeSelectOptGroup,
-  NativeSelectOption,
-} from '@/components/ui/native-select';
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  useComboboxAnchor,
+} from '@/components/ui/combobox';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { TruncatedTooltip } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import type { Site } from '@/types';
 
@@ -70,6 +78,29 @@ export const ActivityFiltersBar: React.FC<Props> = ({
   onReset,
 }) => {
   const { t } = useI18n();
+  const actionAnchor = useComboboxAnchor();
+
+  const actionMeta = useMemo(() => {
+    const items: string[] = [''];
+    const labels = new Map<string, string>([['', t('local.all_actions')]]);
+    const kinds = new Map<string, 'all' | 'category' | 'specific'>([['', 'all']]);
+    for (const opt of ACTION_CATEGORY_OPTIONS) {
+      items.push(opt.value);
+      labels.set(opt.value, t(opt.labelKey));
+      kinds.set(opt.value, 'category');
+    }
+    for (const act of specificActions) {
+      if (!labels.has(act)) {
+        items.push(act);
+        labels.set(act, act);
+        kinds.set(act, 'specific');
+      }
+    }
+    return { items, labels, kinds };
+  }, [specificActions, t]);
+
+  const resolveActionLabel = (value: string | null) =>
+    value === null ? '' : actionMeta.labels.get(value) ?? value;
 
   return (
     <div className="flex flex-col gap-2" data-testid="activity-filters">
@@ -107,6 +138,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         <NativeSelect
           size="sm"
           className="w-36"
+          aria-label={t('local.filter_time_range_aria')}
           data-testid="activity-time-range-filter"
           value={filters.timeRange}
           onChange={(e) => onTimeRangeChange(e.target.value as TimeRangePreset)}
@@ -119,46 +151,74 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           <NativeSelectOption value="custom">{t('local.time_custom')}</NativeSelectOption>
         </NativeSelect>
 
-        <NativeSelect
-          size="sm"
-          className="w-48"
-          data-testid="activity-action-filter"
+        <Combobox
+          autoHighlight
+          items={actionMeta.items}
           value={filters.action}
-          onChange={(e) => onActionChange(e.target.value)}
+          itemToStringLabel={resolveActionLabel}
+          onValueChange={(next) => onActionChange(next ?? '')}
         >
-          <NativeSelectOption value="">{t('local.all_actions')}</NativeSelectOption>
-          <NativeSelectOptGroup label={t('local.action_group_category')}>
-            {ACTION_CATEGORY_OPTIONS.map((opt) => (
-              <NativeSelectOption key={opt.value} value={opt.value}>
-                {t(opt.labelKey)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelectOptGroup>
-          <NativeSelectOptGroup label={t('local.action_group_specific')}>
-            {specificActions.map((act) => (
-              <NativeSelectOption key={act} value={act}>
-                {act}
-              </NativeSelectOption>
-            ))}
-          </NativeSelectOptGroup>
-        </NativeSelect>
+          <ComboboxInput
+            anchorRef={actionAnchor}
+            aria-label={t('local.filter_action_aria')}
+            data-testid="activity-action-filter"
+            showClear={Boolean(filters.action)}
+            className="h-7 w-52"
+            placeholder={t('local.action_search_placeholder')}
+          />
+          <ComboboxContent anchor={actionAnchor} className="w-64">
+            <ComboboxEmpty>{t('local.action_search_empty')}</ComboboxEmpty>
+            <ComboboxList>
+              {(val: string) => {
+                const display = resolveActionLabel(val);
+                const kind = actionMeta.kinds.get(val);
+                return (
+                  <ComboboxItem
+                    key={val || '__all__'}
+                    value={val}
+                    data-testid={`activity-action-option-${val || 'all'}`}
+                  >
+                    <TruncatedTooltip focusable={false} className="min-w-0 flex-1" content={display}>
+                      {display}
+                    </TruncatedTooltip>
+                    {kind === 'category' && (
+                      <Badge
+                        variant="outline"
+                        className="h-4 shrink-0 px-1.5 text-[10px] font-normal"
+                      >
+                        {t('local.action_badge_category')}
+                      </Badge>
+                    )}
+                  </ComboboxItem>
+                );
+              }}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
 
-        <NativeSelect
-          size="sm"
-          className="w-32"
+        <SegmentedControl
+          size="xs"
+          aria-label={t('local.filter_actor_aria')}
           data-testid="activity-actor-filter"
           value={filters.actor}
-          onChange={(e) => onActorChange(e.target.value)}
+          onValueChange={(next) => onActorChange(next)}
         >
-          <NativeSelectOption value="">{t('local.all_actors')}</NativeSelectOption>
-          <NativeSelectOption value="admin">admin</NativeSelectOption>
-          <NativeSelectOption value="mcp">mcp</NativeSelectOption>
-        </NativeSelect>
+          <SegmentedControlItem value="" data-testid="activity-actor-all">
+            {t('local.all_actors')}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="admin" data-testid="activity-actor-admin">
+            admin
+          </SegmentedControlItem>
+          <SegmentedControlItem value="mcp" data-testid="activity-actor-mcp">
+            mcp
+          </SegmentedControlItem>
+        </SegmentedControl>
 
         {sites.length > 0 && (
           <NativeSelect
             size="sm"
             className="w-40"
+            aria-label={t('local.filter_site_aria')}
             data-testid="activity-site-filter"
             value={filters.siteId}
             onChange={(e) => onSiteChange(e.target.value)}
@@ -172,22 +232,29 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           </NativeSelect>
         )}
 
-        <NativeSelect
-          size="sm"
-          className="w-32"
+        <SegmentedControl
+          size="xs"
+          aria-label={t('local.filter_decision_aria')}
           data-testid="activity-decision-filter"
           value={filters.decision}
-          onChange={(e) => onDecisionChange(e.target.value)}
+          onValueChange={(next) => onDecisionChange(next)}
         >
-          <NativeSelectOption value="">{t('local.all_decisions')}</NativeSelectOption>
-          <NativeSelectOption value="allow">{t('local.allow')}</NativeSelectOption>
-          <NativeSelectOption value="deny">{t('local.deny')}</NativeSelectOption>
-        </NativeSelect>
+          <SegmentedControlItem value="" data-testid="activity-decision-all">
+            {t('local.all_decisions')}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="allow" data-testid="activity-decision-allow">
+            {t('local.allow')}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="deny" data-testid="activity-decision-deny">
+            {t('local.deny')}
+          </SegmentedControlItem>
+        </SegmentedControl>
 
         <Button
           type="button"
           size="sm"
           variant={filters.highRiskOnly ? 'destructive' : 'outline'}
+          aria-pressed={filters.highRiskOnly}
           data-testid="activity-high-risk-filter"
           onClick={() => onHighRiskOnlyChange(!filters.highRiskOnly)}
         >
@@ -208,10 +275,10 @@ export const ActivityFiltersBar: React.FC<Props> = ({
 
       {filters.timeRange === 'custom' && (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-3 py-2"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/20 p-2"
           data-testid="activity-custom-time-range"
         >
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>{t('local.time_from')}</span>
             <Input
               type="datetime-local"
@@ -221,7 +288,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
               onChange={(e) => onCustomFromChange(e.target.value)}
             />
           </label>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>{t('local.time_to')}</span>
             <Input
               type="datetime-local"

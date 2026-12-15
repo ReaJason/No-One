@@ -189,10 +189,10 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
 
   // Verify encoding matrix constraints & invalid JSON guard inside library editor
   await page.getByTestId('tp-req-carrier').selectOption('form_field');
-  await expect(page.getByTestId('tp-req-encoding').locator('option[value="base64"]')).toBeDisabled();
-  await page.getByTestId('tp-resp-carrier').selectOption('header');
-  await expect(page.getByTestId('tp-resp-encoding').locator('option[value="raw"]')).toBeDisabled();
-  await expect(page.getByTestId('tp-resp-encoding').locator('option[value="base64"]')).toBeDisabled();
+  await expect(page.getByTestId('tp-req-encoding-base64')).toBeDisabled();
+  await page.getByTestId('tp-resp-carrier-header').click();
+  await expect(page.getByTestId('tp-resp-encoding-raw')).toBeDisabled();
+  await expect(page.getByTestId('tp-resp-encoding-base64')).toBeDisabled();
 
   await page.getByTestId('traffic-profile-mode-json').click();
   await page.getByTestId('traffic-profile-editor').fill('{ broken json');
@@ -224,6 +224,9 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await ensureScriptOptionsExpanded(page);
   await page.getByTestId('toggle-traffic-profile-btn').click();
   await page.getByTestId('traffic-profile-select').selectOption('nnep-json-api-v1');
+  await expect(page.getByTestId('script-artifact-stale-badge')).toBeVisible();
+  await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Regenerate Artifact' })).toHaveCount(1);
   const jsonPreviewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
@@ -318,7 +321,7 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('19');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('21');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('preview_traffic_profile');
@@ -338,10 +341,10 @@ srv.listen(${connPort}, '127.0.0.1');
 
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('19');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('21');
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('19');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('21');
 
   const spinnerFlashed = await page.evaluate(() => {
     const w = window as unknown as {
@@ -360,6 +363,113 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('activity-table')).toContainText('traffic_profile.delete');
   await expect(page.getByTestId('activity-table')).toContainText('mcp.start');
   await expect(page.getByTestId('activity-table')).toContainText('mcp.stop');
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('WebSocket Traffic Profile preset, protocol-aware editor options, and RawWebSocket wizard linkage', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.goto(baseURL);
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+  // 1. Built-in WebSocket Realtime Channel profile exists and renders WS handshake preview.
+  const wsBuiltinCard = page.getByTestId('traffic-profile-card-nnep-ws-channel-v1');
+  await expect(wsBuiltinCard).toBeVisible();
+  await wsBuiltinCard.click();
+  await expect(page.getByTestId('tp-ws-mode-notice')).toBeVisible();
+  await expect(page.getByTestId('tp-req-method')).toHaveCount(0);
+
+  await page.getByTestId('tp-library-preview-btn').click();
+  await expect(page.getByTestId('traffic-profile-preview-box')).toContainText('Upgrade: websocket');
+  await expect(page.getByTestId('traffic-profile-preview-box')).toContainText(
+    '101 Switching Protocols'
+  );
+
+  // 2. Create a custom WebSocket profile and verify WS-only editor options vs HTTP profile options.
+  await page.getByTestId('tp-library-new-btn').click();
+  await expect(page.getByTestId('tp-library-name-dialog')).toBeVisible();
+  await page.getByTestId('tp-library-dialog-name').fill('Custom WS Channel');
+  await page.getByTestId('tp-library-dialog-protocol-ws').click();
+  await page.getByTestId('tp-library-dialog-submit').click();
+  await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
+
+  await expect(page.getByTestId('tp-ws-mode-notice')).toBeVisible();
+  await expect(page.getByTestId('tp-req-method')).toHaveCount(0);
+  const wsReqCarriers = await page
+    .getByTestId('tp-req-carrier')
+    .locator('option')
+    .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+  expect(wsReqCarriers).toEqual(['raw_body', 'template']);
+  await expect(page.getByTestId('tp-resp-carrier-header')).toHaveCount(0);
+  await expect(page.getByTestId('tp-resp-carrier-cookie')).toHaveCount(0);
+  const wsMatchLocations = await page
+    .getByTestId('tp-match-rules-list')
+    .locator('select')
+    .first()
+    .locator('option')
+    .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+  expect(wsMatchLocations).toEqual(['header', 'query', 'cookie', 'path']);
+
+  // Switch to built-in HTTP JSON profile and confirm full HTTP options appear.
+  await page.getByTestId('traffic-profile-card-nnep-json-api-v1').click();
+  await expect(page.getByTestId('tp-ws-mode-notice')).toHaveCount(0);
+  await expect(page.getByTestId('tp-req-method')).toBeVisible();
+  const httpReqCarriers = await page
+    .getByTestId('tp-req-carrier')
+    .locator('option')
+    .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+  expect(httpReqCarriers).toContain('form_field');
+  expect(httpReqCarriers).toContain('multipart_field');
+  await expect(page.getByTestId('tp-resp-carrier-header')).toBeVisible();
+
+  // 3. New Site Wizard: Java Advanced Connector -> RawWebSocket switches profile list & editor to WS mode.
+  await page.getByTestId('nav-home').click();
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('RawWS Profile Linkage');
+  await selectWizardRuntime(page, 'java');
+  await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+  const advBtn = page.getByTestId('javagen-mode-advanced');
+  if (await advBtn.isEnabled()) {
+    await advBtn.click();
+    await expect(page.getByTestId('javagen-component')).toBeVisible();
+    await page.getByTestId('javagen-component').selectOption('raw_websocket');
+
+    await page.getByTestId('toggle-traffic-profile-btn').click();
+    await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-ws-channel-v1');
+    const wsOptions = await page
+      .getByTestId('traffic-profile-select')
+      .locator('option')
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(wsOptions).toContain('nnep-ws-channel-v1');
+    expect(wsOptions).not.toContain('nnep-get-header-v1');
+    expect(wsOptions).not.toContain('nnep-form-submit-v1');
+
+    await page.getByTestId('tp-toggle-customize-btn').click();
+    await expect(page.getByTestId('tp-ws-mode-notice')).toBeVisible();
+    await expect(page.getByTestId('tp-req-method')).toHaveCount(0);
+
+    // Switching back to HTTP Filter restores HTTP profile and full HTTP options.
+    await page.getByTestId('javagen-component').selectOption('filter');
+    await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-http-raw-v1');
+    await expect(page.getByTestId('tp-ws-mode-notice')).toHaveCount(0);
+    await expect(page.getByTestId('tp-req-method')).toBeVisible();
+  }
+
+  await page.keyboard.press('Escape');
+  await page.getByTestId('site-config-discard-btn').click();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

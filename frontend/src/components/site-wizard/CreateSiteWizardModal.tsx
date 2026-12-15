@@ -63,16 +63,23 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
     if (scrollBodyRef.current) {
       scrollBodyRef.current.scrollTop = 0;
     }
+    let focusRaf = 0;
     const raf = window.requestAnimationFrame(() => {
-      if (step === 1) {
-        nameInputRef.current?.focus();
-      } else if (step === 3) {
-        endpointInputRef.current?.focus();
-      } else {
-        stepHeadingRef.current?.focus();
-      }
+      // Dialog restores focus one frame after a focused step control is unmounted.
+      focusRaf = window.requestAnimationFrame(() => {
+        if (step === 1) {
+          nameInputRef.current?.focus();
+        } else if (step === 3) {
+          endpointInputRef.current?.focus();
+        } else {
+          stepHeadingRef.current?.focus();
+        }
+      });
     });
-    return () => window.cancelAnimationFrame(raf);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.cancelAnimationFrame(focusRaf);
+    };
   }, [open, step]);
 
   const isAdvancedJavaMode = c.runtime === 'java' && c.javaGenMode === 'advanced';
@@ -257,7 +264,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
           className="flex h-[min(720px,88vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
           data-testid="create-site-modal"
         >
-          <DialogHeader className="shrink-0 border-b border-border px-5 py-3.5 pr-10">
+          <DialogHeader className="shrink-0 border-b border-border px-4 py-4 pr-12">
             <DialogTitle className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-2">
                 <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
@@ -292,7 +299,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
             }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div ref={scrollBodyRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
+            <div ref={scrollBodyRef} className="min-h-0 flex-1 overflow-y-auto p-4">
               {step === 1 && (
                 <StepRuntimeBasics
                   controller={c}
@@ -326,7 +333,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
               )}
             </div>
 
-            <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-5 py-3 sm:items-center sm:justify-between">
+            <DialogFooter className="shrink-0 border-t border-border bg-muted/20 p-4 sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 {step > 1 ? (
                   <Button

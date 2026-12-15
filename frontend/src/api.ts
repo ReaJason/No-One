@@ -459,6 +459,16 @@ export const api = {
       method: 'POST',
       signal,
     }),
+  upgradeSiteTransport: (id: string, preferred = 'auto') =>
+    req<{ site: Site; active_transport: string; candidate_transports: string[] }>(
+      sitePath(id, '/transport/upgrade'),
+      { method: 'POST', body: JSON.stringify({ preferred }) }
+    ),
+  downgradeSiteTransport: (id: string) =>
+    req<{ site: Site; active_transport: string; candidate_transports: string[] }>(
+      sitePath(id, '/transport/downgrade'),
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
   collectSnapshot: (id: string) =>
     req<{ snapshot: Snapshot; run: CollectionRun }>(sitePath(id, '/collect'), {
       method: 'POST',
@@ -779,6 +789,14 @@ export const api = {
     }),
   revokeMCPSitePermission: (siteId: string) =>
     req<{ ok: boolean }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, { method: 'DELETE' }),
+  logTailUrl: (siteId: string, params: { path: string; offset?: number; limit?: number; follow?: boolean }) => {
+    const q = new URLSearchParams({ path: params.path });
+    if (params.offset !== undefined) q.set('offset', String(params.offset));
+    if (params.limit !== undefined) q.set('limit', String(params.limit));
+    if (params.follow) q.set('follow', '1');
+    const base = window.__NOONE__?.apiBaseURL || '';
+    return `${base}/api/sites/${encodeURIComponent(siteId)}/logs/tail?${q.toString()}`;
+  },
 };
 
 export function formatErrorHint(err: unknown, locale?: LocaleMode): string {

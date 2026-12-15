@@ -1,12 +1,14 @@
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
+import { applyZhHeadingBreaks } from "@/components/ui/zh-heading-text"
+
 function Empty({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="empty"
       className={cn(
-        "flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-md border-dashed p-6 text-center text-balance",
+        "flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-4xl border-dashed p-6 text-center text-balance",
         className
       )}
       {...props}
@@ -54,13 +56,17 @@ function EmptyMedia({
   )
 }
 
-function EmptyTitle({ className, ...props }: React.ComponentProps<"div">) {
+function EmptyTitle({ className, children, ...props }: React.ComponentProps<"div">) {
+  const { content, segmented } = applyZhHeadingBreaks(children)
   return (
     <div
       data-slot="empty-title"
+      data-zh-breaks={segmented ? "true" : undefined}
       className={cn("font-heading text-sm font-medium", className)}
       {...props}
-    />
+    >
+      {content}
+    </div>
   )
 }
 
@@ -82,7 +88,7 @@ function EmptyContent({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="empty-content"
       className={cn(
-        "flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-xs text-balance",
+        "flex w-full max-w-sm min-w-0 flex-col items-center gap-3 text-xs text-balance",
         className
       )}
       {...props}

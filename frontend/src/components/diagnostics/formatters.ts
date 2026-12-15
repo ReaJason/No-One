@@ -234,11 +234,11 @@ export function formatBytes(bytes?: number | null): string {
   if (bytes === undefined || bytes === null || Number.isNaN(bytes) || bytes < 0) {
     return '-';
   }
-  if (bytes === 0) return '0 B';
+  if (bytes === 0) return '0\u00A0B';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = bytes / Math.pow(1024, exp);
-  return `${val >= 100 || exp === 0 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[exp]}`;
+  return `${val >= 100 || exp === 0 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)}\u00A0${units[exp]}`;
 }
 
 export function formatUptimeSeconds(sec?: number | null): string {
@@ -403,7 +403,7 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
   if (meta) {
     put('meta.sample_id', meta.sample_id);
     put('meta.probe_scope', meta.probe_scope);
-    put('meta.probe_duration_ms', meta.probe_duration_ms !== undefined ? `${meta.probe_duration_ms} ms` : undefined);
+    put('meta.probe_duration_ms', meta.probe_duration_ms !== undefined ? `${meta.probe_duration_ms}\u00A0ms` : undefined);
     put('meta.plugin', meta.plugin_id && meta.plugin_version ? `${meta.plugin_id}@${meta.plugin_version}` : undefined);
     put('meta.probe_warnings', meta.probe_warnings);
   }

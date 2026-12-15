@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { ApiError, MAX_ASYNC_UPLOAD_BYTES, api, formatErrorHint } from '@/api';
+import { ApiError, type AppError, MAX_ASYNC_UPLOAD_BYTES, api, classifyError, formatErrorHint } from '@/api';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
 import { joinRemotePath, normalizeRemotePath, splitBreadcrumbs } from '@/components/file-manager/pathUtils';
 import {
@@ -50,7 +50,7 @@ export function useFileManagerController(
     transfers?: SiteTransfersController;
   }
 ) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [pathInput, setPathInput] = useState('');
   const [listing, setListing] = useState<FsListResponse | null>(null);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
@@ -99,6 +99,8 @@ export function useFileManagerController(
   const loadSeqRef = useRef(0);
   const fileReadSeqRef = useRef(0);
   const dirtyPathRef = useRef(false);
+  const listingRef = useRef<FsListResponse | null>(null);
+  listingRef.current = listing;
   const onPathChangeRef = useRef(options?.onPathChange);
   const onEditorDirtyChangeRef = useRef(options?.onEditorDirtyChange);
   onPathChangeRef.current = options?.onPathChange;
@@ -108,6 +110,26 @@ export function useFileManagerController(
   const [busy, setBusy] = useState(false);
   const [refreshingDir, setRefreshingDir] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
+  const [dirError, setDirError] = useState<AppError | null>(null);
+  const [listErrorRaw, setListErrorRaw] = useState<unknown>(null);
+  const [listErrorPath, setListErrorPath] = useState<string | null>(null);
+  const [isCacheMiss, setIsCacheMiss] = useState(false);
+  const [retryingList, setRetryingList] = useState(false);
+  const [treeErrorRaw, setTreeErrorRaw] = useState<unknown>(null);
+  const listError = useMemo(
+    () => (listErrorRaw ? classifyError(listErrorRaw, locale) : null),
+    [listErrorRaw, locale]
+  );
+  const treeError = useMemo(
+    () => (treeErrorRaw ? classifyError(treeErrorRaw, locale) : null),
+    [treeErrorRaw, locale]
+  );
+  const [inlineNoticeError, setInlineNoticeError] = useState('');
+  const [viewerError, setViewerError] = useState('');
+  const [mkdirError, setMkdirError] = useState('');
+  const [renameError, setRenameError] = useState('');
+  const [newFileError, setNewFileError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
 
   const archived = Boolean(site.archived_at);
   const readyForFiles =
@@ -211,8 +233,20 @@ export function useFileManagerController(
         setCachedAt(hit.cachedAt);
         setPage(hit.listing.page);
         setSelectedPaths(new Set());
+        setDirError(null);
+        setListErrorRaw(null);
+        setListErrorPath(null);
+        setIsCacheMiss(false);
+        setTreeErrorRaw(null);
       } else {
-        pushToast(t('fm.toast_cache_miss'), 'error');
+        setIsCacheMiss(true);
+        setListErrorRaw(null);
+        setListErrorPath(targetPath || null);
+        setDirError(null);
+        setTreeErrorRaw(null);
+        if (listingRef.current) {
+          pushToast(t('fm.toast_cache_miss'), 'info');
+        }
       }
       return;
     }
@@ -233,6 +267,11 @@ export function useFileManagerController(
       });
       if (seq !== loadSeqRef.current) return;
       setListing(res);
+      setDirError(null);
+      setListErrorRaw(null);
+      setListErrorPath(null);
+      setIsCacheMiss(false);
+      setTreeErrorRaw(null);
       setCachedAt(null);
       if (!silent) {
         setSelectedPaths(new Set());
@@ -246,13 +285,38 @@ export function useFileManagerController(
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       if (!silent) {
-        pushToast(formatErrorHint(err), 'error');
+        const classified = classifyError(err, locale);
+        const failedPath = targetPath || listingRef.current?.resolved_path || pathInput || null;
+        setIsCacheMiss(false);
+        setListErrorRaw(err);
+        setListErrorPath(failedPath);
+        if (classified.category === 'permission_denied') {
+          setListing(null);
+          setDirError(null);
+          if (targetPath) {
+            setPathInput(targetPath);
+          }
+        } else {
+          setDirError(listingRef.current ? classified : null);
+          if (!listingRef.current) {
+            setTreeErrorRaw(err);
+          }
+        }
       }
     } finally {
       if (!silent && seq === loadSeqRef.current) {
         setBusy(false);
         setRefreshingDir(false);
       }
+    }
+  }
+
+  async function handleRetryList() {
+    setRetryingList(true);
+    try {
+      await loadDir(listErrorPath || listingRef.current?.resolved_path || pathInput, page);
+    } finally {
+      setRetryingList(false);
     }
   }
 
@@ -280,6 +344,11 @@ export function useFileManagerController(
   useEffect(() => {
     fileReadSeqRef.current++;
     setListing(null);
+    setDirError(null);
+    setListErrorRaw(null);
+    setListErrorPath(null);
+    setIsCacheMiss(false);
+    setTreeErrorRaw(null);
     setActiveFile(null);
     setPrevChunkAnchors([]);
     setLoadingFile(false);
@@ -356,7 +425,12 @@ export function useFileManagerController(
       setEditing(false);
     } catch (err) {
       if (seq !== fileReadSeqRef.current) return;
-      pushToast(formatErrorHint(err), 'error');
+      const hint = formatErrorHint(err);
+      if (activeFile) {
+        setViewerError(hint);
+      } else {
+        setInlineNoticeError(hint);
+      }
     } finally {
       if (seq === fileReadSeqRef.current) {
         setBusy(false);
@@ -447,9 +521,9 @@ export function useFileManagerController(
       rawInput
     );
     if (!cursor) {
-      pushToast(t('fm.chunk_jump_invalid'), 'error');
       return false;
     }
+    setViewerError('');
     guardUnsavedChanges(() => {
       void readFileChunk(activeFile.resolved_path, cursor, []);
     });
@@ -494,8 +568,9 @@ export function useFileManagerController(
 
   async function handleStartEdit() {
     if (!activeFile || offlineCachedMode) return;
+    setViewerError('');
     if (activeFile.file_size > 512 * 1024) {
-      pushToast(t('fm.toast_edit_too_large'), 'error');
+      setViewerError(t('fm.toast_edit_too_large'));
       return;
     }
     if (activeFile.offset !== 0 || !activeFile.eof || readMode !== 'bytes') {
@@ -509,11 +584,11 @@ export function useFileManagerController(
         });
         if (full.is_binary) {
           setActiveFile(full);
-          pushToast(t('fm.toast_edit_binary'), 'error');
+          setViewerError(t('fm.toast_edit_binary'));
           return;
         }
         if (!full.eof) {
-          pushToast(t('fm.toast_edit_incomplete'), 'error');
+          setViewerError(t('fm.toast_edit_incomplete'));
           return;
         }
         setActiveFile(full);
@@ -522,7 +597,7 @@ export function useFileManagerController(
         setEditorText(full.content_text || '');
         setEditing(true);
       } catch (err) {
-        pushToast(formatErrorHint(err), 'error');
+        setViewerError(formatErrorHint(err));
       } finally {
         setBusy(false);
       }
@@ -534,9 +609,10 @@ export function useFileManagerController(
 
   async function handleSaveEdit() {
     if (!activeFile || !activeFile.eof || activeFile.offset !== 0) {
-      pushToast(t('fm.toast_edit_partial'), 'error');
+      setViewerError(t('fm.toast_edit_partial'));
       return;
     }
+    setViewerError('');
     setBusy(true);
     try {
       const res = await api.fileWrite(site.id, {
@@ -557,7 +633,7 @@ export function useFileManagerController(
         'success'
       );
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      setViewerError(formatErrorHint(err));
     } finally {
       setBusy(false);
     }
@@ -565,6 +641,7 @@ export function useFileManagerController(
 
   async function commitWriteNewFile(fullPath: string, overwrite: boolean) {
     setBusy(true);
+    setNewFileError('');
     try {
       const res = await api.fileWrite(site.id, {
         path: fullPath,
@@ -575,6 +652,7 @@ export function useFileManagerController(
       setNewFileModal(false);
       setNewFilePath('');
       setNewFileContent('');
+      setNewFileError('');
       pushToast(
         t('fm.toast_created_file', { path: res.resolved_path, bytes: res.bytes_written }),
         'success'
@@ -592,7 +670,7 @@ export function useFileManagerController(
         });
         return;
       }
-      pushToast(formatErrorHint(err), 'error');
+      setNewFileError(formatErrorHint(err));
     } finally {
       setBusy(false);
     }
@@ -608,15 +686,17 @@ export function useFileManagerController(
     e.preventDefault();
     if (!mkdirPath.trim()) return;
     setBusy(true);
+    setMkdirError('');
     try {
       const fullPath = joinRemotePath(listing?.resolved_path || '', mkdirPath);
       const res = await api.fileMkdir(site.id, fullPath, mkdirCreateParents);
       setMkdirModal(false);
       setMkdirPath('');
+      setMkdirError('');
       pushToast(t('fm.toast_created_folder', { path: res.resolved_path }), 'success');
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      setMkdirError(formatErrorHint(err));
     } finally {
       setBusy(false);
     }
@@ -626,6 +706,7 @@ export function useFileManagerController(
     setRenameTarget(entry);
     setRenameNewPath(entry.path);
     setRenameOverwrite(false);
+    setRenameError('');
   }
 
   async function handleRenameSubmit(e: React.FormEvent) {
@@ -633,19 +714,21 @@ export function useFileManagerController(
     if (!renameTarget || !renameNewPath.trim()) return;
     const destPath = joinRemotePath(listing?.resolved_path || '', renameNewPath);
     setBusy(true);
+    setRenameError('');
     try {
       const res = await api.fileRename(site.id, renameTarget.path, destPath, renameOverwrite);
       const oldPath = renameTarget.path;
       setRenameTarget(null);
       setRenameNewPath('');
       setRenameOverwrite(false);
+      setRenameError('');
       pushToast(t('fm.toast_renamed', { oldPath, newPath: res.resolved_path }), 'success');
       if (activeFile?.resolved_path === oldPath) {
         setActiveFile((prev) => (prev ? { ...prev, resolved_path: res.resolved_path } : null));
       }
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      setRenameError(formatErrorHint(err));
     } finally {
       setBusy(false);
     }
@@ -701,12 +784,16 @@ export function useFileManagerController(
   function queueMultiUpload(files: File[]) {
     if (!listing || offlineCachedMode || files.length === 0) return;
     const validFiles: File[] = [];
+    const oversizedNames: string[] = [];
     for (const file of files) {
       if (file.size > MAX_ASYNC_UPLOAD_BYTES) {
-        pushToast(t('fm.toast_upload_too_large', { name: file.name }), 'error', 5000);
+        oversizedNames.push(file.name);
         continue;
       }
       validFiles.push(file);
+    }
+    if (oversizedNames.length > 0) {
+      setInlineNoticeError(t('fm.toast_upload_too_large', { name: oversizedNames.join(', ') }));
     }
     if (validFiles.length === 0) return;
 
@@ -769,7 +856,7 @@ export function useFileManagerController(
         if (f) files.push(f);
       }
       if (skippedDirectory) {
-        pushToast(t('fm.toast_upload_dir_unsupported'), 'error', 4500);
+        setInlineNoticeError(t('fm.toast_upload_dir_unsupported'));
       }
       if (files.length > 0) queueMultiUpload(files);
       return;
@@ -808,6 +895,7 @@ export function useFileManagerController(
   async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setBusy(true);
+    setDeleteError('');
     try {
       const res = await api.fileDelete(site.id, deleteTarget.path, deleteRecursive);
       pushToast(
@@ -819,9 +907,10 @@ export function useFileManagerController(
       }
       setDeleteTarget(null);
       setDeleteRecursive(false);
+      setDeleteError('');
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      setDeleteError(formatErrorHint(err));
     } finally {
       setBusy(false);
     }
@@ -864,7 +953,7 @@ export function useFileManagerController(
         await loadDir(listing?.resolved_path || pathInput, page);
       }
       if (failures.length > 0) {
-        pushToast(failures.join('; '), 'error');
+        setInlineNoticeError(failures.join('\n'));
       }
     } finally {
       setBusy(false);
@@ -927,6 +1016,28 @@ export function useFileManagerController(
     busy,
     refreshingDir,
     loadingFile,
+    dirError,
+    setDirError,
+    listError,
+    listErrorRaw,
+    listErrorPath,
+    isCacheMiss,
+    retryingList,
+    handleRetryList,
+    treeError,
+    treeErrorRaw,
+    inlineNoticeError,
+    setInlineNoticeError,
+    viewerError,
+    setViewerError,
+    mkdirError,
+    setMkdirError,
+    renameError,
+    setRenameError,
+    newFileError,
+    setNewFileError,
+    deleteError,
+    setDeleteError,
     dragOver,
     setDragOver,
     transferSettingsOpen,

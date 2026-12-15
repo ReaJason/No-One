@@ -1,27 +1,37 @@
 import React from 'react';
 
-import { Button } from '@/components/ui/button';
-import { TooltipLabel } from '@/components/ui/tooltip';
-import { useI18n } from '@/lib/i18n';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { useI18n, type LocaleMode } from '@/lib/i18n';
 
 export const LocaleSwitcher: React.FC = () => {
-  const { locale, toggleLocale, t } = useI18n();
-  const label = locale === 'en' ? '中文' : 'EN';
-  const tip = t('nav.switch_locale');
+  const { locale, setLocale, t } = useI18n();
 
   return (
-    <TooltipLabel content={tip} side="bottom">
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        className="h-7 px-2 font-mono text-[11px] text-muted-foreground hover:text-foreground"
-        data-testid="locale-switcher"
-        aria-label={tip}
-        onClick={toggleLocale}
+    <SegmentedControl
+      size="xs"
+      value={locale}
+      onValueChange={(next) => {
+        if (next === 'en' || next === 'zh') setLocale(next as LocaleMode);
+      }}
+      aria-label={t('nav.language_aria')}
+      data-testid="locale-switcher"
+      data-locale={locale}
+      className="window-no-drag"
+    >
+      <SegmentedControlItem
+        value="en"
+        data-testid="locale-option-en"
+        className="px-1.5 font-mono text-[11px]"
       >
-        {label}
-      </Button>
-    </TooltipLabel>
+        EN
+      </SegmentedControlItem>
+      <SegmentedControlItem
+        value="zh"
+        data-testid="locale-option-zh"
+        className="px-1.5 text-[11px]"
+      >
+        中文
+      </SegmentedControlItem>
+    </SegmentedControl>
   );
 };

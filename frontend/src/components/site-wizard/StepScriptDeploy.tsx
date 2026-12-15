@@ -8,26 +8,37 @@ import {
   Download01Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons';
+
+import { classifyError } from '@/api';
+import { FailedState } from '@/components/empty/FailedState';
 import { cn } from 'cn';
 
 import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
 import { JavaGenAdvancedForm } from '@/components/site-config/JavaGenAdvancedForm';
 import { TrafficProfileSection } from '@/components/site-config/TrafficProfileSection';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { Spinner } from '@/components/ui/spinner';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { getBuiltinProfiles, getRuntimeMeta } from '@/lib/runtimeMeta';
-import { shortContractHash } from '@/lib/trafficProfile';
+import { isRawWebSocketComponent, shortContractHash } from '@/lib/trafficProfile';
 
 interface Props {
   controller: SiteConfigController;
   onOpenTrafficProfilesLibrary?: () => void;
   headingRef?: React.RefObject<HTMLHeadingElement | null>;
+}
+
+function splitProfileLabel(raw: string): { title: string; file?: string } {
+  const match = raw.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (!match) return { title: raw };
+  return { title: match[1].trim(), file: match[2].trim() };
 }
 
 function decodedBase64ByteLength(value: string): number {
@@ -42,11 +53,12 @@ const ArtifactAndGuideSection: React.FC<{
   mode: 'builtin' | 'advanced';
   awaitingGenerate: boolean;
   isStale: boolean;
-  onRegenerate: () => void;
-}> = ({ controller: c, mode, awaitingGenerate, isStale, onRegenerate }) => {
-  const { t } = useI18n();
+  onRetry: () => void;
+}> = ({ controller: c, mode, awaitingGenerate, isStale, onRetry }) => {
+  const { t, locale } = useI18n();
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
   const script = c.script;
+  const scriptError = c.scriptError;
   const primaryBinaryArtifact =
     script?.artifacts?.[0]?.encoding === 'base64' ? script.artifacts[0] : null;
   const isBinary = Boolean(primaryBinaryArtifact);
@@ -58,8 +70,17 @@ const ArtifactAndGuideSection: React.FC<{
 
   return (
     <div className="flex flex-col gap-3">
+      {c.runtimeReexportNotice && (
+        <Alert
+          className="border-status-warn/40 bg-status-warn/8"
+          data-testid="wizard-runtime-reexport-banner"
+        >
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+          <AlertDescription>{c.runtimeReexportNotice}</AlertDescription>
+        </Alert>
+      )}
       <div
-        className="flex flex-col gap-3 rounded-md border border-border bg-card p-3.5"
+        className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-3"
         data-testid="create-site-script-panel"
       >
         {c.scriptLoading && (
@@ -73,9 +94,20 @@ const ArtifactAndGuideSection: React.FC<{
           </div>
         )}
 
-        {!c.scriptLoading && awaitingGenerate && (
+        {!c.scriptLoading && scriptError && !script && (
+          <FailedState
+            size="card"
+            className="px-0 py-1"
+            error={scriptError}
+            title={t('empty.script_failed')}
+            onRetry={onRetry}
+            retrying={c.scriptLoading}
+          />
+        )}
+
+        {!c.scriptLoading && !scriptError && awaitingGenerate && (
           <div
-            className="flex items-center justify-center gap-2 py-2.5 text-xs text-muted-foreground"
+            className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
             data-testid={mode === 'advanced' ? 'javagen-awaiting-artifact' : 'builtin-awaiting-artifact'}
           >
             <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-3.5 shrink-0" />
@@ -83,13 +115,15 @@ const ArtifactAndGuideSection: React.FC<{
           </div>
         )}
 
-        {!c.scriptLoading && !awaitingGenerate && !script && (
-          <div className="flex h-20 items-center justify-center">
-            <Button type="button" size="xs" variant="outline" onClick={onRegenerate}>
-              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-              {t('common.retry')}
-            </Button>
-          </div>
+        {!c.scriptLoading && !scriptError && !awaitingGenerate && !script && (
+          <FailedState
+            size="card"
+            className="px-0 py-1"
+            error={classifyError('unknown', locale)}
+            title={t('empty.script_failed')}
+            onRetry={onRetry}
+            retrying={c.scriptLoading}
+          />
         )}
 
         {!c.scriptLoading && !awaitingGenerate && script && (
@@ -98,19 +132,19 @@ const ArtifactAndGuideSection: React.FC<{
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-4 shrink-0 text-primary" />
-                  <span className="break-all font-mono text-xs font-semibold text-foreground">
+                  <span className="wrap-anywhere font-mono text-xs font-semibold text-foreground">
                     {script.filename}
                   </span>
                   {isStale ? (
                     <span
-                      className="inline-flex items-center gap-1 rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
+                      className="inline-flex items-center gap-1 rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn"
                       data-testid="script-artifact-stale-badge"
                     >
                       <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
                       {t('wizard.script_artifact_stale')}
                     </span>
                   ) : (
-                    <span className="rounded-sm bg-status-ok/15 px-1.5 py-0.5 text-[10px] font-medium text-status-ok">
+                    <span className="rounded-sm bg-status-ok/15 px-2 py-1 text-[10px] font-medium text-status-ok">
                       {t('wizard.script_artifact_ready')}
                     </span>
                   )}
@@ -121,7 +155,7 @@ const ArtifactAndGuideSection: React.FC<{
                     >
                       <span
                         tabIndex={0}
-                        className="whitespace-nowrap rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                        className="whitespace-nowrap rounded-sm bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                         data-testid="script-contract-hash"
                       >
                         {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
@@ -135,50 +169,36 @@ const ArtifactAndGuideSection: React.FC<{
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {isStale ? (
+              {!isStale && (
+                <div className="flex shrink-0 items-center gap-2">
+                  <DisabledTooltipWrapper
+                    reason={isBinary ? t('wizard.copy_binary_disabled_hint') : undefined}
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="create-site-copy-script"
+                      disabled={c.scriptLoading || isBinary}
+                      onClick={c.handleCopyScript}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('common.copy')}
+                    </Button>
+                  </DisabledTooltipWrapper>
                   <Button
                     type="button"
                     size="xs"
                     variant="default"
-                    data-testid="script-card-regen-btn"
-                    disabled={c.scriptLoading || Boolean(c.trafficJsonError)}
-                    onClick={onRegenerate}
+                    data-testid="create-site-download-script"
+                    disabled={c.scriptLoading}
+                    onClick={c.handleDownloadScript}
                   >
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                    {t('modal.javagen_regenerate')}
+                    <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                    {t('modal.download')}
                   </Button>
-                ) : (
-                  <>
-                    <DisabledTooltipWrapper
-                      reason={isBinary ? t('wizard.copy_binary_disabled_hint') : undefined}
-                    >
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        data-testid="create-site-copy-script"
-                        disabled={c.scriptLoading || isBinary}
-                        onClick={c.handleCopyScript}
-                      >
-                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-                        {t('common.copy')}
-                      </Button>
-                    </DisabledTooltipWrapper>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="default"
-                      data-testid="create-site-download-script"
-                      disabled={c.scriptLoading}
-                      onClick={c.handleDownloadScript}
-                    >
-                      <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
-                      {t('modal.download')}
-                    </Button>
-                  </>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {isStale && (
@@ -194,7 +214,7 @@ const ArtifactAndGuideSection: React.FC<{
           defaultValue={script.deploy_guide ? 'deploy' : 'script'}
           className="flex flex-col gap-2"
         >
-          <TabsList className="w-fit">
+          <TabsList className="w-fit" aria-label={t('modal.script_tabs_aria')}>
             {script.deploy_guide && (
               <TabsTrigger value="deploy" data-testid="wizard-tab-deploy">
                 {t('modal.tab_deploy')}
@@ -241,7 +261,7 @@ const ArtifactAndGuideSection: React.FC<{
                     contentType: primaryBinaryArtifact.content_type,
                   })}
                 </div>
-                <div className="break-all font-mono text-[11px] text-muted-foreground">
+                <div className="wrap-anywhere font-mono text-[11px] text-muted-foreground">
                   {t('modal.binary_sha256', { sha256: primaryBinaryArtifact.sha256 })}
                 </div>
                 {!isStale && (
@@ -265,7 +285,7 @@ const ArtifactAndGuideSection: React.FC<{
                 )}
               </div>
             ) : (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <pre
                   className="max-h-60 overflow-auto rounded-md border border-border bg-muted/35 p-3 font-mono text-[11px] leading-relaxed text-foreground"
                   data-testid="wizard-inline-script-preview"
@@ -332,6 +352,11 @@ export const StepScriptDeploy: React.FC<Props> = ({
     void c.refreshPreviewForRuntime('java', false, undefined, c.javaOpts);
   }
 
+  const trafficProtocolFilter =
+    isJava && c.javaGenMode === 'advanced' && isRawWebSocketComponent(c.javaOpts.component)
+      ? 'ws'
+      : 'http';
+
   const trafficProfileCard = (
     <TrafficProfileSection
       wizardMode
@@ -346,6 +371,7 @@ export const StepScriptDeploy: React.FC<Props> = ({
       rawJSON={c.trafficProfileJSON}
       jsonError={c.trafficJsonError}
       mode={c.trafficProfileMode}
+      protocolFilter={trafficProtocolFilter}
       onChangeMode={c.setTrafficProfileMode}
       onSelectProfile={c.handleSelectTrafficProfile}
       onChangeProfile={c.handleChangeTrafficProfile}
@@ -353,6 +379,7 @@ export const StepScriptDeploy: React.FC<Props> = ({
       onResetToLastValidJSON={c.handleResetToLastValidJSON}
       onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
       referencedSiteCount={c.referencedSiteCount}
+      profilesError={c.profilesError}
       onError={c.setError}
     />
   );
@@ -362,29 +389,39 @@ export const StepScriptDeploy: React.FC<Props> = ({
       {trafficProfileCard}
 
       {builtinProfiles.length > 1 && (
-        <Field>
-          <FieldLabel htmlFor="builtin-script-profile-select" className="text-[11px]">
+        <Field className="gap-2">
+          <FieldLabel id="builtin-script-profile-label" className="text-[11px]">
             {t('modal.script_profile_aria')}
           </FieldLabel>
-          <NativeSelect
-            id="builtin-script-profile-select"
-            aria-label={t('modal.script_profile_aria')}
+          <RadioGroup
+            aria-labelledby="builtin-script-profile-label"
             data-testid="script-profile-select"
-            className="w-full"
-            size="sm"
             value={activeBuiltinProfile}
-            onChange={(e) => c.setScriptProfile(e.target.value)}
+            onValueChange={(next) => c.setScriptProfile(next)}
           >
-            {builtinProfiles.map((prof) => (
-              <NativeSelectOption key={prof.id} value={prof.id}>
-                {prof.label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+            {builtinProfiles.map((prof) => {
+              const { title, file } = splitProfileLabel(prof.label);
+              return (
+                <RadioOption
+                  key={prof.id}
+                  value={prof.id}
+                  testId={`script-profile-option-${prof.id}`}
+                  label={title}
+                  badge={
+                    file ? (
+                      <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {file}
+                      </span>
+                    ) : undefined
+                  }
+                />
+              );
+            })}
+          </RadioGroup>
         </Field>
       )}
 
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2">
         {c.isBuiltinDirty && hasGeneratedBuiltin && (
           <span className="text-[11px] text-status-warn" data-testid="builtin-dirty-hint">
             {t('wizard.builtin_dirty_hint')}
@@ -427,34 +464,36 @@ export const StepScriptDeploy: React.FC<Props> = ({
         mode="builtin"
         awaitingGenerate={!hasGeneratedBuiltin}
         isStale={c.isBuiltinDirty && hasGeneratedBuiltin}
-        onRegenerate={handleGenerateBuiltin}
+        onRetry={handleGenerateBuiltin}
       />
     </>
   );
 
+  const showJavaGenUnavailable = !c.javaGenStatusLoading && !c.javaGenAvailable;
+
   return (
-    <div className="flex flex-col gap-3.5" data-testid="wizard-panel-deploy">
+    <div className="flex flex-col gap-4" data-testid="wizard-panel-deploy">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-col gap-1">
           <h3
             ref={headingRef}
             tabIndex={-1}
             className="font-heading text-sm font-semibold text-foreground outline-none"
           >
-            {t('wizard.deploy_heading')}
+            <ZhHeadingText>{t('wizard.deploy_heading')}</ZhHeadingText>
           </h3>
           <p className="text-xs text-muted-foreground">{t('wizard.deploy_desc')}</p>
         </div>
 
         {isJava && (
-          <div className="inline-flex w-fit shrink-0 items-center gap-0.5 rounded-md bg-muted/60 p-0.5">
+          <div className="inline-flex w-fit shrink-0 items-center gap-1 rounded-md bg-muted/60 p-1">
             <button
               type="button"
               data-testid="javagen-mode-builtin"
               aria-pressed={c.javaGenMode === 'builtin'}
               onClick={() => handleSelectJavaMode('builtin')}
               className={cn(
-                'flex cursor-pointer items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors',
+                'flex cursor-pointer items-center justify-center rounded-sm px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors',
                 c.javaGenMode === 'builtin'
                   ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
                   : 'text-muted-foreground hover:text-foreground'
@@ -463,16 +502,16 @@ export const StepScriptDeploy: React.FC<Props> = ({
               {t('modal.javagen_builtin')}
             </button>
             <DisabledTooltipWrapper
-              reason={!c.javaGenAvailable ? t('modal.javagen_unavailable') : undefined}
+              reason={showJavaGenUnavailable ? t('modal.javagen_unavailable') : undefined}
             >
               <button
                 type="button"
                 data-testid="javagen-mode-advanced"
                 aria-pressed={c.javaGenMode === 'advanced'}
-                disabled={!c.javaGenAvailable}
+                disabled={c.javaGenStatusLoading || !c.javaGenAvailable}
                 onClick={() => handleSelectJavaMode('advanced')}
                 className={cn(
-                  'flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                  'flex items-center justify-center rounded-sm px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45',
                   c.javaGenMode === 'advanced'
                     ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
                     : 'cursor-pointer text-muted-foreground hover:text-foreground'
@@ -485,18 +524,19 @@ export const StepScriptDeploy: React.FC<Props> = ({
         )}
       </div>
 
-      {isJava && !c.javaGenAvailable && (
+      {isJava && showJavaGenUnavailable && (
         <p className="-mt-1.5 text-[11px] text-muted-foreground" data-testid="javagen-unavailable-hint">
           {t('modal.javagen_unavailable')}
         </p>
       )}
 
-      <div className="flex flex-col gap-3.5" data-testid="wizard-script-options-content">
+      <div className="flex flex-col gap-4" data-testid="wizard-script-options-content">
         {isJava && c.javaGenMode === 'advanced' ? (
           <>
             <JavaGenAdvancedForm
               hideModeHeader
               javaGenAvailable={c.javaGenAvailable}
+              javaGenStatusLoading={c.javaGenStatusLoading}
               javaGenPackers={c.javaGenPackers}
               javaGenServers={c.javaGenServers}
               javaGenMode={c.javaGenMode}
@@ -516,7 +556,7 @@ export const StepScriptDeploy: React.FC<Props> = ({
               mode="advanced"
               awaitingGenerate={!hasGeneratedAdvanced}
               isStale={c.isJavaOptsDirty && hasGeneratedAdvanced}
-              onRegenerate={handleGenerateAdvanced}
+              onRetry={handleGenerateAdvanced}
             />
           </>
         ) : (

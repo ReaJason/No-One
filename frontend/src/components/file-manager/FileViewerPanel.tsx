@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
+  AlertCircleIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -14,6 +15,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { EmptyState } from '@/components/empty/EmptyState';
 import { FileTypeIcon } from '@/components/file-manager/FileIcons';
 import { fmtSize, getPathBaseName } from '@/components/file-manager/pathUtils';
 import {
@@ -29,15 +31,16 @@ import {
   hexToBytes,
   inferImageMime,
 } from '@/components/file-manager/viewerUtils';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
-import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { DisabledTooltipWrapper, TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
@@ -54,6 +57,8 @@ interface Props {
   viewerMaximized: boolean;
   busy: boolean;
   loadingFile: boolean;
+  viewerError?: string;
+  onDismissViewerError?: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
   onSwitchReadMode: (mode: FileReadMode) => void;
@@ -80,6 +85,8 @@ export const FileViewerPanel: React.FC<Props> = ({
   viewerMaximized,
   busy,
   loadingFile,
+  viewerError,
+  onDismissViewerError,
   onToggleMaximize,
   onClose,
   onSwitchReadMode,
@@ -117,6 +124,7 @@ export const FileViewerPanel: React.FC<Props> = ({
       ? String(pagination.rangeStart)
       : String(pagination.currentPage);
   const [jumpInput, setJumpInput] = useState(syncedJumpValue);
+  const [jumpError, setJumpError] = useState('');
 
   useEffect(() => {
     setPreviewSearch('');
@@ -191,9 +199,10 @@ export const FileViewerPanel: React.FC<Props> = ({
     return formatHexAsciiDump(
       activeFile.content_hex || '',
       activeFile.offset || 0,
-      viewerMaximized ? 16 : 8
+      viewerMaximized ? 16 : 8,
+      t('fm.empty_file_marker')
     );
-  }, [activeFile.is_binary, activeFile.content_hex, activeFile.offset, viewerMaximized]);
+  }, [activeFile.is_binary, activeFile.content_hex, activeFile.offset, viewerMaximized, t]);
 
   const headerRangeLabel =
     pagination.effectiveMode === 'lines'
@@ -221,7 +230,10 @@ export const FileViewerPanel: React.FC<Props> = ({
     e.preventDefault();
     if (busy) return;
     if (!onJumpChunk(jumpInput)) {
+      setJumpError(t('fm.chunk_jump_invalid'));
       setJumpInput(syncedJumpValue);
+    } else {
+      setJumpError('');
     }
   }
 
@@ -233,7 +245,7 @@ export const FileViewerPanel: React.FC<Props> = ({
       )}
       data-testid="fs-file-viewer"
     >
-      <div className="flex shrink-0 flex-col gap-2 pb-2.5">
+      <div className="flex shrink-0 flex-col gap-2 pb-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-start gap-2">
             <FileTypeIcon fileName={activeFileName} className="mt-0.5 size-4 shrink-0" />
@@ -265,7 +277,7 @@ export const FileViewerPanel: React.FC<Props> = ({
             tight
             side="bottom"
             sideOffset={4}
-            className="flex shrink-0 items-center gap-0.5"
+            className="flex shrink-0 items-center gap-1"
           >
             <TooltipLabel
               content={viewerMaximized ? t('fm.restore_split') : t('fm.maximize_viewer')}
@@ -297,31 +309,33 @@ export const FileViewerPanel: React.FC<Props> = ({
           </TooltipGroup>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
-          <Button
+        <div className="flex flex-wrap items-center gap-1.5">
+          <SegmentedControl
             size="xs"
-            variant={pagination.effectiveMode === 'bytes' ? 'secondary' : 'ghost'}
-            data-testid="fs-mode-bytes"
-            onClick={() => onSwitchReadMode('bytes')}
+            aria-label={t('fm.read_mode_aria')}
+            value={pagination.effectiveMode}
             disabled={busy}
+            onValueChange={(v) => onSwitchReadMode(v as FileReadMode)}
           >
-            {t('fm.bytes')}
-          </Button>
-          <TooltipLabel
-            content={t('fm.lines_binary_disabled')}
-            side="bottom"
-            disabled={!activeFile.is_binary}
-          >
-            <Button
-              size="xs"
-              variant={pagination.effectiveMode === 'lines' ? 'secondary' : 'ghost'}
-              data-testid="fs-mode-lines"
-              onClick={() => onSwitchReadMode('lines')}
-              disabled={busy || activeFile.is_binary}
+            <SegmentedControlItem value="bytes" data-testid="fs-mode-bytes">
+              {t('fm.bytes')}
+            </SegmentedControlItem>
+            <DisabledTooltipWrapper
+              reason={activeFile.is_binary ? t('fm.lines_binary_disabled') : undefined}
+              side="bottom"
             >
-              {t('fm.lines')}
-            </Button>
-          </TooltipLabel>
+              <SegmentedControlItem
+                value="lines"
+                data-testid="fs-mode-lines"
+                disabled={busy || activeFile.is_binary}
+              >
+                {t('fm.lines')}
+              </SegmentedControlItem>
+            </DisabledTooltipWrapper>
+          </SegmentedControl>
+          {!activeFile.is_binary && (
+            <span aria-hidden="true" className="h-4 w-px bg-border" />
+          )}
           {!activeFile.is_binary && activeFile.file_size > BYTES_CHUNK_LIMIT_DEFAULT && (
             <TooltipLabel
               content={t('fm.tail_chunk_title', { size: fmtSize(bytesChunkLimit, false) })}
@@ -338,11 +352,22 @@ export const FileViewerPanel: React.FC<Props> = ({
               </Button>
             </TooltipLabel>
           )}
-          {!activeFile.is_binary && !editing && activeFile.file_size <= 512 * 1024 && (
-            <Button size="xs" data-testid="fs-edit-btn" onClick={onStartEdit} disabled={busy}>
-              <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} data-icon="inline-start" />
-              {t('common.edit')}
-            </Button>
+          {!activeFile.is_binary && !editing && (
+            <TooltipLabel
+              content={t('fm.toast_edit_too_large')}
+              side="bottom"
+              disabled={activeFile.file_size <= 512 * 1024}
+            >
+              <Button
+                size="xs"
+                data-testid="fs-edit-btn"
+                onClick={onStartEdit}
+                disabled={busy || activeFile.file_size > 512 * 1024}
+              >
+                <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('common.edit')}
+              </Button>
+            </TooltipLabel>
           )}
           {!activeFile.is_binary && !editing && (
             <Button
@@ -383,6 +408,19 @@ export const FileViewerPanel: React.FC<Props> = ({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+        {viewerError && (
+          <Alert variant="destructive" className="shrink-0 py-2" data-testid="fs-viewer-error">
+            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+            <AlertDescription>{viewerError}</AlertDescription>
+            {onDismissViewerError && (
+              <AlertAction>
+                <Button type="button" size="xs" variant="ghost" onClick={onDismissViewerError}>
+                  {t('common.close')}
+                </Button>
+              </AlertAction>
+            )}
+          </Alert>
+        )}
         {activeFile.is_binary ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="fs-binary-notice">
             <Alert className="shrink-0 border-status-warn/40 py-2">
@@ -396,32 +434,25 @@ export const FileViewerPanel: React.FC<Props> = ({
                   {imagePreviewUrl ? t('fm.binary_image_notice') : t('fm.binary_hex_notice')}
                 </span>
                 {imagePreviewUrl && (
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={binaryViewMode === 'image' ? 'secondary' : 'ghost'}
-                      data-testid="fs-binary-image-tab"
-                      onClick={() => setBinaryViewMode('image')}
-                    >
+                  <SegmentedControl
+                    size="xs"
+                    aria-label={t('fm.binary_view_aria')}
+                    value={binaryViewMode}
+                    onValueChange={(v) => setBinaryViewMode(v === 'hex' ? 'hex' : 'image')}
+                  >
+                    <SegmentedControlItem value="image" data-testid="fs-binary-image-tab">
                       {t('fm.preview')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={binaryViewMode === 'hex' ? 'secondary' : 'ghost'}
-                      data-testid="fs-binary-hex-tab"
-                      onClick={() => setBinaryViewMode('hex')}
-                    >
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value="hex" data-testid="fs-binary-hex-tab">
                       {t('fm.hex_dump')}
-                    </Button>
-                  </div>
+                    </SegmentedControlItem>
+                  </SegmentedControl>
                 )}
               </AlertDescription>
             </Alert>
             {imagePreviewUrl && binaryViewMode === 'image' ? (
               <div
-                className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto rounded-md border border-border/60 bg-muted/25 p-4"
+                className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto rounded-3xl border border-border/60 bg-muted/25 p-4"
                 data-testid="fs-image-preview"
               >
                 <div className="rounded-md border border-border/70 bg-[repeating-conic-gradient(var(--muted)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] p-3">
@@ -493,21 +524,32 @@ export const FileViewerPanel: React.FC<Props> = ({
               data-testid="fs-file-content"
             >
               {previewLines.length === 0 ? (
-                <div className="p-3 text-muted-foreground">
-                  {previewSearch.trim()
-                    ? t('common.no_matches')
-                    : emptyContentBeyondEof
-                      ? t('fm.chunk_empty_beyond_eof')
-                      : t('fm.empty_file_marker')}
-                </div>
+                previewSearch.trim() ? (
+                  <EmptyState
+                    size="row"
+                    announce
+                    title={t('empty.fm_no_lines', { query: previewSearch.trim() })}
+                    actions={[
+                      {
+                        label: t('empty.clear_filter'),
+                        onClick: () => setPreviewSearch(''),
+                        variant: 'link',
+                      },
+                    ]}
+                  />
+                ) : (
+                  <div className="p-3 text-muted-foreground">
+                    {emptyContentBeyondEof ? t('fm.chunk_empty_beyond_eof') : t('fm.empty_file_marker')}
+                  </div>
+                )
               ) : (
-                <div className="py-1.5">
+                <div className="py-2">
                   {previewLines.map((ln) => (
-                    <div key={ln.num} className="flex gap-3 px-2.5 hover:bg-muted/60">
+                    <div key={ln.num} className="flex gap-3 px-3 hover:bg-muted/60">
                       <span className="min-w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-muted-foreground/50">
                         {ln.num}
                       </span>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">
                         {ln.text || ' '}
                       </span>
                     </div>
@@ -521,11 +563,11 @@ export const FileViewerPanel: React.FC<Props> = ({
 
       {!editing && pagination.showPagination && (
         <div
-          className="mt-2 flex shrink-0 flex-col gap-1.5 border-t border-border/60 pt-2"
+          className="mt-2 flex shrink-0 flex-col gap-2 border-t border-border/60 pt-2"
           data-testid="fs-viewer-pagination"
         >
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               {showChunkSpinner && <Spinner className="size-3 shrink-0 text-muted-foreground" />}
               <span
                 className="truncate font-mono text-[11px] tabular-nums text-muted-foreground"
@@ -557,40 +599,54 @@ export const FileViewerPanel: React.FC<Props> = ({
               </NativeSelect>
             </div>
 
-            <form className="flex shrink-0 items-center gap-1" onSubmit={handleJumpSubmit}>
-              <Input
-                type="text"
-                inputMode="numeric"
-                className="h-6 w-16 px-1.5 font-mono text-[11px] tabular-nums"
-                data-testid="fs-chunk-jump-input"
-                aria-label={
-                  pagination.effectiveMode === 'lines'
-                    ? t('fm.chunk_jump_line_aria')
-                    : t('fm.chunk_jump_page_aria')
-                }
-                placeholder={
-                  pagination.effectiveMode === 'lines'
-                    ? t('fm.chunk_jump_line_placeholder')
-                    : t('fm.chunk_jump_page_placeholder')
-                }
-                value={jumpInput}
-                disabled={busy}
-                onChange={(e) => setJumpInput(e.target.value)}
-              />
-              <Button
-                type="submit"
-                size="xs"
-                variant="ghost"
-                data-testid="fs-chunk-jump-btn"
-                disabled={busy}
-              >
-                {t('fm.chunk_jump_go')}
-              </Button>
+            <form className="flex shrink-0 flex-col items-end gap-0.5" onSubmit={handleJumpSubmit}>
+              <div className="flex items-center gap-1">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  aria-invalid={Boolean(jumpError)}
+                  className={cn(
+                    'h-6 w-16 px-2 font-mono text-[11px] tabular-nums',
+                    jumpError && 'border-destructive focus-visible:ring-destructive/40'
+                  )}
+                  data-testid="fs-chunk-jump-input"
+                  aria-label={
+                    pagination.effectiveMode === 'lines'
+                      ? t('fm.chunk_jump_line_aria')
+                      : t('fm.chunk_jump_page_aria')
+                  }
+                  placeholder={
+                    pagination.effectiveMode === 'lines'
+                      ? t('fm.chunk_jump_line_placeholder')
+                      : t('fm.chunk_jump_page_placeholder')
+                  }
+                  value={jumpInput}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setJumpInput(e.target.value);
+                    if (jumpError) setJumpError('');
+                  }}
+                />
+                <Button
+                  type="submit"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="fs-chunk-jump-btn"
+                  disabled={busy}
+                >
+                  {t('fm.chunk_jump_go')}
+                </Button>
+              </div>
+              {jumpError && (
+                <span role="alert" className="text-[10px] text-destructive" data-testid="fs-chunk-jump-error">
+                  {jumpError}
+                </span>
+              )}
             </form>
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-2">
               <TooltipLabel content={t('fm.load_first_title')} side="top">
                 <Button
                   type="button"
@@ -610,7 +666,7 @@ export const FileViewerPanel: React.FC<Props> = ({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 type="button"
                 size="xs"

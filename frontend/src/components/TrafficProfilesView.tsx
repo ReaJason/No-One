@@ -12,7 +12,9 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, formatErrorHint } from '@/api';
+import { api, classifyError, formatErrorHint } from '@/api';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { FailedState } from '@/components/empty/FailedState';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -34,17 +36,21 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { pushToast } from '@/components/ui/toast';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import {
   cloneTrafficProfile,
   createBlankTrafficProfile,
+  effectiveTrafficProtocol,
   estimateMaxEncodedBytes,
   formatTrafficByteLimit,
   isJsonProfile,
@@ -54,9 +60,15 @@ import {
   shortContractHash,
   suggestCloneName,
 } from '@/lib/trafficProfile';
-import type { Site, TrafficProfile, TrafficProfilePreview } from '@/types';
+import type { Site, TrafficProfile, TrafficProfilePreview, TrafficProfileProtocol } from '@/types';
 
-type TrafficTaskCategory = 'json-api' | 'form-submit' | 'file-upload' | 'light-probe' | 'raw-message';
+type TrafficTaskCategory =
+  | 'json-api'
+  | 'form-submit'
+  | 'file-upload'
+  | 'light-probe'
+  | 'raw-message'
+  | 'ws-channel';
 
 const TRAFFIC_TASK_CATEGORIES: TrafficTaskCategory[] = [
   'json-api',
@@ -64,9 +76,11 @@ const TRAFFIC_TASK_CATEGORIES: TrafficTaskCategory[] = [
   'file-upload',
   'light-probe',
   'raw-message',
+  'ws-channel',
 ];
 
 function getTrafficTaskCategory(profile: TrafficProfile): TrafficTaskCategory {
+  if (effectiveTrafficProtocol(profile) === 'ws') return 'ws-channel';
   const requestCarrier = profile.request.carrier.type;
   if (requestCarrier === 'multipart_field') return 'file-upload';
   if (requestCarrier === 'form_field') return 'form-submit';
@@ -81,6 +95,7 @@ const CATEGORY_LABEL_KEYS: Record<TrafficTaskCategory, I18nKey> = {
   'file-upload': 'tp.task_file_upload',
   'light-probe': 'tp.task_light_probe',
   'raw-message': 'tp.task_raw_message',
+  'ws-channel': 'tp.task_ws_channel',
 };
 
 const CATEGORY_DESC_KEYS: Record<TrafficTaskCategory, I18nKey> = {
@@ -89,6 +104,7 @@ const CATEGORY_DESC_KEYS: Record<TrafficTaskCategory, I18nKey> = {
   'file-upload': 'tp.task_file_upload_desc',
   'light-probe': 'tp.task_light_probe_desc',
   'raw-message': 'tp.task_raw_message_desc',
+  'ws-channel': 'tp.task_ws_channel_desc',
 };
 
 function categoryLabelKey(category: TrafficTaskCategory): I18nKey {
@@ -101,6 +117,24 @@ function categoryDescriptionKey(category: TrafficTaskCategory): I18nKey {
 
 function buildExampleRequest(profile: TrafficProfile): string {
   const request = profile.request;
+  if (effectiveTrafficProtocol(profile) === 'ws') {
+    const lines = [
+      'GET /ws HTTP/1.1',
+      'Host: target.example',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      'Sec-WebSocket-Version: 13',
+      'X-NNEP-Upgrade: <base64url-handshake-frame>',
+    ];
+    for (const [name, value] of Object.entries(request.headers || {})) {
+      lines.push(`${name}: ${value}`);
+    }
+    for (const [name, value] of Object.entries(request.cookies || {})) {
+      lines.push(`Cookie: ${name}=${value}`);
+    }
+    lines.push('', '<binary NNEP/2.0 WebSocket frames>');
+    return lines.join('\n');
+  }
   const target = request.method === 'GET' ? '/health' : '/api/sync';
   const lines = [`${request.method} ${target} HTTP/1.1`, 'Host: target.example'];
   if (request.content_type) lines.push(`Content-Type: ${request.content_type}`);
@@ -155,6 +189,12 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   const [selectedId, setSelectedId] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | TrafficTaskCategory>('all');
   const [error, setError] = useState('');
+  const [errorRaw, setErrorRaw] = useState<unknown>(null);
+
+  const classifiedError = useMemo(
+    () => (errorRaw ? classifyError(errorRaw, locale) : null),
+    [errorRaw, locale]
+  );
 
   // Editor state for the selected profile
   const [editName, setEditName] = useState('');
@@ -172,6 +212,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   const [nameDialogMode, setNameDialogMode] = useState<'none' | 'create' | 'clone'>('none');
   const [dialogName, setDialogName] = useState('');
   const [dialogDesc, setDialogDesc] = useState('');
+  const [dialogProtocol, setDialogProtocol] = useState<TrafficProfileProtocol>('http');
   const [cloneSource, setCloneSource] = useState<TrafficProfile | null>(null);
 
   // Delete confirm
@@ -238,6 +279,14 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     [categoryFilter]
   );
 
+  const visibleProfiles = useMemo(
+    () =>
+      visibleCategories.flatMap((category) =>
+        profiles.filter((profile) => getTrafficTaskCategory(profile) === category)
+      ),
+    [visibleCategories, profiles]
+  );
+
   const loadEditorFromProfile = useCallback((profile: TrafficProfile | null) => {
     if (!profile) {
       setEditName('');
@@ -263,6 +312,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     async (preferId?: string) => {
       setLoading(true);
       setError('');
+      setErrorRaw(null);
       try {
         const res = await api.listTrafficProfiles();
         const list = res.traffic_profiles || [];
@@ -278,6 +328,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
         setSelectedId(found?.id || '');
         loadEditorFromProfile(found);
       } catch (err) {
+        setErrorRaw(err);
         setError(formatErrorHint(err));
       } finally {
         setLoading(false);
@@ -289,6 +340,14 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   useEffect(() => {
     void loadProfiles();
   }, []);
+
+  useEffect(() => {
+    if (!selectedProfile && visibleProfiles.length > 0) {
+      const first = visibleProfiles[0];
+      setSelectedId(first.id);
+      loadEditorFromProfile(first);
+    }
+  }, [selectedProfile, visibleProfiles, loadEditorFromProfile]);
 
   function commitSelectItem(profile: TrafficProfile) {
     setSelectedId(profile.id);
@@ -444,6 +503,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     setCloneSource(null);
     setDialogName('');
     setDialogDesc('');
+    setDialogProtocol(categoryFilter === 'ws-channel' ? 'ws' : 'http');
   }
 
   function openCloneDialog(source: TrafficProfile) {
@@ -451,6 +511,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     setCloneSource(source);
     setDialogName(suggestCloneName(source.name, locale));
     setDialogDesc(source.description || '');
+    setDialogProtocol(effectiveTrafficProtocol(source));
   }
 
   async function handleNameDialogSubmit(e: React.FormEvent) {
@@ -462,7 +523,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       const payload =
         nameDialogMode === 'clone' && cloneSource
           ? cloneTrafficProfile(cloneSource, dialogName, dialogDesc)
-          : createBlankTrafficProfile(dialogName, dialogDesc);
+          : createBlankTrafficProfile(dialogName, dialogDesc, dialogProtocol);
       const res = await api.createTrafficProfile(payload);
       const created = res.traffic_profile;
       setProfiles((prev) => [...prev.filter((item) => item.id !== created.id), created]);
@@ -530,7 +591,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
           }
         }}
         className={cn(
-          'flex cursor-pointer flex-col gap-1.5 rounded-md border p-3 text-left transition-colors',
+          'flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition-colors',
           active
             ? 'border-primary bg-primary/5'
             : 'border-border/70 bg-card hover:border-border hover:bg-muted/30'
@@ -538,14 +599,20 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-xs font-semibold text-foreground">{profile.name}</span>
-              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10px] text-accent-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <TruncatedTooltip
+                focusable={false}
+                className="text-xs font-semibold text-foreground"
+                content={profile.name}
+              >
+                {profile.name}
+              </TruncatedTooltip>
+              <span className="rounded-sm bg-accent px-2 py-1 text-[10px] text-accent-foreground">
                 {t(categoryLabelKey(category))}
               </span>
               <span
                 className={cn(
-                  'rounded-sm px-1.5 py-0.5 text-[10px]',
+                  'rounded-sm px-2 py-1 text-[10px]',
                   profile.builtin
                     ? 'bg-muted text-muted-foreground'
                     : 'bg-primary/15 text-primary'
@@ -555,17 +622,22 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               </span>
             </div>
             {profile.description && (
-              <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+              <TruncatedTooltip
+                as="p"
+                focusable={false}
+                className="mt-0.5 text-[11px] text-muted-foreground"
+                content={profile.description}
+              >
                 {profile.description}
-              </p>
+              </TruncatedTooltip>
             )}
           </div>
-          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+          <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
             {t('tp.library_ref_sites', { count: refCount })}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] text-muted-foreground">
           <span className="font-semibold text-foreground">{profile.request.method}</span>
           <span>
             {profile.request.carrier.type}/{profile.request.encoding} →{' '}
@@ -573,7 +645,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-muted-foreground">
           <span>
             ↑ {formatTrafficByteLimit(reqMax)} · ↓ {formatTrafficByteLimit(respMax)}
           </span>
@@ -581,7 +653,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
             <TooltipLabel content={profile.hash} touchBehavior="tap">
               <span
                 tabIndex={0}
-                className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
               >
                 #{shortContractHash(profile.hash)}
               </span>
@@ -602,9 +674,9 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
             className="size-4 text-muted-foreground"
           />
           <h2 className="font-heading text-sm font-semibold text-foreground">
-            {t('tp.library_title')}
+            <ZhHeadingText>{t('tp.library_title')}</ZhHeadingText>
           </h2>
-          <span className="font-mono text-xs text-muted-foreground">({profiles.length})</span>
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">({profiles.length})</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -649,36 +721,34 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={t('tp.task_filter_aria')}>
-          <Button
-            size="xs"
-            variant={categoryFilter === 'all' ? 'default' : 'outline'}
-            role="tab"
-            aria-selected={categoryFilter === 'all'}
-            data-testid="tp-task-filter-all"
-            onClick={() => setCategoryFilter('all')}
-          >
-            {t('tp.task_all')} <span className="ml-1 font-mono text-[10px] opacity-75">{profiles.length}</span>
-          </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <label
+          htmlFor="tp-task-filter-select"
+          className="text-xs font-medium text-muted-foreground"
+        >
+          {t('tp.task_filter_label')}
+        </label>
+        <NativeSelect
+          id="tp-task-filter-select"
+          size="sm"
+          className="w-56"
+          aria-label={t('tp.task_filter_aria')}
+          data-testid="tp-task-filter-select"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value as 'all' | TrafficTaskCategory)}
+        >
+          <NativeSelectOption value="all">
+            {t('tp.task_all')} ({profiles.length})
+          </NativeSelectOption>
           {TRAFFIC_TASK_CATEGORIES.map((category) => (
-            <Button
-              key={category}
-              size="xs"
-              variant={categoryFilter === category ? 'default' : 'outline'}
-              role="tab"
-              aria-selected={categoryFilter === category}
-              data-testid={`tp-task-filter-${category}`}
-              onClick={() => setCategoryFilter(category)}
-            >
-              {t(categoryLabelKey(category))}
-              <span className="ml-1 font-mono text-[10px] opacity-75">
-                {profileCountByCategory.get(category) || 0}
-              </span>
-            </Button>
+            <NativeSelectOption key={category} value={category}>
+              {t(categoryLabelKey(category))} ({profileCountByCategory.get(category) || 0})
+            </NativeSelectOption>
           ))}
+        </NativeSelect>
       </div>
 
-      {error && (
+      {error && !(classifiedError && profiles.length === 0) && (
         <Alert variant="destructive">
           <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
           <AlertDescription>{error}</AlertDescription>
@@ -686,10 +756,30 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       )}
 
       {loading && profiles.length === 0 ? (
-        <div className="flex items-center gap-2 py-12 text-xs text-muted-foreground">
-          <Spinner />
-          {t('common.loading')}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12" data-testid="tp-loading-skeleton">
+          <div className="flex flex-col gap-3 lg:col-span-5">
+            {[0, 1, 2, 3].map((idx) => (
+              <Skeleton key={idx} className="h-24 w-full rounded-xl" />
+            ))}
+          </div>
+          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-4 lg:col-span-7">
+            <div className="flex items-center justify-between gap-3 border-b border-border/60 pb-3">
+              <Skeleton className="h-6 w-48" />
+              <Skeleton className="h-6 w-36" />
+            </div>
+            <Skeleton className="h-32 w-full rounded-2xl" />
+            <Skeleton className="h-48 w-full rounded-xl" />
+          </div>
         </div>
+      ) : classifiedError && profiles.length === 0 ? (
+        <FailedState
+          size="page"
+          error={classifiedError}
+          title={t('empty.tp_failed')}
+          reassurance={t('empty.tp_failed_safe')}
+          onRetry={() => void loadProfiles()}
+          retrying={loading}
+        />
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left Library List */}
@@ -699,45 +789,58 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               if (categoryProfiles.length === 0) return null;
               return (
                 <section key={category} className="flex flex-col gap-2" data-testid={`tp-task-section-${category}`}>
-                  <h3 className="text-xs font-semibold text-foreground">{t(categoryLabelKey(category))}</h3>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    <ZhHeadingText>{t(categoryLabelKey(category))}</ZhHeadingText>
+                  </h3>
                   <div className="flex flex-col gap-2">{categoryProfiles.map(renderProfileCard)}</div>
                 </section>
               );
             })}
-            {profiles.filter((profile) => categoryFilter === 'all' || getTrafficTaskCategory(profile) === categoryFilter).length === 0 && (
-              <Empty className="py-10">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
-                  </EmptyMedia>
-                  <EmptyTitle>{t('tp.task_empty_category')}</EmptyTitle>
-                </EmptyHeader>
-              </Empty>
+            {visibleProfiles.length === 0 && (
+              <EmptyState
+                size="page"
+                announce
+                icon={{ name: 'search', tone: 'accent' }}
+                title={t('tp.task_empty_category')}
+                description={t('empty.tp_category_desc')}
+                actions={
+                  categoryFilter !== 'all'
+                    ? [
+                        {
+                          label: t('empty.tp_show_all'),
+                          onClick: () => setCategoryFilter('all'),
+                          variant: 'secondary',
+                        },
+                      ]
+                    : undefined
+                }
+              />
             )}
           </div>
 
           {/* Right Detail / Editor Panel */}
-          <div className="flex flex-col gap-4 rounded-md border border-border/70 bg-muted/15 p-4 lg:col-span-7">
+          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-4 lg:col-span-7">
             {!selectedProfile ? (
-              <Empty className="py-16">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
-                  </EmptyMedia>
-                  <EmptyTitle>{t('tp.library_select_hint')}</EmptyTitle>
-                </EmptyHeader>
-              </Empty>
+              <EmptyState
+                size="page"
+                icon={{ name: 'puzzle', tone: 'neutral' }}
+                title={t('tp.library_select_hint')}
+              />
             ) : (
               <>
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate font-heading text-sm font-semibold text-foreground">
+                      <TruncatedTooltip
+                        as="h3"
+                        className="font-heading text-sm font-semibold text-foreground"
+                        content={selectedProfile.name}
+                      >
                         {selectedProfile.name}
-                      </h3>
+                      </TruncatedTooltip>
                       <span
                         className={cn(
-                          'rounded-sm px-1.5 py-0.5 text-[10px]',
+                          'rounded-sm px-2 py-1 text-[10px]',
                           selectedProfile.builtin
                             ? 'bg-muted text-muted-foreground'
                             : 'bg-primary/15 text-primary'
@@ -749,7 +852,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                         <TooltipLabel content={selectedProfile.hash} touchBehavior="tap">
                           <span
                             tabIndex={0}
-                            className="rounded-xs font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            className="rounded-sm font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                           >
                             {t('tp.script_hash_label')} {shortContractHash(selectedProfile.hash)}
                           </span>
@@ -763,7 +866,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       size="xs"
                       variant="outline"
@@ -850,14 +953,14 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                 )}
 
                 {workingProfile && workingCategory && (
-                  <div className="flex flex-col gap-3 rounded-md border border-border/60 bg-background/70 p-3" data-testid="tp-task-guidance">
+                  <div className="flex flex-col gap-3 rounded-2xl border border-border/60 bg-background/70 p-3" data-testid="tp-task-guidance">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                             {t('tp.task_scenario_label')}
                           </span>
-                          <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                          <span className="rounded-sm bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
                             {t(categoryLabelKey(workingCategory))}
                           </span>
                         </div>
@@ -873,11 +976,11 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                       <div className="rounded-md border border-border/60 bg-muted/20 p-2">
                         <div className="text-[10px] font-semibold text-foreground">{t('tp.task_limits_label')}</div>
-                        <div className="mt-1 flex flex-col gap-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                        <div className="mt-1 flex flex-col gap-1 text-[11px] leading-relaxed text-muted-foreground">
                           <span>
                             {t('tp.payload_limit_label')}:{' '}
-                            <strong className="font-mono text-foreground">
-                              {isNonBodyCarrier(workingProfile.request.carrier.type) ? '4 KiB' : '5 MiB'}
+                            <strong className="font-mono tabular-nums text-foreground">
+                              {isNonBodyCarrier(workingProfile.request.carrier.type) ? '4\u00A0KiB' : '5\u00A0MiB'}
                             </strong>
                           </span>
                           <span>
@@ -905,7 +1008,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </div>
                       <div className="rounded-md border border-border/60 bg-muted/20 p-2">
                         <div className="text-[10px] font-semibold text-foreground">{t('tp.task_deploy_label')}</div>
-                        <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        <div className="mt-1 text-[11px] leading-relaxed text-pretty text-muted-foreground">
                           {isNonBodyCarrier(workingProfile.request.carrier.type)
                             ? t('tp.task_deploy_non_body')
                             : t('tp.task_deploy_body')}
@@ -913,12 +1016,12 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </div>
                       <div className="rounded-md border border-border/60 bg-muted/20 p-2">
                         <div className="text-[10px] font-semibold text-foreground">{t('tp.task_compatibility_label')}</div>
-                        <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                        <div className="mt-1 flex flex-wrap gap-2 text-[11px]">
                           {(['bound', 'drift', 'unbound'] as const).map((state) => {
                             const count = sites.filter((site) => getSiteCompatibility(site, workingProfile) === state).length;
                             return (
                               <span key={state} className={cn(
-                                'rounded-sm px-1.5 py-0.5',
+                                'rounded-sm px-2 py-1 tabular-nums',
                                 state === 'bound' && 'bg-status-ok/15 text-status-ok',
                                 state === 'drift' && 'bg-status-warn/15 text-status-warn',
                                 state === 'unbound' && 'bg-muted text-muted-foreground'
@@ -940,12 +1043,12 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </div>
                       <div>
                         <div className="mb-1 text-[10px] font-semibold text-foreground">{t('tp.task_check_label')}</div>
-                        <div className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-muted/20 p-2 text-[11px] text-muted-foreground">
-                          <span className={cn('flex items-center gap-1.5', workingProfile.request.match?.length ? 'text-status-ok' : 'text-status-warn')}>
+                        <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-2 text-[11px] text-muted-foreground">
+                          <span className={cn('flex items-center gap-2', workingProfile.request.match?.length ? 'text-status-ok' : 'text-status-warn')}>
                             <span className="size-1.5 rounded-full bg-current" />
                             {workingProfile.request.match?.length ? t('tp.task_check_gate_ok') : t('tp.task_check_gate_missing')}
                           </span>
-                          <span className={cn('flex items-center gap-1.5', workingProfile.request.method === 'GET' || workingProfile.request.content_type ? 'text-status-ok' : 'text-status-warn')}>
+                          <span className={cn('flex items-center gap-2', workingProfile.request.method === 'GET' || workingProfile.request.content_type ? 'text-status-ok' : 'text-status-warn')}>
                             <span className="size-1.5 rounded-full bg-current" />
                             {workingProfile.request.method === 'GET' || workingProfile.request.content_type ? t('tp.task_check_content_ok') : t('tp.task_check_content_missing')}
                           </span>
@@ -978,7 +1081,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                             <span className="text-[10px] font-semibold text-foreground">
                               {t('tp.task_sites_label')}
                             </span>
-                            {sites.length > linkedSites.length && (
+                            {sites.length > linkedSites.length && (showAllSites || linkedSites.length > 0) && (
                               <button
                                 type="button"
                                 className="cursor-pointer text-[10px] text-primary hover:underline"
@@ -991,7 +1094,22 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                             )}
                           </div>
                           {displayedSites.length === 0 ? (
-                            <div className="text-[11px] text-muted-foreground">{t('tp.task_sites_empty')}</div>
+                            sites.length === 0 ? (
+                              <EmptyState size="row" className="px-0" title={t('tp.task_sites_empty')} />
+                            ) : (
+                              <EmptyState
+                                size="row"
+                                className="px-0"
+                                title={t('empty.tp_no_linked_sites')}
+                                actions={[
+                                  {
+                                    label: t('tp.show_all_sites', { count: sites.length }),
+                                    onClick: () => setShowAllSites(true),
+                                    variant: 'link',
+                                  },
+                                ]}
+                              />
+                            )
                           ) : (
                             <div className="flex max-h-32 flex-col gap-1 overflow-auto">
                               {displayedSites.map((site) => {
@@ -1005,7 +1123,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                                       {site.name}
                                     </TruncatedTooltip>
                                     <span className={cn(
-                                      'shrink-0 rounded-sm px-1.5 py-0.5',
+                                      'shrink-0 rounded-sm px-2 py-1',
                                       state === 'bound' && 'bg-status-ok/15 text-status-ok',
                                       state === 'drift' && 'bg-status-warn/15 text-status-warn',
                                       state === 'unbound' && 'bg-muted text-muted-foreground'
@@ -1069,6 +1187,30 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                   required
                 />
               </Field>
+              {nameDialogMode === 'create' && (
+                <Field>
+                  <FieldLabel id="tp-dialog-protocol-label">{t('tp.protocol_label')}</FieldLabel>
+                  <SegmentedControl
+                    size="xs"
+                    aria-labelledby="tp-dialog-protocol-label"
+                    data-testid="tp-library-dialog-protocol"
+                    value={dialogProtocol}
+                    onValueChange={(next) =>
+                      setDialogProtocol(next === 'ws' ? 'ws' : 'http')
+                    }
+                  >
+                    <SegmentedControlItem
+                      value="http"
+                      data-testid="tp-library-dialog-protocol-http"
+                    >
+                      {t('tp.protocol_http')}
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value="ws" data-testid="tp-library-dialog-protocol-ws">
+                      {t('tp.protocol_ws')}
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                </Field>
+              )}
               <Field>
                 <FieldLabel htmlFor="tp-dialog-desc">{t('tp.profile_desc')}</FieldLabel>
                 <Input

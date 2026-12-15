@@ -37,8 +37,11 @@ function resolveChromiumExecutable(): string | undefined {
 
 const chromiumExecutablePath = resolveChromiumExecutable();
 
+process.env.NOONE_LAB_LOCK_HELD = '1';
+
 export default defineConfig({
   testDir: './tests',
+  globalSetup: './tests/helpers/labLock.ts',
   timeout: 120_000,
   expect: {
     timeout: 15_000,

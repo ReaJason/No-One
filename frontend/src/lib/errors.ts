@@ -741,12 +741,12 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
     en: {
       title: 'Invalid Endpoint URL',
       summary: 'The configured Endpoint URL is missing or malformed.',
-      nextSteps: ['Enter a complete URL starting with http:// or https:// in Connection Settings.'],
+      nextSteps: ['Enter a complete URL starting with http://, https://, ws://, or wss:// in Connection Settings.'],
     },
     zh: {
       title: '接入地址无效',
       summary: '接入地址（Endpoint URL）为空或格式不正确。',
-      nextSteps: ['请在连接设置中填写以 http:// 或 https:// 开头的完整地址。'],
+      nextSteps: ['请在连接设置中填写以 http://、https://、ws:// 或 wss:// 开头的完整地址。'],
     },
   },
   invalid_headers: {

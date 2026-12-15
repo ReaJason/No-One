@@ -53,14 +53,14 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   }, [defaultOpen]);
 
   return (
-    <section className="overflow-hidden rounded-md border border-border/70 bg-muted/20" data-testid={testId}>
+    <section className="overflow-hidden rounded-2xl border border-border/70 bg-muted/20" data-testid={testId}>
       <button
         type="button"
         className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
       >
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-2">
           <HugeiconsIcon
             icon={open ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
@@ -72,7 +72,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
           <span className="font-mono text-[11px] font-normal text-muted-foreground">{badge}</span>
         )}
       </button>
-      {open && <div className="border-t border-border/60 px-3 py-2.5">{children}</div>}
+      {open && <div className="border-t border-border/60 p-3">{children}</div>}
     </section>
   );
 };
@@ -99,9 +99,9 @@ const KeyValueTable: React.FC<KeyValueTableProps> = ({ record }) => {
             <dt className="font-mono text-[11px] text-muted-foreground">{key}</dt>
             <dd
               className={cn(
-                'font-mono text-xs break-all text-foreground',
+                'font-mono text-xs wrap-anywhere text-foreground',
                 isMultiline &&
-                  'rounded-md bg-background/80 px-2 py-1.5 whitespace-pre-wrap border border-border/60'
+                  'rounded-md bg-background/80 px-2 py-2 whitespace-pre-wrap border border-border/60'
               )}
             >
               {formatted}
@@ -165,7 +165,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                 {highRisk && (
                   <Badge
                     variant="destructive"
-                    className="gap-1 px-1.5 py-0 text-[10px]"
+                    className="gap-1 px-2 py-0 text-[10px]"
                     data-testid="activity-detail-high-risk"
                   >
                     <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
@@ -192,8 +192,8 @@ export const ActivityDetailSheet: React.FC<Props> = ({
 
             <div className="flex-1 overflow-y-auto px-4 py-4">
               <div className="flex flex-col gap-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-md border border-border/70 bg-muted/20 p-3">
-                  <div className="flex flex-col gap-0.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-xl border border-border/70 bg-muted/20 p-3">
+                  <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-muted-foreground">
                       {t('local.detail_timestamp')}
                     </span>
@@ -205,16 +205,16 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     </span>
                   </div>
 
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-muted-foreground">
                       {t('local.detail_utc_time')}
                     </span>
-                    <span className="font-mono text-[11px] break-all text-foreground">
+                    <span className="font-mono text-[11px] wrap-anywhere text-foreground">
                       {entry.created_at}
                     </span>
                   </div>
 
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-muted-foreground">
                       {t('local.detail_actor')}
                     </span>
@@ -226,7 +226,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     )}
                   </div>
 
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-muted-foreground">
                       {t('local.detail_site')}
                     </span>
@@ -276,7 +276,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                         </Button>
                       </div>
                     </div>
-                    <span className="font-mono text-xs break-all text-foreground">
+                    <span className="font-mono text-xs wrap-anywhere text-foreground">
                       {entry.request_id}
                     </span>
                   </div>
@@ -292,7 +292,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     <div className="flex flex-col gap-2">
                       {targetPath && (
                         <div className="flex items-start justify-between gap-2">
-                          <div className="font-mono text-xs break-all text-foreground">
+                          <div className="font-mono text-xs wrap-anywhere text-foreground">
                             {targetPath}
                           </div>
                           <TooltipLabel content={t('common.copy')}>
@@ -310,7 +310,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                       {requestedPath && requestedPath !== targetPath && (
                         <div className="text-[11px] text-muted-foreground">
                           <span>{t('local.detail_requested_path')}: </span>
-                          <span className="font-mono break-all text-foreground">
+                          <span className="font-mono wrap-anywhere text-foreground">
                             {requestedPath}
                           </span>
                         </div>
@@ -318,7 +318,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                       {resolvedPath && resolvedPath !== targetPath && (
                         <div className="text-[11px] text-muted-foreground">
                           <span>{t('local.detail_resolved_path')}: </span>
-                          <span className="font-mono break-all text-foreground">
+                          <span className="font-mono wrap-anywhere text-foreground">
                             {resolvedPath}
                           </span>
                         </div>
@@ -347,7 +347,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     badge={details.auth_scope.required_scope}
                     testId="activity-detail-auth-section"
                   >
-                    <dl className="flex flex-col gap-2.5 text-xs">
+                    <dl className="flex flex-col gap-3 text-xs">
                       {details.auth_scope.required_scope && (
                         <div className="grid grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3">
                           <dt className="text-[11px] text-muted-foreground">
@@ -392,7 +392,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                               details.auth_scope.allowed_roots.map((root) => (
                                 <span
                                   key={root}
-                                  className="rounded-sm border border-border/60 bg-background/80 px-2 py-0.5 font-mono text-[11px] break-all text-foreground"
+                                  className="rounded-sm border border-border/60 bg-background/80 px-2 py-1 font-mono text-[11px] wrap-anywhere text-foreground"
                                 >
                                   {root}
                                 </span>
@@ -466,7 +466,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                         {t('local.detail_copy_json')}
                       </Button>
                     </div>
-                    <pre className="max-h-72 overflow-auto rounded-md border border-border/60 bg-background/80 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
+                    <pre className="max-h-72 overflow-auto rounded-md border border-border/60 bg-background/80 p-3 font-mono text-[11px] leading-relaxed text-foreground">
                       {rawJSON}
                     </pre>
                   </div>

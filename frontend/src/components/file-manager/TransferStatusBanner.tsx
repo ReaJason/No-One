@@ -67,7 +67,7 @@ export const TransferStatusBanner: React.FC<Props> = ({
       {lead && summary.active > 0 && (
         <Alert data-testid="fs-transfer-active-banner" className="border-primary/30 bg-primary/5 py-2">
           <Spinner className="size-3.5 text-primary" />
-          <AlertDescription className="flex w-full flex-col gap-1.5">
+          <AlertDescription className="flex w-full flex-col gap-2">
             <span className="truncate font-mono text-xs">
               {summary.active === 1
                 ? t('fm.banner_active_single', {
@@ -95,7 +95,7 @@ export const TransferStatusBanner: React.FC<Props> = ({
             <Progress value={pct} aria-label={t('nav.transfers')} />
           </AlertDescription>
           <AlertAction>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               {onOpenTransfers && (
                 <Button
                   type="button"

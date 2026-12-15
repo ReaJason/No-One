@@ -17,7 +17,7 @@ type TooltipSideOffset = TooltipPrimitive.Positioner.Props["sideOffset"]
 export type TooltipTouchBehavior = "long-press" | "tap" | "none"
 
 const TOOLTIP_POPUP_CLASS =
-  "pointer-events-none z-50 inline-flex w-fit max-w-xs origin-(--transform-origin) items-center gap-1.5 rounded-md bg-foreground px-2.5 py-1 text-xs leading-snug text-background shadow-sm has-data-[slot=kbd]:pr-1.5 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-md transition-opacity duration-[140ms] ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[60ms] data-ending-style:ease-in data-instant:transition-none data-instant:duration-0"
+  "pointer-events-none z-50 inline-flex w-fit max-w-xs origin-(--transform-origin) items-center gap-1 rounded-md bg-foreground px-2 py-1 text-xs leading-snug text-background shadow-sm has-data-[slot=kbd]:pr-1 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm transition-opacity duration-[140ms] ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[60ms] data-ending-style:ease-in data-instant:transition-none data-instant:duration-0"
 
 const TOOLTIP_ARROW_CLASS =
   "z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-none bg-foreground fill-foreground data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5"
@@ -691,7 +691,9 @@ function TooltipLabel({
   )
 }
 
-function TruncatedTooltip<T extends "span" | "div" | "dd" | "li" = "span">({
+function TruncatedTooltip<
+  T extends "span" | "div" | "dd" | "li" | "h1" | "h2" | "h3" | "p" = "span",
+>({
   as,
   content,
   side = "top",
@@ -724,8 +726,17 @@ function TruncatedTooltip<T extends "span" | "div" | "dd" | "li" = "span">({
   React.useEffect(() => {
     const update = () => setTruncated(checkTruncated())
     update()
+    const el = elRef.current
+    let ro: ResizeObserver | null = null
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(update)
+      ro.observe(el)
+    }
     window.addEventListener("resize", update, { passive: true })
-    return () => window.removeEventListener("resize", update)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener("resize", update)
+    }
   }, [checkTruncated, content, children])
 
   const tooltipText = content ?? children
@@ -735,8 +746,8 @@ function TruncatedTooltip<T extends "span" | "div" | "dd" | "li" = "span">({
       ref={elRef}
       tabIndex={focusable && truncated ? 0 : undefined}
       className={cn(
-        "truncate",
-        focusable && truncated && "rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50",
+        "min-w-0 truncate",
+        focusable && truncated && "rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50",
         className
       )}
       {...rest}

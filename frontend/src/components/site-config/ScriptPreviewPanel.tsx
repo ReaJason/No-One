@@ -9,6 +9,8 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons';
 
+import { classifyError, type AppError } from '@/api';
+import { FailedState } from '@/components/empty/FailedState';
 import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
 import { JavaGenAdvancedForm } from '@/components/site-config/JavaGenAdvancedForm';
 import { Button } from '@/components/ui/button';
@@ -41,6 +43,7 @@ interface Props {
   runtimeFilename: string;
   script: GeneratedScript | null;
   scriptLoading: boolean;
+  scriptError?: AppError | null;
   scriptProfile: string;
   guideTab: string;
   onGuideTabChange: (tab: string) => void;
@@ -52,6 +55,7 @@ interface Props {
   onRetryScript: () => void;
   onChangeScriptProfile: (profileId: string) => void;
   javaGenAvailable: boolean;
+  javaGenStatusLoading?: boolean;
   javaGenPackers: JavaPackerCategory[];
   javaGenServers: import('@/types').JavaGenServer[];
   javaGenMode: 'builtin' | 'advanced';
@@ -75,6 +79,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   runtimeFilename,
   script,
   scriptLoading,
+  scriptError = null,
   scriptProfile,
   guideTab,
   onGuideTabChange,
@@ -86,6 +91,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   onRetryScript,
   onChangeScriptProfile,
   javaGenAvailable,
+  javaGenStatusLoading = false,
   javaGenPackers,
   javaGenServers,
   javaGenMode,
@@ -100,7 +106,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   onRegenerateForEditedProfile,
   onApplyEditedProfileToSite,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const showRotateSpinner = useDelayedLoading(rotatingKey);
 
   const primaryBinaryArtifact =
@@ -124,7 +130,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
       data-testid="create-site-script-panel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
           <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-3.5 text-muted-foreground" />
           {t('modal.connector_script')}
           {compiledHash && (
@@ -134,7 +140,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
             >
               <span
                 tabIndex={0}
-                className="rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-normal text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                className="rounded-sm bg-primary/10 px-2 py-1 font-mono text-[10px] font-normal text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 data-testid="script-contract-hash"
               >
                 {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
@@ -142,7 +148,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
             </TooltipLabel>
           )}
         </span>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {isEdit ? (
             <Button
               type="button"
@@ -200,7 +206,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
       {/* Edit mode: explicit Online Connection Profile vs. Target Script Profile comparison & two-step sync */}
       {isEdit && localSite && (
         <div
-          className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-[11px]"
+          className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-muted/20 p-3 text-[11px]"
           data-testid="edit-script-profile-status"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -217,8 +223,8 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               {t('tp.regen_script_for_profile')}
             </Button>
           </div>
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            <div className="flex flex-col gap-0.5 rounded-md bg-background/60 px-2 py-1">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex flex-col gap-1 rounded-md bg-background/60 px-2 py-1">
               <span className="text-[10px] text-muted-foreground">{t('tp.online_label')}</span>
               <span className="truncate font-medium text-foreground">
                 {activeSiteProfileName || '-'}
@@ -227,7 +233,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                 {activeSiteHash ? shortContractHash(activeSiteHash) : '-'}
               </span>
             </div>
-            <div className="flex flex-col gap-0.5 rounded-md bg-background/60 px-2 py-1">
+            <div className="flex flex-col gap-1 rounded-md bg-background/60 px-2 py-1">
               <span className="text-[10px] text-muted-foreground">{t('tp.target_label')}</span>
               <span className="truncate font-medium text-foreground">
                 {compiledProfileName || '-'}
@@ -239,10 +245,10 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           </div>
           {hashMismatchWithSite && (
             <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1.5 text-status-warn"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-status-warn"
               data-testid="edit-script-two-step-guide"
             >
-              <span className="flex min-w-0 flex-1 items-start gap-1.5">
+              <span className="flex min-w-0 flex-1 items-start gap-2">
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-0.5 size-3.5 shrink-0" />
                 <span>{t('tp.two_step_guide')}</span>
               </span>
@@ -263,55 +269,65 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
         </div>
       )}
 
+      {runtime === 'java' && (
+        <JavaGenAdvancedForm
+          javaGenAvailable={javaGenAvailable}
+          javaGenStatusLoading={javaGenStatusLoading}
+          javaGenPackers={javaGenPackers}
+          javaGenServers={javaGenServers}
+          javaGenMode={javaGenMode}
+          javaOpts={javaOpts}
+          isDirty={isJavaOptsDirty}
+          hasGenerated={hasGeneratedJavaOpts}
+          scriptLoading={scriptLoading}
+          onChangeMode={onChangeJavaMode}
+          onChangeOpts={onChangeJavaOpts}
+          onGenerate={onGenerateJavaArtifact}
+        />
+      )}
+
       {scriptLoading ? (
         <div className="flex h-64 items-center justify-center gap-2 rounded-md bg-muted/35 text-xs text-muted-foreground">
           <Spinner />
           {t('modal.generating_script', { filename: script?.filename || runtimeFilename })}
         </div>
       ) : script ? (
-        <div className="flex flex-1 flex-col gap-2.5">
-          {runtime === 'java' && (
-            <JavaGenAdvancedForm
-              javaGenAvailable={javaGenAvailable}
-              javaGenPackers={javaGenPackers}
-              javaGenServers={javaGenServers}
-              javaGenMode={javaGenMode}
-              javaOpts={javaOpts}
-              isDirty={isJavaOptsDirty}
-              hasGenerated={hasGeneratedJavaOpts}
-              scriptLoading={scriptLoading}
-              onChangeMode={onChangeJavaMode}
-              onChangeOpts={onChangeJavaOpts}
-              onGenerate={onGenerateJavaArtifact}
-            />
-          )}
-
+        <div className="flex flex-1 flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-foreground">{script.filename}</span>
               <span>SHA-256 {script.sha256.slice(0, 16)}</span>
             </div>
             {javaGenMode === 'builtin' &&
               script.available_profiles &&
               script.available_profiles.length > 1 && (
-                <NativeSelect
-                  aria-label={t('modal.script_profile_aria')}
-                  data-testid="script-profile-select"
-                  className="h-7 text-[11px]"
-                  value={scriptProfile || script.profile || script.available_profiles[0].id}
-                  onChange={(e) => onChangeScriptProfile(e.target.value)}
-                >
-                  {script.available_profiles.map((prof) => (
-                    <NativeSelectOption key={prof.id} value={prof.id}>
-                      {prof.label}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                <div className="flex items-center gap-2 font-sans">
+                  <label
+                    htmlFor="edit-script-profile-select"
+                    className="shrink-0 text-[11px] font-medium text-muted-foreground"
+                  >
+                    {t('modal.script_profile_aria')}
+                  </label>
+                  <NativeSelect
+                    id="edit-script-profile-select"
+                    aria-label={t('modal.script_profile_aria')}
+                    data-testid="script-profile-select"
+                    className="h-7 text-[11px]"
+                    value={scriptProfile || script.profile || script.available_profiles[0].id}
+                    onChange={(e) => onChangeScriptProfile(e.target.value)}
+                  >
+                    {script.available_profiles.map((prof) => (
+                      <NativeSelectOption key={prof.id} value={prof.id}>
+                        {prof.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
               )}
           </div>
 
           <Tabs value={guideTab} onValueChange={onGuideTabChange} className="flex flex-1 flex-col">
-            <TabsList>
+            <TabsList aria-label={t('modal.script_tabs_aria')}>
               <TabsTrigger value="script">{t('modal.tab_source')}</TabsTrigger>
               <TabsTrigger value="deploy" data-testid="tab-deploy-guide">
                 {t('modal.tab_deploy')}
@@ -321,10 +337,10 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="script" className="flex flex-1 flex-col gap-1.5">
+            <TabsContent value="script" className="flex flex-1 flex-col gap-2">
               {primaryBinaryArtifact ? (
                 <div
-                  className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/35 p-3 text-xs"
+                  className="flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/35 p-3 text-xs"
                   data-testid="script-binary-manifest"
                 >
                   <div className="font-medium text-foreground">
@@ -407,12 +423,14 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           </Tabs>
         </div>
       ) : (
-        <div className="flex h-48 items-center justify-center rounded-md bg-muted/35 text-xs text-muted-foreground">
-          <Button type="button" size="xs" variant="outline" onClick={onRetryScript}>
-            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-            {t('common.retry')}
-          </Button>
-        </div>
+        <FailedState
+          size="card"
+          className="rounded-md bg-muted/35"
+          error={scriptError ?? classifyError('unknown', locale)}
+          title={t('empty.script_failed')}
+          onRetry={onRetryScript}
+          retrying={scriptLoading}
+        />
       )}
     </div>
   );

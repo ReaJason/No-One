@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { api, formatErrorHint } from '@/api';
+import { api, classifyError, formatErrorHint } from '@/api';
 import { defaultJavaOptions } from '@/components/site-config/JavaGenAdvancedForm';
 import {
   keyValueRowsToRecord,
@@ -70,12 +70,14 @@ export function useSiteScriptPreview({
   onEditConnectionPatch,
   onUpdated,
 }: UseSiteScriptPreviewParams) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const initialRuntime = defaultRuntime ?? DEFAULT_RUNTIME;
 
-  const [javaGenAvailable, setJavaGenAvailable] = useState(false);
+  const [javaGenStatus, setJavaGenStatus] = useState<'loading' | 'available' | 'unavailable'>('loading');
   const [javaGenPackers, setJavaGenPackers] = useState<JavaPackerCategory[]>([]);
   const [javaGenServers, setJavaGenServers] = useState<JavaGenServer[]>([]);
+  const javaGenAvailable = javaGenStatus === 'available';
+  const javaGenStatusLoading = javaGenStatus === 'loading';
   const [javaGenMode, setJavaGenMode] = useState<'builtin' | 'advanced'>('builtin');
   const [javaOpts, setJavaOpts] = useState<JavaGenOptions>(defaultJavaOptions);
   const [generatedJavaOptsKey, setGeneratedJavaOptsKey] = useState<string | null>(null);
@@ -85,11 +87,19 @@ export function useSiteScriptPreview({
   const [scriptProfile, setScriptProfile] = useState('');
   const [script, setScript] = useState<GeneratedScript | null>(null);
   const [scriptLoading, setScriptLoading] = useState(false);
+  const [scriptErrorRaw, setScriptErrorRaw] = useState<unknown>(null);
   const [scriptCompiledProfileJSON, setScriptCompiledProfileJSON] = useState('');
   const [guideTab, setGuideTab] = useState('script');
 
+  const scriptError = useMemo(
+    () => (scriptErrorRaw ? classifyError(scriptErrorRaw, locale) : null),
+    [scriptErrorRaw, locale]
+  );
+
   const [rotatingKey, setRotatingKey] = useState(false);
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
+  const [redeployRequiredFilename, setRedeployRequiredFilename] = useState('');
+  const [runtimeReexportNotice, setRuntimeReexportNotice] = useState('');
   const [scriptExported, setScriptExported] = useState(false);
 
   const scriptSeqRef = useRef(0);
@@ -109,12 +119,19 @@ export function useSiteScriptPreview({
     []
   );
 
+  const updateJavaGenMode: React.Dispatch<React.SetStateAction<'builtin' | 'advanced'>> =
+    useCallback((updater) => {
+      setJavaGenMode(updater);
+      setScriptErrorRaw(null);
+    }, []);
+
   // Initialize / reset script preview on modal open/close
   useEffect(() => {
     if (!open) {
       scriptSeqRef.current++;
       trafficMatchTouchedRef.current = false;
       setScriptCompiledProfileJSON('');
+      setJavaGenStatus('loading');
       setJavaGenMode('builtin');
       setJavaGenPackers([]);
       setJavaGenServers([]);
@@ -125,8 +142,11 @@ export function useSiteScriptPreview({
       setScriptProfile('');
       setScript(null);
       setScriptLoading(false);
+      setScriptErrorRaw(null);
       setGuideTab('script');
       setRotateConfirmOpen(false);
+      setRedeployRequiredFilename('');
+      setRuntimeReexportNotice('');
       setScriptExported(false);
       return;
     }
@@ -134,6 +154,7 @@ export function useSiteScriptPreview({
     trafficMatchTouchedRef.current = false;
     setJavaOpts(defaultJavaOptions());
     setScriptExported(false);
+    setScriptErrorRaw(null);
     setGuideTab('script');
     setJavaGenMode('builtin');
     setJavaGenPackers([]);
@@ -141,15 +162,19 @@ export function useSiteScriptPreview({
     setGeneratedJavaOptsKey(null);
     setGeneratedBuiltinKey(null);
 
+    let cancelled = false;
+    setJavaGenStatus('loading');
     api
       .javagenStatus()
       .then((st) => {
-        setJavaGenAvailable(Boolean(st.available));
+        if (cancelled) return;
+        setJavaGenStatus(st.available ? 'available' : 'unavailable');
         setJavaGenPackers(st.packers ?? []);
         setJavaGenServers(st.servers ?? []);
       })
       .catch(() => {
-        setJavaGenAvailable(false);
+        if (cancelled) return;
+        setJavaGenStatus('unavailable');
         setJavaGenPackers([]);
         setJavaGenServers([]);
       });
@@ -159,16 +184,22 @@ export function useSiteScriptPreview({
     if (site) {
       setScriptProfile('');
       setScriptLoading(true);
+      setScriptErrorRaw(null);
       api
         .generateScript(site.id)
         .then((gen) => {
           if (seq === scriptSeqRef.current) {
             setScript(gen);
+            setScriptErrorRaw(null);
             setScriptProfile(gen.profile || getDefaultBuiltinProfileId(site.runtime));
             setScriptCompiledProfileJSON(serializeTrafficProfile(gen.traffic_profile));
           }
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (seq === scriptSeqRef.current) {
+            setScriptErrorRaw(err);
+          }
+        })
         .finally(() => {
           if (seq === scriptSeqRef.current) setScriptLoading(false);
         });
@@ -177,7 +208,12 @@ export function useSiteScriptPreview({
       setScriptProfile(getDefaultBuiltinProfileId(initialRuntime));
       setScript(null);
       setScriptLoading(false);
+      setScriptErrorRaw(null);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [open, site?.id, site?.runtime, initialRuntime]);
 
   // Hydrate advanced connector traffic gate from existing site headers/query params until manually edited.
@@ -214,15 +250,14 @@ export function useSiteScriptPreview({
       setGeneratedBuiltinKey(null);
       setScript(null);
       setScriptLoading(false);
+      setScriptErrorRaw(null);
       setScriptExported(false);
       onResetConnectionTest();
       setError('');
       if (hadExported) {
-        pushToast(
-          t('wizard.toast_runtime_changed_reexport', { filename: nextRt }),
-          'info',
-          4000
-        );
+        setRuntimeReexportNotice(t('wizard.toast_runtime_changed_reexport', { filename: nextRt }));
+      } else {
+        setRuntimeReexportNotice('');
       }
     },
     [runtime, scriptExported, setRuntime, onResetConnectionTest, setError, t]
@@ -271,6 +306,7 @@ export function useSiteScriptPreview({
       setScriptProfile(builtinProfile);
       onResetConnectionTest();
       setError('');
+      setScriptErrorRaw(null);
       const seq = ++scriptSeqRef.current;
       setScriptLoading(true);
       try {
@@ -352,7 +388,10 @@ export function useSiteScriptPreview({
           }
         }
       } catch (err) {
-        if (seq === scriptSeqRef.current) setError(formatErrorHint(err));
+        if (seq === scriptSeqRef.current) {
+          setScriptErrorRaw(err);
+          setError(formatErrorHint(err));
+        }
       } finally {
         if (seq === scriptSeqRef.current) setScriptLoading(false);
       }
@@ -386,6 +425,8 @@ export function useSiteScriptPreview({
   const handleRotateKeyConfirm = useCallback(async () => {
     if (!localSite) return;
     setRotateConfirmOpen(false);
+    setRedeployRequiredFilename('');
+    setRuntimeReexportNotice('');
     setError('');
     setRotatingKey(true);
     try {
@@ -415,7 +456,8 @@ export function useSiteScriptPreview({
       const refreshed = await api.getSite(localSite.id);
       setLocalSite(refreshed.site);
       await onUpdated?.(refreshed.site);
-      pushToast(t('modal.toast_key_rotated', { filename: gen.filename }), 'info', 4500);
+      setRedeployRequiredFilename(gen.filename);
+      pushToast(t('modal.toast_key_rotated_short'), 'success');
     } catch (err) {
       setError(formatErrorHint(err));
     } finally {
@@ -452,6 +494,8 @@ export function useSiteScriptPreview({
       });
       if (result.status === 'saved') {
         setScriptExported(true);
+        setRedeployRequiredFilename('');
+        setRuntimeReexportNotice('');
         pushToast(t('modal.toast_downloaded_script', { filename: script.filename }), 'success');
       }
     } catch (err) {
@@ -465,6 +509,8 @@ export function useSiteScriptPreview({
     if (!script) return;
     await copySensitiveText(script.content);
     setScriptExported(true);
+    setRedeployRequiredFilename('');
+    setRuntimeReexportNotice('');
     pushToast(t('modal.toast_copied_script', { filename: script.filename }), 'success');
   }, [script, t]);
 
@@ -497,10 +543,11 @@ export function useSiteScriptPreview({
     draftId,
     setDraftId,
     javaGenAvailable,
+    javaGenStatusLoading,
     javaGenPackers,
     javaGenServers,
     javaGenMode,
-    setJavaGenMode,
+    setJavaGenMode: updateJavaGenMode,
     javaOpts,
     setJavaOpts: updateJavaOpts,
     isJavaOptsDirty,
@@ -514,12 +561,16 @@ export function useSiteScriptPreview({
     script,
     setScript,
     scriptLoading,
+    scriptErrorRaw,
+    scriptError,
     scriptExported,
     guideTab,
     setGuideTab,
     rotatingKey,
     rotateConfirmOpen,
     setRotateConfirmOpen,
+    redeployRequiredFilename,
+    runtimeReexportNotice,
     editedProfileDirtyForScript,
     selectRuntimeForCreate,
     refreshPreviewForRuntime,

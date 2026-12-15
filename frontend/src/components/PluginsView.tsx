@@ -14,6 +14,9 @@ import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
+import { PluginsWireframe } from '@/components/empty/EmptyWireframes';
+import { FailedState } from '@/components/empty/FailedState';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -36,12 +39,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import {
   Table,
   TableBody,
@@ -58,6 +61,20 @@ import type { PluginExecResponse, Site, SitePluginsResponse } from '@/types';
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  onOpenSettings?: () => void;
+  onBackToDiagnostics?: () => void;
+  onReconnect?: () => void;
+  reconnecting?: boolean;
+}
+
+function buildEmptyActions(
+  first: EmptyAction | false | undefined,
+  second?: EmptyAction | false | undefined
+): EmptyStateProps['actions'] {
+  if (first && second) return [first, second];
+  if (first) return [first];
+  if (second) return [second];
+  return undefined;
 }
 
 interface ArgRow {
@@ -76,7 +93,14 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
-export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }) => {
+export const PluginsView: React.FC<Props> = ({
+  site,
+  offlineCachedMode = false,
+  onOpenSettings,
+  onBackToDiagnostics,
+  onReconnect,
+  reconnecting = false,
+}) => {
   const { t, locale } = useI18n();
   const [data, setData] = useState<SitePluginsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -89,6 +113,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
     [errorRaw, locale]
   );
   const [unloadAllConfirm, setUnloadAllConfirm] = useState(false);
+  const [unloadTarget, setUnloadTarget] = useState<string | null>(null);
 
   // Load Custom Plugin dialog
   const [loadOpen, setLoadOpen] = useState(false);
@@ -98,6 +123,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
   const [customFileName, setCustomFileName] = useState('');
   const [customPayloadB64, setCustomPayloadB64] = useState('');
   const [customPayloadBytes, setCustomPayloadBytes] = useState(0);
+  const [loadCustomError, setLoadCustomError] = useState('');
 
   // Test Invoke dialog
   const [invokeTarget, setInvokeTarget] = useState<{ id: string; ver: string } | null>(null);
@@ -114,10 +140,10 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
         return;
       }
       if (showSpinner) setLoading(true);
-      setErrorRaw(null);
       try {
         const res = await api.listSitePlugins(site.id);
         setData(res);
+        setErrorRaw(null);
       } catch (err) {
         setErrorRaw(err);
       } finally {
@@ -129,24 +155,54 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
 
   useEffect(() => {
     setData(null);
+    setErrorRaw(null);
     loadPlugins(true);
   }, [loadPlugins]);
 
   if (site.archived_at) {
     return (
-      <Alert className="border-status-warn/40">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('plugins.archived_notice')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        picture={<PluginsWireframe accent={false} locked />}
+        title={t('empty.locked_archived', { tool: t('nav.plugins') })}
+        description={t('empty.locked_archived_desc')}
+        actions={buildEmptyActions(
+          onOpenSettings && {
+            label: t('empty.open_site_settings'),
+            onClick: onOpenSettings,
+            variant: 'primary',
+          },
+          onBackToDiagnostics && {
+            label: t('empty.back_to_diagnostics'),
+            onClick: onBackToDiagnostics,
+            variant: 'ghost',
+          }
+        )}
+      />
     );
   }
 
   if (offlineCachedMode) {
     return (
-      <Alert className="border-status-warn/40">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('plugins.offline_notice')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        icon={{ name: 'offline', tone: 'accent' }}
+        title={t('empty.offline_tool', { tool: t('nav.plugins') })}
+        description={t('empty.offline_tool_desc')}
+        actions={
+          onReconnect
+            ? [
+                {
+                  label: t('ws.reconnect'),
+                  onClick: onReconnect,
+                  variant: 'secondary',
+                  icon: RefreshIcon,
+                  busy: reconnecting,
+                },
+              ]
+            : undefined
+        }
+      />
     );
   }
 
@@ -191,6 +247,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
         'info'
       );
       setUnloadAllConfirm(false);
+      setUnloadTarget(null);
       await loadPlugins(false);
     } catch (err) {
       pushToast(formatErrorHint(err), 'error', 4500);
@@ -217,6 +274,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
     e.preventDefault();
     if (!customPluginId.trim() || !customPluginVer.trim() || !customPayloadB64) return;
     setBusyKey('load:custom');
+    setLoadCustomError('');
     try {
       const res = await api.loadSitePlugin(site.id, {
         plugin_id: customPluginId.trim(),
@@ -232,9 +290,10 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
       setCustomFileName('');
       setCustomPayloadB64('');
       setCustomPayloadBytes(0);
+      setLoadCustomError('');
       await loadPlugins(false);
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error', 5000);
+      setLoadCustomError(formatErrorHint(err));
     } finally {
       setBusyKey('');
     }
@@ -304,13 +363,19 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
           <div>
             <div className="text-[11px] text-muted-foreground">{t('plugins.cache_mode')}</div>
             <div className="font-mono text-sm font-semibold text-foreground" data-testid="plugins-cache-mode">
-              {data?.cache_mode || (loading ? '...' : '-')}
+              {loading && !data ? <Skeleton className="h-5 w-16" /> : data?.cache_mode || '-'}
             </div>
           </div>
           <div>
             <div className="text-[11px] text-muted-foreground">{t('plugins.slots')}</div>
             <div className="font-mono text-sm font-semibold tabular-nums text-foreground" data-testid="plugins-slot-usage">
-              {data ? `${data.cache_count} / ${data.cache_cap}` : '-'}
+              {loading && !data ? (
+                <Skeleton className="h-5 w-16" />
+              ) : data ? (
+                `${data.cache_count} / ${data.cache_cap}`
+              ) : (
+                '-'
+              )}
             </div>
           </div>
           <div className="min-w-36">
@@ -321,7 +386,13 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
               )}
             </div>
             <div className="font-mono text-xs font-medium tabular-nums text-foreground">
-              {data ? `${formatBytes(data.cache_bytes)} / ${formatBytes(data.cache_max_bytes)}` : '-'}
+              {loading && !data ? (
+                <Skeleton className="h-5 w-16" />
+              ) : data ? (
+                `${formatBytes(data.cache_bytes)} / ${formatBytes(data.cache_max_bytes)}`
+              ) : (
+                '-'
+              )}
             </div>
             {data && data.cache_max_bytes > 0 && (
               <Progress value={memPct} aria-label={t('plugins.memory')} className="mt-1 h-1" />
@@ -330,7 +401,13 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
           <div>
             <div className="text-[11px] text-muted-foreground">{t('plugins.max_payload')}</div>
             <div className="font-mono text-sm font-medium tabular-nums text-foreground">
-              {data ? formatBytes(data.max_payload_bytes) : '-'}
+              {loading && !data ? (
+                <Skeleton className="h-5 w-16" />
+              ) : data ? (
+                formatBytes(data.max_payload_bytes)
+              ) : (
+                '-'
+              )}
             </div>
           </div>
         </div>
@@ -389,7 +466,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
       {data && data.builtins.length > 0 && (
         <section className="flex flex-col gap-3">
           <h2 className="font-heading text-sm font-semibold text-foreground">
-            {t('plugins.builtins')}
+            <ZhHeadingText>{t('plugins.builtins')}</ZhHeadingText>
           </h2>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             {data.builtins.map((b) => {
@@ -399,7 +476,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                 <div
                   key={b.plugin_id}
                   data-testid={`builtin-plugin-${b.plugin_id}`}
-                  className="flex flex-col justify-between gap-3 rounded-md border border-border/70 bg-muted/20 p-3.5"
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-3"
                 >
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -408,7 +485,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                       </code>
                       <span
                         className={cn(
-                          'rounded-sm px-1.5 py-0.5 font-mono text-[10px]',
+                          'rounded-sm px-2 py-1 font-mono text-[10px]',
                           !b.supported
                             ? 'bg-muted text-muted-foreground'
                             : b.loaded
@@ -432,7 +509,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                       v{b.plugin_ver}
                       {b.supported && b.size_bytes > 0 ? ` · ${formatBytes(b.size_bytes)}` : ''}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       {b.supported && !isEphemeral && !b.loaded && (
                         <Button
                           size="xs"
@@ -451,7 +528,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                           variant="ghost"
                           className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                           disabled={Boolean(busyKey)}
-                          onClick={() => handleUnload(b.plugin_id)}
+                          onClick={() => setUnloadTarget(b.plugin_id)}
                         >
                           {showUnloadSpinner && <Spinner data-icon="inline-start" />}
                           {t('plugins.unload')}
@@ -469,39 +546,41 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
       {/* Remote Cached Plugins Table */}
       <section className="flex flex-col gap-3">
         <h2 className="font-heading text-sm font-semibold text-foreground">
-          {t('plugins.cached')}
+          <ZhHeadingText>{t('plugins.cached')}</ZhHeadingText>
         </h2>
-        {loading && !data ? (
+        {loading && !data && !error ? (
           <div className="flex flex-col gap-2 py-4" data-testid="plugins-loading">
             <Skeleton className="h-9 w-full rounded-md" />
             <Skeleton className="h-9 w-full rounded-md" />
             <Skeleton className="h-9 w-full rounded-md" />
           </div>
         ) : error && !data ? (
-          <div className="flex flex-col gap-3 py-4" data-testid="plugins-error">
-            <ErrorFeedbackPanel error={error} />
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={loading}
-                onClick={() => void loadPlugins(true)}
-              >
-                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                {t('common.retry')}
-              </Button>
-            </div>
-          </div>
+          <FailedState
+            size="page"
+            data-testid="plugins-error"
+            error={error}
+            title={t('empty.plugins_failed')}
+            onRetry={() => void loadPlugins(true)}
+            retrying={loading}
+          />
         ) : !data || data.plugins.length === 0 ? (
-          <Empty className="py-10" data-testid="plugins-empty-cached">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
-              </EmptyMedia>
-              <EmptyTitle>{t('plugins.empty_cached')}</EmptyTitle>
-            </EmptyHeader>
-          </Empty>
+          <EmptyState
+            size="card"
+            data-testid="plugins-empty-cached"
+            icon={{ name: 'puzzle', tone: isEphemeral ? 'neutral' : 'accent' }}
+            title={t('plugins.empty_cached')}
+            actions={
+              !isEphemeral
+                ? [
+                    {
+                      label: t('plugins.load_custom'),
+                      onClick: () => setLoadOpen(true),
+                      variant: 'ghost',
+                    },
+                  ]
+                : undefined
+            }
+          />
         ) : (
           <Table data-testid="plugins-cached-table">
             <TableHeader>
@@ -533,14 +612,14 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                     <TooltipLabel content={p.SHA256Hex} touchBehavior="tap">
                       <span
                         tabIndex={0}
-                        className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                        className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                       >
                         {p.SHA256Hex.slice(0, 16)}
                       </span>
                     </TooltipLabel>
                   </TableCell>
                   <TableCell className="pr-2 text-right">
-                    <div className="flex items-center justify-end gap-1.5">
+                    <div className="flex items-center justify-end gap-2">
                       <Button
                         size="xs"
                         variant="outline"
@@ -556,7 +635,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                         variant="destructive-ghost"
                         data-testid={`unload-plugin-${p.PluginID}`}
                         disabled={Boolean(busyKey)}
-                        onClick={() => handleUnload(p.PluginID)}
+                        onClick={() => setUnloadTarget(p.PluginID)}
                       >
                         {t('plugins.unload')}
                       </Button>
@@ -581,6 +660,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
             setCustomFileName('');
             setCustomPayloadB64('');
             setCustomPayloadBytes(0);
+            setLoadCustomError('');
           }
         }}
       >
@@ -588,6 +668,12 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
           <DialogHeader>
             <DialogTitle>{t('plugins.load_modal_title')}</DialogTitle>
           </DialogHeader>
+          {loadCustomError && (
+            <Alert variant="destructive" data-testid="load-custom-plugin-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{loadCustomError}</AlertDescription>
+            </Alert>
+          )}
           <form onSubmit={handleLoadCustomSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
@@ -690,7 +776,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                 <span>{t('plugins.kv_args')}</span>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
                   onClick={() =>
                     setInvokeArgs((prev) => [...prev, { id: Date.now(), key: '', value: '' }])
                   }
@@ -699,38 +785,42 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
                   {t('plugins.add_arg')}
                 </button>
               </div>
-              {invokeArgs.map((row) => (
-                <div key={row.id} className="flex items-center gap-1.5">
-                  <Input
-                    className="h-7 w-36 font-mono text-xs"
-                    placeholder={t('plugins.arg_key_placeholder')}
-                    value={row.key}
-                    onChange={(e) =>
-                      setInvokeArgs((prev) =>
-                        prev.map((x) => (x.id === row.id ? { ...x, key: e.target.value } : x))
-                      )
-                    }
-                  />
-                  <Input
-                    className="h-7 min-w-0 flex-1 font-mono text-xs"
-                    placeholder={t('plugins.arg_value_placeholder')}
-                    value={row.value}
-                    onChange={(e) =>
-                      setInvokeArgs((prev) =>
-                        prev.map((x) => (x.id === row.id ? { ...x, value: e.target.value } : x))
-                      )
-                    }
-                  />
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    onClick={() => setInvokeArgs((prev) => prev.filter((x) => x.id !== row.id))}
-                  >
-                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
-                  </Button>
-                </div>
-              ))}
+              {invokeArgs.length === 0 ? (
+                <EmptyState size="row" title={t('empty.plugin_args')} />
+              ) : (
+                invokeArgs.map((row) => (
+                  <div key={row.id} className="flex items-center gap-2">
+                    <Input
+                      className="h-7 w-36 font-mono text-xs"
+                      placeholder={t('plugins.arg_key_placeholder')}
+                      value={row.key}
+                      onChange={(e) =>
+                        setInvokeArgs((prev) =>
+                          prev.map((x) => (x.id === row.id ? { ...x, key: e.target.value } : x))
+                        )
+                      }
+                    />
+                    <Input
+                      className="h-7 min-w-0 flex-1 font-mono text-xs"
+                      placeholder={t('plugins.arg_value_placeholder')}
+                      value={row.value}
+                      onChange={(e) =>
+                        setInvokeArgs((prev) =>
+                          prev.map((x) => (x.id === row.id ? { ...x, value: e.target.value } : x))
+                        )
+                      }
+                    />
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      onClick={() => setInvokeArgs((prev) => prev.filter((x) => x.id !== row.id))}
+                    >
+                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
+                  </div>
+                ))
+              )}
             </div>
 
             {invokeError && (
@@ -741,7 +831,7 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
             )}
 
             {invokeResult && (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
                   <span>
                     cache_hit={invokeResult.cache_hit ? '1' : '0'} · {invokeResult.duration_ms} ms
@@ -767,9 +857,52 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
         </DialogContent>
       </Dialog>
 
+      {/* Unload Single Plugin Confirmation */}
+      <AlertDialog
+        open={Boolean(unloadTarget)}
+        onOpenChange={(open) => {
+          if (!open && !busyKey) setUnloadTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="plugins-unload-one-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('plugins.unload_one_title', { id: unloadTarget || '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('plugins.unload_one_desc', {
+                id: unloadTarget || '',
+                name: site.name,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={Boolean(busyKey)} onClick={() => setUnloadTarget(null)}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={Boolean(busyKey)}
+              data-testid="plugins-confirm-unload-one-btn"
+              onClick={() => {
+                if (unloadTarget) void handleUnload(unloadTarget);
+              }}
+            >
+              {Boolean(busyKey) && <Spinner data-icon="inline-start" />}
+              {t('plugins.unload')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Unload All Confirmation */}
-      <AlertDialog open={unloadAllConfirm} onOpenChange={setUnloadAllConfirm}>
-        <AlertDialogContent>
+      <AlertDialog
+        open={unloadAllConfirm}
+        onOpenChange={(open) => {
+          if (!open && !busyKey) setUnloadAllConfirm(false);
+        }}
+      >
+        <AlertDialogContent data-testid="plugins-unload-all-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('plugins.unload_all_title')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -780,8 +913,14 @@ export const PluginsView: React.FC<Props> = ({ site, offlineCachedMode = false }
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => handleUnload('*')}>
+            <AlertDialogCancel disabled={Boolean(busyKey)}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={Boolean(busyKey)}
+              data-testid="plugins-confirm-unload-all-btn"
+              onClick={() => void handleUnload('*')}
+            >
+              {busyKey === 'unload:*' && <Spinner data-icon="inline-start" />}
               {t('plugins.unload_all')}
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -19,7 +19,7 @@ function renderInlineCode(
           <code
             role="button"
             tabIndex={0}
-            className="cursor-pointer rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-primary/15 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+            className="cursor-pointer rounded-sm bg-muted px-2 py-1 font-mono text-[11px] text-foreground transition-colors hover:bg-primary/15 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
             onClick={async () => {
               if (await copyText(code)) {
                 pushToast(copiedMsg, 'success');
@@ -56,7 +56,7 @@ export const GuideStepsBox: React.FC<{
 
   return (
     <div
-      className={`flex flex-col gap-2.5 overflow-auto rounded-md border border-border/60 bg-muted/30 p-3.5 text-xs leading-relaxed text-foreground ${maxHeightClass}`}
+      className={`flex flex-col gap-3 overflow-auto rounded-xl border border-border/60 bg-muted/30 p-3 text-xs leading-relaxed text-foreground ${maxHeightClass}`}
       data-testid={testId}
     >
       {lines.map((line, idx) => {
@@ -70,7 +70,7 @@ export const GuideStepsBox: React.FC<{
         const stepMatch = line.match(/^(\d+)\.\s+(.*)$/);
         if (stepMatch) {
           return (
-            <div key={idx} className="flex items-start gap-2.5">
+            <div key={idx} className="flex items-start gap-3">
               <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-[10px] font-semibold text-primary">
                 {stepMatch[1]}
               </span>

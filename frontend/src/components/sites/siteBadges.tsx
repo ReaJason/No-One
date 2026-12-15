@@ -1,4 +1,5 @@
 import type { TranslateFn } from '@/lib/i18n';
+import { isNativeWebSocketSite } from '@/lib/trafficProfile';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { Site } from '@/types';
 
@@ -7,7 +8,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'connected':
       return (
         <span
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-status-ok"
+          className="inline-flex items-center gap-2 text-xs font-medium text-status-ok"
           data-testid={`site-status-${site.id}`}
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-ok" />
@@ -17,7 +18,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'offline':
       return (
         <span
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-destructive"
+          className="inline-flex items-center gap-2 text-xs font-medium text-destructive"
           data-testid={`site-status-${site.id}`}
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-destructive" />
@@ -27,7 +28,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'archived':
       return (
         <span
-          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          className="inline-flex items-center gap-2 text-xs text-muted-foreground"
           data-testid={`site-status-${site.id}`}
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
@@ -37,7 +38,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'credential_unbound':
       return (
         <span
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-status-warn"
+          className="inline-flex items-center gap-2 text-xs font-medium text-status-warn"
           data-testid={`site-status-${site.id}`}
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-warn" />
@@ -47,7 +48,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     default:
       return (
         <span
-          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          className="inline-flex items-center gap-2 text-xs text-muted-foreground"
           data-testid={`site-status-${site.id}`}
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
@@ -65,10 +66,22 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
           {t('sites.tls_http')}
         </span>
       );
+    case 'ws':
+      return (
+        <span className="font-mono text-xs text-muted-foreground" data-testid={`site-tls-${site.id}`}>
+          {t('sites.tls_ws')}
+        </span>
+      );
     case 'https_insecure':
       return (
         <span className="font-mono text-xs text-status-warn" data-testid={`site-tls-${site.id}`}>
           {t('sites.tls_insecure')}
+        </span>
+      );
+    case 'wss_insecure':
+      return (
+        <span className="font-mono text-xs text-status-warn" data-testid={`site-tls-${site.id}`}>
+          {t('sites.tls_wss_insecure')}
         </span>
       );
     case 'https_custom_ca':
@@ -77,10 +90,22 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
           {t('sites.tls_custom_ca')}
         </span>
       );
+    case 'wss_custom_ca':
+      return (
+        <span className="font-mono text-xs text-status-ok" data-testid={`site-tls-${site.id}`}>
+          {t('sites.tls_wss_custom_ca')}
+        </span>
+      );
     case 'https_strict':
       return (
         <span className="font-mono text-xs text-status-ok" data-testid={`site-tls-${site.id}`}>
           {t('sites.tls_strict')}
+        </span>
+      );
+    case 'wss_strict':
+      return (
+        <span className="font-mono text-xs text-status-ok" data-testid={`site-tls-${site.id}`}>
+          {t('sites.tls_wss_strict')}
         </span>
       );
     default:
@@ -101,11 +126,61 @@ export function renderProxyBadge(site: Site, t: TranslateFn) {
     <TooltipLabel content={display} side="top" touchBehavior="tap">
       <span
         tabIndex={0}
-        className="rounded-xs font-mono text-xs text-sidebar-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+        className="rounded-sm font-mono text-xs text-sidebar-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
         data-testid={`site-proxy-${site.id}`}
       >
         {t('sites.proxy_badge', { scheme: normalizedScheme })}
       </span>
     </TooltipLabel>
+  );
+}
+
+export function renderCapabilityBadges(site: Site, t: TranslateFn) {
+  const cap = site.capabilities;
+  if (!cap) return null;
+  const resident = cap.capabilities.memory_resident;
+  const cacheStore = cap.capabilities.local_cache_store;
+  const reactive = Boolean(cap.runtime.reactive);
+  const transport = site.active_transport || (isNativeWebSocketSite(site) ? 'websocket' : 'unary_http');
+
+  return (
+    <span className="inline-flex items-center gap-1" data-testid={`site-capabilities-${site.id}`}>
+      <span
+        className="rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground"
+        data-testid={`site-cap-mode-${site.id}`}
+      >
+        {resident ? t('sites.cap_resident') : t('sites.cap_stateless')}
+      </span>
+      <span
+        className={transport === 'unary_http'
+          ? 'rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground'
+          : 'rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary'}
+        data-testid={`site-cap-transport-${site.id}`}
+      >
+        {transport === 'websocket'
+          ? t('sites.transport_websocket')
+          : transport === 'grpc_stream'
+          ? t('sites.transport_grpc_stream')
+          : transport === 'http_duplex'
+          ? t('sites.transport_http_duplex')
+          : t('sites.transport_unary_http')}
+      </span>
+      {cacheStore && cacheStore !== 'none' && (
+        <span
+          className="rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground"
+          data-testid={`site-cap-cache-${site.id}`}
+        >
+          {t('sites.cap_cache', { store: cacheStore })}
+        </span>
+      )}
+      {reactive && (
+        <span
+          className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary"
+          data-testid={`site-cap-reactive-${site.id}`}
+        >
+          {t('sites.cap_reactive')}
+        </span>
+      )}
+    </span>
   );
 }

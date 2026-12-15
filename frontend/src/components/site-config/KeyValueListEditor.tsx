@@ -7,6 +7,7 @@ import {
   Delete02Icon,
 } from '@hugeicons/core-free-icons';
 
+import { EmptyState } from '@/components/empty/EmptyState';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
@@ -97,6 +98,8 @@ interface Props {
   onRemoveRow: (id: number) => void;
   presets?: KeyValuePreset[];
   onAddPreset?: (name: string, value: string) => void;
+  emptyTitle: string;
+  helperNote?: string;
   emptyHint?: string;
   namePlaceholder: string;
   valuePlaceholder: string;
@@ -123,6 +126,8 @@ export const KeyValueListEditor: React.FC<Props> = ({
   onRemoveRow,
   presets,
   onAddPreset,
+  emptyTitle,
+  helperNote,
   emptyHint,
   namePlaceholder,
   valuePlaceholder,
@@ -141,13 +146,14 @@ export const KeyValueListEditor: React.FC<Props> = ({
   const { t } = useI18n();
   const activeCount = rows.filter((r) => r.name.trim()).length;
   const validation = validateKeyValueRows(rows, caseInsensitiveKeys);
+  const resolvedEmptyTitle = emptyTitle || emptyHint || '';
 
   return (
-    <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
+    <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           onClick={onToggleExpanded}
           data-testid={toggleTestId}
           aria-expanded={expanded}
@@ -160,12 +166,12 @@ export const KeyValueListEditor: React.FC<Props> = ({
           />
           <span className="truncate">{title}</span>
           {activeCount > 0 && (
-            <span className="rounded-sm bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] text-primary">
+            <span className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] text-primary">
               {activeCount}
             </span>
           )}
           {validation.hasEmptyKey && (
-            <span className="rounded-sm bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+            <span className="rounded-sm bg-destructive/15 px-2 py-1 text-[10px] font-medium text-destructive">
               {t('modal.kv_invalid_badge')}
             </span>
           )}
@@ -174,7 +180,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
         {expanded && (
           <button
             type="button"
-            className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[11px] font-medium text-primary hover:underline"
             data-testid={addTestId}
             onClick={onAddRow}
           >
@@ -185,15 +191,15 @@ export const KeyValueListEditor: React.FC<Props> = ({
       </div>
 
       {expanded && (
-        <div id={editorId} className="flex flex-col gap-2 pt-0.5" data-testid={editorTestId}>
+        <div id={editorId} className="flex flex-col gap-2 pt-1" data-testid={editorTestId}>
           {presets && presets.length > 0 && onAddPreset && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-muted-foreground">{t('modal.presets')}</span>
               {presets.map((preset) => (
                 <button
                   key={preset.name}
                   type="button"
-                  className="cursor-pointer rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                  className="cursor-pointer rounded-sm border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
                   onClick={() => onAddPreset(preset.name, preset.value)}
                 >
                   {preset.label}
@@ -202,15 +208,19 @@ export const KeyValueListEditor: React.FC<Props> = ({
             </div>
           )}
 
+          {helperNote && (
+            <p className="text-[11px] text-muted-foreground">{helperNote}</p>
+          )}
+
           {rows.length === 0 ? (
-            emptyHint ? <p className="text-[11px] text-muted-foreground">{emptyHint}</p> : null
+            <EmptyState size="row" className="px-0" title={resolvedEmptyTitle} />
           ) : (
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2">
               {rows.map((row, idx) => {
                 const isEmptyKey = validation.emptyKeyIds.has(row.id);
                 const isDupKey = validation.duplicateKeyIds.has(row.id);
                 return (
-                  <div key={row.id} className="flex items-center gap-1.5">
+                  <div key={row.id} className="flex items-center gap-2">
                     <Input
                       className="h-7 w-36 shrink-0 font-mono text-[11px]"
                       data-testid={`${rowNameTestIdPrefix}-${idx}`}

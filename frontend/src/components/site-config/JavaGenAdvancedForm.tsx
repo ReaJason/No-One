@@ -17,9 +17,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
-import { Switch } from '@/components/ui/switch';
 import {
   DisabledTooltipWrapper,
   TooltipGroup,
@@ -49,7 +50,6 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<
     { id: 'jakarta_listener', labelKey: 'modal.javagen_component_jakarta_listener' },
     { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
     { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
-    { id: 'upgrade', labelKey: 'modal.javagen_component_upgrade' },
     { id: 'agent_filter_chain', labelKey: 'modal.javagen_component_agent_filter_chain' },
     {
       id: 'catalina_agent_context_valve',
@@ -106,7 +106,6 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<
     { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
     { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
   ],
-  struts2: [{ id: 'struts2_action', labelKey: 'modal.javagen_component_struts2_action' }],
 };
 
 const JAVA_CONTAINER_LABELS: Record<string, string> = {
@@ -115,7 +114,6 @@ const JAVA_CONTAINER_LABELS: Record<string, string> = {
   spring_webflux: 'Spring WebFlux',
   jetty: 'Jetty',
   undertow: 'Undertow',
-  struts2: 'Struts2',
 };
 
 const JAVA_CONTAINER_OPTIONS = Object.keys(JAVA_COMPONENTS_BY_CONTAINER).map((value) => ({
@@ -145,7 +143,6 @@ function componentIdForShellType(container: JavaContainer, shellType: string): J
     JakartaListener: 'jakarta_listener',
     Servlet: 'servlet',
     JakartaServlet: 'jakarta_servlet',
-    Upgrade: 'upgrade',
     AgentFilterChain: 'agent_filter_chain',
     AgentContextValve: 'catalina_agent_context_valve',
     RawWebSocket: 'raw_websocket',
@@ -161,7 +158,6 @@ function componentIdForShellType(container: JavaContainer, shellType: string): J
     WebFilter: 'spring_webflux_filter',
     HandlerMethod: 'spring_webflux_handler_method',
     HandlerFunction: 'spring_webflux_handler_function',
-    Action: 'struts2_action',
   };
   if (normalized === 'NettyHandler') {
     return container === 'xxljob' ? 'xxljob_netty_handler' : 'spring_webflux_netty_handler';
@@ -179,7 +175,6 @@ function labelKeyForComponent(component: JavaComponent): string {
     jakarta_listener: 'modal.javagen_component_jakarta_listener',
     servlet: 'modal.javagen_component_servlet',
     jakarta_servlet: 'modal.javagen_component_jakarta_servlet',
-    upgrade: 'modal.javagen_component_upgrade',
     agent_filter_chain: 'modal.javagen_component_agent_filter_chain',
     catalina_agent_context_valve: 'modal.javagen_component_agent_context_valve',
     raw_websocket: 'modal.javagen_component_raw_websocket',
@@ -197,7 +192,6 @@ function labelKeyForComponent(component: JavaComponent): string {
     spring_webflux_handler_method: 'modal.javagen_component_handler_method',
     spring_webflux_handler_function: 'modal.javagen_component_handler_function',
     xxljob_netty_handler: 'modal.javagen_component_netty_handler',
-    struts2_action: 'modal.javagen_component_struts2_action',
   };
   return keys[component] || component;
 }
@@ -217,7 +211,6 @@ function componentUrlPattern(component: JavaComponent): string | undefined {
     component === 'jakarta_servlet' ||
     component === 'spring_controller' ||
     component === 'spring_jakarta_controller' ||
-    component === 'struts2_action' ||
     component === 'spring_webflux_handler_method' ||
     component === 'spring_webflux_handler_function'
   ) {
@@ -329,6 +322,7 @@ export function defaultJavaOptions(): JavaGenOptions {
 
 interface Props {
   javaGenAvailable: boolean;
+  javaGenStatusLoading?: boolean;
   javaGenPackers: JavaPackerCategory[];
   javaGenServers: JavaGenServer[];
   javaGenMode: 'builtin' | 'advanced';
@@ -359,7 +353,7 @@ const InfoTooltip: React.FC<{ label: string; text: string }> = ({ label, text })
   );
 };
 
-const SwitchRow: React.FC<{
+const CheckboxRow: React.FC<{
   id: string;
   testId?: string;
   icon: IconSvgElement;
@@ -369,8 +363,14 @@ const SwitchRow: React.FC<{
   onCheckedChange: (checked: boolean) => void;
   children?: React.ReactNode;
 }> = ({ id, testId, icon, label, checked, expanded = false, onCheckedChange, children }) => (
-  <div className="flex flex-col gap-2.5">
-    <div className="flex items-center justify-between gap-3">
+  <div className="flex flex-col gap-3">
+    <div className="flex items-center gap-2.5">
+      <Checkbox
+        id={id}
+        data-testid={testId}
+        checked={checked}
+        onCheckedChange={(value) => onCheckedChange(Boolean(value))}
+      />
       <label
         htmlFor={id}
         className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
@@ -378,12 +378,6 @@ const SwitchRow: React.FC<{
         <HugeiconsIcon icon={icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
         <span>{label}</span>
       </label>
-      <Switch
-        id={id}
-        data-testid={testId}
-        checked={checked}
-        onCheckedChange={(value) => onCheckedChange(Boolean(value))}
-      />
     </div>
     {expanded && children}
   </div>
@@ -469,7 +463,7 @@ const JavaGenTrafficGateSection: React.FC<{
 
   return (
     <div
-      className="overflow-hidden rounded-md border border-border/80 bg-muted/15"
+      className="overflow-hidden rounded-xl border border-border/80 bg-muted/15"
       data-testid="javagen-traffic-gate-section"
     >
       <button
@@ -479,7 +473,7 @@ const JavaGenTrafficGateSection: React.FC<{
         onClick={() => setOpen((v) => !v)}
         className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40"
       >
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-2">
           <HugeiconsIcon
             icon={open ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
@@ -497,24 +491,23 @@ const JavaGenTrafficGateSection: React.FC<{
 
       {open && (
         <div
-          className="flex flex-col gap-3 border-t border-border/70 px-3.5 py-3"
+          className="flex flex-col gap-3 border-t border-border/70 px-4 py-3"
           data-testid="javagen-traffic-gate-content"
         >
           <FieldDescription>{t('modal.javagen_traffic_gate_desc')}</FieldDescription>
 
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor="javagen-traffic-mode-select">
+          <Field className="gap-2">
+            <FieldLabel id="javagen-traffic-mode-label">
               {t('modal.javagen_gate_mode')}
             </FieldLabel>
-            <NativeSelect
-              id="javagen-traffic-mode-select"
-              aria-label={t('modal.javagen_traffic_gate')}
-              data-testid="javagen-traffic-mode"
+            <SegmentedControl
               size="sm"
-              className="w-full sm:w-1/2"
+              aria-labelledby="javagen-traffic-mode-label"
+              data-testid="javagen-traffic-mode"
               value={gateMode}
-              onChange={(e) => {
-                const mode = e.target.value as JavaTrafficMatchMode;
+              onValueChange={(next) => {
+                const mode = next as JavaTrafficMatchMode;
+                if (mode === 'none' && !isStandalone) return;
                 onChangeOpts((prev) => ({
                   ...prev,
                   traffic_match:
@@ -528,19 +521,29 @@ const JavaGenTrafficGateSection: React.FC<{
                 }));
               }}
             >
-              <NativeSelectOption value="header">{t('modal.javagen_gate_header')}</NativeSelectOption>
-              <NativeSelectOption value="req_param">
+              <SegmentedControlItem value="header" data-testid="javagen-traffic-mode-header">
+                {t('modal.javagen_gate_header')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="req_param" data-testid="javagen-traffic-mode-req_param">
                 {t('modal.javagen_gate_query')}
-              </NativeSelectOption>
-              {isStandalone && (
-                <NativeSelectOption value="none">{t('modal.javagen_gate_none')}</NativeSelectOption>
-              )}
-            </NativeSelect>
+              </SegmentedControlItem>
+              <DisabledTooltipWrapper
+                reason={!isStandalone ? t('modal.javagen_gate_none_disabled') : undefined}
+              >
+                <SegmentedControlItem
+                  value="none"
+                  data-testid="javagen-traffic-mode-none"
+                  disabled={!isStandalone}
+                >
+                  {t('modal.javagen_gate_none')}
+                </SegmentedControlItem>
+              </DisabledTooltipWrapper>
+            </SegmentedControl>
           </Field>
 
           {gateMode !== 'none' && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field className="gap-1.5">
+              <Field className="gap-2">
                 <FieldLabel htmlFor="javagen-traffic-name-input">
                   {t('modal.javagen_gate_name')}
                 </FieldLabel>
@@ -552,7 +555,7 @@ const JavaGenTrafficGateSection: React.FC<{
                   onChange={(e) => updateTrafficField('name', e.target.value)}
                 />
               </Field>
-              <Field className="gap-1.5">
+              <Field className="gap-2">
                 <FieldLabel htmlFor="javagen-traffic-value-input">
                   {t('modal.javagen_gate_value')}
                 </FieldLabel>
@@ -594,6 +597,10 @@ const JavaGenBuildOptionsSection: React.FC<{
   const { t } = useI18n();
   const hasCustomClassNames = Boolean(javaOpts.class_name || javaOpts.injector_helper_class_name);
   const [autoClassName, setAutoClassName] = useState(() => !hasCustomClassNames);
+  const [draftClassNames, setDraftClassNames] = useState<{
+    class_name?: string;
+    injector_helper_class_name?: string;
+  }>({});
   const customizedCount = countCustomizedBuildOptions(javaOpts, autoClassName);
   const [open, setOpen] = useState(() => customizedCount > 0);
 
@@ -610,7 +617,7 @@ const JavaGenBuildOptionsSection: React.FC<{
   }, [customizedCount]);
 
   return (
-    <div className="overflow-hidden rounded-md border border-border/80 bg-muted/15">
+    <div className="overflow-hidden rounded-xl border border-border/80 bg-muted/15">
       <button
         type="button"
         data-testid="javagen-build-options-toggle"
@@ -618,7 +625,7 @@ const JavaGenBuildOptionsSection: React.FC<{
         onClick={() => setOpen((v) => !v)}
         className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40"
       >
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-2">
           <HugeiconsIcon
             icon={open ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
@@ -629,7 +636,7 @@ const JavaGenBuildOptionsSection: React.FC<{
         <span
           className={
             customizedCount > 0
-              ? 'rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary'
+              ? 'rounded-sm bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary'
               : 'font-mono text-[10px] text-muted-foreground'
           }
           data-testid="javagen-build-options-badge"
@@ -642,10 +649,10 @@ const JavaGenBuildOptionsSection: React.FC<{
 
       {open && (
         <div
-          className="flex flex-col gap-3 border-t border-border/70 px-3.5 py-3"
+          className="flex flex-col gap-3 border-t border-border/70 px-4 py-3"
           data-testid="javagen-build-options-content"
         >
-          <SwitchRow
+          <CheckboxRow
             id="javagen-auto-class-name"
             testId="javagen-auto-class-name-switch"
             icon={ShuffleIcon}
@@ -655,10 +662,21 @@ const JavaGenBuildOptionsSection: React.FC<{
             onCheckedChange={(checked) => {
               setAutoClassName(checked);
               if (checked) {
+                setDraftClassNames({
+                  class_name: javaOpts.class_name,
+                  injector_helper_class_name: javaOpts.injector_helper_class_name,
+                });
                 onChangeOpts((prev) => ({
                   ...prev,
                   class_name: undefined,
                   injector_helper_class_name: undefined,
+                }));
+              } else if (draftClassNames.class_name || draftClassNames.injector_helper_class_name) {
+                onChangeOpts((prev) => ({
+                  ...prev,
+                  class_name: draftClassNames.class_name || prev.class_name,
+                  injector_helper_class_name:
+                    draftClassNames.injector_helper_class_name || prev.injector_helper_class_name,
                 }));
               }
             }}
@@ -702,9 +720,9 @@ const JavaGenBuildOptionsSection: React.FC<{
                 />
               </Field>
             </div>
-          </SwitchRow>
+          </CheckboxRow>
 
-          <SwitchRow
+          <CheckboxRow
             id="javagen-obfuscation"
             testId="javagen-obfuscation-switch"
             icon={GhostIcon}
@@ -716,44 +734,53 @@ const JavaGenBuildOptionsSection: React.FC<{
             }
           >
             <div className="pl-6">
-              <Field>
-                <FieldLabel htmlFor="javagen-obfuscation-scope">
+              <Field className="gap-2">
+                <FieldLabel id="javagen-obfuscation-scope-label">
                   {t('modal.javagen_obfuscation_scope')}
                 </FieldLabel>
-                <NativeSelect
-                  id="javagen-obfuscation-scope"
+                <RadioGroup
+                  aria-labelledby="javagen-obfuscation-scope-label"
                   data-testid="javagen-obfuscation-scope"
-                  className="w-full sm:w-1/2"
                   value={javaOpts.obfuscation_scope || 'ALL'}
-                  onChange={(e) =>
+                  onValueChange={(next) =>
                     onChangeOpts((prev) => ({
                       ...prev,
-                      obfuscation_scope: e.target.value as JavaGenOptions['obfuscation_scope'],
+                      obfuscation_scope: next as JavaGenOptions['obfuscation_scope'],
                     }))
                   }
                 >
-                  <NativeSelectOption value="ALL">{t('modal.obf_scope_all')}</NativeSelectOption>
-                  <NativeSelectOption value="MEMSHELL_INJECTOR">
-                    {t('modal.obf_scope_memshell_injector')}
-                  </NativeSelectOption>
-                  <NativeSelectOption value="INJECTOR">
-                    {t('modal.obf_scope_injector')}
-                  </NativeSelectOption>
-                  <NativeSelectOption value="MEMSHELL">
-                    {t('modal.obf_scope_memshell')}
-                  </NativeSelectOption>
-                </NativeSelect>
+                  <RadioOption
+                    value="ALL"
+                    testId="javagen-obf-scope-ALL"
+                    label={t('modal.obf_scope_all')}
+                    description={t('modal.obf_scope_all_desc')}
+                  />
+                  <RadioOption
+                    value="MEMSHELL_INJECTOR"
+                    testId="javagen-obf-scope-MEMSHELL_INJECTOR"
+                    label={t('modal.obf_scope_memshell_injector')}
+                    description={t('modal.obf_scope_memshell_injector_desc')}
+                  />
+                  <RadioOption
+                    value="INJECTOR"
+                    testId="javagen-obf-scope-INJECTOR"
+                    label={t('modal.obf_scope_injector')}
+                    description={t('modal.obf_scope_injector_desc')}
+                  />
+                  <RadioOption
+                    value="MEMSHELL"
+                    testId="javagen-obf-scope-MEMSHELL"
+                    label={t('modal.obf_scope_memshell')}
+                    description={t('modal.obf_scope_memshell_desc')}
+                  />
+                </RadioGroup>
               </Field>
             </div>
-          </SwitchRow>
+          </CheckboxRow>
 
           <Separator />
 
-          <TooltipGroup
-            side="top"
-            sideOffset={4}
-            className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2"
-          >
+          <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-2.5">
             <CheckboxOption
               id="javagen-debug"
               checked={Boolean(javaOpts.debug)}
@@ -804,6 +831,7 @@ const JavaGenBuildOptionsSection: React.FC<{
 
 export const JavaGenAdvancedForm: React.FC<Props> = ({
   javaGenAvailable,
+  javaGenStatusLoading = false,
   javaGenPackers,
   javaGenServers,
   javaGenMode,
@@ -860,8 +888,8 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
   const formBody = javaGenAvailable && javaGenMode === 'advanced' && (
     <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <Field className="gap-1.5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field className="gap-2">
           <FieldLabel htmlFor="javagen-container-select">
             <span>
               {t('modal.javagen_container')}
@@ -892,7 +920,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </NativeSelect>
         </Field>
 
-        <Field className="gap-1.5">
+        <Field className="gap-2">
           <FieldLabel htmlFor="javagen-server-version-input">
             {t('modal.javagen_server_version')}
           </FieldLabel>
@@ -911,7 +939,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           />
         </Field>
 
-        <Field className="gap-1.5">
+        <Field className="gap-2">
           <FieldLabel htmlFor="javagen-component-select">
             <span>
               {t('modal.javagen_component')}
@@ -937,7 +965,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </NativeSelect>
         </Field>
 
-        <Field className="gap-1.5">
+        <Field className="gap-2">
           <FieldLabel htmlFor="javagen-target-jdk-select">
             {t('modal.javagen_target_jdk')}
           </FieldLabel>
@@ -958,7 +986,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
         </Field>
 
         {hasUrlPattern ? (
-          <Field className="gap-1.5 sm:col-span-2">
+          <Field className="gap-2 sm:col-span-2">
             <FieldLabel htmlFor="javagen-url-pattern-input">
               {t('modal.javagen_url_pattern')}
             </FieldLabel>
@@ -972,11 +1000,11 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             />
           </Field>
         ) : (
-          <Field className="gap-1.5 sm:col-span-2">
+          <Field className="gap-2 sm:col-span-2">
             <FieldLabel className="text-muted-foreground">
               {t('modal.javagen_url_pattern')}
             </FieldLabel>
-            <div className="flex h-8 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-2.5 text-[11px] text-muted-foreground">
+            <div className="flex h-8 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-3 text-[11px] text-muted-foreground">
               <TruncatedTooltip content={urlPatternHint} className="min-w-0 flex-1">
                 {urlPatternHint}
               </TruncatedTooltip>
@@ -987,7 +1015,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
       <Separator />
 
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-3">
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           {t('modal.gate_precedence_note')}
         </p>
@@ -1006,7 +1034,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
       <Separator />
 
       <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-2.5" data-testid="javagen-packaging-section">
+        <div className="flex flex-col gap-3" data-testid="javagen-packaging-section">
           <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
             <HugeiconsIcon
               icon={PackageIcon}
@@ -1022,7 +1050,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           />
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           {isDirty && hasGenerated && (
             <span className="text-[11px] text-status-warn" data-testid="javagen-dirty-hint">
               {t('modal.javagen_dirty_hint')}
@@ -1062,10 +1090,12 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     </div>
   );
 
+  const showJavaGenUnavailable = !javaGenStatusLoading && !javaGenAvailable;
+
   if (hideModeHeader) {
     return (
       <>
-        {!javaGenAvailable && (
+        {showJavaGenUnavailable && (
           <p className="text-xs text-muted-foreground" data-testid="javagen-unavailable-hint">
             {t('modal.javagen_unavailable')}
           </p>
@@ -1079,25 +1109,27 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-semibold text-foreground">{t('modal.javagen_mode')}</span>
-        <div className="inline-flex items-center gap-0.5 rounded-md bg-muted/60 p-0.5">
+        <div className="inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/60 p-1">
           <Button
             type="button"
             size="xs"
             variant={javaGenMode === 'builtin' ? 'default' : 'ghost'}
+            aria-pressed={javaGenMode === 'builtin'}
             data-testid="javagen-mode-builtin"
             onClick={() => onChangeMode('builtin')}
           >
             {t('modal.javagen_builtin')}
           </Button>
           <DisabledTooltipWrapper
-            reason={!javaGenAvailable ? t('modal.javagen_unavailable') : undefined}
+            reason={showJavaGenUnavailable ? t('modal.javagen_unavailable') : undefined}
           >
             <Button
               type="button"
               size="xs"
               variant={javaGenMode === 'advanced' ? 'default' : 'ghost'}
+              aria-pressed={javaGenMode === 'advanced'}
               data-testid="javagen-mode-advanced"
-              disabled={!javaGenAvailable}
+              disabled={javaGenStatusLoading || !javaGenAvailable}
               onClick={() => onChangeMode('advanced')}
             >
               {t('modal.javagen_advanced')}
@@ -1106,7 +1138,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
         </div>
       </div>
 
-      {!javaGenAvailable && (
+      {showJavaGenUnavailable && (
         <span className="text-[11px] text-muted-foreground" data-testid="javagen-unavailable-hint">
           {t('modal.javagen_unavailable')}
         </span>

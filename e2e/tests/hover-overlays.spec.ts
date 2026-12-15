@@ -27,13 +27,13 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-    const localeBtn = page.getByTestId('locale-switcher');
-    const themeBtn = page.getByTestId('theme-switcher');
+    const systemBtn = page.getByTestId('theme-option-system');
+    const darkBtn = page.getByTestId('theme-option-dark');
     const githubLink = page.getByTestId('github-link');
     const tooltip = page.getByRole('tooltip');
 
-    const localeBox = (await localeBtn.boundingBox())!;
-    const themeBox = (await themeBtn.boundingBox())!;
+    const systemBox = (await systemBtn.boundingBox())!;
+    const darkBox = (await darkBtn.boundingBox())!;
     const githubBox = (await githubLink.boundingBox())!;
 
     const center = (b: { x: number; y: number; width: number; height: number }) => ({
@@ -42,9 +42,9 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     });
 
     // 1. Fast sweep across the toolbar opens no labels.
-    await page.mouse.move(center(localeBox).x, center(localeBox).y);
+    await page.mouse.move(center(systemBox).x, center(systemBox).y);
     await page.waitForTimeout(80);
-    await page.mouse.move(center(themeBox).x, center(themeBox).y);
+    await page.mouse.move(center(darkBox).x, center(darkBox).y);
     await page.waitForTimeout(80);
     await page.mouse.move(center(githubBox).x, center(githubBox).y);
     await page.waitForTimeout(80);
@@ -53,26 +53,21 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await expect(tooltip).toHaveCount(0);
 
     // 2. Resting on one button opens after 500ms (not yet open at 260ms).
-    await page.mouse.move(center(localeBox).x, center(localeBox).y);
+    await page.mouse.move(center(systemBox).x, center(systemBox).y);
     await page.waitForTimeout(260);
     await expect(tooltip).toHaveCount(0);
 
     await expect(tooltip).toBeVisible({ timeout: 1_000 });
     const firstPopupId = await tooltip.getAttribute('id');
     expect(firstPopupId).toBeTruthy();
-    await expect(localeBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
+    await expect(systemBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
 
-    // 3. Moving across the 2px gap into sibling triggers swaps text in place using the same popup.
-    const gapX = (localeBox.x + localeBox.width + themeBox.x) / 2;
-    await page.mouse.move(gapX, center(localeBox).y);
-    await page.waitForTimeout(30);
-    await expect(tooltip).toBeVisible();
-
-    await page.mouse.move(center(themeBox).x, center(themeBox).y);
+    // 3. Moving across the gap into sibling triggers swaps text in place using the same popup.
+    await page.mouse.move(center(darkBox).x, center(darkBox).y);
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveAttribute('id', firstPopupId!);
-    await expect(tooltip).toContainText(/dark|light|深色|浅色/i);
-    await expect(themeBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
+    await expect(tooltip).toContainText(/dark|深色/i);
+    await expect(darkBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
 
     await page.mouse.move(center(githubBox).x, center(githubBox).y);
     await expect(tooltip).toBeVisible();
@@ -84,7 +79,7 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
 
     await page.waitForTimeout(150);
-    await page.mouse.move(center(themeBox).x, center(themeBox).y);
+    await page.mouse.move(center(darkBox).x, center(darkBox).y);
     await expect(tooltip).toBeVisible({ timeout: 220 });
 
     // 5. Leaving for more than 400ms restores the 500ms wait.
@@ -99,9 +94,9 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await expect(tooltip).toHaveText('GitHub');
 
     // 6. Pressing the trigger hides its label and keeps it hidden until the pointer leaves.
-    await page.mouse.move(center(themeBox).x, center(themeBox).y);
+    await page.mouse.move(center(darkBox).x, center(darkBox).y);
     await expect(tooltip).toBeVisible();
-    await themeBtn.click();
+    await darkBtn.click();
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
     await page.waitForTimeout(650);
     await expect(tooltip).toHaveCount(0);
@@ -166,6 +161,7 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
     await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+    await expect(page.getByRole('heading', { name: 'Generate & deploy connector' })).toBeFocused();
 
     const nextWrapper = page.getByTestId('wizard-next-btn').locator('..');
     await page.keyboard.press('Tab');

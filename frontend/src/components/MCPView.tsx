@@ -3,7 +3,6 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   AlertCircleIcon,
   Copy01Icon,
-  Globe02Icon,
   Key01Icon,
   McpServerIcon,
   PencilEdit01Icon,
@@ -15,6 +14,8 @@ import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { FailedState } from '@/components/empty/FailedState';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { copySensitiveText, copyText } from '@/lib/clipboard';
@@ -36,10 +37,10 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { pushToast } from '@/components/ui/toast';
-import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { DisabledTooltipWrapper, TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import {
   Dialog,
   DialogContent,
@@ -48,14 +49,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
-  Empty,
-  EmptyContent,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
-import {
   Field,
+  FieldError,
   FieldGroup,
   FieldLabel,
   FieldLegend,
@@ -72,6 +67,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { TruncatedTooltip } from '@/components/ui/tooltip';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import type {
   IssuedMCPKey,
   MCPKeyConfig,
@@ -236,12 +233,14 @@ export const MCPView: React.FC<Props> = ({
     status: 'disabled',
   });
   const [initialLoading, setInitialLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [initialError, setInitialError] = useState<AppError | null>(null);
   const [issuedKey, setIssuedKey] = useState<IssuedMCPKey | null>(null);
   const [hasCopiedIssuedKey, setHasCopiedIssuedKey] = useState(false);
   const [dismissKeyConfirmOpen, setDismissKeyConfirmOpen] = useState(false);
   const [keyActionConfirm, setKeyActionConfirm] = useState<'rotate' | 'disable' | null>(null);
+  const [revokePermTarget, setRevokePermTarget] = useState<Site | null>(null);
   const [permissions, setPermissions] = useState<Record<string, MCPSitePermission>>({});
 
   const [editingSite, setEditingSite] = useState<Site | null>(null);
@@ -250,14 +249,18 @@ export const MCPView: React.FC<Props> = ({
   const [allowUnrestrictedRoots, setAllowUnrestrictedRoots] = useState(false);
   const [suggestedRoots, setSuggestedRoots] = useState<string[]>([]);
   const [expiresAt, setExpiresAt] = useState('');
+  const [permSaveError, setPermSaveError] = useState('');
+  const [permSubmitted, setPermSubmitted] = useState(false);
   const [showConfigTemplate, setShowConfigTemplate] = useState(false);
 
   const [busyAction, setBusyAction] = useState<MCPBusyAction>('none');
   const spinnerAction = useDelayedAction<MCPBusyAction>(busyAction, 'none');
 
   async function loadAll(refreshSites = false) {
-    if (!loadedOnce) {
+    if (!loadedOnce && !initialError) {
       setInitialLoading(true);
+    } else {
+      setRetrying(true);
     }
     try {
       const tasks: Promise<unknown>[] = [
@@ -284,13 +287,10 @@ export const MCPView: React.FC<Props> = ({
       setInitialError(null);
       setLoadedOnce(true);
     } catch (err) {
-      if (!loadedOnce) {
-        setInitialError(classifyError(err, locale));
-      } else {
-        pushToast(formatErrorHint(err), 'error');
-      }
+      setInitialError(classifyError(err, locale));
     } finally {
       setInitialLoading(false);
+      setRetrying(false);
     }
   }
 
@@ -376,6 +376,8 @@ export const MCPView: React.FC<Props> = ({
     setAllowUnrestrictedRoots(false);
     setExpiresAt(utcIsoToLocalDatetimeInput(existing?.expires_at));
     setSuggestedRoots([]);
+    setPermSaveError('');
+    setPermSubmitted(false);
     if (site.snapshot_count > 0) {
       api
         .listSnapshots(site.id)
@@ -418,6 +420,8 @@ export const MCPView: React.FC<Props> = ({
     setAllowUnrestrictedRoots(false);
     setSuggestedRoots([]);
     setExpiresAt('');
+    setPermSaveError('');
+    setPermSubmitted(false);
   }
 
   function setScopeChecked(sc: string, checked: boolean) {
@@ -439,12 +443,9 @@ export const MCPView: React.FC<Props> = ({
   async function handleSaveSitePerm(e: React.FormEvent) {
     e.preventDefault();
     if (!editingSite) return;
-    if (isUnrestrictedRootsBlocked) {
-      pushToast(t('mcp.roots_required_toast'), 'error');
-      return;
-    }
-    if (expiresAtInPast) {
-      pushToast(t('mcp.expired'), 'error');
+    setPermSubmitted(true);
+    setPermSaveError('');
+    if (isUnrestrictedRootsBlocked || expiresAtInPast) {
       return;
     }
     setBusyAction('save-perm');
@@ -466,7 +467,7 @@ export const MCPView: React.FC<Props> = ({
       );
       await loadAll();
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      setPermSaveError(formatErrorHint(err));
     } finally {
       setBusyAction('none');
     }
@@ -544,20 +545,30 @@ export const MCPView: React.FC<Props> = ({
 
   if (initialError && !loadedOnce) {
     return (
-      <div className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8" data-testid="mcp-error">
-        <ErrorFeedbackPanel error={initialError} />
-        <div className="flex justify-end">
-          <Button type="button" size="sm" variant="outline" onClick={() => void loadAll(true)}>
-            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-            {t('common.retry')}
-          </Button>
-        </div>
-      </div>
+      <FailedState
+        size="page"
+        data-testid="mcp-error"
+        error={initialError}
+        title={t('empty.mcp_failed')}
+        onRetry={() => void loadAll(true)}
+        retrying={initialLoading || retrying}
+      />
     );
   }
 
   return (
     <div className="flex flex-col gap-8" data-testid="mcp-view">
+      {initialError && loadedOnce && (
+        <div className="flex flex-col gap-2" data-testid="mcp-refresh-error">
+          <ErrorFeedbackPanel error={initialError} compact />
+          <div className="flex justify-end">
+            <Button type="button" size="xs" variant="outline" onClick={() => void loadAll(false)}>
+              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('common.retry')}
+            </Button>
+          </div>
+        </div>
+      )}
       {/* Server & Platform Key aligned two-column top band */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
         <section className="flex flex-col gap-3">
@@ -566,9 +577,9 @@ export const MCPView: React.FC<Props> = ({
               <HugeiconsIcon
                 icon={McpServerIcon}
                 strokeWidth={2}
-                className="size-4 text-muted-foreground"
+                className="size-4 shrink-0 text-muted-foreground"
               />
-              {t('mcp.server')}
+              <ZhHeadingText>{t('mcp.server')}</ZhHeadingText>
             </h2>
           </div>
 
@@ -603,13 +614,13 @@ export const MCPView: React.FC<Props> = ({
               <HugeiconsIcon
                 icon={Key01Icon}
                 strokeWidth={2}
-                className="size-4 text-muted-foreground"
+                className="size-4 shrink-0 text-muted-foreground"
               />
-              {t('mcp.platform_key')}
+              <ZhHeadingText>{t('mcp.platform_key')}</ZhHeadingText>
             </h2>
             <span
               className={cn(
-                'inline-flex items-center gap-1.5 text-xs font-medium',
+                'inline-flex items-center gap-2 text-xs font-medium',
                 !keyConfig.configured
                   ? 'text-muted-foreground'
                   : keyConfig.status === 'active'
@@ -686,7 +697,7 @@ export const MCPView: React.FC<Props> = ({
               <TooltipLabel content={formatLocalDateTime(keyConfig.created_at)} touchBehavior="tap">
                 <span
                   tabIndex={0}
-                  className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                  className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 >
                   {t('mcp.created_at')} {formatRelativeTime(keyConfig.created_at, locale)}
                 </span>
@@ -695,7 +706,7 @@ export const MCPView: React.FC<Props> = ({
                 <TooltipLabel content={formatLocalDateTime(keyConfig.rotated_at)} touchBehavior="tap">
                   <span
                     tabIndex={0}
-                    className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                   >
                     · {t('mcp.rotated_at')} {formatRelativeTime(keyConfig.rotated_at, locale)}
                   </span>
@@ -705,7 +716,7 @@ export const MCPView: React.FC<Props> = ({
                 <TooltipLabel content={formatLocalDateTime(keyConfig.last_used_at)} touchBehavior="tap">
                   <span
                     tabIndex={0}
-                    className="rounded-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                   >
                     · {t('mcp.last_used_at')}{' '}
                     {formatRelativeTime(keyConfig.last_used_at, locale)}
@@ -718,17 +729,17 @@ export const MCPView: React.FC<Props> = ({
           {!issuedKey && showConfigTemplate && (
             <div className="flex flex-col gap-2 pt-1" data-testid="mcp-client-template-panel">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Tabs
+                <SegmentedControl
+                  size="xs"
+                  aria-label={t('mcp.template_format_aria')}
                   value={templateFormat}
                   onValueChange={(v) => setTemplateFormat(v as ClientTemplateFormat)}
                 >
-                  <TabsList>
-                    <TabsTrigger value="claude-code">Claude Code</TabsTrigger>
-                    <TabsTrigger value="cursor">Cursor</TabsTrigger>
-                    <TabsTrigger value="codex">Codex</TabsTrigger>
-                    <TabsTrigger value="json">JSON</TabsTrigger>
-                  </TabsList>
-                </Tabs>
+                  <SegmentedControlItem value="claude-code">Claude Code</SegmentedControlItem>
+                  <SegmentedControlItem value="cursor">Cursor</SegmentedControlItem>
+                  <SegmentedControlItem value="codex">Codex</SegmentedControlItem>
+                  <SegmentedControlItem value="json">JSON</SegmentedControlItem>
+                </SegmentedControl>
                 <Button
                   size="xs"
                   variant="ghost"
@@ -752,13 +763,13 @@ export const MCPView: React.FC<Props> = ({
 
       {/* Newly generated/rotated token panel (masked display, copy-only) */}
       {issuedKey && (
-        <section className="flex flex-col gap-3 rounded-md bg-muted/30 p-4" data-testid="mcp-token-card">
+        <section className="flex flex-col gap-3 rounded-3xl bg-muted/30 p-4" data-testid="mcp-token-card">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
               <HugeiconsIcon icon={Key01Icon} strokeWidth={2} className="size-4 text-status-ok" />
               {t('mcp.new_key_title')}
             </h2>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="xs"
                 data-testid="copy-mcp-token-btn"
@@ -787,7 +798,7 @@ export const MCPView: React.FC<Props> = ({
           </div>
 
           <div
-            className="flex flex-col gap-1 rounded-md border border-border/70 bg-background px-3 py-2.5"
+            className="flex flex-col gap-1 rounded-md border border-border/70 bg-background p-3"
             data-testid="mcp-token-masked"
           >
             <span className="font-mono text-xs tracking-wider text-foreground">
@@ -796,17 +807,17 @@ export const MCPView: React.FC<Props> = ({
             <span className="text-[11px] text-muted-foreground">{t('mcp.token_hidden_hint')}</span>
           </div>
           <div className="flex flex-col gap-2">
-            <Tabs
+            <SegmentedControl
+              size="xs"
+              aria-label={t('mcp.template_format_aria')}
               value={templateFormat}
               onValueChange={(v) => setTemplateFormat(v as ClientTemplateFormat)}
             >
-              <TabsList>
-                <TabsTrigger value="claude-code">Claude Code</TabsTrigger>
-                <TabsTrigger value="cursor">Cursor</TabsTrigger>
-                <TabsTrigger value="codex">Codex</TabsTrigger>
-                <TabsTrigger value="json">JSON</TabsTrigger>
-              </TabsList>
-            </Tabs>
+              <SegmentedControlItem value="claude-code">Claude Code</SegmentedControlItem>
+              <SegmentedControlItem value="cursor">Cursor</SegmentedControlItem>
+              <SegmentedControlItem value="codex">Codex</SegmentedControlItem>
+              <SegmentedControlItem value="json">JSON</SegmentedControlItem>
+            </SegmentedControl>
             <pre
               className="max-h-64 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
               data-testid="mcp-setup-preview"
@@ -820,9 +831,9 @@ export const MCPView: React.FC<Props> = ({
       {/* Per-Site Plugin Authorizations */}
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-1">
             <h2 className="font-heading text-sm font-semibold text-foreground">
-              {t('mcp.site_auths')}
+              <ZhHeadingText>{t('mcp.site_auths')}</ZhHeadingText>
             </h2>
             <p className="text-[11px] text-muted-foreground">{t('mcp.auth_tier_note')}</p>
           </div>
@@ -839,26 +850,25 @@ export const MCPView: React.FC<Props> = ({
         </div>
 
         {sites.length === 0 ? (
-          <Empty className="py-12" data-testid="mcp-empty-sites">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} />
-              </EmptyMedia>
-              <EmptyTitle>{t('sites.empty')}</EmptyTitle>
-            </EmptyHeader>
-            {onCreateSite && (
-              <EmptyContent>
-                <Button
-                  size="sm"
-                  data-testid="mcp-empty-create-site-btn"
-                  onClick={onCreateSite}
-                >
-                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-                  {t('sites.new_site')}
-                </Button>
-              </EmptyContent>
-            )}
-          </Empty>
+          <EmptyState
+            size="card"
+            data-testid="mcp-empty-sites"
+            icon={{ name: 'globe', tone: 'accent' }}
+            title={t('empty.mcp_no_sites')}
+            actions={
+              onCreateSite
+                ? [
+                    {
+                      label: t('sites.new_site'),
+                      onClick: onCreateSite,
+                      variant: 'ghost',
+                      icon: PlusSignIcon,
+                      testId: 'mcp-empty-create-site-btn',
+                    },
+                  ]
+                : undefined
+            }
+          />
         ) : (
           <Table data-testid="mcp-site-perms-table">
             <TableHeader>
@@ -881,8 +891,13 @@ export const MCPView: React.FC<Props> = ({
                 return (
                   <TableRow key={st.id} data-testid={`mcp-site-row-${st.id}`}>
                     <TableCell className="pl-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-foreground">{st.name}</span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <TruncatedTooltip
+                          className="max-w-56 font-medium text-foreground"
+                          content={st.name}
+                        >
+                          {st.name}
+                        </TruncatedTooltip>
                         <span className="font-mono text-[11px] text-muted-foreground">
                           {st.runtime}
                         </span>
@@ -923,7 +938,7 @@ export const MCPView: React.FC<Props> = ({
                     </TableCell>
                     <TableCell className="font-mono text-xs">
                       {hasAuth ? (
-                        <div className="flex flex-col gap-0.5">
+                        <div className="flex flex-col gap-1">
                           <div>{roots.length > 0 ? roots.join(', ') : '*'}</div>
                           {perm?.expires_at && (
                             <div
@@ -941,7 +956,7 @@ export const MCPView: React.FC<Props> = ({
                       )}
                     </TableCell>
                     <TableCell className="pr-2 text-right">
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
                         <Button
                           size="xs"
                           variant="outline"
@@ -962,7 +977,7 @@ export const MCPView: React.FC<Props> = ({
                             variant="ghost"
                             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                             data-testid={`revoke-mcp-site-perm-${st.id}`}
-                            onClick={() => handleRevokeSitePerm(st)}
+                            onClick={() => setRevokePermTarget(st)}
                             disabled={busyAction === 'save-perm' || busyAction === 'revoke-perm'}
                           >
                             {t('mcp.revoke')}
@@ -981,12 +996,12 @@ export const MCPView: React.FC<Props> = ({
       {/* Available MCP Tools Reference */}
       <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-baseline gap-2.5">
+          <div className="flex items-baseline gap-3">
             <h2 className="font-heading text-sm font-semibold text-foreground">
-              {t('mcp.available_tools')}
+              <ZhHeadingText>{t('mcp.available_tools')}</ZhHeadingText>
             </h2>
             <span
-              className="font-mono text-[11px] text-muted-foreground"
+              className="font-mono text-[11px] tabular-nums text-muted-foreground"
               data-testid="mcp-tools-count"
             >
               {t('mcp.tools_count', { count: activeTools.length })}
@@ -1007,13 +1022,13 @@ export const MCPView: React.FC<Props> = ({
             {toolGroups.map((cat) => (
               <div
                 key={cat.group}
-                className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-3"
+                className="flex flex-col gap-2 rounded-xl border border-border/60 bg-muted/20 p-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">{cat.group}</span>
                   <span
                     className={cn(
-                      'shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[10px]',
+                      'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
                       cat.badge === 'file:write'
                         ? 'bg-destructive/15 text-destructive'
                         : cat.badge === 'file:read'
@@ -1024,9 +1039,9 @@ export const MCPView: React.FC<Props> = ({
                     {cat.badge}
                   </span>
                 </div>
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-2">
                   {cat.tools.map((tool) => (
-                    <div key={tool.name} className="flex flex-col gap-0.5 text-[11px]">
+                    <div key={tool.name} className="flex flex-col gap-1 text-[11px]">
                       <code className="font-mono font-medium text-foreground">{tool.name}</code>
                       <span className="text-muted-foreground">{tool.description}</span>
                     </div>
@@ -1056,28 +1071,42 @@ export const MCPView: React.FC<Props> = ({
           </DialogHeader>
 
           <form onSubmit={handleSaveSitePerm} className="flex flex-col gap-4">
+            {permSaveError && (
+              <Alert variant="destructive" data-testid="mcp-site-perm-error">
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                <AlertDescription>{permSaveError}</AlertDescription>
+              </Alert>
+            )}
             <FieldGroup>
               <FieldSet>
                 <FieldLegend variant="label">{t('mcp.col_scopes')}</FieldLegend>
-                <FieldGroup className="gap-2.5">
+                <FieldGroup className="gap-3">
                   {PLUGIN_SCOPES.map((sc) => (
-                    <Field key={sc.id} orientation="horizontal">
+                    <div key={sc.id} className="flex items-start gap-2.5">
                       <Checkbox
                         id={`mcp-scope-check-${sc.id}`}
                         data-testid={`mcp-scope-${sc.id}`}
+                        className="mt-0.5"
                         checked={selectedScopes.includes(sc.id)}
                         onCheckedChange={(checked) => setScopeChecked(sc.id, Boolean(checked))}
                       />
-                      <FieldLabel
-                        htmlFor={`mcp-scope-check-${sc.id}`}
-                        className={cn(
-                          'font-mono font-normal',
-                          sc.highRisk && 'font-medium text-destructive'
-                        )}
-                      >
-                        {sc.label}
-                      </FieldLabel>
-                    </Field>
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <FieldLabel
+                          htmlFor={`mcp-scope-check-${sc.id}`}
+                          className={cn(
+                            'font-mono font-normal',
+                            sc.highRisk && 'font-medium text-destructive'
+                          )}
+                        >
+                          {sc.label}
+                        </FieldLabel>
+                        <span className="text-[11px] leading-relaxed text-muted-foreground">
+                          {sc.id === 'file:write'
+                            ? t('mcp.scope_file_write_desc')
+                            : t('mcp.scope_file_read_desc')}
+                        </span>
+                      </div>
+                    </div>
                   ))}
                 </FieldGroup>
                 {selectedScopes.includes('file:write') && (
@@ -1123,6 +1152,11 @@ export const MCPView: React.FC<Props> = ({
                         {t('mcp.allow_unrestricted_roots_confirm')}
                       </FieldLabel>
                     </Field>
+                    {permSubmitted && isUnrestrictedRootsBlocked && (
+                      <FieldError data-testid="mcp-roots-field-error">
+                        {t('mcp.roots_required_toast')}
+                      </FieldError>
+                    )}
                   </div>
                 )}
                 {suggestedRoots.length > 0 && (
@@ -1148,10 +1182,16 @@ export const MCPView: React.FC<Props> = ({
                 <Input
                   id="mcp-site-expires-input"
                   type="datetime-local"
+                  aria-invalid={expiresAtInPast}
                   data-testid="mcp-site-expires-at"
                   value={expiresAt}
                   onChange={(e) => setExpiresAt(e.target.value)}
                 />
+                {expiresAtInPast && (
+                  <FieldError data-testid="mcp-expires-field-error">
+                    {t('mcp.expired')}
+                  </FieldError>
+                )}
                 <div className="flex flex-wrap items-center gap-1 pt-1">
                   {[
                     { label: '+1h', hours: 1 },
@@ -1178,14 +1218,20 @@ export const MCPView: React.FC<Props> = ({
               <Button type="button" variant="outline" onClick={closeSitePermModal}>
                 {t('common.cancel')}
               </Button>
-              <Button
-                type="submit"
-                data-testid="mcp-site-perm-submit"
-                disabled={busyAction === 'save-perm' || isUnrestrictedRootsBlocked}
+              <DisabledTooltipWrapper
+                reason={
+                  isUnrestrictedRootsBlocked ? t('mcp.unrestricted_roots_blocked_hint') : undefined
+                }
               >
-                {spinnerAction === 'save-perm' && <Spinner data-icon="inline-start" />}
-                {t('mcp.save_auth')}
-              </Button>
+                <Button
+                  type="submit"
+                  data-testid="mcp-site-perm-submit"
+                  disabled={busyAction === 'save-perm' || isUnrestrictedRootsBlocked}
+                >
+                  {spinnerAction === 'save-perm' && <Spinner data-icon="inline-start" />}
+                  {t('mcp.save_auth')}
+                </Button>
+              </DisabledTooltipWrapper>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -1228,6 +1274,46 @@ export const MCPView: React.FC<Props> = ({
               }}
             >
               {keyActionConfirm === 'rotate' ? t('mcp.rotate_key') : t('mcp.disable_key')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(revokePermTarget)}
+        onOpenChange={(open) => {
+          if (!open && busyAction !== 'revoke-perm') setRevokePermTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="mcp-revoke-site-perm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('mcp.revoke_perm_title', { name: revokePermTarget?.name || '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('mcp.revoke_perm_desc', { name: revokePermTarget?.name || '' })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={busyAction === 'revoke-perm'}
+              onClick={() => setRevokePermTarget(null)}
+            >
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busyAction === 'revoke-perm'}
+              data-testid="mcp-confirm-revoke-site-perm-btn"
+              onClick={async () => {
+                if (!revokePermTarget) return;
+                const target = revokePermTarget;
+                await handleRevokeSitePerm(target);
+                setRevokePermTarget(null);
+              }}
+            >
+              {busyAction === 'revoke-perm' && <Spinner data-icon="inline-start" />}
+              {t('mcp.revoke')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

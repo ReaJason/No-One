@@ -2,18 +2,20 @@ import React, { useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { EyeIcon, Search01Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons';
 
+import { EmptyState } from '@/components/empty/EmptyState';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
 import { TooltipLabel } from '@/components/ui/tooltip';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 
 const RE_SENSITIVE_KEY = /(?:SECRET|TOKEN|KEY|PASS|PWD|CRED|AUTH|PRIVATE|CANARY)/i;
 
 interface KeyValueListProps {
   data: Record<string, string>;
   title?: string;
-  emptyText?: string;
+  emptyText: string;
+  noMatchKey?: I18nKey;
   testId?: string;
   enableSecretMask?: boolean;
 }
@@ -22,12 +24,12 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
   data,
   title,
   emptyText,
+  noMatchKey = 'empty.kv_no_match',
   testId,
   enableSecretMask = false,
 }) => {
   const { t } = useI18n();
-  const resolvedEmptyText = emptyText ?? t('common.no_data');
-  const [filter, setFilter] = useState('');
+  const [query, setQuery] = useState('');
   const [maskSecrets, setMaskSecrets] = useState(false);
   const [revealedKeys, setRevealedKeys] = useState<Set<string>>(() => new Set());
 
@@ -39,12 +41,12 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
   );
 
   const filteredEntries = useMemo(() => {
-    const q = filter.trim().toLowerCase();
+    const q = query.trim().toLowerCase();
     if (!q) return allEntries;
     return allEntries.filter(
       ([k, v]) => k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)
     );
-  }, [allEntries, filter]);
+  }, [allEntries, query]);
 
   function toggleRowReveal(key: string) {
     setRevealedKeys((prev) => {
@@ -56,7 +58,7 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
   }
 
   return (
-    <div className="flex flex-col gap-2.5 pt-2" data-testid={testId}>
+    <div className="flex flex-col gap-3 pt-2" data-testid={testId}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {title && (
@@ -95,8 +97,8 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
           </InputGroupAddon>
           <InputGroupInput
             placeholder={t('diag.filter_placeholder')}
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
           />
         </InputGroup>
       </div>
@@ -109,16 +111,16 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
               const isHidden = isSensitive && maskSecrets && !revealedKeys.has(k);
               return (
                 <TableRow key={k}>
-                  <TableCell className="w-64 pl-2 align-top font-mono text-xs font-medium break-all whitespace-normal text-foreground">
+                  <TableCell className="w-64 pl-2 align-top font-mono text-xs font-medium wrap-anywhere whitespace-normal text-foreground">
                     {k}
                   </TableCell>
-                  <TableCell className="pr-2 font-mono text-xs break-all whitespace-normal text-muted-foreground">
+                  <TableCell className="pr-2 font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground">
                     {isHidden ? (
                       <TooltipLabel content={t('diag.reveal_value_title')}>
                         <button
                           type="button"
                           aria-label={t('diag.reveal_value_title')}
-                          className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                          className="inline-flex items-center gap-2 rounded-sm bg-muted px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
                           onClick={() => toggleRowReveal(k)}
                         >
                           <span>••••••••••••</span>
@@ -133,9 +135,24 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
               );
             })}
             {filteredEntries.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={2} className="py-6 text-center text-muted-foreground">
-                  {allEntries.length === 0 ? resolvedEmptyText : t('common.no_matches')}
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={2} className="p-0">
+                  {allEntries.length === 0 ? (
+                    <EmptyState size="row" title={emptyText} />
+                  ) : (
+                    <EmptyState
+                      size="row"
+                      announce
+                      title={t(noMatchKey, { query: query.trim() })}
+                      actions={[
+                        {
+                          label: t('common.clear'),
+                          onClick: () => setQuery(''),
+                          variant: 'link',
+                        },
+                      ]}
+                    />
+                  )}
                 </TableCell>
               </TableRow>
             )}

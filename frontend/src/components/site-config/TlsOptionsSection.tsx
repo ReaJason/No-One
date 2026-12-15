@@ -28,7 +28,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
   const hasCustomTls = tlsVerify || Boolean(caCertPem.trim());
 
   return (
-    <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
+    <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
       <button
         type="button"
         className="flex cursor-pointer items-center justify-between gap-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
@@ -36,7 +36,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
         aria-expanded={expanded}
         data-testid="toggle-tls-options-btn"
       >
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-2">
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
@@ -45,8 +45,13 @@ export const TlsOptionsSection: React.FC<Props> = ({
           <span>{t('modal.tls_ca')}</span>
         </span>
         {hasCustomTls && (
-          <span className="rounded-sm bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] text-primary">
-            {[tlsVerify ? 'Strict' : '', caCertPem.trim() ? 'CA' : ''].filter(Boolean).join(' + ')}
+          <span className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] text-primary">
+            {[
+              tlsVerify ? t('modal.tls_badge_strict') : '',
+              caCertPem.trim() ? t('modal.tls_badge_ca') : '',
+            ]
+              .filter(Boolean)
+              .join(' + ')}
           </span>
         )}
       </button>

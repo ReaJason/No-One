@@ -1,10 +1,14 @@
 import React from 'react';
 import { cn } from 'cn';
 
-import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+  SegmentedToggleGroup,
+  SegmentedToggleItem,
+} from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -12,6 +16,7 @@ import {
   MAX_CHUNK_SIZE_KIB,
   MIN_CHUNK_SIZE_KIB,
   clampChunkSizeKiB,
+  effectiveChecksumAlgorithm,
   formatChunkSize,
 } from '@/lib/transferSettings';
 import type { FileTransferSettings } from '@/types';
@@ -30,29 +35,39 @@ export const TransferSettingsFields: React.FC<Props> = ({
   idPrefix = 'xfer-opt',
 }) => {
   const { t } = useI18n();
+  const checksumMode = effectiveChecksumAlgorithm(settings);
+  const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === settings.chunkSizeKiB);
 
   return (
     <FieldGroup className={cn(compact ? 'gap-3' : 'gap-4')}>
       <div className={cn('grid gap-3', compact ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1')}>
         <Field>
-          <FieldLabel htmlFor={`${idPrefix}-chunk-kib`}>{t('fm.chunk_size_label')}</FieldLabel>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {CHUNK_SIZE_PRESETS_KIB.map((preset) => {
-              const active = settings.chunkSizeKiB === preset;
-              return (
-                <Button
+          <FieldLabel id={`${idPrefix}-chunk-label`} htmlFor={`${idPrefix}-chunk-kib`}>
+            {t('fm.chunk_size_label')}
+          </FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedToggleGroup
+              size="xs"
+              aria-labelledby={`${idPrefix}-chunk-label`}
+              value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
+              onValueChange={(next) => {
+                const picked = next[0];
+                if (picked) {
+                  onChange({ chunkSizeKiB: Number(picked) });
+                }
+              }}
+            >
+              {CHUNK_SIZE_PRESETS_KIB.map((preset) => (
+                <SegmentedToggleItem
                   key={preset}
-                  type="button"
-                  size="xs"
-                  variant={active ? 'default' : 'outline'}
+                  value={String(preset)}
                   data-testid={`${idPrefix}-chunk-preset-${preset}`}
-                  onClick={() => onChange({ chunkSizeKiB: preset })}
                 >
                   {formatChunkSize(preset * 1024)}
-                </Button>
-              );
-            })}
-            <div className="flex items-center gap-1.5">
+                </SegmentedToggleItem>
+              ))}
+            </SegmentedToggleGroup>
+            <div className="flex items-center gap-2">
               <Input
                 id={`${idPrefix}-chunk-kib`}
                 type="number"
@@ -77,45 +92,40 @@ export const TransferSettingsFields: React.FC<Props> = ({
         </Field>
 
         <Field>
-          <div className="flex items-center justify-between gap-3">
-            <FieldLabel htmlFor={`${idPrefix}-verify-switch`} className="cursor-pointer">
-              {t('fm.verify_checksum_label')}
-            </FieldLabel>
-            <Switch
-              id={`${idPrefix}-verify-switch`}
-              data-testid={`${idPrefix}-verify-switch`}
-              checked={settings.verifyChecksum}
-              onCheckedChange={(checked) => onChange({ verifyChecksum: Boolean(checked) })}
-            />
-          </div>
-          {settings.verifyChecksum && (
-            <div className="mt-1.5 flex items-center gap-2">
-              <FieldLabel
-                htmlFor={`${idPrefix}-checksum-algo`}
-                className="shrink-0 text-xs font-normal text-muted-foreground"
-              >
-                {t('fm.checksum_algo_label')}
-              </FieldLabel>
-              <NativeSelect
-                id={`${idPrefix}-checksum-algo`}
-                size="sm"
-                className="w-36"
-                data-testid={`${idPrefix}-checksum-algo`}
-                value={settings.checksumAlgorithm}
-                onChange={(e) =>
-                  onChange({ checksumAlgorithm: e.target.value === 'md5' ? 'md5' : 'sha256' })
-                }
-              >
-                <NativeSelectOption value="sha256">{t('fm.checksum_sha256')}</NativeSelectOption>
-                <NativeSelectOption value="md5">{t('fm.checksum_md5')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-          )}
-          <FieldDescription>{t('fm.verify_checksum_hint')}</FieldDescription>
+          <FieldLabel id={`${idPrefix}-checksum-label`}>{t('fm.verify_checksum_label')}</FieldLabel>
+          <SegmentedControl
+            size="sm"
+            value={checksumMode}
+            data-testid={`${idPrefix}-checksum-algo`}
+            aria-labelledby={`${idPrefix}-checksum-label`}
+            aria-describedby={`${idPrefix}-checksum-hint`}
+            onValueChange={(next) => {
+              if (next === 'none') {
+                onChange({ verifyChecksum: false });
+              } else if (next === 'md5') {
+                onChange({ verifyChecksum: true, checksumAlgorithm: 'md5' });
+              } else if (next === 'sha256') {
+                onChange({ verifyChecksum: true, checksumAlgorithm: 'sha256' });
+              }
+            }}
+          >
+            <SegmentedControlItem value="none" data-testid={`${idPrefix}-checksum-none`}>
+              {t('fm.checksum_off')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="md5" data-testid={`${idPrefix}-checksum-md5`}>
+              {t('fm.checksum_md5')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="sha256" data-testid={`${idPrefix}-checksum-sha256`}>
+              {t('fm.checksum_sha256')}
+            </SegmentedControlItem>
+          </SegmentedControl>
+          <FieldDescription id={`${idPrefix}-checksum-hint`}>
+            {t('fm.verify_checksum_hint')}
+          </FieldDescription>
         </Field>
       </div>
 
-      <div className={cn('grid gap-2.5', compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1')}>
+      <div className={cn('grid gap-3', compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1')}>
         <div className="flex items-center justify-between gap-3 rounded-md border bg-muted/25 px-3 py-2">
           <FieldLabel
             htmlFor={`${idPrefix}-create-parents`}

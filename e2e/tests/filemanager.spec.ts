@@ -101,7 +101,7 @@ test.beforeAll(async () => {
   fs.writeFileSync(path.join(sandboxDir, 'batch_1.txt'), 'batch item 1', 'utf8');
   fs.writeFileSync(path.join(sandboxDir, 'batch_2.txt'), 'batch item 2', 'utf8');
 
-  // Local Node target server hosting the generated NNEP/1.0 middleware
+  // Local Node target server hosting the generated NNEP/2.0 middleware
   targetServer = http.createServer((req, res) => {
     const dispatch = () => {
       if (activeMiddleware) {
@@ -433,7 +433,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await page.getByTestId('fs-transfer-settings-btn').click();
   await expect(page.getByTestId('fs-transfer-settings-modal')).toBeVisible();
   await page.getByTestId('fm-xfer-chunk-preset-16').click();
-  await page.getByTestId('fm-xfer-checksum-algo').selectOption('md5');
+  await page.getByTestId('fm-xfer-checksum-md5').click();
   await page.getByTestId('fm-xfer-done-btn').click();
   await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('16 KiB');
   await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('MD5');
@@ -448,6 +448,11 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   targetDelayMs = 160;
   try {
     await page.getByTestId('fs-upload-input').setInputFiles(asyncUploadTmp);
+    const uploadToast = page.getByTestId('toast-container').locator('[data-sonner-toast]').first();
+    await expect(uploadToast).toBeVisible({ timeout: 5_000 });
+    await expect(uploadToast).toHaveAttribute('data-toast-kind', 'status');
+    await expect(uploadToast).toHaveAttribute('data-toast-tone', 'info');
+    await expect(uploadToast).toContainText(`Started uploading ${asyncUploadName}.`);
     await expect(page.getByTestId('fs-transfer-active-banner')).toBeVisible({ timeout: 10_000 });
 
     // While upload is actively transferring in the background, navigate into /app and view server.ts without blocking
@@ -475,16 +480,20 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   await page.getByTestId('fs-transfer-settings-btn').click();
   await page.getByTestId('fm-xfer-chunk-input').fill('32');
-  await page.getByTestId('fm-xfer-verify-switch').click();
+  await page.getByTestId('fm-xfer-checksum-none').click();
   await page.getByTestId('fm-xfer-done-btn').click();
   await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('32 KiB');
 
   await page.getByTestId(`fs-save-dl-${asyncUploadName}`).click();
   await expect(page.getByTestId('toast-container')).toContainText('checksum disabled', { timeout: 15_000 });
 
-  // 10. Open File Transfers Management Page via toolbar button & verify both tasks, parameters, filtering, and actions
+  // 10. Open File Transfers sub-view via toolbar button (no standalone sidebar item) & verify tasks, parameters, filtering, and actions
+  await expect(page.getByTestId('site-nav-transfers')).toHaveCount(0);
   await page.getByTestId('fs-open-transfers-btn').click();
   await expect(page.getByTestId('file-transfers-view')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('site-nav-files')).toHaveAttribute('aria-current', 'page');
+  expect(page.url()).toContain('tab=files');
+  expect(page.url()).toContain('view=transfers');
   await expect(page.getByTestId('xfer-stat-completed')).toHaveText('2');
   await expect(page.getByTestId(`xfer-row-${asyncUploadName}`)).toHaveCount(2);
 
@@ -503,21 +512,31 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await page.getByTestId('xfer-tab-all').click();
 
   // 11. Test mid-flight cancel + retry with updated settings (re-enable checksum + MD5 + 16 KiB) directly on Transfers page
-  await page.getByTestId('xfer-page-verify-switch').click();
-  await page.getByTestId('xfer-page-checksum-algo').selectOption('md5');
+  await page.getByTestId('xfer-page-checksum-md5').click();
   await page.getByTestId('xfer-page-chunk-preset-16').click();
 
-  targetDelayMs = 350;
+  targetDelayMs = 900;
   try {
     await page.getByTestId('xfer-new-download-btn').click();
     await expect(page.getByTestId('xfer-download-modal')).toBeVisible();
     await page.getByTestId('xfer-download-path-input').fill(path.join(sandboxDir, asyncUploadName));
-    await page.getByTestId('xfer-download-dest-select').selectOption('browser');
+    await page.getByTestId('xfer-download-dest-browser').click();
     await page.getByTestId('xfer-download-saveas-input').fill('canceled_then_retried.bin');
     await page.getByTestId('xfer-download-submit-btn').click();
 
+    const downloadToast = page.getByTestId('toast-container').locator('[data-sonner-toast]').first();
+    await expect(downloadToast).toBeVisible({ timeout: 5_000 });
+    await expect(downloadToast).toHaveAttribute('data-toast-kind', 'status');
+    await expect(downloadToast).toHaveAttribute('data-toast-tone', 'info');
+    await expect(downloadToast).toContainText(`Started downloading ${asyncUploadName}.`);
+
     const cancelBtn = page.locator('[data-testid^="xfer-cancel-"]').first();
     await expect(cancelBtn).toBeVisible({ timeout: 10_000 });
+    // Transient download-started toast auto-dismisses while the transfer is still running
+    await expect(page.getByTestId('toast-container').locator('[data-sonner-toast]')).toHaveCount(0, {
+      timeout: 7_000,
+    });
+    await expect(cancelBtn).toBeVisible();
     await cancelBtn.click();
     await expect(page.getByTestId('xfer-stat-failed')).toHaveText('1', { timeout: 10_000 });
   } finally {
@@ -560,9 +579,41 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     fs.rmSync(path.dirname(conflictTmp), { recursive: true, force: true });
   }
 
-  // Clear finished tasks
+  // Delete a single finished task -> requires confirmation dialog (cancel preserves row, confirm removes it)
+  const firstDeleteBtn = page.locator('[data-testid^="xfer-delete-"]').first();
+  await expect(firstDeleteBtn).toBeVisible();
+  await firstDeleteBtn.click();
+  await expect(page.getByTestId('xfer-delete-modal')).toBeVisible();
+  await page.getByTestId('xfer-delete-modal').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('xfer-delete-modal')).toBeHidden();
+  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('4');
+
+  await firstDeleteBtn.click();
+  await expect(page.getByTestId('xfer-delete-modal')).toBeVisible();
+  await page.getByTestId('xfer-confirm-delete-btn').click();
+  await expect(page.getByTestId('xfer-delete-modal')).toBeHidden();
+  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('3', { timeout: 10_000 });
+
+  // Clear finished tasks -> requires confirmation dialog
   await page.getByTestId('xfer-clear-finished-btn').click();
+  await expect(page.getByTestId('xfer-clear-finished-modal')).toBeVisible();
+  await page.getByTestId('xfer-confirm-clear-finished-btn').click();
+  await expect(page.getByTestId('xfer-clear-finished-modal')).toBeHidden();
   await expect(page.getByTestId('xfer-empty-state')).toBeVisible({ timeout: 10_000 });
+
+  // Return to File Browser via sub-view back button -> preserves current directory without remounting
+  await page.getByTestId('xfer-back-to-files-btn').click();
+  await expect(page.getByTestId('file-transfers-view')).toHaveCount(0);
+  await expect(page.getByTestId('file-manager-view')).toBeVisible();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir);
+  expect(page.url()).not.toContain('view=transfers');
+
+  // Re-open transfers and verify clicking the File Manager sidebar item also returns to file browser
+  await page.getByTestId('fs-open-transfers-btn').click();
+  await expect(page.getByTestId('file-transfers-view')).toBeVisible();
+  await page.getByTestId('site-nav-files').click();
+  await expect(page.getByTestId('file-transfers-view')).toHaveCount(0);
+  await expect(page.getByTestId('file-manager-view')).toBeVisible();
 
   const unexpectedErrors = consoleErrors.filter((msg) => !msg.includes('409 (Conflict)'));
   expect(unexpectedErrors).toEqual([]);

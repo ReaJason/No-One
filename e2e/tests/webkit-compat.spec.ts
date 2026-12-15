@@ -113,7 +113,7 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   // 1. Open Create Site wizard, verify runtime order & version labels, preview script in drawer across tabs, and close cleanly
   await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
   const runtimeCardLabels = await page
     .locator('[data-testid^="wizard-runtime-card-"] span.font-heading')
     .allTextContents();
@@ -167,6 +167,99 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   expect(logText).toContain('NoOne Desktop API listening');
 
   expect(consoleErrors).toEqual([]);
+});
+
+test('WKWebView global click recovery: header button inverted tap, dropped click, tab activation, and drag-off cancel', async ({ page }) => {
+  await page.goto(baseURL);
+  await expect(page.getByTestId('home-view')).toBeVisible();
+
+  // 1. Inverted up(detail=0) -> down(detail=1) on a header button
+  const invertedClicks = await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="quick-switcher-trigger"]')!;
+    let count = 0;
+    const onClick = () => { count++; };
+    btn.addEventListener('click', onClick);
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: x, clientY: y }));
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    await new Promise((res) => setTimeout(res, 50));
+    btn.removeEventListener('click', onClick);
+    return count;
+  });
+  expect(invertedClicks).toBe(1);
+  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
+
+  // 2. Dropped native click after a normal pointerdown -> pointerup on the same header button
+  const droppedClicks = await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="quick-switcher-trigger"]')!;
+    let count = 0;
+    const onClick = () => { count++; };
+    btn.addEventListener('click', onClick);
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: x, clientY: y }));
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    btn.removeEventListener('click', onClick);
+    return count;
+  });
+  expect(droppedClicks).toBe(1);
+  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
+
+  // 3. Inverted tap on a role=radio segmented control switches the editor mode once
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await expect(page.getByTestId('traffic-profile-mode-json')).toBeVisible();
+  const radioClicks = await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="traffic-profile-mode-json"]')!;
+    let count = 0;
+    const onClick = () => { count++; };
+    btn.addEventListener('click', onClick);
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, clientX: x, clientY: y }));
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: x, clientY: y }));
+    await new Promise((res) => setTimeout(res, 50));
+    btn.removeEventListener('click', onClick);
+    return count;
+  });
+  expect(radioClicks).toBe(1);
+  await expect(page.getByTestId('traffic-profile-mode-json')).toHaveAttribute('aria-checked', 'true');
+
+  // 4. Pressing a header button and releasing over a nav button activates neither
+  const dragOffClicks = await page.evaluate(async () => {
+    const btn = document.querySelector<HTMLElement>('[data-testid="quick-switcher-trigger"]')!;
+    const other = document.querySelector<HTMLElement>('[data-testid="nav-mcp"]')!;
+    let count = 0;
+    const onClick = () => { count++; };
+    btn.addEventListener('click', onClick);
+    const a = btn.getBoundingClientRect();
+    const b = other.getBoundingClientRect();
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: a.left + a.width / 2, clientY: a.top + a.height / 2 }));
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1, clientX: a.left + a.width / 2, clientY: a.top + a.height / 2 }));
+    other.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
+    other.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 1, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    btn.removeEventListener('click', onClick);
+    return count;
+  });
+  expect(dragOffClicks).toBe(0);
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
 });
 
 test('WKWebView sidebar click recovery: inverted up->down tap, dropped click, missing pointerdown, and drag-off cancel', async ({ page }) => {

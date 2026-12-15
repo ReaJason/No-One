@@ -12,6 +12,39 @@ export interface SiteGroup {
   site_count: number;
 }
 
+export interface EndpointCapabilities {
+  status: string;
+  boot_instance_id?: string;
+  runtime: {
+    language: string;
+    version: string;
+    container?: string;
+    os?: string;
+    arch?: string;
+    work_dir?: string;
+    path_sep?: string;
+    worker_model?: string;
+    reactive?: boolean;
+  };
+  capabilities: {
+    memory_resident: boolean;
+    local_cache_store: string;
+    websocket_upgrade: boolean;
+    http2_trailers: boolean;
+    chunked_streaming: boolean;
+    reverse_outbound?: boolean;
+    stream_staged?: boolean;
+    host_track?: string;
+  };
+  limits?: {
+    max_payload_bytes: number;
+    max_cache_bytes: number;
+    max_cached_plugins: number;
+  };
+  cached_plugins?: string[];
+  builtin_apis?: string[];
+}
+
 export interface Site {
   id: string;
   group_id: string;
@@ -35,12 +68,27 @@ export interface Site {
   deployed_traffic_hash?: string;
   credential_ref: string;
   credential_bound: boolean;
+  site_base_id_hex?: string;
+  mount_type?: string;
+  capabilities?: EndpointCapabilities;
+  active_transport?: string;
+  candidate_transports?: string[];
+  lifecycle_status?: string;
   last_connected_at?: string;
   last_error?: string;
   created_at: string;
   archived_at?: string;
-  protocol: 'none' | 'http' | 'https';
-  tls_mode: 'none' | 'http' | 'https_insecure' | 'https_custom_ca' | 'https_strict';
+  protocol: 'none' | 'http' | 'https' | 'ws' | 'wss';
+  tls_mode:
+    | 'none'
+    | 'http'
+    | 'https_insecure'
+    | 'https_custom_ca'
+    | 'https_strict'
+    | 'ws'
+    | 'wss_insecure'
+    | 'wss_custom_ca'
+    | 'wss_strict';
   status: 'pending_deploy' | 'connected' | 'offline' | 'archived' | 'credential_unbound';
   latest_snapshot_at?: string;
   latest_run_status?: string;
@@ -71,8 +119,7 @@ export type JavaContainer =
   | 'bes'
   | 'inforsuite'
   | 'apusic'
-  | 'xxljob'
-  | 'struts2';
+  | 'xxljob';
 export type JavaComponent =
   | 'filter'
   | 'jakarta_filter'
@@ -82,7 +129,6 @@ export type JavaComponent =
   | 'jakarta_listener'
   | 'servlet'
   | 'jakarta_servlet'
-  | 'upgrade'
   | 'agent_filter_chain'
   | 'catalina_agent_context_valve'
   | 'raw_websocket'
@@ -99,8 +145,7 @@ export type JavaComponent =
   | 'customizer'
   | 'jetty_agent_handler'
   | 'undertow_agent_servlet_handler'
-  | 'xxljob_netty_handler'
-  | 'struts2_action';
+  | 'xxljob_netty_handler';
 export type JavaPacker = string;
 export type JavaTrafficMatchMode = 'header' | 'req_param' | 'none';
 
@@ -215,10 +260,13 @@ export interface TrafficResponseSpec {
   fallback_body?: string;
 }
 
+export type TrafficProfileProtocol = 'http' | 'ws';
+
 export interface TrafficProfile {
   id: string;
   name: string;
   description?: string;
+  protocol?: TrafficProfileProtocol;
   builtin: boolean;
   hash: string;
   request: TrafficRequestSpec;
@@ -502,7 +550,9 @@ export interface DevBrowserSessionResult {
   session_mode: 'dev_browser';
 }
 
-export type SiteTab = 'diagnostics' | 'files' | 'transfers' | 'terminal' | 'plugins';
+export type SiteTab = 'diagnostics' | 'files' | 'terminal' | 'plugins';
+
+export type FileManagerSubView = 'browser' | 'transfers';
 
 export interface CmdExecRequest {
   cmd: string;

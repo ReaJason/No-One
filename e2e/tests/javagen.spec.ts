@@ -219,7 +219,7 @@ async function openNewSiteJava(page: Page, siteName = 'JavaGen Probe') {
   await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await page.getByTestId('wizard-runtime-card-java').click();
-  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
   await page.getByTestId('create-site-name').fill(siteName);
   await wizardNext(page);
   await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
@@ -256,11 +256,14 @@ async function selectPacker(page: Page, category: string, variant: string) {
   await categoryInput.fill(category);
   await page.getByTestId(`javagen-packer-category-option-${category}`).click();
 
+  const expectedLabel = variant === 'class' ? 'Class (.class)' : variant;
   const variantInput = page.getByTestId('javagen-packer-variant');
-  await variantInput.click();
-  await variantInput.fill(variant);
-  await page.getByTestId(`javagen-packer-variant-option-${variant}`).click();
-  await expect(variantInput).toHaveValue(variant);
+  if (!(await variantInput.isDisabled())) {
+    await variantInput.click();
+    await variantInput.fill(variant);
+    await page.getByTestId(`javagen-packer-variant-option-${variant}`).click();
+  }
+  await expect(variantInput).toHaveValue(expectedLabel);
 }
 
 interface GeneratedJavaArtifact {
@@ -324,7 +327,7 @@ test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用
     await advancedWrapper.focus();
     const disabledTooltip = page.getByRole('tooltip');
     await expect(disabledTooltip).toBeVisible();
-    await expect(disabledTooltip).toContainText(/Requires bundled JRE|Advanced javagen runtime not detected|需要内置 JRE/i);
+    await expect(disabledTooltip).toContainText(/Requires bundled JRE|Advanced javagen runtime not detected|需要内置\s*JRE/i);
     const tooltipId = await disabledTooltip.getAttribute('id');
     expect(tooltipId).toBeTruthy();
     await expect(advancedWrapper).toHaveAttribute('aria-describedby', new RegExp(tooltipId!));
@@ -332,7 +335,7 @@ test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用
     await expect(disabledTooltip).toHaveCount(0);
     await expect(page.getByTestId('javagen-unavailable-hint')).toBeVisible();
     await expect(page.getByTestId('javagen-unavailable-hint')).toContainText(
-      /Requires bundled JRE|Advanced javagen runtime not detected|需要内置 JRE/i
+      /Requires bundled JRE|Advanced javagen runtime not detected|需要内置\s*JRE/i
     );
     await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
 
@@ -405,7 +408,7 @@ test.describe('Real build/javagen E2E', () => {
     expect(statusBody.servers.map((server: { name: string }) => server.name)).toEqual([
       'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
       'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'SpringWebMvc',
-      'SpringWebFlux', 'XXLJOB', 'Struts2',
+      'SpringWebFlux', 'XXLJOB',
     ]);
     expect(statusBody.packers.length).toBeGreaterThan(30);
     const packerLeaves = statusBody.packers.flatMap(
@@ -452,7 +455,7 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-build-options-toggle').locator('svg')).toHaveCount(1);
 
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
     const initialGateToken = await page.getByTestId('javagen-traffic-value').inputValue();
     expect(initialGateToken).toMatch(/^[A-Za-z]{6}$/);
@@ -474,13 +477,13 @@ test.describe('Real build/javagen E2E', () => {
     const supportedContainers = [
       'tomcat', 'jetty', 'jetty5', 'undertow', 'jboss', 'resin', 'resin2', 'weblogic',
       'websphere', 'glassfish', 'tongweb', 'bes', 'inforsuite', 'apusic', 'spring_mvc',
-      'spring_webflux', 'xxljob', 'struts2',
+      'spring_webflux', 'xxljob',
     ];
     await expect(page.getByTestId('javagen-container').locator('option')).toHaveText(
       [
         'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
         'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'Spring MVC',
-        'Spring WebFlux', 'XXLJOB', 'Struts2',
+        'Spring WebFlux', 'XXLJOB',
       ]
     );
     for (const container of supportedContainers) {
@@ -577,17 +580,21 @@ test.describe('Real build/javagen E2E', () => {
 
     await ensureTrafficGateExpanded(page);
     await page.getByTestId('javagen-traffic-value').fill('delivery-probe-token');
-    await expect(page.getByTestId('script-card-regen-btn')).toBeVisible();
+    await expect(page.getByTestId('script-artifact-stale-badge')).toBeVisible();
     await expect(page.getByTestId('javagen-dirty-hint')).toBeVisible();
+    await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'true');
+    await expect(page.getByTestId('javagen-generate-btn')).toContainText('Regenerate Artifact');
+    await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Regenerate Artifact' })).toHaveCount(1);
     await expect(page.getByTestId('create-site-copy-script')).toHaveCount(0);
     await expect(page.getByTestId('create-site-download-script')).toHaveCount(0);
 
     const regenPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
     );
-    await page.getByTestId('script-card-regen-btn').click();
+    await page.getByTestId('javagen-generate-btn').click();
     expect((await regenPromise).ok()).toBeTruthy();
-    await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-stale-badge')).toHaveCount(0);
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
     await selectPacker(page, 'class', 'class');
@@ -700,7 +707,6 @@ test.describe('Real build/javagen E2E', () => {
       'catalina_agent_context_valve',
       'raw_websocket',
       'jakarta_raw_websocket',
-      'upgrade',
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
@@ -708,8 +714,8 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
     await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
-    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
     await expect(page.getByTestId('javagen-traffic-name')).toBeVisible();
     await expect(page.getByTestId('javagen-traffic-value')).toBeVisible();
 
@@ -717,27 +723,27 @@ test.describe('Real build/javagen E2E', () => {
     await page.getByTestId('javagen-component').selectOption('jakarta_filter');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
 
     // Tomcat -> Valve (full-traffic, no URL Pattern)
     await page.getByTestId('javagen-component').selectOption('valve');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
-    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
 
     // Tomcat -> Listener (full-traffic, no URL Pattern)
     await page.getByTestId('javagen-component').selectOption('listener');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
-    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
 
     // Tomcat -> Servlet (standalone: URL Pattern shown with /noone, Traffic Gate defaults to none)
     await page.getByTestId('javagen-component').selectOption('servlet');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param', 'none']);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toBeEnabled();
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('javagen-traffic-name')).toHaveCount(0);
     await expect(page.getByTestId('javagen-traffic-value')).toHaveCount(0);
 
@@ -745,12 +751,12 @@ test.describe('Real build/javagen E2E', () => {
     await page.getByTestId('javagen-component').selectOption('jakarta_servlet');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
 
     // Tomcat -> back to Filter (full-traffic: URL Pattern resets to /*, Traffic Gate switches back to header)
     await page.getByTestId('javagen-component').selectOption('filter');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('javagen-traffic-name')).toBeVisible();
 
     // Spring MVC -> Interceptor (full-traffic, no URL Pattern) & Controller (standalone)
@@ -764,14 +770,14 @@ test.describe('Real build/javagen E2E', () => {
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('spring_interceptor');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
-    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param']);
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
 
     await page.getByTestId('javagen-component').selectOption('spring_controller');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
-    expect(await getSelectOptionValues(page, 'javagen-traffic-mode')).toEqual(['header', 'req_param', 'none']);
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toBeEnabled();
 
     // Jetty -> Listener / Filter / Servlet
     await page.getByTestId('javagen-container').selectOption('jetty');
@@ -789,16 +795,16 @@ test.describe('Real build/javagen E2E', () => {
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('listener');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
 
     await page.getByTestId('javagen-component').selectOption('filter');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
 
     await page.getByTestId('javagen-component').selectOption('servlet');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
 
     // Undertow -> Listener / Filter / Servlet
     await page.getByTestId('javagen-container').selectOption('undertow');
@@ -815,15 +821,15 @@ test.describe('Real build/javagen E2E', () => {
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('listener');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
 
     await page.getByTestId('javagen-component').selectOption('filter');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
 
     await page.getByTestId('javagen-component').selectOption('servlet');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('none');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
 
     // --- 2b. Dirty state consistency between form and Generate button ---
     await page.getByTestId('javagen-container').selectOption('tomcat');
@@ -856,12 +862,14 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-dirty-hint')).toHaveCount(0);
     await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
 
-    // Mutate form -> Generate flips dirty, dirty hint appears
+    // Mutate form -> Generate flips dirty, dirty hint appears without duplicate regenerate button
     await page.getByTestId('javagen-traffic-value').fill('mutated-val-2');
     await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'true');
     await expect(page.getByTestId('javagen-generate-btn')).toContainText('Regenerate Artifact');
     await expect(page.getByTestId('javagen-dirty-hint')).toBeVisible();
-    await expect(page.getByTestId('script-card-regen-btn')).toBeVisible();
+    await expect(page.getByTestId('script-artifact-stale-badge')).toBeVisible();
+    await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Regenerate Artifact' })).toHaveCount(1);
 
     // Regenerate -> clean state restored with updated connection_patch
     const secondGenPromise = page.waitForResponse(
@@ -874,7 +882,7 @@ test.describe('Real build/javagen E2E', () => {
     expect(secondGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe('mutated-val-2');
     await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'false');
     await expect(page.getByTestId('javagen-dirty-hint')).toHaveCount(0);
-    await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-stale-badge')).toHaveCount(0);
 
     // --- 2c. P0 Regression Guard C: PSK controls stay hidden and server-held draft_id is reused ---
     await expect(page.getByTestId('create-site-toggle-psk')).toHaveCount(0);
@@ -965,7 +973,7 @@ test.describe('Real build/javagen E2E', () => {
 
     // --- 3a. Header mode traffic gate auto-carries into Step 3 on Next ---
     await ensureTrafficGateExpanded(page);
-    await page.getByTestId('javagen-traffic-mode').selectOption('header');
+    await page.getByTestId('javagen-traffic-mode-header').click();
     await page.getByTestId('javagen-traffic-name').fill('X-E2E-Gate');
     await page.getByTestId('javagen-traffic-value').fill('hdr-token-alpha');
 
@@ -987,7 +995,7 @@ test.describe('Real build/javagen E2E', () => {
     await page.getByTestId('wizard-prev-btn').click();
     await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
     await ensureTrafficGateExpanded(page);
-    await page.getByTestId('javagen-traffic-mode').selectOption('req_param');
+    await page.getByTestId('javagen-traffic-mode-req_param').click();
     await page.getByTestId('javagen-traffic-name').fill('e2e_gate_param');
     await page.getByTestId('javagen-traffic-value').fill('qry-token-beta');
 
@@ -1099,7 +1107,7 @@ test.describe('Real build/javagen E2E', () => {
     await openNewSiteJava(page, 'Existing UA Token Site');
     await page.getByTestId('javagen-mode-advanced').click();
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
     await page.getByTestId('javagen-traffic-value').fill('lLAqLK');
 
@@ -1143,7 +1151,7 @@ test.describe('Real build/javagen E2E', () => {
     await switchEditSiteTab(page, 'script');
     await page.getByTestId('javagen-mode-advanced').click();
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode')).toHaveValue('header');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
     await expect(page.getByTestId('javagen-traffic-value')).toHaveValue('lLAqLK');
 
@@ -1430,7 +1438,7 @@ test.describe('Real build/javagen E2E', () => {
           await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
         }
         await ensureTrafficGateExpanded(page);
-        await page.getByTestId('javagen-traffic-mode').selectOption(spec.trafficMode);
+        await page.getByTestId(`javagen-traffic-mode-${spec.trafficMode}`).click();
         await page.getByTestId('javagen-traffic-name').fill(spec.gateName);
         await page.getByTestId('javagen-traffic-value').fill(spec.gateValue);
 

@@ -11,7 +11,7 @@ export async function openCreateSiteWizard(page: Page) {
 export async function selectWizardRuntime(page: Page, runtime: WizardRuntime) {
   await page.getByTestId(`wizard-runtime-card-${runtime}`).click();
   await expect(page.getByTestId(`wizard-runtime-card-${runtime}`)).toHaveAttribute(
-    'aria-pressed',
+    'aria-checked',
     'true'
   );
 }

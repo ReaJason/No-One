@@ -288,7 +288,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await page.getByTestId('nav-home').click();
     await page.getByTestId('open-create-site-btn').click();
     // Wizard always resets to default runtime ('java') on reopen, never leaking previous selection
-    await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
 
     // Step 1: select runtime & name
     if (spec.runtime !== 'java') {
@@ -596,8 +596,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).not.toContainText('file:write');
   await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:read');
 
-  // Revoke PHP site plugin permissions via GUI
+  // Revoke PHP site plugin permissions via GUI (with confirmation dialog)
   await page.getByTestId(`revoke-mcp-site-perm-${createdSiteIds.php}`).click();
+  await expect(page.getByTestId('mcp-revoke-site-perm-dialog')).toBeVisible();
+  await page.getByTestId('mcp-confirm-revoke-site-perm-btn').click();
   await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('Denied');
 
   // Disable & re-enable single Platform Key
@@ -644,6 +646,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(page.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
   await nodeRebindPage.close();
 
+  await page.mouse.move(0, 0);
+  await expect(
+    page.getByTestId('toast-container').locator('[data-sonner-toast]')
+  ).toHaveCount(0, { timeout: 6000 });
   await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
   await page.getByTestId(`archive-site-${createdSiteIds.nodejs}`).click();
   await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Archived');
@@ -697,27 +703,22 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
 
   await page.goto(BASE_URL);
 
-  // Verify theme icon switch toggles cleanly between dark and light
+  // Verify 3-way theme segmented control switches cleanly between dark, light, and system
   const themeSwitch = page.getByTestId('theme-switcher');
   await expect(themeSwitch).toBeVisible();
-  const initiallyDark = (await themeSwitch.getAttribute('data-theme')) === 'dark';
-  await themeSwitch.click();
-  if (initiallyDark) {
-    await expect(page.locator('html')).not.toHaveClass(/dark/);
-  } else {
-    await expect(page.locator('html')).toHaveClass(/dark/);
-  }
-  await themeSwitch.click();
-  if (initiallyDark) {
-    await expect(page.locator('html')).toHaveClass(/dark/);
-  } else {
-    await expect(page.locator('html')).not.toHaveClass(/dark/);
-  }
+  await page.getByTestId('theme-option-dark').click();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'dark');
+  await page.getByTestId('theme-option-light').click();
+  await expect(page.locator('html')).not.toHaveClass(/dark/);
+  await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'light');
+  await page.getByTestId('theme-option-system').click();
+  await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'system');
 
   // 1. New Site opens progressive 4-step wizard with auto-previewed inline-PSK script
   await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
   await page.getByTestId('create-site-name').fill('Draft Onboarded PHP');
 
   // Switch to PHP runtime and generate draft script on Step 2

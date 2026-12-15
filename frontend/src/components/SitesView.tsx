@@ -1,14 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { HugeiconsIcon } from '@hugeicons/react';
-import {
-  Folder01Icon,
-  Globe02Icon,
-  InboxIcon,
-  PlusSignIcon,
-  Search01Icon,
-} from '@hugeicons/core-free-icons';
+import { PlusSignIcon } from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
+import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
+import { SitesWireframe } from '@/components/empty/EmptyWireframes';
 import { copyText } from '@/lib/clipboard';
 import { SiteConfigModal } from '@/components/SiteConfigModal';
 import { SiteInspectorSheet } from '@/components/sites/SiteInspectorSheet';
@@ -31,15 +26,10 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  Empty,
-  EmptyContent,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
-import { pushToast } from '@/components/ui/toast';
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { pushNotification } from '@/components/ui/notifications';
+import { dismissToast, pushProgressToast, pushToast, pushUndoToast, resolveToast } from '@/components/ui/toast';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { clearSiteDirCache } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
@@ -139,6 +129,7 @@ export const SitesView: React.FC<Props> = ({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkGroupId, setBulkGroupId] = useState('');
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkFailures, setBulkFailures] = useState<Array<{ name: string; reason: string }>>([]);
 
   const showPingingSpinner = useDelayedLoading(pingingIds.size > 0);
   const showCheckingAllSpinner = useDelayedLoading(checkingAll);
@@ -286,13 +277,12 @@ export const SitesView: React.FC<Props> = ({
         'success'
       );
       await onRefresh(site.id);
-    } catch (err) {
+    } catch {
       setSiteRttMs((prev) => {
         const next = { ...prev };
         delete next[site.id];
         return next;
       });
-      pushToast(`${site.name}: ${formatErrorHint(err)}`, 'error', 4200);
       await onRefresh(site.id);
     } finally {
       setPingingIds((prev) => {
@@ -313,40 +303,77 @@ export const SitesView: React.FC<Props> = ({
     }
     setCheckingAll(true);
     setPingingIds(new Set(targets.map((target) => target.id)));
-
-    let reachable = 0;
-    const rttUpdates: Record<string, number> = {};
-    const failedIds: string[] = [];
-
-    await Promise.allSettled(
-      targets.map(async (site) => {
-        try {
-          const res = await api.checkConnection(site.id);
-          reachable++;
-          rttUpdates[site.id] = res.rtt_ms ?? 0;
-        } catch {
-          failedIds.push(site.id);
-        } finally {
-          setPingingIds((prev) => {
-            const next = new Set(prev);
-            next.delete(site.id);
-            return next;
-          });
-        }
-      })
+    const progressToastId = pushProgressToast(
+      t('sites.toast_checking_progress', { count: targets.length })
     );
 
-    setSiteRttMs((prev) => {
-      const next = { ...prev, ...rttUpdates };
-      for (const id of failedIds) delete next[id];
-      return next;
-    });
-    await onRefresh();
-    setCheckingAll(false);
-    pushToast(
-      t('sites.toast_check_complete', { ok: reachable, total: targets.length }),
-      reachable === targets.length ? 'success' : 'info'
-    );
+    try {
+      let reachable = 0;
+      const rttUpdates: Record<string, number> = {};
+      const failedIds: string[] = [];
+
+      await Promise.allSettled(
+        targets.map(async (site) => {
+          try {
+            const res = await api.checkConnection(site.id);
+            reachable++;
+            rttUpdates[site.id] = res.rtt_ms ?? 0;
+          } catch {
+            failedIds.push(site.id);
+          } finally {
+            setPingingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(site.id);
+              return next;
+            });
+          }
+        })
+      );
+
+      setSiteRttMs((prev) => {
+        const next = { ...prev, ...rttUpdates };
+        for (const id of failedIds) delete next[id];
+        return next;
+      });
+      await onRefresh();
+      const summaryText = t('sites.toast_check_complete', { ok: reachable, total: targets.length });
+      const hasFailures = reachable < targets.length;
+      if (typeof document !== 'undefined' && document.hidden) {
+        dismissToast(progressToastId);
+        pushNotification({
+          title: t('sites.notif_check_complete_title'),
+          body: summaryText,
+          tone: hasFailures ? 'warning' : 'success',
+          requiresDecision: hasFailures,
+          actions: hasFailures
+            ? [
+                {
+                  label: t('sites.toast_view_attention'),
+                  primary: true,
+                  onClick: () => setStatusFilter('attention'),
+                },
+              ]
+            : undefined,
+        });
+      } else {
+        resolveToast(progressToastId, {
+          message: summaryText,
+          tone: hasFailures ? 'info' : 'success',
+          action: hasFailures
+            ? {
+                label: t('sites.toast_view_attention'),
+                onClick: () => setStatusFilter('attention'),
+              }
+            : undefined,
+        });
+      }
+    } catch (err) {
+      dismissToast(progressToastId);
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setCheckingAll(false);
+      setPingingIds(new Set());
+    }
   }
 
   async function handleBulkArchive() {
@@ -356,32 +383,66 @@ export const SitesView: React.FC<Props> = ({
       return;
     }
     setBulkBusy(true);
+    setBulkFailures([]);
     const results = await Promise.allSettled(targets.map((site) => api.archiveSite(site.id)));
-    const failed = results.filter((result) => result.status === 'rejected').length;
+    const succeeded: Site[] = [];
+    const failedItems: Array<{ name: string; reason: string }> = [];
+    results.forEach((result, idx) => {
+      if (result.status === 'fulfilled') succeeded.push(targets[idx]);
+      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
+    });
     await onRefresh();
     postSyncMessage({ type: 'sites-changed' });
     setSelectedSiteIds(new Set());
     setBulkBusy(false);
-    pushToast(
-      t('sites.bulk_archived', { count: targets.length - failed }),
-      failed ? 'info' : 'success'
-    );
+    if (failedItems.length > 0) {
+      setBulkFailures(failedItems);
+    }
+    if (succeeded.length > 0) {
+      pushUndoToast({
+        message: t('sites.bulk_archived', { count: succeeded.length }),
+        undoLabel: t('toast.undo'),
+        restoredMessage: t('sites.bulk_unarchived', { count: succeeded.length }),
+        onUndo: async () => {
+          await Promise.allSettled(succeeded.map((site) => api.unarchiveSite(site.id)));
+          await onRefresh();
+          postSyncMessage({ type: 'sites-changed' });
+        },
+      });
+    }
   }
 
   async function handleBulkUnarchive() {
     const targets = sites.filter((site) => selectedSiteIds.has(site.id) && Boolean(site.archived_at));
     if (targets.length === 0) return;
     setBulkBusy(true);
+    setBulkFailures([]);
     const results = await Promise.allSettled(targets.map((site) => api.unarchiveSite(site.id)));
-    const failed = results.filter((result) => result.status === 'rejected').length;
+    const succeeded: Site[] = [];
+    const failedItems: Array<{ name: string; reason: string }> = [];
+    results.forEach((result, idx) => {
+      if (result.status === 'fulfilled') succeeded.push(targets[idx]);
+      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
+    });
     await onRefresh();
     postSyncMessage({ type: 'sites-changed' });
     setSelectedSiteIds(new Set());
     setBulkBusy(false);
-    pushToast(
-      t('sites.bulk_unarchived', { count: targets.length - failed }),
-      failed ? 'info' : 'success'
-    );
+    if (failedItems.length > 0) {
+      setBulkFailures(failedItems);
+    }
+    if (succeeded.length > 0) {
+      pushUndoToast({
+        message: t('sites.bulk_unarchived', { count: succeeded.length }),
+        undoLabel: t('toast.undo'),
+        restoredMessage: t('sites.bulk_archived', { count: succeeded.length }),
+        onUndo: async () => {
+          await Promise.allSettled(succeeded.map((site) => api.archiveSite(site.id)));
+          await onRefresh();
+          postSyncMessage({ type: 'sites-changed' });
+        },
+      });
+    }
   }
 
   async function handleBulkRetest() {
@@ -398,35 +459,72 @@ export const SitesView: React.FC<Props> = ({
     }
     setBulkBusy(true);
     setPingingIds(new Set(targets.map((site) => site.id)));
-    let reachable = 0;
-    await Promise.allSettled(
-      targets.map(async (site) => {
-        try {
-          const result = await api.checkConnection(site.id);
-          reachable++;
-          setSiteRttMs((prev) => ({ ...prev, [site.id]: result.rtt_ms ?? 0 }));
-        } catch {
-          setSiteRttMs((prev) => {
-            const next = { ...prev };
-            delete next[site.id];
-            return next;
-          });
-        } finally {
-          setPingingIds((prev) => {
-            const next = new Set(prev);
-            next.delete(site.id);
-            return next;
-          });
-        }
-      })
+    const progressToastId = pushProgressToast(
+      t('sites.toast_checking_progress', { count: targets.length })
     );
-    await onRefresh();
-    postSyncMessage({ type: 'sites-changed' });
-    setBulkBusy(false);
-    pushToast(
-      t('sites.toast_check_complete', { ok: reachable, total: targets.length }),
-      reachable === targets.length ? 'success' : 'info'
-    );
+    try {
+      let reachable = 0;
+      await Promise.allSettled(
+        targets.map(async (site) => {
+          try {
+            const result = await api.checkConnection(site.id);
+            reachable++;
+            setSiteRttMs((prev) => ({ ...prev, [site.id]: result.rtt_ms ?? 0 }));
+          } catch {
+            setSiteRttMs((prev) => {
+              const next = { ...prev };
+              delete next[site.id];
+              return next;
+            });
+          } finally {
+            setPingingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(site.id);
+              return next;
+            });
+          }
+        })
+      );
+      await onRefresh();
+      postSyncMessage({ type: 'sites-changed' });
+      const summaryText = t('sites.toast_check_complete', { ok: reachable, total: targets.length });
+      const hasFailures = reachable < targets.length;
+      if (typeof document !== 'undefined' && document.hidden) {
+        dismissToast(progressToastId);
+        pushNotification({
+          title: t('sites.notif_check_complete_title'),
+          body: summaryText,
+          tone: hasFailures ? 'warning' : 'success',
+          requiresDecision: hasFailures,
+          actions: hasFailures
+            ? [
+                {
+                  label: t('sites.toast_view_attention'),
+                  primary: true,
+                  onClick: () => setStatusFilter('attention'),
+                },
+              ]
+            : undefined,
+        });
+      } else {
+        resolveToast(progressToastId, {
+          message: summaryText,
+          tone: hasFailures ? 'info' : 'success',
+          action: hasFailures
+            ? {
+                label: t('sites.toast_view_attention'),
+                onClick: () => setStatusFilter('attention'),
+              }
+            : undefined,
+        });
+      }
+    } catch (err) {
+      dismissToast(progressToastId);
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setBulkBusy(false);
+      setPingingIds(new Set());
+    }
   }
 
   async function handleBulkMoveGroup(groupId: string) {
@@ -434,20 +532,42 @@ export const SitesView: React.FC<Props> = ({
     const targets = sites.filter((site) => selectedSiteIds.has(site.id) && site.group_id !== groupId);
     if (targets.length === 0) return;
     setBulkBusy(true);
+    setBulkFailures([]);
     setBulkGroupId(groupId);
+    const previousById = new Map(targets.map((site) => [site.id, site.group_id || DEFAULT_GROUP_ID]));
     const results = await Promise.allSettled(
       targets.map((site) => api.updateSite(site.id, { group_id: groupId }))
     );
-    const failed = results.filter((result) => result.status === 'rejected').length;
+    const succeeded: Site[] = [];
+    const failedItems: Array<{ name: string; reason: string }> = [];
+    results.forEach((result, idx) => {
+      if (result.status === 'fulfilled') succeeded.push(targets[idx]);
+      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
+    });
     await onRefresh();
     postSyncMessage({ type: 'sites-changed' });
     setSelectedSiteIds(new Set());
     setBulkGroupId('');
     setBulkBusy(false);
-    pushToast(
-      t('sites.bulk_group_updated', { count: targets.length - failed }),
-      failed ? 'info' : 'success'
-    );
+    if (failedItems.length > 0) {
+      setBulkFailures(failedItems);
+    }
+    if (succeeded.length > 0) {
+      pushUndoToast({
+        message: t('sites.bulk_group_updated', { count: succeeded.length }),
+        undoLabel: t('toast.undo'),
+        restoredMessage: t('sites.bulk_group_restored', { count: succeeded.length }),
+        onUndo: async () => {
+          await Promise.allSettled(
+            succeeded.map((site) =>
+              api.updateSite(site.id, { group_id: previousById.get(site.id) || DEFAULT_GROUP_ID })
+            )
+          );
+          await onRefresh();
+          postSyncMessage({ type: 'sites-changed' });
+        },
+      });
+    }
   }
 
   function handleBulkExport() {
@@ -488,6 +608,7 @@ export const SitesView: React.FC<Props> = ({
   async function handleBulkDelete() {
     const targets = sites.filter((site) => selectedSiteIds.has(site.id));
     setBulkBusy(true);
+    setBulkFailures([]);
     const results = await Promise.allSettled(
       targets.map(async (site) => {
         await api.deleteSite(site.id);
@@ -495,16 +616,23 @@ export const SitesView: React.FC<Props> = ({
         postSyncMessage({ type: 'site-deleted', siteId: site.id });
       })
     );
-    const failed = results.filter((result) => result.status === 'rejected').length;
+    const failedItems: Array<{ name: string; reason: string }> = [];
+    let succeededCount = 0;
+    results.forEach((result, idx) => {
+      if (result.status === 'fulfilled') succeededCount++;
+      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
+    });
     await onRefresh();
     postSyncMessage({ type: 'sites-changed' });
     setSelectedSiteIds(new Set());
     setBulkDeleteOpen(false);
     setBulkBusy(false);
-    pushToast(
-      t('sites.bulk_deleted', { count: targets.length - failed }),
-      failed ? 'info' : 'success'
-    );
+    if (failedItems.length > 0) {
+      setBulkFailures(failedItems);
+    }
+    if (succeededCount > 0) {
+      pushToast(t('sites.bulk_deleted', { count: succeededCount }), 'info');
+    }
   }
 
   async function handleArchiveToggle(site: Site) {
@@ -512,12 +640,33 @@ export const SitesView: React.FC<Props> = ({
     try {
       if (site.archived_at) {
         await api.unarchiveSite(site.id);
-        pushToast(t('sites.toast_unarchived', { name: site.name }), 'success');
+        await onRefresh(site.id);
+        postSyncMessage({ type: 'sites-changed', siteId: site.id });
+        pushUndoToast({
+          message: t('sites.toast_unarchived', { name: site.name }),
+          undoLabel: t('toast.undo'),
+          restoredMessage: t('sites.toast_archived', { name: site.name }),
+          onUndo: async () => {
+            await api.archiveSite(site.id);
+            await onRefresh(site.id);
+            postSyncMessage({ type: 'sites-changed', siteId: site.id });
+          },
+        });
       } else {
         await api.archiveSite(site.id);
-        pushToast(t('sites.toast_archived', { name: site.name }), 'info');
+        await onRefresh(site.id);
+        postSyncMessage({ type: 'sites-changed', siteId: site.id });
+        pushUndoToast({
+          message: t('sites.toast_archived', { name: site.name }),
+          undoLabel: t('toast.undo'),
+          restoredMessage: t('sites.toast_unarchived', { name: site.name }),
+          onUndo: async () => {
+            await api.unarchiveSite(site.id);
+            await onRefresh(site.id);
+            postSyncMessage({ type: 'sites-changed', siteId: site.id });
+          },
+        });
       }
-      await onRefresh(site.id);
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     } finally {
@@ -593,6 +742,61 @@ export const SitesView: React.FC<Props> = ({
     ? groupPathById.get(inspectedSite.group_id || DEFAULT_GROUP_ID) || defaultGroupLabel
     : defaultGroupLabel;
 
+  const emptySitesActions: readonly [EmptyAction] | readonly [EmptyAction, EmptyAction] =
+    selectedGroupId && !selectedGroup
+      ? [
+          {
+            label: t('sites.new_site'),
+            onClick: () => openCreateModal(),
+            variant: 'primary',
+            icon: PlusSignIcon,
+          },
+          {
+            label: t('nav.home'),
+            onClick: () => onSelectGroup(null),
+            variant: 'ghost',
+          },
+        ]
+      : [
+          {
+            label: t('sites.new_site'),
+            onClick: () => openCreateModal(),
+            variant: 'primary',
+            icon: PlusSignIcon,
+          },
+        ];
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const hasSecondaryFilters = Boolean(runtimeFilter || statusFilter !== 'all' || activityFilter);
+  const clearFiltersAction: EmptyAction =
+    trimmedSearchQuery && !hasSecondaryFilters
+      ? {
+          label: t('empty.clear_search'),
+          onClick: () => setSearchQuery(''),
+          variant: 'secondary',
+        }
+      : {
+          label: t('empty.clear_filters'),
+          onClick: () => {
+            setSearchQuery('');
+            setRuntimeFilter('');
+            setStatusFilter('all');
+            setActivityFilter('');
+          },
+          variant: 'secondary',
+        };
+  const filteredEmptyActions: readonly [EmptyAction] | readonly [EmptyAction, EmptyAction] =
+    selectedGroup
+      ? [
+          clearFiltersAction,
+          {
+            label: t('empty.search_all_sites'),
+            onClick: () => onSelectGroup(null),
+            variant: 'ghost',
+          },
+        ]
+      : [clearFiltersAction];
+
   return (
     <div className="flex flex-col gap-4" data-testid="sites-view">
       <SitesToolbar
@@ -644,75 +848,69 @@ export const SitesView: React.FC<Props> = ({
         onClearSelection={() => setSelectedSiteIds(new Set())}
       />
 
-      {sites.length === 0 && !selectedGroup && (
-        <Empty className="py-16" data-testid="empty-sites-hint">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} />
-            </EmptyMedia>
-            <EmptyTitle>{t('sites.empty')}</EmptyTitle>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button size="sm" onClick={() => openCreateModal()}>
-              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-              {t('sites.new_site')}
+      {bulkFailures.length > 0 && (
+        <Alert variant="destructive" data-testid="sites-bulk-error-banner">
+          <AlertTitle>{t('sites.bulk_failed_title', { count: bulkFailures.length })}</AlertTitle>
+          <AlertDescription className="flex flex-col gap-0.5">
+            {bulkFailures.map((item, idx) => (
+              <span key={`${item.name}-${idx}`}>
+                {item.name}: {item.reason}
+              </span>
+            ))}
+          </AlertDescription>
+          <AlertAction>
+            <Button size="xs" variant="ghost" onClick={() => setBulkFailures([])}>
+              {t('common.close')}
             </Button>
-          </EmptyContent>
-        </Empty>
+          </AlertAction>
+        </Alert>
+      )}
+
+      {scopedSites.length === 0 && !selectedGroup && (
+        <EmptyState
+          size="page"
+          data-testid="empty-sites-hint"
+          picture={<SitesWireframe accent locked={false} />}
+          title={t('sites.empty')}
+          description={t('empty.sites_desc')}
+          actions={emptySitesActions}
+        />
       )}
 
       {scopedSites.length === 0 && selectedGroup && (
-        <Empty className="py-16" data-testid="empty-group-hint">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <HugeiconsIcon
-                icon={selectedGroup.is_default ? InboxIcon : Folder01Icon}
-                strokeWidth={2}
-              />
-            </EmptyMedia>
-            <EmptyTitle>
-              {t('sites.empty_in_group', {
-                name: getGroupDisplayName(selectedGroup, defaultGroupLabel),
-              })}
-            </EmptyTitle>
-          </EmptyHeader>
-          <EmptyContent>
-            <div className="flex items-center gap-2">
-              <Button size="sm" onClick={() => openCreateModal()}>
-                <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-                {t('sites.new_site')}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => onSelectGroup(null)}>
-                {t('nav.home')}
-              </Button>
-            </div>
-          </EmptyContent>
-        </Empty>
+        <EmptyState
+          size="page"
+          data-testid="empty-group-hint"
+          picture={<SitesWireframe accent locked={false} />}
+          title={t('sites.empty_in_group', {
+            name: getGroupDisplayName(selectedGroup, defaultGroupLabel),
+          })}
+          description={t('empty.group_desc')}
+          actions={[
+            {
+              label: t('sites.new_site'),
+              onClick: () => openCreateModal(),
+              variant: 'primary',
+              icon: PlusSignIcon,
+            },
+          ]}
+        />
       )}
 
       {scopedSites.length > 0 && filteredSites.length === 0 && (
-        <Empty className="py-12" data-testid="empty-filtered-sites-hint">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
-            </EmptyMedia>
-            <EmptyTitle>{t('sites.empty_filtered')}</EmptyTitle>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => {
-                setSearchQuery('');
-                setRuntimeFilter('');
-                setStatusFilter('all');
-                setActivityFilter('');
-              }}
-            >
-              {t('common.reset_filters')}
-            </Button>
-          </EmptyContent>
-        </Empty>
+        <EmptyState
+          size="page"
+          data-testid="empty-filtered-sites-hint"
+          announce
+          icon={{ name: 'search', tone: 'accent' }}
+          title={
+            trimmedSearchQuery
+              ? t('empty.sites_no_match_query', { query: trimmedSearchQuery })
+              : t('empty.sites_no_match_filters')
+          }
+          description={t('empty.sites_no_match_desc')}
+          actions={filteredEmptyActions}
+        />
       )}
 
       {filteredSites.length > 0 && (

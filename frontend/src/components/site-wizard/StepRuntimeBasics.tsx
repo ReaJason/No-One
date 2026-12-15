@@ -1,10 +1,10 @@
 import React from 'react';
-import { cn } from 'cn';
 
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import type { RuntimeType } from '@/types';
@@ -36,43 +36,38 @@ export const StepRuntimeBasics: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col gap-5" data-testid="wizard-panel-runtime">
-      <h3 className="font-heading text-sm font-semibold text-foreground">
+      <h3
+        id="wizard-runtime-heading"
+        className="font-heading text-sm font-semibold text-foreground"
+      >
         {t('wizard.runtime_heading')}
       </h3>
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <RadioGroup
+        aria-labelledby="wizard-runtime-heading"
+        value={c.runtime}
+        onValueChange={(next) => c.selectRuntimeForCreate(next as RuntimeType)}
+        className="grid-cols-1 gap-2.5 sm:grid-cols-2"
+      >
         {RUNTIME_ORDER.map((rt) => {
           const meta = getRuntimeMeta(rt, t);
-          const selected = c.runtime === rt;
           return (
-            <button
+            <RadioOption
               key={rt}
-              type="button"
-              data-testid={`wizard-runtime-card-${rt}`}
-              aria-pressed={selected}
-              onClick={() => c.selectRuntimeForCreate(rt)}
-              className={cn(
-                'flex cursor-pointer flex-col gap-1.5 rounded-md border p-3 text-left transition-colors',
-                selected
-                  ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
-                  : 'border-border bg-card hover:border-foreground/25 hover:bg-muted/30'
-              )}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-heading text-xs font-semibold text-foreground">
-                  {meta.optionLabel}
-                </span>
+              variant="card"
+              value={rt}
+              testId={`wizard-runtime-card-${rt}`}
+              label={meta.optionLabel}
+              description={t(RUNTIME_DESC_KEYS[rt])}
+              badge={
                 <span className="shrink-0 whitespace-nowrap rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                   {meta.scriptFilename}
                 </span>
-              </div>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {t(RUNTIME_DESC_KEYS[rt])}
-              </p>
-            </button>
+              }
+            />
           );
         })}
-      </div>
+      </RadioGroup>
 
       <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field>
@@ -114,7 +109,7 @@ export const StepRuntimeBasics: React.FC<Props> = ({
           >
             {c.groupOptions.map((opt) => (
               <NativeSelectOption key={opt.id} value={opt.id}>
-                {opt.label}
+                {opt.pathLabel}
               </NativeSelectOption>
             ))}
           </NativeSelect>

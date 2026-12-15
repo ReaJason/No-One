@@ -36,6 +36,7 @@ import {
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSkeleton,
 } from '@/components/ui/sidebar';
 import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
 import type { Site, SiteGroup } from '@/types';
@@ -45,6 +46,7 @@ export const SITE_DRAG_MIME = 'application/x-noone-site-id';
 interface Props {
   groups: SiteGroup[];
   sites: Site[];
+  loading?: boolean;
   isHomeTab: boolean;
   isSitesTab: boolean;
   selectedGroupId: string | null;
@@ -172,6 +174,7 @@ function resolveTreeKeyAction(
 export const SiteGroupTree: React.FC<Props> = ({
   groups,
   sites,
+  loading = false,
   isHomeTab,
   isSitesTab,
   selectedGroupId,
@@ -291,7 +294,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           data-drop-target={isDropTarget ? 'true' : undefined}
           draggable={false}
           className={cn(
-            'group/tree-row relative z-[1] flex h-7 w-full items-center gap-0.5 rounded-md pr-1 text-xs text-(--sidebar-muted) transition-colors duration-150 ease-(--nav-ease)',
+            'group/tree-row relative z-[1] flex h-7 w-full items-center gap-1 rounded-md pr-1 text-xs text-(--sidebar-muted) transition-colors duration-150 ease-(--nav-ease)',
             'hover:bg-sidebar-accent hover:text-sidebar-foreground',
             'has-[[role=treeitem]:focus-visible]:ring-1 has-[[role=treeitem]:focus-visible]:ring-sidebar-ring',
             isSelected && 'bg-(--sidebar-hl-bg) font-medium text-sidebar-foreground shadow-(--sidebar-hl-shadow)',
@@ -364,7 +367,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 focusTreeItem(group.id);
                 onSelectGroup(group.id);
               }}
-              className="flex min-w-0 flex-1 cursor-pointer select-none items-center gap-1.5 py-1 text-left"
+              className="flex min-w-0 flex-1 cursor-pointer select-none items-center gap-2 py-1 text-left"
             >
               <span
                 data-sidebar-lamp-icon="true"
@@ -483,7 +486,7 @@ export const SiteGroupTree: React.FC<Props> = ({
 
         {isExpanded && hasSubgroups && (
           <ul
-            className="noone-tree-children relative flex flex-col gap-0.5 pt-0.5"
+            className="noone-tree-children relative flex flex-col gap-1 pt-1"
             role="group"
             data-testid={`group-children-${group.id}`}
           >
@@ -503,7 +506,7 @@ export const SiteGroupTree: React.FC<Props> = ({
   }
 
   return (
-    <SidebarGroup className="pt-1.5">
+    <SidebarGroup className="pt-2">
       <SidebarGroupLabel>{t('nav.workspace')}</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
@@ -532,7 +535,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 type="button"
                 aria-label={t('groups.modal_new')}
                 onClick={() => onCreateGroup(null)}
-                className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 data-testid="create-group-btn"
               >
                 <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} className="size-3" />
@@ -540,16 +543,26 @@ export const SiteGroupTree: React.FC<Props> = ({
               </button>
             </TooltipLabel>
           </div>
-          <ul
-            className="flex flex-col gap-0.5"
-            role="tree"
-            aria-label={t('groups.tree_aria')}
-            data-testid="site-group-tree"
-          >
-            {treeNodes.map((node, index) =>
-              renderNode(node, index, treeNodes.length)
-            )}
-          </ul>
+          {loading && groups.length === 0 ? (
+            <SidebarMenu aria-busy="true" data-testid="site-group-tree-loading">
+              {Array.from({ length: 3 }, (_, index) => (
+                <SidebarMenuItem key={index}>
+                  <SidebarMenuSkeleton showIcon />
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          ) : (
+            <ul
+              className="flex flex-col gap-1"
+              role="tree"
+              aria-label={t('groups.tree_aria')}
+              data-testid="site-group-tree"
+            >
+              {treeNodes.map((node, index) =>
+                renderNode(node, index, treeNodes.length)
+              )}
+            </ul>
+          )}
         </div>
       </SidebarGroupContent>
     </SidebarGroup>

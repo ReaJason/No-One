@@ -13,14 +13,17 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, formatErrorHint } from '@/api';
+import { api, classifyError, formatErrorHint, formatErrorMessage } from '@/api';
 import { SiteConfigModal } from '@/components/SiteConfigModal';
 import { SitesView } from '@/components/SitesView';
 import { SitesOnboardingView } from '@/components/sites/SitesOnboardingView';
 import type { SitesStatusFilter } from '@/components/sites/SitesSummaryBar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { pushToast } from '@/components/ui/toast';
+import { dismissToast, pushProgressToast, pushToast, resolveToast } from '@/components/ui/toast';
+import { pushNotification } from '@/components/ui/notifications';
+import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { computeHomeSiteMetrics, getHomeAttentionReasons } from '@/lib/homeMetrics';
@@ -74,7 +77,7 @@ export const HomeView: React.FC<Props> = ({
   onOpenMcpAccess,
   onOpenQuickSwitcher,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const fleetSectionRef = useRef<HTMLElement | null>(null);
 
   const [configModalOpen, setConfigModalOpen] = useState(false);
@@ -141,8 +144,7 @@ export const HomeView: React.FC<Props> = ({
         'success'
       );
       await onRefresh(site.id);
-    } catch (err) {
-      pushToast(`${site.name}: ${formatErrorHint(err)}`, 'error', 4200);
+    } catch {
       await onRefresh(site.id);
     } finally {
       setPingingIds((prev) => {
@@ -163,29 +165,66 @@ export const HomeView: React.FC<Props> = ({
     }
     setCheckingAll(true);
     setPingingIds(new Set(targets.map((target) => target.id)));
-
-    let reachable = 0;
-    await Promise.allSettled(
-      targets.map(async (site) => {
-        try {
-          await api.checkConnection(site.id);
-          reachable++;
-        } finally {
-          setPingingIds((prev) => {
-            const next = new Set(prev);
-            next.delete(site.id);
-            return next;
-          });
-        }
-      })
+    const progressToastId = pushProgressToast(
+      t('sites.toast_checking_progress', { count: targets.length })
     );
 
-    await onRefresh();
-    setCheckingAll(false);
-    pushToast(
-      t('sites.toast_check_complete', { ok: reachable, total: targets.length }),
-      reachable === targets.length ? 'success' : 'info'
-    );
+    try {
+      let reachable = 0;
+      await Promise.allSettled(
+        targets.map(async (site) => {
+          try {
+            await api.checkConnection(site.id);
+            reachable++;
+          } finally {
+            setPingingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(site.id);
+              return next;
+            });
+          }
+        })
+      );
+
+      await onRefresh();
+      const summaryText = t('sites.toast_check_complete', { ok: reachable, total: targets.length });
+      const hasFailures = reachable < targets.length;
+      if (typeof document !== 'undefined' && document.hidden) {
+        dismissToast(progressToastId);
+        pushNotification({
+          title: t('sites.notif_check_complete_title'),
+          body: summaryText,
+          tone: hasFailures ? 'warning' : 'success',
+          requiresDecision: hasFailures,
+          actions: hasFailures
+            ? [
+                {
+                  label: t('sites.toast_view_attention'),
+                  primary: true,
+                  onClick: () => jumpToFleet('attention'),
+                },
+              ]
+            : undefined,
+        });
+      } else {
+        resolveToast(progressToastId, {
+          message: summaryText,
+          tone: hasFailures ? 'info' : 'success',
+          action: hasFailures
+            ? {
+                label: t('sites.toast_view_attention'),
+                onClick: () => jumpToFleet('attention'),
+              }
+            : undefined,
+        });
+      }
+    } catch (err) {
+      dismissToast(progressToastId);
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setCheckingAll(false);
+      setPingingIds(new Set());
+    }
   }
 
   const { connectedPct, offlinePct } = metrics;
@@ -237,7 +276,7 @@ export const HomeView: React.FC<Props> = ({
               type="button"
               data-testid="home-kpi-sites"
               onClick={() => jumpToFleet('all')}
-              className="flex cursor-pointer flex-col gap-2 rounded-md border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
+              className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>{t('home.kpi_sites_label')}</span>
@@ -280,7 +319,7 @@ export const HomeView: React.FC<Props> = ({
               data-testid="home-kpi-attention"
               onClick={() => jumpToFleet(metrics.attentionSites.length > 0 ? 'attention' : 'all')}
               className={cn(
-                'flex cursor-pointer flex-col gap-2 rounded-md border p-4 text-left transition-colors',
+                'flex cursor-pointer flex-col gap-2 rounded-2xl border p-4 text-left transition-colors',
                 metrics.attentionSites.length > 0
                   ? 'border-status-warn/40 bg-status-warn/5 hover:bg-status-warn/10'
                   : 'border-border bg-card hover:border-foreground/25 hover:bg-muted/25'
@@ -317,7 +356,7 @@ export const HomeView: React.FC<Props> = ({
             </button>
 
             <div
-              className="flex flex-col gap-2 rounded-md border border-border bg-card p-4"
+              className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4"
               data-testid="home-kpi-windows"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -334,10 +373,12 @@ export const HomeView: React.FC<Props> = ({
                       key={st.id}
                       type="button"
                       onClick={() => void onEnterSite(st)}
-                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 hover:text-primary"
+                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-[10px] font-medium text-foreground hover:border-primary/40 hover:text-primary"
                     >
                       <span className="size-1.5 shrink-0 rounded-full bg-primary" />
-                      <span className="truncate">{st.name}</span>
+                      <TruncatedTooltip focusable={false} content={st.name}>
+                        {st.name}
+                      </TruncatedTooltip>
                     </button>
                   ))}
                 </div>
@@ -352,7 +393,7 @@ export const HomeView: React.FC<Props> = ({
               type="button"
               data-testid="home-kpi-mcp"
               onClick={onOpenMcpAccess}
-              className="flex cursor-pointer flex-col gap-2 rounded-md border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
+              className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>{t('home.kpi_mcp_label')}</span>
@@ -370,28 +411,36 @@ export const HomeView: React.FC<Props> = ({
                   {mcpStatus?.running ? t('nav.mcp_running') : t('nav.mcp_stopped')}
                 </span>
               </div>
-              <span className="mt-auto truncate font-mono text-[11px] text-muted-foreground">
+              <TruncatedTooltip
+                content={
+                  mcpStatus?.running && mcpHost
+                    ? t('home.kpi_mcp_running', { host: mcpHost })
+                    : t('home.kpi_mcp_stopped')
+                }
+                focusable={false}
+                className="mt-auto font-mono text-[11px] tabular-nums text-muted-foreground"
+              >
                 {mcpStatus?.running && mcpHost
                   ? t('home.kpi_mcp_running', { host: mcpHost })
                   : t('home.kpi_mcp_stopped')}
-              </span>
+              </TruncatedTooltip>
             </button>
           </div>
 
           {/* Attention Section (shown only when sites need action) */}
           {metrics.attentionSites.length > 0 && (
             <section
-              className="flex flex-col gap-2 rounded-md border border-status-warn/35 bg-card p-4"
+              className="flex flex-col gap-2 rounded-2xl border border-status-warn/35 bg-card p-3"
               data-testid="home-attention-section"
             >
               <div className="flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground">
+                <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
                   <HugeiconsIcon
                     icon={Alert02Icon}
                     strokeWidth={2}
-                    className="size-3.5 text-status-warn"
+                    className="size-3.5 shrink-0 text-status-warn"
                   />
-                  {t('home.section_attention')}
+                  <ZhHeadingText>{t('home.section_attention')}</ZhHeadingText>
                 </h2>
                 <Button size="xs" variant="ghost" onClick={() => jumpToFleet('attention')}>
                   {t('home.view_all_sites', { count: metrics.attentionSites.length })}
@@ -409,25 +458,38 @@ export const HomeView: React.FC<Props> = ({
                       key={st.id}
                       className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-1 last:pb-0"
                     >
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-medium text-foreground">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <TruncatedTooltip className="max-w-72 text-xs font-medium text-foreground">
                             {st.name}
-                          </span>
+                          </TruncatedTooltip>
                           {reasons.map((r) => (
                             <span
                               key={r}
-                              className="rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
+                              className="shrink-0 whitespace-nowrap rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn"
                             >
                               {t(ATTENTION_REASON_LABEL_KEYS[r])}
                             </span>
                           ))}
                         </div>
-                        <span className="truncate font-mono text-[11px] text-muted-foreground">
+                        <TruncatedTooltip className="font-mono text-[11px] text-muted-foreground">
                           {st.endpoint || getRuntimeMeta(st.runtime, t).fullLabel}
-                        </span>
+                        </TruncatedTooltip>
+                        {st.last_error && (() => {
+                          const errInfo = classifyError(st.last_error, locale);
+                          return (
+                            <TooltipLabel content={formatErrorMessage(errInfo, locale)} touchBehavior="tap">
+                              <span
+                                tabIndex={0}
+                                className="max-w-96 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                              >
+                                {errInfo.title}
+                              </span>
+                            </TooltipLabel>
+                          );
+                        })()}
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         {canPing && (
                           <Button
                             size="xs"
@@ -470,7 +532,7 @@ export const HomeView: React.FC<Props> = ({
             data-testid="home-fleet-section"
           >
             <h2 className="font-heading text-sm font-semibold text-foreground">
-              {t('nav.sites')}
+              <ZhHeadingText>{t('nav.sites')}</ZhHeadingText>
             </h2>
             <SitesView
               sites={sites}

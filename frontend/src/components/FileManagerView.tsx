@@ -1,22 +1,28 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Alert02Icon } from '@hugeicons/core-free-icons';
+import { AlertCircleIcon, RefreshIcon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { FileTransfersView } from '@/components/FileTransfersView';
 import type { QuickPathBookmark } from '@/components/SiteWorkspaceWindow';
+import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
+import { FilesWireframe } from '@/components/empty/EmptyWireframes';
 import { FileEntriesTable } from '@/components/file-manager/FileEntriesTable';
 import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs';
 import { FileManagerToolbar } from '@/components/file-manager/FileManagerToolbar';
 import { FileViewerPanel } from '@/components/file-manager/FileViewerPanel';
+import { getParentRemotePath } from '@/components/file-manager/pathUtils';
 import { TransferSettingsDialog } from '@/components/file-manager/TransferSettingsDialog';
 import { TransferStatusBanner } from '@/components/file-manager/TransferStatusBanner';
 import { useFileManagerController } from '@/components/file-manager/useFileManagerController';
 import { RemoteFileTree } from '@/components/file-manager/RemoteFileTree';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
-import type { Site } from '@/types';
+import type { FileManagerSubView, Site } from '@/types';
 
 interface Props {
   site: Site;
@@ -27,8 +33,24 @@ interface Props {
   onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
   quickPaths?: QuickPathBookmark[];
   onReconnect?: () => void;
+  reconnecting?: boolean;
+  onOpenSettings?: () => void;
+  onBackToDiagnostics?: () => void;
+  onConfirmCredential?: () => void;
+  confirmingCredential?: boolean;
   transfers?: SiteTransfersController;
-  onOpenTransfers?: () => void;
+  subView?: FileManagerSubView;
+  onSubViewChange?: (view: FileManagerSubView) => void;
+}
+
+function packActions(
+  first: EmptyAction | null,
+  second: EmptyAction | null
+): readonly [EmptyAction] | readonly [EmptyAction, EmptyAction] | undefined {
+  if (first && second) return [first, second] as const;
+  if (first) return [first] as const;
+  if (second) return [second] as const;
+  return undefined;
 }
 
 export const FileManagerView: React.FC<Props> = ({
@@ -40,8 +62,14 @@ export const FileManagerView: React.FC<Props> = ({
   onEditorDirtyChange,
   quickPaths = [],
   onReconnect,
+  reconnecting = false,
+  onOpenSettings,
+  onBackToDiagnostics,
+  onConfirmCredential,
+  confirmingCredential = false,
   transfers,
-  onOpenTransfers,
+  subView = 'browser',
+  onSubViewChange,
 }) => {
   const { t } = useI18n();
   const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
@@ -57,48 +85,133 @@ export const FileManagerView: React.FC<Props> = ({
       ),
     [transfers?.transfers]
   );
+  const pendingExportCount = React.useMemo(
+    () =>
+      (transfers?.transfers || []).filter(
+        (item) =>
+          item.direction === 'download' &&
+          item.destination === 'browser' &&
+          item.status === 'completed' &&
+          item.artifact_available
+      ).length,
+    [transfers?.transfers]
+  );
+  const showingTransfers = Boolean(transfers && subView === 'transfers');
+  const openTransfers = transfers && onSubViewChange ? () => onSubViewChange('transfers') : undefined;
+  const transfersDisabledReason =
+    offlineCachedMode && (transfers?.summary.total ?? 0) === 0
+      ? t('ws.transfers_disabled_cached')
+      : undefined;
 
   if (c.archived) {
     return (
-      <Alert className="border-status-warn/40" data-testid="files-archived-notice">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>{t('sites.status_archived')}</AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        data-testid="files-archived-notice"
+        picture={<FilesWireframe accent={false} locked />}
+        title={t('empty.locked_archived', { tool: t('nav.files') })}
+        description={t('empty.locked_archived_desc')}
+        actions={packActions(
+          onOpenSettings
+            ? { label: t('empty.open_site_settings'), onClick: onOpenSettings, variant: 'primary' }
+            : null,
+          onBackToDiagnostics
+            ? { label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }
+            : null
+        )}
+      />
+    );
+  }
+
+  if (site.runtime === 'asp') {
+    return (
+      <EmptyState
+        size="page"
+        picture={<FilesWireframe accent={false} locked />}
+        title={t('empty.locked_unsupported', { tool: t('nav.files') })}
+        description={t('empty.locked_unsupported_desc', { plugin: 'fs.manager' })}
+        actions={
+          onBackToDiagnostics
+            ? [{ label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }]
+            : undefined
+        }
+      />
     );
   }
 
   if (!c.readyForFiles) {
+    const needsBind = !site.credential_bound;
+    const primaryHandler = needsBind ? (onConfirmCredential ?? onOpenSettings) : onOpenSettings;
     return (
-      <Alert className="border-status-warn/40" data-testid="files-unconnected-notice">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-        <AlertDescription>
-          {!site.credential_bound
-            ? t('modal.credential_binding_required')
-            : t('sites.status_pending')}
-        </AlertDescription>
-      </Alert>
+      <EmptyState
+        size="page"
+        data-testid="files-unconnected-notice"
+        picture={<FilesWireframe accent={false} locked />}
+        title={
+          needsBind
+            ? t('empty.locked_unbound', { tool: t('nav.files') })
+            : t('empty.locked_pending', { tool: t('nav.files') })
+        }
+        description={needsBind ? t('empty.locked_unbound_desc') : t('empty.locked_pending_desc')}
+        actions={packActions(
+          primaryHandler
+            ? {
+                label: needsBind ? t('modal.confirm_credential_binding') : t('empty.set_endpoint'),
+                onClick: primaryHandler,
+                variant: 'primary',
+                busy: needsBind ? confirmingCredential : undefined,
+              }
+            : null,
+          onBackToDiagnostics
+            ? { label: t('empty.back_to_diagnostics'), onClick: onBackToDiagnostics, variant: 'ghost' }
+            : null
+        )}
+      />
     );
   }
 
   return (
-    <div
-      className={cn('relative flex min-h-0 flex-1 flex-col gap-2.5', c.resizingTree && 'select-none')}
-      data-testid="file-manager-view"
-      onDragOver={(e) => {
-        if (offlineCachedMode || !c.listing) return;
-        if (!e.dataTransfer.types.includes('Files')) return;
-        e.preventDefault();
-        c.setDragOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-        c.setDragOver(false);
-      }}
-      onDrop={c.handleDrop}
-    >
+    <div className="flex min-h-0 flex-1 flex-col">
+      {showingTransfers && transfers && (
+        <FileTransfersView
+          site={site}
+          offlineCachedMode={offlineCachedMode}
+          defaultRemoteDir={c.listing?.resolved_path || lastPath || ''}
+          transfers={transfers}
+          onBackToFiles={onSubViewChange ? () => onSubViewChange('browser') : undefined}
+          onOpenPathInFiles={(remotePath) => {
+            onSubViewChange?.('browser');
+            c.navigateDirGuarded(remotePath, 1);
+          }}
+          onOpenSettings={onOpenSettings}
+          onBackToDiagnostics={onBackToDiagnostics}
+          onReconnect={onReconnect}
+          reconnecting={reconnecting}
+        />
+      )}
+
+      <div
+        className={cn(
+          'relative flex min-h-0 flex-1 flex-col gap-3',
+          c.resizingTree && 'select-none',
+          showingTransfers && 'hidden'
+        )}
+        data-testid="file-manager-view"
+        onDragOver={(e) => {
+          if (showingTransfers || offlineCachedMode || !c.listing) return;
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          c.setDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+          c.setDragOver(false);
+        }}
+        onDrop={c.handleDrop}
+      >
       {c.dragOver && !offlineCachedMode && (
-        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-md border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
-          <div className="rounded-md border bg-background px-4 py-3 text-xs font-medium text-foreground shadow-sm">
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
+          <div className="rounded-lg border bg-background px-4 py-3 text-xs font-medium text-foreground shadow-sm">
             {t('fm.drop_hint')}{' '}
             <span className="font-mono text-primary">{c.listing?.resolved_path}</span>
           </div>
@@ -121,11 +234,43 @@ export const FileManagerView: React.FC<Props> = ({
             canceled: 0,
           }
         }
-        onOpenTransfers={onOpenTransfers}
+        onOpenTransfers={openTransfers}
         onCancelTransfer={(taskId) => {
           void transfers?.cancelTask(taskId);
         }}
       />
+
+      {c.dirError && c.listing && (
+        <div className="flex flex-col gap-2" data-testid="fs-dir-error">
+          <ErrorFeedbackPanel error={c.dirError} compact />
+          <div className="flex justify-end gap-2">
+            <Button size="xs" variant="ghost" onClick={() => c.setDirError(null)}>
+              {t('common.close')}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={c.busy}
+              onClick={() => void c.loadDir(c.listing?.resolved_path || c.pathInput, c.page)}
+            >
+              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('common.retry')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {c.inlineNoticeError && (
+        <Alert variant="destructive" data-testid="fs-inline-error">
+          <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+          <AlertDescription className="whitespace-pre-line">{c.inlineNoticeError}</AlertDescription>
+          <AlertAction>
+            <Button size="xs" variant="ghost" onClick={() => c.setInlineNoticeError('')}>
+              {t('common.close')}
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
 
       {/* Workbench: Resizable Directory Tree + Main File & Preview Pane */}
       <div
@@ -147,6 +292,8 @@ export const FileManagerView: React.FC<Props> = ({
               offlineCachedMode={offlineCachedMode}
               quickPaths={quickPaths}
               cachedDirs={c.cachedDirs}
+              treeError={c.treeError}
+              onRetryTree={() => void c.handleRetryList()}
               onNavigate={(target) => c.navigateDirGuarded(target, 1)}
               onReload={() => c.loadDir(c.listing?.resolved_path || c.pathInput, 1)}
             />
@@ -205,7 +352,7 @@ export const FileManagerView: React.FC<Props> = ({
             }}
             selectedCount={c.selectedEntries.length}
             onOpenBatchDelete={() => {
-              c.setBatchDeleteRecursive(true);
+              c.setBatchDeleteRecursive(false);
               c.setBatchDeleteModal(true);
             }}
             onClearSelection={() => c.setSelectedPaths(new Set())}
@@ -214,14 +361,18 @@ export const FileManagerView: React.FC<Props> = ({
               transfers ? () => c.setTransferSettingsOpen(true) : undefined
             }
             activeTransferCount={transfers?.summary.active ?? 0}
+            failedTransferCount={transfers?.summary.failed ?? 0}
+            pendingExportCount={pendingExportCount}
             totalTransferCount={transfers?.summary.total ?? 0}
-            onOpenTransfers={onOpenTransfers}
+            transfersDisabledReason={transfersDisabledReason}
+            onOpenTransfers={openTransfers}
           />
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
             {(!c.activeFile || !c.viewerMaximized) && (
               <FileEntriesTable
                 listing={c.listing}
+                currentPath={c.listing?.resolved_path || c.pathInput}
                 entries={c.displayedEntries}
                 entryFilter={c.entryFilter}
                 activeFilePath={c.activeFile?.resolved_path || null}
@@ -233,6 +384,20 @@ export const FileManagerView: React.FC<Props> = ({
                 order={c.order}
                 busy={c.busy}
                 offlineCachedMode={offlineCachedMode}
+                listError={c.listError}
+                listErrorPath={c.listErrorPath}
+                isCacheMiss={c.isCacheMiss}
+                retryingList={c.retryingList}
+                reconnecting={reconnecting}
+                onRetryList={() => void c.handleRetryList()}
+                onClearFilter={() => c.setEntryFilter('')}
+                onUpOneLevel={() =>
+                  c.navigateDirGuarded(
+                    getParentRemotePath(c.listErrorPath || c.listing?.resolved_path || c.pathInput || '/'),
+                    1
+                  )
+                }
+                onReconnect={onReconnect}
                 onToggleSelectAll={c.toggleSelectAllVisible}
                 onToggleSelectEntry={c.toggleSelectEntry}
                 onToggleHeaderSort={c.toggleHeaderSort}
@@ -263,6 +428,8 @@ export const FileManagerView: React.FC<Props> = ({
                 viewerMaximized={c.viewerMaximized}
                 busy={c.busy}
                 loadingFile={c.loadingFile}
+                viewerError={c.viewerError}
+                onDismissViewerError={() => c.setViewerError('')}
                 onToggleMaximize={() => c.setViewerMaximized((v) => !v)}
                 onClose={() => c.guardUnsavedChanges(c.closeViewer)}
                 onSwitchReadMode={(mode) =>
@@ -294,21 +461,33 @@ export const FileManagerView: React.FC<Props> = ({
         resolvedPath={c.listing?.resolved_path || ''}
         activeFilePath={c.activeFile?.resolved_path}
         mkdirModal={c.mkdirModal}
-        onMkdirModalChange={c.setMkdirModal}
+        onMkdirModalChange={(open) => {
+          c.setMkdirModal(open);
+          if (!open) c.setMkdirError('');
+        }}
+        mkdirError={c.mkdirError}
         mkdirPath={c.mkdirPath}
         onMkdirPathChange={c.setMkdirPath}
         mkdirCreateParents={c.mkdirCreateParents}
         onMkdirCreateParentsChange={c.setMkdirCreateParents}
         onMkdirSubmit={c.handleMkdirSubmit}
         renameTarget={c.renameTarget}
-        onCloseRename={() => c.setRenameTarget(null)}
+        onCloseRename={() => {
+          c.setRenameTarget(null);
+          c.setRenameError('');
+        }}
+        renameError={c.renameError}
         renameNewPath={c.renameNewPath}
         onRenameNewPathChange={c.setRenameNewPath}
         renameOverwrite={c.renameOverwrite}
         onRenameOverwriteChange={c.setRenameOverwrite}
         onRenameSubmit={c.handleRenameSubmit}
         newFileModal={c.newFileModal}
-        onNewFileModalChange={c.setNewFileModal}
+        onNewFileModalChange={(open) => {
+          c.setNewFileModal(open);
+          if (!open) c.setNewFileError('');
+        }}
+        newFileError={c.newFileError}
         newFilePath={c.newFilePath}
         onNewFilePathChange={c.setNewFilePath}
         newFileContent={c.newFileContent}
@@ -327,7 +506,11 @@ export const FileManagerView: React.FC<Props> = ({
         overwriteConfirm={c.overwriteConfirm}
         onCloseOverwriteConfirm={() => c.setOverwriteConfirm(null)}
         deleteTarget={c.deleteTarget}
-        onCloseDeleteTarget={() => c.setDeleteTarget(null)}
+        onCloseDeleteTarget={() => {
+          c.setDeleteTarget(null);
+          c.setDeleteError('');
+        }}
+        deleteError={c.deleteError}
         deleteRecursive={c.deleteRecursive}
         onDeleteRecursiveChange={c.setDeleteRecursive}
         onConfirmDelete={c.handleConfirmDelete}
@@ -348,6 +531,7 @@ export const FileManagerView: React.FC<Props> = ({
           onReset={transfers.resetSettings}
         />
       )}
+      </div>
     </div>
   );
 };

@@ -8,13 +8,16 @@ import {
   Delete02Icon,
   Download01Icon,
   EyeIcon,
-  Folder01Icon,
   Link01Icon,
   PencilEdit01Icon,
-  Search01Icon,
+  RefreshIcon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import type { AppError } from '@/api';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { FilesWireframe } from '@/components/empty/EmptyWireframes';
+import { FailedState } from '@/components/empty/FailedState';
 import {
   FileTypeIcon,
   FolderIcon,
@@ -23,8 +26,7 @@ import {
 import { fmtSize } from '@/components/file-manager/pathUtils';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
-import { Spinner } from '@/components/ui/spinner';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
   TableBody,
@@ -35,6 +37,7 @@ import {
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import {
+  DisabledTooltipWrapper,
   TooltipGroup,
   TooltipGroupStrip,
   TooltipLabel,
@@ -47,6 +50,7 @@ import type { FsEntry, FsListResponse } from '@/types';
 
 interface Props {
   listing: FsListResponse | null;
+  currentPath?: string;
   entries: FsEntry[];
   entryFilter: string;
   activeFilePath: string | null;
@@ -58,6 +62,15 @@ interface Props {
   order: 'asc' | 'desc';
   busy: boolean;
   offlineCachedMode: boolean;
+  listError?: AppError | null;
+  listErrorPath?: string | null;
+  isCacheMiss?: boolean;
+  retryingList?: boolean;
+  reconnecting?: boolean;
+  onRetryList?: () => void;
+  onClearFilter?: () => void;
+  onUpOneLevel?: () => void;
+  onReconnect?: () => void;
   onToggleSelectAll: (checked: boolean) => void;
   onToggleSelectEntry: (path: string, checked: boolean) => void;
   onToggleHeaderSort: (field: 'name' | 'size' | 'mtime') => void;
@@ -70,8 +83,11 @@ interface Props {
   onPageChange: (page: number) => void;
 }
 
+const SKELETON_NAME_WIDTHS = ['w-36', 'w-44', 'w-32', 'w-48', 'w-28', 'w-40'] as const;
+
 export const FileEntriesTable: React.FC<Props> = ({
   listing,
+  currentPath = '',
   entries,
   entryFilter,
   activeFilePath,
@@ -83,6 +99,15 @@ export const FileEntriesTable: React.FC<Props> = ({
   order,
   busy,
   offlineCachedMode,
+  listError = null,
+  listErrorPath = null,
+  isCacheMiss = false,
+  retryingList = false,
+  reconnecting = false,
+  onRetryList,
+  onClearFilter,
+  onUpOneLevel,
+  onReconnect,
   onToggleSelectAll,
   onToggleSelectEntry,
   onToggleHeaderSort,
@@ -95,10 +120,26 @@ export const FileEntriesTable: React.FC<Props> = ({
   onPageChange,
 }) => {
   const { t } = useI18n();
+  const colSpan = hasActiveFile ? 4 : 7;
 
   function renderSortIndicator(field: 'name' | 'size' | 'mtime') {
-    if (sortBy !== field) return <span className="ml-1 opacity-30">↕</span>;
-    return <span className="ml-1 text-primary">{order === 'asc' ? '↑' : '↓'}</span>;
+    if (sortBy !== field) {
+      return (
+        <span aria-hidden="true" className="ml-1 opacity-30">
+          ↕
+        </span>
+      );
+    }
+    return (
+      <span aria-hidden="true" className="ml-1 text-primary">
+        {order === 'asc' ? '↑' : '↓'}
+      </span>
+    );
+  }
+
+  function ariaSortFor(field: 'name' | 'size' | 'mtime'): 'ascending' | 'descending' | 'none' {
+    if (sortBy !== field) return 'none';
+    return order === 'asc' ? 'ascending' : 'descending';
   }
 
   return (
@@ -117,16 +158,29 @@ export const FileEntriesTable: React.FC<Props> = ({
           <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
             <TableRow className="hover:bg-transparent">
               <TableHead className={cn(hasActiveFile ? 'w-8 pl-2 pr-1' : 'w-9 pl-3 pr-1')}>
-                <Checkbox
-                  aria-label={t('fm.select_all_aria')}
-                  data-testid="fs-select-all"
-                  disabled={offlineCachedMode || entries.length === 0}
-                  checked={allVisibleSelected}
-                  indeterminate={someVisibleSelected}
-                  onCheckedChange={(checked) => onToggleSelectAll(Boolean(checked))}
-                />
+                <DisabledTooltipWrapper
+                  reason={
+                    offlineCachedMode
+                      ? t('fm.offline_disabled_hint')
+                      : entries.length === 0
+                      ? t('fm.no_entries_to_select')
+                      : undefined
+                  }
+                >
+                  <Checkbox
+                    aria-label={t('fm.select_all_aria')}
+                    data-testid="fs-select-all"
+                    disabled={offlineCachedMode || entries.length === 0}
+                    checked={allVisibleSelected}
+                    indeterminate={someVisibleSelected}
+                    onCheckedChange={(checked) => onToggleSelectAll(Boolean(checked))}
+                  />
+                </DisabledTooltipWrapper>
               </TableHead>
-              <TableHead className={cn(hasActiveFile ? 'w-auto' : 'min-w-36')}>
+              <TableHead
+                aria-sort={ariaSortFor('name')}
+                className={cn(hasActiveFile ? 'w-auto' : 'min-w-36')}
+              >
                 <button
                   type="button"
                   data-testid="fs-sort-header-name"
@@ -139,7 +193,10 @@ export const FileEntriesTable: React.FC<Props> = ({
                 </button>
               </TableHead>
               {!hasActiveFile && <TableHead className="w-20">{t('fm.col_type')}</TableHead>}
-              <TableHead className={cn('text-right', hasActiveFile ? 'w-20 px-2' : 'w-20')}>
+              <TableHead
+                aria-sort={ariaSortFor('size')}
+                className={cn('text-right', hasActiveFile ? 'w-20 px-2' : 'w-20')}
+              >
                 <button
                   type="button"
                   data-testid="fs-sort-header-size"
@@ -152,7 +209,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                 </button>
               </TableHead>
               {!hasActiveFile && (
-                <TableHead className="w-36">
+                <TableHead aria-sort={ariaSortFor('mtime')} className="w-36">
                   <button
                     type="button"
                     data-testid="fs-sort-header-mtime"
@@ -218,7 +275,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                     {entry.type === 'dir' ? (
                       <button
                         type="button"
-                        className="inline-flex max-w-full items-center gap-2 py-0.5 text-left font-mono text-xs text-foreground transition-colors hover:text-primary"
+                        className="inline-flex max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary"
                         onClick={() => onOpenDir(entry.path)}
                       >
                         <FolderIcon className="size-4 shrink-0" />
@@ -233,7 +290,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                         data-testid={`fs-name-btn-${entry.name}`}
                         disabled={busy || offlineCachedMode}
                         onClick={() => onOpenFile(entry.path)}
-                        className="inline-flex max-w-full items-center gap-2 py-0.5 text-left font-mono text-xs text-foreground transition-colors hover:text-primary disabled:opacity-60"
+                        className="inline-flex max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary disabled:opacity-60"
                       >
                         {entry.type === 'symlink' ? (
                           <HugeiconsIcon
@@ -297,7 +354,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                     className={cn(hasActiveFile ? 'pr-2' : 'pr-3')}
                     onDoubleClick={(e) => e.stopPropagation()}
                   >
-                    <TooltipGroupStrip className="flex items-center justify-end gap-0.5">
+                    <TooltipGroupStrip className="flex items-center justify-end gap-1">
                       {entry.type !== 'dir' && (
                         <>
                           <TooltipLabel content={t('fm.view')} disabled={!hasActiveFile}>
@@ -388,36 +445,123 @@ export const FileEntriesTable: React.FC<Props> = ({
                 </TableRow>
               );
             })}
-            {listing && entries.length === 0 && (
+            {!listing && busy &&
+              SKELETON_NAME_WIDTHS.map((widthClass, idx) => (
+                <TableRow key={`fs-skel-${idx}`} className="hover:bg-transparent">
+                  <TableCell className={cn(hasActiveFile ? 'w-8 pl-2 pr-1' : 'w-9 pl-3 pr-1')}>
+                    <Skeleton className="size-4 rounded-xs" />
+                  </TableCell>
+                  <TableCell>
+                    <Skeleton className={cn('h-4', widthClass)} />
+                  </TableCell>
+                  {!hasActiveFile && (
+                    <TableCell>
+                      <Skeleton className="h-3.5 w-12" />
+                    </TableCell>
+                  )}
+                  <TableCell className={cn(hasActiveFile && 'px-2')}>
+                    <Skeleton className="ml-auto h-3.5 w-12" />
+                  </TableCell>
+                  {!hasActiveFile && (
+                    <TableCell>
+                      <Skeleton className="h-3.5 w-24" />
+                    </TableCell>
+                  )}
+                  {!hasActiveFile && (
+                    <TableCell>
+                      <Skeleton className="h-3.5 w-8" />
+                    </TableCell>
+                  )}
+                  <TableCell className={cn(hasActiveFile ? 'pr-2' : 'pr-3')}>
+                    <Skeleton className={cn('ml-auto h-5', hasActiveFile ? 'w-16' : 'w-20')} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            {!busy && listError?.category === 'permission_denied' && (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={hasActiveFile ? 4 : 7} className="p-0">
-                  <Empty className="py-12" data-testid="fs-empty-dir">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <HugeiconsIcon
-                          icon={entryFilter ? Search01Icon : Folder01Icon}
-                          strokeWidth={2}
-                        />
-                      </EmptyMedia>
-                      <EmptyTitle>
-                        {entryFilter
-                          ? t('fm.empty_filter', { query: entryFilter })
-                          : t('fm.empty_dir')}
-                      </EmptyTitle>
-                    </EmptyHeader>
-                  </Empty>
+                <TableCell colSpan={colSpan} className="p-0">
+                  <EmptyState
+                    size="page"
+                    picture={<FilesWireframe accent={false} locked />}
+                    title={t('empty.fm_no_read', { path: listErrorPath || currentPath })}
+                    description={t('empty.fm_no_read_desc')}
+                    actions={
+                      onUpOneLevel
+                        ? [{ label: t('empty.fm_up_one_level'), onClick: onUpOneLevel, variant: 'ghost' }]
+                        : undefined
+                    }
+                  />
                 </TableCell>
               </TableRow>
             )}
-            {!listing && busy && (
-              <TableRow>
-                <TableCell
-                  colSpan={hasActiveFile ? 4 : 7}
-                  className="py-12 text-center text-xs text-muted-foreground"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Spinner /> {t('fm.loading_entries')}
-                  </span>
+            {!listing && !busy && isCacheMiss && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={colSpan} className="p-0">
+                  <EmptyState
+                    size="page"
+                    icon={{ name: 'offline', tone: 'accent' }}
+                    title={t('empty.fm_cache_miss')}
+                    description={t('empty.fm_cache_miss_desc')}
+                    actions={
+                      onReconnect
+                        ? [
+                            {
+                              label: t('ws.reconnect'),
+                              onClick: onReconnect,
+                              variant: 'secondary',
+                              icon: RefreshIcon,
+                              busy: reconnecting,
+                            },
+                          ]
+                        : undefined
+                    }
+                  />
+                </TableCell>
+              </TableRow>
+            )}
+            {!listing &&
+              !busy &&
+              !isCacheMiss &&
+              listError &&
+              listError.category !== 'permission_denied' && (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={colSpan} className="p-0">
+                    <FailedState
+                      size="page"
+                      error={listError}
+                      title={t('empty.fm_failed')}
+                      reassurance={t('empty.fm_failed_safe')}
+                      onRetry={onRetryList}
+                      retrying={retryingList}
+                    />
+                  </TableCell>
+                </TableRow>
+              )}
+            {listing && entries.length === 0 && listError?.category !== 'permission_denied' && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={colSpan} className="p-0">
+                  {entryFilter.trim() ? (
+                    <EmptyState
+                      size="page"
+                      data-testid="fs-empty-dir"
+                      announce
+                      icon={{ name: 'search', tone: 'accent' }}
+                      title={t('fm.empty_filter', { query: entryFilter.trim() })}
+                      description={t('empty.fm_filter_desc')}
+                      actions={
+                        onClearFilter
+                          ? [{ label: t('empty.clear_filter'), onClick: onClearFilter, variant: 'secondary' }]
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      size="page"
+                      data-testid="fs-empty-dir"
+                      icon={{ name: 'folder', tone: 'neutral' }}
+                      title={t('fm.empty_dir')}
+                    />
+                  )}
                 </TableCell>
               </TableRow>
             )}
@@ -436,7 +580,7 @@ export const FileEntriesTable: React.FC<Props> = ({
             {t('common.page_label', { page: listing.page })} · {listing.page_size}{' '}
             {t('common.per_page')} · {listing.total} {t('common.total')}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <Button
               size="xs"
               variant="ghost"

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Activity01Icon,
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -16,6 +15,8 @@ import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { EmptyState, type EmptyStateProps } from '@/components/empty/EmptyState';
+import { FailedState } from '@/components/empty/FailedState';
 import { ActivityDetailSheet } from '@/components/audit/ActivityDetailSheet';
 import {
   ActivityFiltersBar,
@@ -35,15 +36,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  Empty,
-  EmptyContent,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { DisabledTooltipWrapper, TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -56,6 +50,7 @@ import {
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -80,6 +75,12 @@ const INITIAL_FILTERS: ActivityFilterState = {
 export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
   const { t, locale } = useI18n();
   const [ws, setWs] = useState<WorkspaceInfo | null>(null);
+  const [wsLoading, setWsLoading] = useState(true);
+  const [wsErrorRaw, setWsErrorRaw] = useState<unknown>(null);
+  const wsError: AppError | null = useMemo(
+    () => (wsErrorRaw ? classifyError(wsErrorRaw, locale) : null),
+    [wsErrorRaw, locale]
+  );
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [observedActions, setObservedActions] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
@@ -96,6 +97,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
   const showExportSpinner = useDelayedLoading(busy);
   const showAuditExportSpinner = useDelayedLoading(exportingAudit);
   const showRefreshSpin = useDelayedLoading(loadingActivity);
+  const wsReqSeqRef = useRef(0);
   const reqSeqRef = useRef(0);
   const searchDebounceRef = useRef<number | null>(null);
 
@@ -125,27 +127,42 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     filters.timeRange === 'custom' &&
     Boolean(resolveTimeRangeBounds(filters.timeRange, filters.customFrom, filters.customTo).invalid);
 
-  async function loadAll(opts?: {
+  async function loadWorkspace() {
+    const seq = ++wsReqSeqRef.current;
+    setWsLoading(true);
+    try {
+      const w = await api.getWorkspace();
+      if (seq !== wsReqSeqRef.current) return;
+      setWs(w);
+      setWsErrorRaw(null);
+    } catch (err) {
+      if (seq !== wsReqSeqRef.current) return;
+      setWsErrorRaw(err);
+    } finally {
+      if (seq === wsReqSeqRef.current) {
+        setWsLoading(false);
+      }
+    }
+  }
+
+  async function loadActivity(opts?: {
     filters?: ActivityFilterState;
     page?: number;
     pageSize?: number;
-    includeWorkspace?: boolean;
   }) {
     const f = opts?.filters ?? filters;
     const bounds = resolveTimeRangeBounds(f.timeRange, f.customFrom, f.customTo);
     if (bounds.invalid) {
-      pushToast(t('local.time_range_invalid'), 'error');
       return;
     }
 
     const targetPage = Math.max(1, opts?.page ?? page);
     const targetPageSize = opts?.pageSize ?? pageSize;
-    const includeWorkspace = opts?.includeWorkspace ?? !ws;
 
     const seq = ++reqSeqRef.current;
     setLoadingActivity(true);
     try {
-      const activityReq = api.listActivity({
+      const a = await api.listActivity({
         page: targetPage,
         page_size: targetPageSize,
         actor: f.actor,
@@ -157,13 +174,8 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
         from: bounds.from,
         to: bounds.to,
       });
-      const [w, a] = await Promise.all([
-        includeWorkspace ? api.getWorkspace() : Promise.resolve(null),
-        activityReq,
-      ]);
       if (seq !== reqSeqRef.current) return;
 
-      if (w) setWs(w);
       if (Array.isArray(a.actions)) {
         setObservedActions(a.actions);
       }
@@ -171,11 +183,10 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
       const maxPage = Math.max(1, Math.ceil(nextTotal / targetPageSize));
       if (targetPage > maxPage && nextTotal > 0) {
         setPage(maxPage);
-        void loadAll({
+        void loadActivity({
           filters: f,
           page: maxPage,
           pageSize: targetPageSize,
-          includeWorkspace: false,
         });
         return;
       }
@@ -190,9 +201,6 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
       setLoadError(classifyError(err, locale));
-      if (loadedOnce) {
-        pushToast(formatErrorHint(err), 'error');
-      }
     } finally {
       if (seq === reqSeqRef.current) {
         setLoadingActivity(false);
@@ -201,7 +209,8 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
   }
 
   useEffect(() => {
-    void loadAll({ page: 1, includeWorkspace: true });
+    void loadWorkspace();
+    void loadActivity({ page: 1 });
     return () => {
       if (searchDebounceRef.current !== null) {
         window.clearTimeout(searchDebounceRef.current);
@@ -212,7 +221,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
   function updateFilterAndReload(patch: Partial<ActivityFilterState>) {
     const next = { ...filters, ...patch };
     setFilters(next);
-    void loadAll({ filters: next, page: 1 });
+    void loadActivity({ filters: next, page: 1 });
   }
 
   function scheduleRequestIdSearch(nextValue: string) {
@@ -222,7 +231,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
       window.clearTimeout(searchDebounceRef.current);
     }
     searchDebounceRef.current = window.setTimeout(() => {
-      void loadAll({ filters: next, page: 1 });
+      void loadActivity({ filters: next, page: 1 });
     }, 250);
   }
 
@@ -237,7 +246,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     const next = { ...filters, timeRange: nextRange };
     setFilters(next);
     if (nextRange !== 'custom' || next.customFrom || next.customTo) {
-      void loadAll({ filters: next, page: 1 });
+      void loadActivity({ filters: next, page: 1 });
     }
   }
 
@@ -246,7 +255,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
       window.clearTimeout(searchDebounceRef.current);
     }
     setFilters(INITIAL_FILTERS);
-    void loadAll({ filters: INITIAL_FILTERS, page: 1 });
+    void loadActivity({ filters: INITIAL_FILTERS, page: 1 });
   }
 
   async function handleExport() {
@@ -266,7 +275,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
           onClick: () => copyPath(t('local.export_path_label'), res.path),
         }
       );
-      await loadAll({ page: 1, includeWorkspace: true });
+      await Promise.all([loadWorkspace(), loadActivity({ page: 1 })]);
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     } finally {
@@ -277,7 +286,6 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
   async function handleExportAudit(format: ActivityExportFormat) {
     const bounds = resolveTimeRangeBounds(filters.timeRange, filters.customFrom, filters.customTo);
     if (bounds.invalid) {
-      pushToast(t('local.time_range_invalid'), 'error');
       return;
     }
 
@@ -302,7 +310,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
         ),
         'success'
       );
-      void loadAll({ includeWorkspace: false });
+      void loadActivity();
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     } finally {
@@ -320,14 +328,14 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     <div className="flex flex-col gap-8" data-testid="local-data-view">
       <section className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-1">
             <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
               <HugeiconsIcon
                 icon={Database01Icon}
                 strokeWidth={2}
-                className="size-4 text-muted-foreground"
+                className="size-4 shrink-0 text-muted-foreground"
               />
-              {t('local.workspace')}
+              <ZhHeadingText>{t('local.workspace')}</ZhHeadingText>
             </h2>
             <p className="text-[11px] text-muted-foreground">{t('local.restore_hint')}</p>
           </div>
@@ -346,10 +354,33 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
           </Button>
         </div>
 
-        {ws && (
+        {wsLoading && !ws && !wsError ? (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3" data-testid="ws-loading">
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-3.5 w-24" />
+              <Skeleton className="h-4 w-48" />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-3.5 w-24" />
+              <Skeleton className="h-4 w-52" />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-3.5 w-24" />
+              <Skeleton className="h-4 w-48" />
+            </div>
+          </div>
+        ) : !ws && wsError ? (
+          <FailedState
+            size="card"
+            error={wsError}
+            title={t('empty.local_ws_failed')}
+            onRetry={() => void loadWorkspace()}
+            retrying={wsLoading}
+          />
+        ) : ws ? (
           <TooltipGroup side="top" sideOffset={4} className="grid grid-cols-1 gap-6 md:grid-cols-3">
             <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span>{t('local.ws_dir')}</span>
                 <TooltipLabel content={t('common.copy')}>
                   <button
@@ -362,13 +393,13 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                   </button>
                 </TooltipLabel>
               </div>
-              <div className="font-mono text-xs break-all text-foreground" data-testid="ws-dir">
+              <div className="font-mono text-xs wrap-anywhere text-foreground" data-testid="ws-dir">
                 {ws.workspace_dir}
               </div>
             </div>
 
             <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span>{t('local.sqlite_db')}</span>
                 <TooltipLabel content={t('common.copy')}>
                   <button
@@ -382,7 +413,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                 </TooltipLabel>
               </div>
               <div
-                className="font-mono text-xs break-all text-foreground"
+                className="font-mono text-xs wrap-anywhere text-foreground"
                 data-testid="ws-db-path"
               >
                 {ws.db_path}
@@ -390,7 +421,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
             </div>
 
             <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span>{t('local.downloads_dir')}</span>
                 <TooltipLabel content={t('common.copy')}>
                   <button
@@ -403,19 +434,19 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                   </button>
                 </TooltipLabel>
               </div>
-              <div className="font-mono text-xs break-all text-foreground">
+              <div className="font-mono text-xs wrap-anywhere text-foreground">
                 {ws.downloads_dir}
               </div>
             </div>
           </TooltipGroup>
-        )}
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <h2 className="font-heading text-sm font-semibold text-foreground">
-              {t('local.audit_log')}
+              <ZhHeadingText>{t('local.audit_log')}</ZhHeadingText>
             </h2>
             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
               {total} {t('common.total')}
@@ -424,24 +455,28 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
 
           <div className="flex flex-wrap items-center gap-2">
             <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="activity-export-btn"
-                    disabled={exportingAudit || timeRangeInvalid}
-                  />
-                }
+              <DisabledTooltipWrapper
+                reason={timeRangeInvalid ? t('local.time_range_invalid') : undefined}
               >
-                {showAuditExportSpinner ? (
-                  <Spinner data-icon="inline-start" />
-                ) : (
-                  <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
-                )}
-                {t('local.export_audit')}
-                <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} data-icon="inline-end" />
-              </DropdownMenuTrigger>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="activity-export-btn"
+                      disabled={exportingAudit || timeRangeInvalid}
+                    />
+                  }
+                >
+                  {showAuditExportSpinner ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                  )}
+                  {t('local.export_audit')}
+                  <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} data-icon="inline-end" />
+                </DropdownMenuTrigger>
+              </DisabledTooltipWrapper>
               <DropdownMenuContent align="end" className="w-40">
                 <DropdownMenuItem
                   data-testid="activity-export-json"
@@ -462,7 +497,10 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
               size="sm"
               variant="ghost"
               disabled={loadingActivity}
-              onClick={() => void loadAll({ includeWorkspace: true })}
+              onClick={() => {
+                void loadWorkspace();
+                void loadActivity();
+              }}
             >
               <HugeiconsIcon
                 icon={RefreshIcon}
@@ -488,7 +526,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
           onTimeRangeChange={handleTimeRangeChange}
           onCustomFromChange={(value) => setFilters((prev) => ({ ...prev, customFrom: value }))}
           onCustomToChange={(value) => setFilters((prev) => ({ ...prev, customTo: value }))}
-          onApplyCustomRange={() => void loadAll({ page: 1 })}
+          onApplyCustomRange={() => void loadActivity({ page: 1 })}
           onActionChange={(value) => updateFilterAndReload({ action: value })}
           onActorChange={(value) => updateFilterAndReload({ actor: value })}
           onSiteChange={(value) => updateFilterAndReload({ siteId: value })}
@@ -496,7 +534,28 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
           onReset={resetAllFilters}
         />
 
-        {loadingActivity && !loadedOnce ? (
+        {loadError && activity.length > 0 && (
+          <div className="flex flex-col gap-2" data-testid="activity-inline-error">
+            <ErrorFeedbackPanel error={loadError} compact />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loadingActivity}
+                onClick={() => {
+                  if (!ws) void loadWorkspace();
+                  void loadActivity();
+                }}
+              >
+                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('common.retry')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {loadingActivity && !loadedOnce && !loadError ? (
           <div className="flex flex-col gap-2 py-4" data-testid="activity-loading">
             <Skeleton className="h-9 w-full rounded-md" />
             <Skeleton className="h-9 w-full rounded-md" />
@@ -504,39 +563,60 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
             <Skeleton className="h-9 w-full rounded-md" />
           </div>
         ) : loadError && activity.length === 0 ? (
-          <div className="flex flex-col gap-3 py-4" data-testid="activity-error">
-            <ErrorFeedbackPanel error={loadError} />
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={loadingActivity}
-                onClick={() => void loadAll({ includeWorkspace: true })}
-              >
-                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                {t('common.retry')}
-              </Button>
-            </div>
-          </div>
+          <FailedState
+            size="page"
+            data-testid="activity-error"
+            error={loadError}
+            title={t('empty.local_failed')}
+            reassurance={t('empty.local_failed_safe')}
+            onRetry={() => void loadActivity()}
+            retrying={loadingActivity}
+          />
         ) : activity.length === 0 ? (
-          <Empty className="py-12" data-testid="activity-empty">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
-              </EmptyMedia>
-              <EmptyTitle>
-                {hasFilters ? t('local.empty_filtered') : t('local.empty')}
-              </EmptyTitle>
-            </EmptyHeader>
-            {hasFilters && (
-              <EmptyContent>
-                <Button size="xs" variant="ghost" onClick={resetAllFilters}>
-                  {t('common.reset_filters')}
-                </Button>
-              </EmptyContent>
-            )}
-          </Empty>
+          !hasFilters ? (
+            <EmptyState
+              size="page"
+              data-testid="activity-empty"
+              icon={{ name: 'log', tone: 'neutral' }}
+              title={t('local.empty')}
+              description={t('empty.local_desc')}
+            />
+          ) : (
+            <EmptyState
+              size="page"
+              data-testid="activity-empty"
+              announce
+              icon={{ name: 'search', tone: 'accent' }}
+              title={
+                filters.requestId.trim()
+                  ? t('empty.local_no_match_query', { query: filters.requestId.trim() })
+                  : t('local.empty_filtered')
+              }
+              description={t('empty.local_filter_desc')}
+              actions={
+                (filters.timeRange !== 'all'
+                  ? [
+                      {
+                        label: t('empty.clear_filters'),
+                        onClick: resetAllFilters,
+                        variant: 'secondary',
+                      },
+                      {
+                        label: t('empty.search_all_time'),
+                        onClick: () => handleTimeRangeChange('all'),
+                        variant: 'ghost',
+                      },
+                    ]
+                  : [
+                      {
+                        label: t('empty.clear_filters'),
+                        onClick: resetAllFilters,
+                        variant: 'secondary',
+                      },
+                    ]) satisfies EmptyStateProps['actions']
+              }
+            />
+          )
         ) : (
           <>
             <Table data-testid="activity-table">
@@ -578,7 +658,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         </TooltipLabel>
                       </TableCell>
                       <TableCell>
-                        <div className="flex flex-col gap-0.5 font-mono text-xs">
+                        <div className="flex flex-col gap-1 font-mono text-xs">
                           <span className="text-foreground">{a.actor_type}</span>
                           {a.client_id && (
                             <span className="text-[11px] text-muted-foreground">
@@ -588,13 +668,13 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <div className="flex flex-col gap-0.5">
-                          <div className="flex items-center gap-1.5 font-mono text-xs">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2 font-mono text-xs">
                             <span>{a.action}</span>
                             {highRisk && (
                               <Badge
                                 variant="destructive"
-                                className="h-4 gap-0.5 px-1 py-0 text-[10px]"
+                                className="h-4 gap-1 px-1 py-0 text-[10px]"
                               >
                                 <HugeiconsIcon
                                   icon={Alert02Icon}
@@ -677,9 +757,10 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                   aria-label={t('common.records_per_page')}
                   data-testid="activity-pagesize-select"
                   value={pageSize}
+                  disabled={loadingActivity}
                   onChange={(e) => {
                     const nextSize = Number(e.target.value) || 20;
-                    void loadAll({ page: 1, pageSize: nextSize });
+                    void loadActivity({ page: 1, pageSize: nextSize });
                   }}
                 >
                   <NativeSelectOption value={20}>20 {t('common.per_page')}</NativeSelectOption>
@@ -695,7 +776,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                     disabled={loadingActivity || page <= 1}
                     onClick={() => {
                       const prev = Math.max(1, page - 1);
-                      void loadAll({ page: prev });
+                      void loadActivity({ page: prev });
                     }}
                   >
                     <HugeiconsIcon
@@ -712,7 +793,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                     disabled={loadingActivity || (!hasMore && page >= totalPages)}
                     onClick={() => {
                       const next = page + 1;
-                      void loadAll({ page: next });
+                      void loadActivity({ page: next });
                     }}
                   >
                     {t('common.next')}

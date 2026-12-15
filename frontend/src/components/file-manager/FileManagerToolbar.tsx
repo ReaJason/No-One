@@ -22,9 +22,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
-import { TooltipGroup, TooltipGroupStrip, TooltipLabel } from '@/components/ui/tooltip';
+import {
+  DisabledTooltipWrapper,
+  TooltipGroup,
+  TooltipGroupStrip,
+  TooltipLabel,
+} from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { checksumLabel } from '@/hooks/useSiteTransfers';
 import { copyText } from '@/lib/clipboard';
@@ -69,7 +75,10 @@ interface Props {
   transferSettings?: FileTransferSettings;
   onOpenTransferSettings?: () => void;
   activeTransferCount?: number;
+  failedTransferCount?: number;
+  pendingExportCount?: number;
   totalTransferCount?: number;
+  transfersDisabledReason?: string;
   onOpenTransfers?: () => void;
 }
 
@@ -104,7 +113,10 @@ export const FileManagerToolbar: React.FC<Props> = ({
   transferSettings,
   onOpenTransferSettings,
   activeTransferCount = 0,
+  failedTransferCount = 0,
+  pendingExportCount = 0,
   totalTransferCount = 0,
+  transfersDisabledReason,
   onOpenTransfers,
 }) => {
   const { t } = useI18n();
@@ -119,7 +131,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
   return (
     <TooltipGroup side="bottom" sideOffset={4}>
       {/* Row 1: Path Navigation & Primary Actions */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 pb-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 pb-2">
         <TooltipLabel content={treeOpen ? t('fm.hide_tree') : t('fm.show_tree')}>
           <Button
             size="icon-sm"
@@ -235,47 +247,80 @@ export const FileManagerToolbar: React.FC<Props> = ({
               </Button>
             </TooltipLabel>
           )}
-          {onOpenTransfers && (
-            <TooltipLabel content={t('fm.open_transfers_tooltip')}>
-              <Button
-                size="sm"
-                variant={activeTransferCount > 0 ? 'secondary' : 'ghost'}
-                data-testid="fs-open-transfers-btn"
-                onClick={onOpenTransfers}
-              >
-                {activeTransferCount > 0 ? (
-                  <Spinner className="size-3 text-primary" data-icon="inline-start" />
-                ) : (
-                  <HugeiconsIcon
-                    icon={ArrowDataTransferVerticalIcon}
-                    strokeWidth={2}
-                    data-icon="inline-start"
-                  />
-                )}
-                {t('fm.open_transfers')}
-                {(activeTransferCount > 0 || totalTransferCount > 0) && (
-                  <Badge
-                    variant={activeTransferCount > 0 ? 'default' : 'secondary'}
-                    className="ml-0.5 h-4 px-1.5 font-mono text-[10px] tabular-nums"
-                    data-testid="fs-transfers-count-badge"
-                  >
-                    {activeTransferCount > 0 ? activeTransferCount : totalTransferCount}
-                  </Badge>
-                )}
-              </Button>
-            </TooltipLabel>
-          )}
+          {onOpenTransfers &&
+            (() => {
+              const transfersButton = (
+                <Button
+                  size="sm"
+                  variant={activeTransferCount > 0 ? 'secondary' : 'outline'}
+                  data-testid="fs-open-transfers-btn"
+                  disabled={Boolean(transfersDisabledReason)}
+                  onClick={onOpenTransfers}
+                >
+                  {activeTransferCount > 0 ? (
+                    <Spinner className="size-3 text-primary" data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon
+                      icon={ArrowDataTransferVerticalIcon}
+                      strokeWidth={2}
+                      data-icon="inline-start"
+                    />
+                  )}
+                  {t('fm.open_transfers')}
+                  {(activeTransferCount > 0 ||
+                    failedTransferCount > 0 ||
+                    pendingExportCount > 0 ||
+                    totalTransferCount > 0) && (
+                    <Badge
+                      variant={
+                        activeTransferCount > 0
+                          ? 'default'
+                          : failedTransferCount > 0
+                          ? 'destructive'
+                          : 'secondary'
+                      }
+                      className={cn(
+                        'ml-0.5 h-4 px-2 font-mono text-[10px] tabular-nums',
+                        activeTransferCount === 0 &&
+                          failedTransferCount === 0 &&
+                          pendingExportCount > 0 &&
+                          'bg-status-warn/15 text-status-warn'
+                      )}
+                      data-testid="fs-transfers-count-badge"
+                    >
+                      {activeTransferCount > 0
+                        ? activeTransferCount
+                        : failedTransferCount > 0
+                        ? failedTransferCount
+                        : pendingExportCount > 0
+                        ? pendingExportCount
+                        : totalTransferCount}
+                    </Badge>
+                  )}
+                </Button>
+              );
+
+              return transfersDisabledReason ? (
+                <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
+                  {transfersButton}
+                </DisabledTooltipWrapper>
+              ) : (
+                <TooltipLabel content={t('fm.open_transfers_tooltip')}>
+                  {transfersButton}
+                </TooltipLabel>
+              );
+            })()}
         </div>
       </div>
 
       {/* Row 2: Breadcrumb Bar + Filter / Sort Controls */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2.5 text-xs">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pb-3 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {compactBreadcrumbs.length > 0 ? (
             <TooltipGroupStrip className="flex min-w-0 items-center overflow-x-auto">
               <nav
                 aria-label={t('fm.breadcrumb_aria')}
-                className="flex min-w-0 items-center gap-0.5"
+                className="flex min-w-0 items-center gap-1"
               >
                 {compactBreadcrumbs.map((crumb, idx) => {
                   const isLast = idx === compactBreadcrumbs.length - 1;
@@ -293,7 +338,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                           type="button"
                           onClick={() => onNavigate(crumb.path)}
                           className={cn(
-                            'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-muted',
+                            'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors hover:bg-muted',
                             isLast
                               ? 'font-semibold text-foreground'
                               : 'text-muted-foreground hover:text-foreground'
@@ -341,7 +386,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <InputGroup size="sm" className="w-40">
             <InputGroupAddon align="inline-start">
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
@@ -353,58 +398,73 @@ export const FileManagerToolbar: React.FC<Props> = ({
               onChange={(e) => onEntryFilterChange(e.target.value)}
             />
           </InputGroup>
-          <NativeSelect
-            size="sm"
-            className="w-28"
-            aria-label={t('fm.sort_field_aria')}
-            data-testid="fs-sort-select"
-            value={sortBy}
-            disabled={offlineCachedMode}
-            onChange={(e) => onChangeSortBy(e.target.value as 'name' | 'size' | 'mtime')}
+          <DisabledTooltipWrapper
+            reason={offlineCachedMode ? t('fm.offline_disabled_hint') : undefined}
           >
-            <NativeSelectOption value="name">{t('fm.sort_name')}</NativeSelectOption>
-            <NativeSelectOption value="size">{t('fm.sort_size')}</NativeSelectOption>
-            <NativeSelectOption value="mtime">{t('fm.sort_mtime')}</NativeSelectOption>
-          </NativeSelect>
-          <NativeSelect
-            size="sm"
-            className="w-20"
-            aria-label={t('fm.sort_order_aria')}
-            data-testid="fs-order-select"
-            value={order}
-            disabled={offlineCachedMode}
-            onChange={(e) => onChangeOrder(e.target.value as 'asc' | 'desc')}
+            <NativeSelect
+              size="sm"
+              className="w-28"
+              aria-label={t('fm.sort_field_aria')}
+              data-testid="fs-sort-select"
+              value={sortBy}
+              disabled={offlineCachedMode}
+              onChange={(e) => onChangeSortBy(e.target.value as 'name' | 'size' | 'mtime')}
+            >
+              <NativeSelectOption value="name">{t('fm.sort_name')}</NativeSelectOption>
+              <NativeSelectOption value="size">{t('fm.sort_size')}</NativeSelectOption>
+              <NativeSelectOption value="mtime">{t('fm.sort_mtime')}</NativeSelectOption>
+            </NativeSelect>
+          </DisabledTooltipWrapper>
+          <DisabledTooltipWrapper
+            reason={offlineCachedMode ? t('fm.offline_disabled_hint') : undefined}
           >
-            <NativeSelectOption value="asc">{t('fm.order_asc')}</NativeSelectOption>
-            <NativeSelectOption value="desc">{t('fm.order_desc')}</NativeSelectOption>
-          </NativeSelect>
-          <NativeSelect
-            size="sm"
-            className="w-24"
-            aria-label={t('fm.items_per_page_aria')}
-            data-testid="fs-pagesize-select"
-            value={pageSize}
-            disabled={offlineCachedMode}
-            onChange={(e) => onChangePageSize(Number(e.target.value))}
+            <SegmentedControl
+              size="xs"
+              aria-label={t('fm.sort_order_aria')}
+              data-testid="fs-order-select"
+              value={order}
+              disabled={offlineCachedMode}
+              onValueChange={(v) => onChangeOrder(v as 'asc' | 'desc')}
+            >
+              <SegmentedControlItem value="asc" data-testid="fs-order-asc">
+                {t('fm.order_asc')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="desc" data-testid="fs-order-desc">
+                {t('fm.order_desc')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </DisabledTooltipWrapper>
+          <DisabledTooltipWrapper
+            reason={offlineCachedMode ? t('fm.offline_disabled_hint') : undefined}
           >
-            <NativeSelectOption value={20}>20 {t('common.per_page')}</NativeSelectOption>
-            <NativeSelectOption value={50}>50 {t('common.per_page')}</NativeSelectOption>
-            <NativeSelectOption value={100}>100 {t('common.per_page')}</NativeSelectOption>
-            <NativeSelectOption value={200}>200 {t('common.per_page')}</NativeSelectOption>
-          </NativeSelect>
+            <NativeSelect
+              size="sm"
+              className="w-24"
+              aria-label={t('fm.items_per_page_aria')}
+              data-testid="fs-pagesize-select"
+              value={pageSize}
+              disabled={offlineCachedMode}
+              onChange={(e) => onChangePageSize(Number(e.target.value))}
+            >
+              <NativeSelectOption value={20}>20 {t('common.per_page')}</NativeSelectOption>
+              <NativeSelectOption value={50}>50 {t('common.per_page')}</NativeSelectOption>
+              <NativeSelectOption value={100}>100 {t('common.per_page')}</NativeSelectOption>
+              <NativeSelectOption value={200}>200 {t('common.per_page')}</NativeSelectOption>
+            </NativeSelect>
+          </DisabledTooltipWrapper>
         </div>
       </div>
 
       {/* Batch Action Bar */}
       {selectedCount > 0 && !offlineCachedMode && (
         <div
-          className="mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-md border border-sidebar-primary/20 bg-sidebar-primary/8 px-3 py-1.5 text-xs"
+          className="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-sidebar-primary/20 bg-sidebar-primary/8 p-2 text-xs"
           data-testid="fs-batch-bar"
         >
           <span className="font-medium text-foreground">
             {t('fm.selected_count', { count: selectedCount })}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <Button
               size="xs"
               variant="destructive"

@@ -138,11 +138,12 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('home-view')).toBeVisible();
   await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-  // 1. Onboarding runtime quick-start card pre-selects Node.js in wizard Step 1 (no premature script generation)
-  await page.getByTestId('onboarding-runtime-nodejs').click();
+  // 1. Standard Home empty-state CTA opens wizard Step 1 where runtime is selected
+  await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('wizard-runtime-card-nodejs').click();
   await expect(page.getByTestId('wizard-runtime-card-nodejs')).toHaveAttribute(
-    'aria-pressed',
+    'aria-checked',
     'true'
   );
 
@@ -166,7 +167,7 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('wizard-inline-deploy-guide')).toHaveCount(0);
   await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
 
-  await page.getByTestId('script-profile-select').selectOption('esm');
+  await page.getByTestId('script-profile-option-esm').click();
   const genPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
@@ -350,6 +351,81 @@ test('Wizard UX guardrails: validation, draft protection, Enter-to-test, back-to
   await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
   await page.getByTestId('site-config-discard-btn').click();
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Site wizard accepts ws:// and wss:// endpoints with TLS hint and protocol badges', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (e) => consoleErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('502')) {
+      consoleErrors.push(m.text());
+    }
+  });
+
+  await page.goto(baseURL);
+
+  // 1. Create a ws:// site through the wizard and verify WS badge in sites list.
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('RawWS Plain Site');
+  await wizardNext(page);
+  await page.getByTestId('builtin-generate-btn').click();
+  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
+  await wizardNext(page);
+
+  await page.getByTestId('create-site-endpoint').fill('ws://127.0.0.1:8080/ws');
+  await expect(page.getByTestId('create-site-endpoint-error')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-https-unverified-hint')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
+  await wizardNext(page);
+  const wsCreatePromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const wsCreateResp = await wsCreatePromise;
+  expect(wsCreateResp.status()).toBe(201);
+  const wsSite = (await wsCreateResp.json()).site;
+  expect(wsSite.protocol).toBe('ws');
+  expect(wsSite.tls_mode).toBe('ws');
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  await expect(page.getByTestId(`site-row-${wsSite.id}`)).toBeVisible();
+  await expect(page.getByTestId(`site-tls-${wsSite.id}`)).toHaveText('WS');
+
+  // 2. Create a wss:// site, verify unverified TLS hint appears and disappears after enabling strict TLS.
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('RawWS Secure Site');
+  await wizardNext(page);
+  await page.getByTestId('builtin-generate-btn').click();
+  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
+  await wizardNext(page);
+
+  await page.getByTestId('create-site-endpoint').fill('wss://127.0.0.1:8443/ws');
+  await expect(page.getByTestId('create-site-endpoint-error')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-https-unverified-hint')).toBeVisible();
+  await page.getByTestId('wizard-https-unverified-hint').getByRole('button').click();
+  await expect(page.getByTestId('wizard-https-unverified-hint')).toHaveCount(0);
+  await wizardNext(page);
+  const wssCreatePromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const wssCreateResp = await wssCreatePromise;
+  expect(wssCreateResp.status()).toBe(201);
+  const wssSite = (await wssCreateResp.json()).site;
+  expect(wssSite.protocol).toBe('wss');
+  expect(wssSite.tls_mode).toBe('wss_strict');
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  await expect(page.getByTestId(`site-row-${wssSite.id}`)).toBeVisible();
+  await expect(page.getByTestId(`site-tls-${wssSite.id}`)).toContainText(
+    /WSS \(Strict TLS Verify|WSS \(严格TLS校验/
+  );
 
   expect(consoleErrors).toEqual([]);
 });

@@ -1,7 +1,6 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Activity01Icon,
   Copy01Icon,
   Download01Icon,
   Folder01Icon,
@@ -11,8 +10,12 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { api, classifyError, type AppError } from '@/api';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
+import { FailedState } from '@/components/empty/FailedState';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { copyText } from '@/lib/clipboard';
 import {
   flattenRuntimeProperties,
@@ -25,12 +28,6 @@ import { KeyValueList } from '@/components/diagnostics/KeyValueList';
 import { MemoryCharts, type DonutMetric } from '@/components/diagnostics/MemoryCharts';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import {
-  Empty,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -38,7 +35,8 @@ import { Spinner } from '@/components/ui/spinner';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { pushToast } from '@/components/ui/toast';
+import { pushNotification } from '@/components/ui/notifications';
+import { dismissToast, pushProgressToast, pushToast, resolveToast } from '@/components/ui/toast';
 import {
   DisabledTooltipWrapper,
   TooltipGroup,
@@ -143,7 +141,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="font-heading text-sm font-semibold text-foreground">{t('diag.os')}</h2>
+        <h2 className="font-heading text-sm font-semibold text-foreground"><ZhHeadingText>{t('diag.os')}</ZhHeadingText></h2>
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           {container?.is_container && (
             <span className="font-medium text-primary">
@@ -154,7 +152,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
             </span>
           )}
           {meta?.probe_duration_ms !== undefined && meta.probe_duration_ms > 0 && (
-            <span className="font-mono tabular-nums">{meta.probe_duration_ms} ms</span>
+            <span className="font-mono tabular-nums">{meta.probe_duration_ms}{'\u00A0'}ms</span>
           )}
         </div>
       </div>
@@ -335,7 +333,7 @@ const ProcessWidget = memo(function ProcessWidget({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 pt-1 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-3 pt-1 md:grid-cols-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
             <span>{t('diag.working_dir')}</span>
@@ -359,7 +357,7 @@ const ProcessWidget = memo(function ProcessWidget({
                   <TooltipLabel content={t('diag.open_in_files')}>
                     <button
                       type="button"
-                      className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
                       onClick={() => onOpenPathInFiles(fs.working_dir!)}
                     >
                       <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
@@ -370,7 +368,7 @@ const ProcessWidget = memo(function ProcessWidget({
               </>
             )}
           </div>
-          <div className="font-mono text-xs break-all text-foreground">
+          <div className="font-mono text-xs wrap-anywhere text-foreground">
             {fmtText(fs.working_dir, t)}
           </div>
         </div>
@@ -387,7 +385,7 @@ const ProcessWidget = memo(function ProcessWidget({
               <TooltipLabel content={t('diag.open_in_files')}>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
                   onClick={() => onOpenPathInFiles(fs.temp_dir!)}
                 >
                   <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
@@ -396,7 +394,7 @@ const ProcessWidget = memo(function ProcessWidget({
               </TooltipLabel>
             )}
           </div>
-          <div className="font-mono text-xs break-all text-foreground">
+          <div className="font-mono text-xs wrap-anywhere text-foreground">
             {fmtText(fs.temp_dir, t)}
           </div>
         </div>
@@ -424,7 +422,7 @@ const ProcessWidget = memo(function ProcessWidget({
                   <TooltipLabel content={t('diag.open_in_files')}>
                     <button
                       type="button"
-                      className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
                       onClick={() => onOpenPathInFiles(fs.app_root!)}
                     >
                       <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3" />
@@ -435,14 +433,14 @@ const ProcessWidget = memo(function ProcessWidget({
               </>
             )}
           </div>
-          <div className="font-mono text-xs break-all text-foreground">
+          <div className="font-mono text-xs wrap-anywhere text-foreground">
             {fmtText(fs.app_root, t)}
           </div>
         </div>
 
         <div className="min-w-0">
           <div className="text-[11px] text-muted-foreground">{t('diag.staging_fingerprint')}</div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs break-all text-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs wrap-anywhere text-foreground">
             <span>
               <span className="font-sans text-[11px] text-muted-foreground">
                 {t('diag.field_load_mode')}:{' '}
@@ -469,7 +467,7 @@ const ProcessWidget = memo(function ProcessWidget({
         {jvmArgs && jvmArgs.length > 0 && (
           <div className="min-w-0 md:col-span-2">
             <div className="text-[11px] text-muted-foreground">{t('diag.jvm_args')}</div>
-            <code className="font-mono text-xs break-all text-muted-foreground">
+            <code className="font-mono text-xs wrap-anywhere text-muted-foreground">
               {jvmArgs.join(' ')}
             </code>
           </div>
@@ -478,7 +476,7 @@ const ProcessWidget = memo(function ProcessWidget({
         {configPaths && configPaths.length > 0 && (
           <div className="min-w-0 md:col-span-2">
             <div className="text-[11px] text-muted-foreground">{t('diag.config_paths')}</div>
-            <div className="font-mono text-xs break-all text-foreground">
+            <div className="font-mono text-xs wrap-anywhere text-foreground">
               {configPaths.join('  |  ')}
             </div>
           </div>
@@ -487,7 +485,7 @@ const ProcessWidget = memo(function ProcessWidget({
         {fs.open_basedir && (
           <div className="min-w-0 md:col-span-2">
             <div className="text-[11px] text-muted-foreground">{t('diag.php_open_basedir')}</div>
-            <div className="font-mono text-xs break-all text-foreground">{fs.open_basedir}</div>
+            <div className="font-mono text-xs wrap-anywhere text-foreground">{fs.open_basedir}</div>
           </div>
         )}
 
@@ -499,7 +497,7 @@ const ProcessWidget = memo(function ProcessWidget({
                 <TooltipLabel content={t('diag.open_parent_in_files')}>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
                     onClick={() => {
                       const p = rt.details!.php!.ini_loaded_file!;
                       const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) || '/' : p;
@@ -512,7 +510,7 @@ const ProcessWidget = memo(function ProcessWidget({
                 </TooltipLabel>
               )}
             </div>
-            <div className="font-mono text-xs break-all text-foreground">
+            <div className="font-mono text-xs wrap-anywhere text-foreground">
               {rt.details.php.ini_loaded_file}
             </div>
           </div>
@@ -535,6 +533,7 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
   const isDotnet = lang === 'dotnet';
   const isNode = lang === 'nodejs' || lang === 'node';
   const isRequestScoped = model === 'request_scoped';
+  const memoryUnavailable = !data.memory || model === 'unavailable';
 
   const title = isRequestScoped
     ? t('diag.mem_php_title')
@@ -722,37 +721,43 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-heading text-sm font-semibold text-foreground">{title}</h2>
-        <span
-          className={cn(
-            'font-mono text-xs tabular-nums',
-            isRequestScoped ? 'text-primary' : 'text-status-ok'
-          )}
-          data-testid="snap-memory-model"
-        >
-          {headlinePct ? `${headlinePct} · ${model}` : model}
-        </span>
+        <h2 className="font-heading text-sm font-semibold text-foreground"><ZhHeadingText>{title}</ZhHeadingText></h2>
+        {!memoryUnavailable && (
+          <span
+            className={cn(
+              'font-mono text-xs tabular-nums',
+              isRequestScoped ? 'text-primary' : 'text-status-ok'
+            )}
+            data-testid="snap-memory-model"
+          >
+            {headlinePct ? `${headlinePct} · ${model}` : model}
+          </span>
+        )}
       </div>
 
-      <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
-        <MemoryCharts primary={primaryDonut} secondary={secondaryDonut} />
-        <div className="flex w-full min-w-0 flex-1 flex-col gap-1.5">
-          {rows.map((r) => (
-            <div
-              key={r.label}
-              className={cn(
-                'flex items-baseline justify-between gap-2 text-xs',
-                r.divider && 'pt-2'
-              )}
-            >
-              <span className="whitespace-nowrap text-muted-foreground">{r.label}</span>
-              <span className="font-mono font-medium tabular-nums break-all text-foreground">
-                {r.value}
-              </span>
-            </div>
-          ))}
+      {memoryUnavailable ? (
+        <EmptyState size="row" className="px-0" title={t('empty.diag_memory_unavailable')} />
+      ) : (
+        <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+          <MemoryCharts primary={primaryDonut} secondary={secondaryDonut} />
+          <div className="flex w-full min-w-0 flex-1 flex-col gap-2">
+            {rows.map((r) => (
+              <div
+                key={r.label}
+                className={cn(
+                  'flex items-baseline justify-between gap-2 text-xs',
+                  r.divider && 'pt-2'
+                )}
+              >
+                <span className="whitespace-nowrap text-muted-foreground">{r.label}</span>
+                <span className="font-mono font-medium tabular-nums wrap-anywhere text-foreground">
+                  {r.value}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 });
@@ -790,7 +795,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-heading text-sm font-semibold text-foreground">{t('diag.network')}</h2>
+        <h2 className="font-heading text-sm font-semibold text-foreground"><ZhHeadingText>{t('diag.network')}</ZhHeadingText></h2>
         <div className="flex items-center gap-2 text-xs">
           {net.proxy_detected && <span className="text-status-warn">{t('diag.proxy_detected')}</span>}
           <span className="font-mono tabular-nums text-muted-foreground">{rows.length}</span>
@@ -805,7 +810,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
                 {rows.map((ni) => (
                   <TableRow key={ni.name}>
                     <TableCell className="w-1/3 pl-0 align-top font-medium text-foreground">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <TooltipLabel content={ni.isUp ? 'UP' : 'DOWN'} touchBehavior="tap">
                           <span
                             tabIndex={0}
@@ -827,9 +832,9 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
                         <span>{ni.name}</span>
                       </div>
                     </TableCell>
-                    <TableCell className="pr-0 font-mono text-xs break-all whitespace-normal text-muted-foreground">
+                    <TableCell className="pr-0 font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground">
                       {ni.ips.length > 0 ? (
-                        <div className="flex flex-col gap-0.5">
+                        <div className="flex flex-col gap-1">
                           {ni.ips.map((ip) => (
                             <div key={ip}>{ip}</div>
                           ))}
@@ -843,7 +848,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
               </TableBody>
             </Table>
           ) : (
-            <div className="py-6 text-xs text-muted-foreground">{t('diag.no_interfaces')}</div>
+            <EmptyState size="row" className="px-0" title={t('diag.no_interfaces')} />
           )}
         </div>
 
@@ -923,9 +928,9 @@ const FileSystemWidget = memo(function FileSystemWidget({
                   ? 'bg-status-warn'
                   : 'bg-primary';
               return (
-                <div key={m.path} className="flex flex-col gap-1.5">
+                <div key={m.path} className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
                       {onOpenPathInFiles ? (
                         <TooltipLabel content={t('diag.open_path_in_files', { path: m.path })}>
                           <button
@@ -961,7 +966,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
               );
             })
           ) : (
-            <div className="py-6 text-xs text-muted-foreground">{t('diag.no_mounts')}</div>
+            <EmptyState size="row" className="px-0" title={t('diag.no_mounts')} />
           )}
         </div>
 
@@ -1029,6 +1034,21 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
     return mods.filter((m) => m.toLowerCase().includes(q));
   }, [ext?.modules, modFilter]);
 
+  const hasExtensionData = Boolean(
+    (ext?.db_drivers && ext.db_drivers.length > 0) ||
+      (ext?.web_frameworks && ext.web_frameworks.length > 0) ||
+      (ext?.disabled_functions && ext.disabled_functions.length > 0) ||
+      (ext?.modules && ext.modules.length > 0)
+  );
+
+  if (!caps && !hasExtensionData) {
+    return (
+      <div className="pt-2">
+        <EmptyState size="row" title={t('empty.diag_no_caps')} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4 pt-2">
       {ext?.modules && ext.modules.length > 0 && (
@@ -1071,7 +1091,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
         (ext?.db_drivers && ext.db_drivers.length > 0) ||
         (ext?.web_frameworks && ext.web_frameworks.length > 0) ||
         (ext?.disabled_functions && ext.disabled_functions.length > 0)) && (
-        <div className="flex flex-col gap-1.5 font-mono text-xs">
+        <div className="flex flex-col gap-2 font-mono text-xs">
           {caps?.local_cache_store && (
             <div>
               <span className="font-sans text-muted-foreground">{t('diag.cache_store')}</span>
@@ -1122,12 +1142,20 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
       )}
 
       {ext?.modules && ext.modules.length > 0 && (
-        <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-1 overflow-y-auto pt-1 font-mono text-xs text-muted-foreground">
-          {filteredModules.map((m) => (
-            <span key={m}>{m}</span>
-          ))}
-          {filteredModules.length === 0 && <span>{t('common.no_matches')}</span>}
-        </div>
+        filteredModules.length > 0 ? (
+          <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-1 overflow-y-auto pt-1 font-mono text-xs text-muted-foreground">
+            {filteredModules.map((m) => (
+              <span key={m}>{m}</span>
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            size="row"
+            announce
+            title={t('empty.diag_no_match_modules', { query: modFilter.trim() })}
+            actions={[{ label: t('common.clear'), onClick: () => setModFilter(''), variant: 'link' }]}
+          />
+        )
       )}
     </div>
   );
@@ -1192,7 +1220,11 @@ export const DiagnosticsView: React.FC<Props> = ({
   const [historyError, setHistoryError] = useState<AppError | null>(null);
   const [loadingBody, setLoadingBody] = useState(false);
   const [bodyError, setBodyError] = useState<AppError | null>(null);
+  const [collectError, setCollectError] = useState<AppError | null>(null);
   const [bodyRetryNonce, setBodyRetryNonce] = useState(0);
+  const [compareBaseLoading, setCompareBaseLoading] = useState(false);
+  const [compareBaseErrorRaw, setCompareBaseErrorRaw] = useState<unknown>(null);
+  const [compareBaseRetryNonce, setCompareBaseRetryNonce] = useState(0);
   const [runs, setRuns] = useState<CollectionRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [compareMode, setCompareMode] = useState(false);
@@ -1200,6 +1232,15 @@ export const DiagnosticsView: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<string>('props');
   const [busy, setBusy] = useState(false);
   const showCollectSpinner = useDelayedLoading(busy);
+
+  const compareBaseError = useMemo(
+    () => (compareBaseErrorRaw ? classifyError(compareBaseErrorRaw, locale) : null),
+    [compareBaseErrorRaw, locale]
+  );
+
+  function retryCompareBase() {
+    setCompareBaseRetryNonce((n) => n + 1);
+  }
 
   async function loadHistory() {
     if (!historyLoadedOnce) {
@@ -1230,9 +1271,6 @@ export const DiagnosticsView: React.FC<Props> = ({
       }
     } catch (err) {
       setHistoryError(classifyError(err, locale));
-      if (historyLoadedOnce) {
-        pushToast(formatErrorHint(err), 'error');
-      }
     } finally {
       setHistoryLoading(false);
     }
@@ -1247,24 +1285,27 @@ export const DiagnosticsView: React.FC<Props> = ({
     setHistoryLoading(true);
     setHistoryError(null);
     setBodyError(null);
+    setCompareBaseLoading(false);
+    setCompareBaseErrorRaw(null);
     void loadHistory();
   }, [site.id]);
 
-  // Lazy-load full snapshot body_json for selectedRunId and (when comparing) compareBaseRunId.
+  // Lazy-load active snapshot body_json for selectedRunId.
   useEffect(() => {
-    const needed = [selectedRunId, ...(compareMode && compareBaseRunId ? [compareBaseRunId] : [])].filter(
-      Boolean
-    );
-    const missing = needed.filter((id) => {
-      if (snapshotBodies[id]?.body_json) return false;
-      const fromList = snapshots.find((s) => s.run_id === id);
-      if (fromList?.body_json) {
-        setSnapshotBodies((prev) => ({ ...prev, [id]: fromList }));
-        return false;
-      }
-      return true;
-    });
-    if (missing.length === 0) {
+    if (!selectedRunId) {
+      setLoadingBody(false);
+      setBodyError(null);
+      return;
+    }
+    if (snapshotBodies[selectedRunId]) {
+      setLoadingBody(false);
+      setBodyError(null);
+      return;
+    }
+    const fromList = snapshots.find((s) => s.run_id === selectedRunId);
+    if (fromList?.body_json) {
+      setSnapshotBodies((prev) => ({ ...prev, [selectedRunId]: fromList }));
+      setLoadingBody(false);
       setBodyError(null);
       return;
     }
@@ -1272,22 +1313,17 @@ export const DiagnosticsView: React.FC<Props> = ({
     let cancelled = false;
     setLoadingBody(true);
     setBodyError(null);
-    Promise.all(missing.map((id) => api.getSnapshot(site.id, id)))
-      .then((results) => {
+    api
+      .getSnapshot(site.id, selectedRunId)
+      .then((res) => {
         if (cancelled) return;
-        setSnapshotBodies((prev) => {
-          const next = { ...prev };
-          for (const res of results) {
-            if (res.snapshot?.run_id) next[res.snapshot.run_id] = res.snapshot;
-          }
-          return next;
-        });
+        if (res.snapshot?.run_id) {
+          setSnapshotBodies((prev) => ({ ...prev, [res.snapshot.run_id]: res.snapshot }));
+        }
         setBodyError(null);
       })
       .catch((err) => {
-        if (cancelled) return;
-        setBodyError(classifyError(err, locale));
-        pushToast(formatErrorHint(err), 'error');
+        if (!cancelled) setBodyError(classifyError(err, locale));
       })
       .finally(() => {
         if (!cancelled) setLoadingBody(false);
@@ -1295,20 +1331,81 @@ export const DiagnosticsView: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [site.id, selectedRunId, compareMode, compareBaseRunId, snapshots, snapshotBodies, bodyRetryNonce, locale]);
+  }, [site.id, selectedRunId, snapshots, snapshotBodies, bodyRetryNonce, locale]);
+
+  // Lazy-load baseline snapshot body_json when comparing.
+  useEffect(() => {
+    if (!compareMode || !compareBaseRunId) {
+      setCompareBaseLoading(false);
+      setCompareBaseErrorRaw(null);
+      return;
+    }
+    if (snapshotBodies[compareBaseRunId]) {
+      setCompareBaseLoading(false);
+      setCompareBaseErrorRaw(null);
+      return;
+    }
+    const fromList = snapshots.find((s) => s.run_id === compareBaseRunId);
+    if (fromList?.body_json) {
+      setSnapshotBodies((prev) => ({ ...prev, [compareBaseRunId]: fromList }));
+      setCompareBaseLoading(false);
+      setCompareBaseErrorRaw(null);
+      return;
+    }
+
+    let cancelled = false;
+    setCompareBaseLoading(true);
+    setCompareBaseErrorRaw(null);
+    api
+      .getSnapshot(site.id, compareBaseRunId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.snapshot?.run_id) {
+          setSnapshotBodies((prev) => ({ ...prev, [res.snapshot.run_id]: res.snapshot }));
+        }
+        setCompareBaseErrorRaw(null);
+      })
+      .catch((err) => {
+        if (!cancelled) setCompareBaseErrorRaw(err);
+      })
+      .finally(() => {
+        if (!cancelled) setCompareBaseLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [site.id, compareMode, compareBaseRunId, snapshots, snapshotBodies, compareBaseRetryNonce]);
 
   async function handleCollect() {
     setBusy(true);
+    setCollectError(null);
+    const progressToastId = pushProgressToast(t('diag.toast_collecting'));
     try {
       const res = await api.collectSnapshot(site.id);
       if (res.snapshot?.run_id) {
         setSnapshotBodies((prev) => ({ ...prev, [res.snapshot.run_id]: res.snapshot }));
       }
-      pushToast(t('diag.toast_collected', { runId: res.snapshot.run_id }), 'success');
+      const message = t('diag.toast_collected', { runId: res.snapshot.run_id });
+      if (typeof document !== 'undefined' && document.hidden) {
+        dismissToast(progressToastId);
+        pushNotification({
+          id: `diag-collect-${res.snapshot.run_id}`,
+          title: t('diag.notif_collected_title'),
+          body: message,
+          tone: 'success',
+        });
+      } else {
+        resolveToast(progressToastId, {
+          message,
+          tone: 'success',
+          durationMs: 3500,
+        });
+      }
       await Promise.all([loadHistory(), onRefreshSites()]);
       setSelectedRunId(res.snapshot.run_id);
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      dismissToast(progressToastId);
+      setCollectError(classifyError(err, locale));
       await Promise.all([loadHistory(), onRefreshSites()]);
     } finally {
       setBusy(false);
@@ -1520,7 +1617,7 @@ export const DiagnosticsView: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-x-8 gap-y-1.5 text-xs lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-8 gap-y-2 text-xs lg:grid-cols-2">
           <div className="flex flex-wrap items-baseline gap-2" data-testid="latest-attempt-card">
             <span className="text-muted-foreground">{t('diag.latest_attempt')}</span>
             {latestRun ? (
@@ -1549,7 +1646,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                   >
                     <span
                       tabIndex={latestRunError.technicalDetail ? 0 : undefined}
-                      className="rounded-xs break-words text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      className="rounded-sm break-words text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                       data-testid="latest-run-error"
                     >
                       {latestRunError.nextStep
@@ -1562,8 +1659,10 @@ export const DiagnosticsView: React.FC<Props> = ({
                   </TooltipLabel>
                 )}
               </>
+            ) : historyLoading && !historyLoadedOnce ? (
+              <Skeleton className="h-4 w-24" />
             ) : (
-              <span className="text-muted-foreground">{t('common.none')}</span>
+              <span className="text-muted-foreground">{t('empty.diag_not_collected')}</span>
             )}
           </div>
 
@@ -1581,12 +1680,44 @@ export const DiagnosticsView: React.FC<Props> = ({
                   {formatTimestamp(snapshots[0].received_at)} · {snapshots[0].runtime}
                 </span>
               </>
+            ) : historyLoading && !historyLoadedOnce ? (
+              <Skeleton className="h-4 w-24" />
             ) : (
-              <span className="text-muted-foreground">{t('common.none')}</span>
+              <span className="text-muted-foreground">{t('empty.diag_not_collected')}</span>
             )}
           </div>
         </div>
       </div>
+
+      {(collectError || (latestRun?.status === 'failed' && latestRunError)) && (
+        <div className="flex flex-col gap-2" data-testid="diag-collect-error">
+          <ErrorFeedbackPanel error={(collectError || latestRunError)!} compact />
+          <div className="flex justify-end gap-2">
+            {collectError && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setCollectError(null)}
+              >
+                {t('common.close')}
+              </Button>
+            )}
+            {canCollect && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void handleCollect()}
+              >
+                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('common.retry')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {historyError && snapshots.length > 0 && (
         <div
@@ -1624,27 +1755,63 @@ export const DiagnosticsView: React.FC<Props> = ({
         }
         if (historyError && snapshots.length === 0) {
           return (
-            <div
-              className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8"
+            <FailedState
+              size="page"
+              error={historyError}
+              title={t('empty.diag_history_failed')}
+              reassurance={t('empty.diag_safe')}
+              onRetry={() => void loadHistory()}
+              retrying={historyLoading}
               data-testid="diag-history-error"
-            >
-              <ErrorFeedbackPanel error={historyError} />
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="diag-history-retry-btn"
-                  onClick={() => void loadHistory()}
-                >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                  {t('common.retry')}
-                </Button>
-              </div>
-            </div>
+              retryTestId="diag-history-retry-btn"
+            />
           );
         }
-        if (loadingBody && activeSnap && !parsedBody) {
+        if (!activeSnap) {
+          return (
+            <EmptyState
+              size="page"
+              data-testid="no-snapshot-hint"
+              picture={<DiagnosticsWireframe accent={canCollect} locked={false} />}
+              title={t('diag.no_snapshots')}
+              description={
+                canCollect
+                  ? t('empty.diag_collect_desc')
+                  : archived
+                    ? t('empty.diag_archived_desc')
+                    : t('empty.diag_offline_desc')
+              }
+              actions={
+                canCollect
+                  ? [
+                      {
+                        label: t('diag.collect'),
+                        onClick: () => void handleCollect(),
+                        variant: 'primary',
+                        busy,
+                      },
+                    ]
+                  : undefined
+              }
+            />
+          );
+        }
+        if (bodyError && !parsedBody) {
+          return (
+            <FailedState
+              size="page"
+              error={bodyError}
+              title={t('empty.diag_body_failed')}
+              reassurance={t('empty.diag_safe')}
+              onRetry={() => setBodyRetryNonce((n) => n + 1)}
+              retrying={loadingBody}
+              data-testid="diag-body-error"
+              retryTestId="diag-body-retry-btn"
+            />
+          );
+        }
+        const bodyPendingLoad = !activeSnap.body_json && !snapshotBodies[activeSnap.run_id];
+        if ((loadingBody || bodyPendingLoad) && !parsedBody) {
           return (
             <div className="flex flex-col gap-4" data-testid="snapshot-loading">
               <Skeleton className="h-28 w-full" />
@@ -1656,53 +1823,33 @@ export const DiagnosticsView: React.FC<Props> = ({
             </div>
           );
         }
-        if (bodyError && activeSnap && !parsedBody) {
+        if (!parsedBody) {
+          const latestOtherSnap = snapshots.find((s) => s.run_id !== activeSnap.run_id) ?? null;
           return (
-            <div
-              className="mx-auto flex w-full max-w-lg flex-col gap-3 py-8"
-              data-testid="diag-body-error"
-            >
-              <ErrorFeedbackPanel error={bodyError} />
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="diag-body-retry-btn"
-                  onClick={() => setBodyRetryNonce((n) => n + 1)}
-                >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                  {t('common.retry')}
-                </Button>
-              </div>
-            </div>
+            <EmptyState
+              size="page"
+              icon={{ name: 'alert', tone: 'accent' }}
+              title={t('empty.diag_unreadable')}
+              description={t('empty.diag_unreadable_desc')}
+              actions={
+                latestOtherSnap
+                  ? [
+                      {
+                        label: t('empty.diag_view_latest'),
+                        onClick: () => setSelectedRunId(latestOtherSnap.run_id),
+                        variant: 'ghost',
+                      },
+                    ]
+                  : undefined
+              }
+            />
           );
         }
-        if (!activeSnap || !parsedBody) {
-          return (
-            <Empty className="py-16" data-testid="no-snapshot-hint">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
-                </EmptyMedia>
-                <EmptyTitle>{t('diag.no_snapshots')}</EmptyTitle>
-              </EmptyHeader>
-              {canCollect && (
-                <div className="pt-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void handleCollect()}
-                  >
-                    {showCollectSpinner && <Spinner data-icon="inline-start" />}
-                    {t('diag.collect')}
-                  </Button>
-                </div>
-              )}
-            </Empty>
-          );
-        }
+        const compareBaseLoaded = Boolean(
+          compareBaseRunId &&
+            (snapshotBodies[compareBaseRunId] ||
+              snapshots.find((s) => s.run_id === compareBaseRunId)?.body_json)
+        );
         return (
         <div className="flex flex-col gap-8" data-testid="snapshot-detail-panel">
           {/* Snapshot Diff */}
@@ -1713,18 +1860,28 @@ export const DiagnosticsView: React.FC<Props> = ({
                   <h2 className="font-heading text-sm font-semibold text-foreground">
                     {t('diag.diff_title')}
                   </h2>
+                  <label
+                    htmlFor="diag-baseline-select"
+                    className="text-xs text-muted-foreground"
+                  >
+                    {t('diag.diff_col_baseline')}
+                  </label>
                   <NativeSelect
+                    id="diag-baseline-select"
                     size="sm"
                     className="w-80 max-w-full font-mono"
                     value={compareBaseRunId}
                     onChange={(e) => setCompareBaseRunId(e.target.value)}
                     aria-label={t('diag.baseline_snapshot_aria')}
                   >
-                    {snapshots.map((sn, idx) => (
-                      <NativeSelectOption key={sn.run_id} value={sn.run_id}>
-                        #{snapshots.length - idx} · {formatTimestamp(sn.received_at)} ({sn.run_id})
-                      </NativeSelectOption>
-                    ))}
+                    {snapshots
+                      .map((sn, idx) => ({ sn, seq: snapshots.length - idx }))
+                      .filter(({ sn }) => sn.run_id !== activeSnap.run_id)
+                      .map(({ sn, seq }) => (
+                        <NativeSelectOption key={sn.run_id} value={sn.run_id}>
+                          #{seq} · {formatTimestamp(sn.received_at)} ({sn.run_id})
+                        </NativeSelectOption>
+                      ))}
                   </NativeSelect>
                   <span className="font-mono text-xs text-muted-foreground">
                     → {activeSnap.run_id}
@@ -1735,10 +1892,20 @@ export const DiagnosticsView: React.FC<Props> = ({
                 </span>
               </div>
 
-              {!compareBaseBody ? (
+              {compareBaseError ? (
+                <FailedState
+                  size="row"
+                  error={compareBaseError}
+                  title={t('empty.diag_baseline_failed')}
+                  onRetry={retryCompareBase}
+                  retrying={compareBaseLoading}
+                />
+              ) : compareBaseLoading || !compareBaseLoaded ? (
                 <div className="py-4 text-xs text-muted-foreground">{t('diag.diff_loading')}</div>
+              ) : !compareBaseBody ? (
+                <EmptyState size="row" title={t('empty.diag_unreadable')} />
               ) : snapshotDiffRows.length === 0 ? (
-                <div className="py-4 text-xs text-muted-foreground">{t('diag.diff_none')}</div>
+                <EmptyState size="row" title={t('diag.diff_none')} />
               ) : (
                 <div className="max-h-64 overflow-auto">
                   <Table>
@@ -1755,10 +1922,10 @@ export const DiagnosticsView: React.FC<Props> = ({
                           <TableCell className="pl-2 font-mono text-xs font-medium">
                             {row.key}
                           </TableCell>
-                          <TableCell className="font-mono text-xs break-all text-destructive">
+                          <TableCell className="font-mono text-xs wrap-anywhere text-destructive">
                             {row.before ?? t('diag.diff_val_none')}
                           </TableCell>
-                          <TableCell className="pr-2 font-mono text-xs break-all text-status-ok">
+                          <TableCell className="pr-2 font-mono text-xs wrap-anywhere text-status-ok">
                             {row.after ?? t('diag.diff_val_removed')}
                           </TableCell>
                         </TableRow>
@@ -1785,7 +1952,7 @@ export const DiagnosticsView: React.FC<Props> = ({
 
           {/* Searchable Tables */}
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList>
+            <TabsList aria-label={t('diag.details_tabs_aria')}>
               <TabsTrigger value="props" data-testid="diag-tab-props">
                 {t('diag.tab_props')}
                 <span className="ml-1 font-mono text-[10px] tabular-nums opacity-70">
@@ -1815,6 +1982,7 @@ export const DiagnosticsView: React.FC<Props> = ({
               <KeyValueList
                 data={runtimeProps}
                 emptyText={t('diag.empty_props')}
+                noMatchKey="empty.kv_no_match_props"
                 enableSecretMask={Boolean(
                   parsedBody.properties && Object.keys(parsedBody.properties).length > 0
                 )}
@@ -1825,6 +1993,7 @@ export const DiagnosticsView: React.FC<Props> = ({
               <KeyValueList
                 data={envRecord}
                 emptyText={t('diag.empty_env')}
+                noMatchKey="empty.kv_no_match_env"
                 testId="snap-env-tags"
                 enableSecretMask
               />
@@ -1835,7 +2004,7 @@ export const DiagnosticsView: React.FC<Props> = ({
             </TabsContent>
 
             <TabsContent value="raw">
-              <div className="flex flex-col gap-2.5 pt-2">
+              <div className="flex flex-col gap-3 pt-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[11px] text-muted-foreground">
                     {t('diag.schema_label', { version: activeSnap.schema_version })}
@@ -1853,7 +2022,7 @@ export const DiagnosticsView: React.FC<Props> = ({
           </Tabs>
 
           {/* AI Compact Summary */}
-          <section className="flex flex-col gap-2.5">
+          <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-baseline gap-3">
                 <h2 className="font-heading text-sm font-semibold text-foreground">
@@ -1870,18 +2039,25 @@ export const DiagnosticsView: React.FC<Props> = ({
                 size="xs"
                 variant="ghost"
                 data-testid="copy-ai-summary-btn"
+                disabled={!activeSnap.summary_text?.trim()}
                 onClick={handleCopySummary}
               >
                 <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
                 {t('common.copy')}
               </Button>
             </div>
-            <pre
-              className="max-h-56 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground"
-              data-testid="ai-summary-box"
-            >
-              {activeSnap.summary_text}
-            </pre>
+            {activeSnap.summary_text?.trim() ? (
+              <pre
+                className="max-h-56 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
+                data-testid="ai-summary-box"
+              >
+                {activeSnap.summary_text}
+              </pre>
+            ) : (
+              <div className="rounded-md bg-muted/35" data-testid="ai-summary-box">
+                <EmptyState size="row" title={t('empty.diag_no_summary')} />
+              </div>
+            )}
           </section>
         </div>
         );

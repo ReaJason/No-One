@@ -39,6 +39,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
+  DisabledTooltipWrapper,
   TooltipGroup,
   TooltipLabel,
   TruncatedTooltip,
@@ -179,8 +180,13 @@ export const SitesTable: React.FC<Props> = ({
                 />
               </TableCell>
               <TableCell className="pl-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-foreground">{st.name}</span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <TruncatedTooltip
+                    className="max-w-56 font-medium text-foreground"
+                    content={st.name}
+                  >
+                    {st.name}
+                  </TruncatedTooltip>
                   {isOpen && (
                     <span
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-sidebar-primary"
@@ -244,8 +250,8 @@ export const SitesTable: React.FC<Props> = ({
                 </span>
               </TableCell>
               <TableCell>
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     {renderTLSBadge(st, t)}
                     {st.traffic_profile?.name && (
                       <TooltipLabel
@@ -254,7 +260,7 @@ export const SitesTable: React.FC<Props> = ({
                       >
                         <span
                           tabIndex={0}
-                          className="max-w-36 truncate rounded-xs text-xs text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                          className="max-w-36 truncate rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                           data-testid={`site-traffic-profile-${st.id}`}
                         >
                           · {st.traffic_profile.name}
@@ -262,7 +268,7 @@ export const SitesTable: React.FC<Props> = ({
                       </TooltipLabel>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     {hasTrafficProfileDrift(st) && (
                       <TooltipLabel
                         content={t('sites.profile_drift_tooltip', {
@@ -273,7 +279,7 @@ export const SitesTable: React.FC<Props> = ({
                       >
                         <span
                           tabIndex={0}
-                          className="inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                          className="inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                           data-testid={`site-profile-drift-${st.id}`}
                         >
                           {t('sites.profile_drift')}
@@ -290,7 +296,7 @@ export const SitesTable: React.FC<Props> = ({
                       >
                         <span
                           tabIndex={0}
-                          className="rounded-xs font-mono text-[11px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                          className="rounded-sm font-mono text-[11px] tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                           data-testid={`site-headers-${st.id}`}
                         >
                           +{st.custom_header_names.length}{' '}
@@ -304,7 +310,7 @@ export const SitesTable: React.FC<Props> = ({
                 </div>
               </TableCell>
               <TableCell>
-                <div className="flex flex-col gap-0.5">
+                <div className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     {renderStatusBadge(st, t)}
                     {rtt !== undefined && st.status === 'connected' && (
@@ -312,7 +318,7 @@ export const SitesTable: React.FC<Props> = ({
                         className="font-mono text-[11px] tabular-nums text-status-ok"
                         data-testid={`site-rtt-${st.id}`}
                       >
-                        {rtt} ms
+                        {rtt}{'\u00A0'}ms
                       </span>
                     )}
                   </div>
@@ -322,7 +328,7 @@ export const SitesTable: React.FC<Props> = ({
                       <TooltipLabel content={formatErrorMessage(errInfo, locale)} touchBehavior="tap">
                         <span
                           tabIndex={0}
-                          className="max-w-44 truncate rounded-xs text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                          className="max-w-44 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                         >
                           {errInfo.title}
                         </span>
@@ -338,7 +344,7 @@ export const SitesTable: React.FC<Props> = ({
                 >
                   <div
                     tabIndex={st.last_connected_at ? 0 : undefined}
-                    className="w-fit rounded-xs text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                   >
                     {formatRelativeTime(st.last_connected_at, locale)}
                   </div>
@@ -349,7 +355,7 @@ export const SitesTable: React.FC<Props> = ({
                 >
                   <div
                     tabIndex={st.latest_snapshot_at ? 0 : undefined}
-                    className="w-fit rounded-xs text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                   >
                     {snapshotLabel}
                   </div>
@@ -375,25 +381,42 @@ export const SitesTable: React.FC<Props> = ({
                     />
                   </Button>
                   <DropdownMenu>
-                    <TooltipLabel content={t('sites.more_actions')}>
-                      <DropdownMenuTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={`${t('sites.more_actions')}: ${st.name}`}
-                            data-testid={`site-actions-menu-${st.id}`}
-                            disabled={isRowBusy}
-                          />
-                        }
-                      >
-                        {isPinging && showPingingSpinner ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-                        )}
-                      </DropdownMenuTrigger>
-                    </TooltipLabel>
+                    {isRowBusy ? (
+                      <DisabledTooltipWrapper reason={t('sites.row_busy_hint')}>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`${t('sites.more_actions')}: ${st.name}`}
+                          data-testid={`site-actions-menu-${st.id}`}
+                          disabled
+                        >
+                          {isPinging && showPingingSpinner ? (
+                            <Spinner className="size-3" />
+                          ) : (
+                            <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+                          )}
+                        </Button>
+                      </DisabledTooltipWrapper>
+                    ) : (
+                      <TooltipLabel content={t('sites.more_actions')}>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={`${t('sites.more_actions')}: ${st.name}`}
+                              data-testid={`site-actions-menu-${st.id}`}
+                            />
+                          }
+                        >
+                          {isPinging && showPingingSpinner ? (
+                            <Spinner className="size-3" />
+                          ) : (
+                            <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+                          )}
+                        </DropdownMenuTrigger>
+                      </TooltipLabel>
+                    )}
                     <DropdownMenuContent align="end" className="w-40">
                       {canPing && (
                         <DropdownMenuItem

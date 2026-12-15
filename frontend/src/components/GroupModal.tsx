@@ -15,7 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Spinner } from '@/components/ui/spinner';
@@ -160,15 +160,19 @@ export const GroupModal: React.FC<Props> = ({
                 className="w-full"
                 data-testid="group-parent-select"
                 value={parentId}
+                disabled={parentOptions.length === 0}
                 onChange={(e) => setParentId(e.target.value)}
               >
                 <NativeSelectOption value="">{t('groups.parent_top')}</NativeSelectOption>
                 {parentOptions.map((opt) => (
                   <NativeSelectOption key={opt.id} value={opt.id}>
-                    {opt.label}
+                    {opt.pathLabel}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
+              {parentOptions.length === 0 && (
+                <FieldDescription>{t('groups.parent_none_available')}</FieldDescription>
+              )}
             </Field>
           </FieldGroup>
 

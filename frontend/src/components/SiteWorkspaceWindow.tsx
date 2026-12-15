@@ -3,9 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Activity01Icon,
   Alert02Icon,
-  AlertCircleIcon,
   AppWindowIcon,
-  ArrowDataTransferVerticalIcon,
   CheckmarkCircle02Icon,
   CommandLineIcon,
   Database01Icon,
@@ -19,17 +17,25 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { ApiError, api, classifyError, formatErrorHint, formatErrorMessage, runtimesMatch } from '@/api';
+import {
+  ApiError,
+  api,
+  classifyError,
+  formatErrorHint,
+  formatErrorMessage,
+  runtimesMatch,
+  type ErrorCategory,
+} from '@/api';
 import { DiagnosticsView } from '@/components/DiagnosticsView';
-import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { FailedState } from '@/components/empty/FailedState';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { FileManagerView } from '@/components/FileManagerView';
-import { FileTransfersView } from '@/components/FileTransfersView';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { PluginsView } from '@/components/PluginsView';
 import { SiteConfigModal } from '@/components/SiteConfigModal';
-import { renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
+import { renderCapabilityBadges, renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
 import {
   TerminalView,
   createInitialTerminalSession,
@@ -75,11 +81,22 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast } from '@/components/ui/toast';
+import {
+  NotificationBell,
+  NotificationHost,
+  pushNotification,
+  useDocumentTitleWithNotifications,
+} from '@/components/ui/notifications';
 import { listCachedDirs } from '@/lib/fsCache';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
-import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
+import {
+  effectiveTrafficProtocol,
+  hasTrafficProfileDrift,
+  isNativeWebSocketSite,
+  shortContractHash,
+} from '@/lib/trafficProfile';
 import {
   buildSiteWindowUrl,
   focusControlHubWindow,
@@ -87,13 +104,23 @@ import {
   subscribeSyncMessages,
   useSyncedTheme,
 } from '@/lib/windowSync';
-import type { Site, SiteGroup, SiteTab, WorkspaceInfo } from '@/types';
+import type { FileManagerSubView, Site, SiteGroup, SiteTab, WorkspaceInfo } from '@/types';
 
 interface Props {
   siteId: string;
 }
 
 type GateState = 'none' | 'probing' | 'connected' | 'failed' | 'cached';
+
+const CONFIG_ERROR_CATEGORIES: ReadonlySet<ErrorCategory> = new Set([
+  'invalid_config',
+  'auth_failed',
+  'credential_rebind',
+  'tls_failed',
+  'proxy_failed',
+  'script_not_deployed',
+  'runtime_mismatch',
+]);
 
 function canUseFileManager(site: Site | null, cachedMode: boolean, cachedDirCount: number): boolean {
   if (!site) return false;
@@ -134,16 +161,23 @@ function canUseLiveTools(site: Site | null, cachedMode: boolean): boolean {
   return true;
 }
 
-function parseInitialTab(): SiteTab | null {
-  const raw = new URLSearchParams(window.location.search).get('tab');
-  if (
-    raw === 'diagnostics' ||
-    raw === 'files' ||
-    raw === 'transfers' ||
-    raw === 'terminal' ||
-    raw === 'plugins'
-  ) {
-    return raw;
+interface InitialSiteRoute {
+  tab: SiteTab;
+  filesView: FileManagerSubView;
+}
+
+function parseInitialRoute(): InitialSiteRoute | null {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('tab');
+  if (raw === 'transfers') {
+    return { tab: 'files', filesView: 'transfers' };
+  }
+  if (raw === 'files') {
+    const view = params.get('view');
+    return { tab: 'files', filesView: view === 'transfers' ? 'transfers' : 'browser' };
+  }
+  if (raw === 'diagnostics' || raw === 'terminal' || raw === 'plugins') {
+    return { tab: raw, filesView: 'browser' };
   }
   return null;
 }
@@ -192,19 +226,25 @@ function extractQuickPaths(
 }
 
 export function SiteWorkspaceWindow({ siteId }: Props) {
-  const initialTabFromUrl = useRef<SiteTab | null>(parseInitialTab());
+  const initialRouteFromUrl = useRef<InitialSiteRoute | null>(parseInitialRoute());
   const [site, setSite] = useState<Site | null>(null);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [transportChanging, setTransportChanging] = useState(false);
   const showRefreshSpin = useDelayedLoading(refreshing);
   const [loadError, setLoadError] = useState('');
-  const [tab, setTab] = useState<SiteTab>(() => initialTabFromUrl.current ?? 'diagnostics');
+  const [loadErrorRaw, setLoadErrorRaw] = useState<unknown>(null);
+  const [siteDeleted, setSiteDeleted] = useState(false);
+  const [tab, setTab] = useState<SiteTab>(() => initialRouteFromUrl.current?.tab ?? 'diagnostics');
+  const [filesSubView, setFilesSubView] = useState<FileManagerSubView>(
+    () => initialRouteFromUrl.current?.filesView ?? 'browser'
+  );
   const tabRef = useRef<SiteTab>(tab);
   tabRef.current = tab;
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const { resolvedDark, setThemeMode } = useSyncedTheme();
+  const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
   const { t, locale } = useI18n();
 
   // Connection intermediate state & offline cached mode
@@ -235,14 +275,31 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const [terminalSession, setTerminalSession] = useState<TerminalSessionState>(() =>
     createInitialTerminalSession()
   );
-  const [pendingTabSwitch, setPendingTabSwitch] = useState<SiteTab | null>(null);
+  const [pendingTabSwitch, setPendingTabSwitch] = useState<{
+    tab: SiteTab;
+    filesView?: FileManagerSubView;
+  } | null>(null);
   const fileEditorDirtyRef = useRef<{ dirty: boolean; path: string }>({ dirty: false, path: '' });
   const deletedRef = useRef(false);
+  const siteRef = useRef<Site | null>(null);
+  siteRef.current = site;
   const [latestSnapData, setLatestSnapData] = useState<SysInfoSnapshotData | null>(null);
 
+  const prevSiteIdRef = useRef(siteId);
+
   useEffect(() => {
+    const siteChanged = prevSiteIdRef.current !== siteId;
+    prevSiteIdRef.current = siteId;
     deletedRef.current = false;
+    setSiteDeleted(false);
+    setLoadErrorRaw(null);
+    setLoadError('');
+    setSite(null);
+    setLoading(true);
     setLastFileManagerPath('');
+    if (siteChanged) {
+      setFilesSubView('browser');
+    }
     setTerminalSession(createInitialTerminalSession());
     setPendingTabSwitch(null);
     fileEditorDirtyRef.current = { dirty: false, path: '' };
@@ -253,13 +310,16 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   }, []);
 
   const commitSwitchTab = useCallback(
-    (next: SiteTab, fromUser = true) => {
+    (next: SiteTab, fromUser = true, nextFilesView?: FileManagerSubView) => {
       if (fromUser) {
         userSwitchedTabRef.current = true;
       }
+      const resolvedFilesView: FileManagerSubView =
+        next === 'files' ? (nextFilesView ?? 'browser') : 'browser';
       setTab(next);
+      setFilesSubView(resolvedFilesView);
       try {
-        window.history.replaceState(null, '', buildSiteWindowUrl(siteId, next));
+        window.history.replaceState(null, '', buildSiteWindowUrl(siteId, next, resolvedFilesView));
       } catch {
         // ignore history API errors
       }
@@ -268,20 +328,45 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   );
 
   const switchTab = useCallback(
-    (next: SiteTab, fromUser = true) => {
+    (next: SiteTab, fromUser = true, nextFilesView?: FileManagerSubView) => {
       if (fromUser && tabRef.current === 'files' && next !== 'files' && fileEditorDirtyRef.current.dirty) {
-        setPendingTabSwitch(next);
+        setPendingTabSwitch({ tab: next, filesView: nextFilesView });
         return;
       }
-      commitSwitchTab(next, fromUser);
+      commitSwitchTab(next, fromUser, nextFilesView);
     },
     [commitSwitchTab]
   );
 
+  const handleFilesSubViewChange = useCallback(
+    (nextView: FileManagerSubView) => {
+      userSwitchedTabRef.current = true;
+      setFilesSubView(nextView);
+      try {
+        window.history.replaceState(null, '', buildSiteWindowUrl(siteId, 'files', nextView));
+      } catch {
+        // ignore history API errors
+      }
+    },
+    [siteId]
+  );
+
+  const openTransfersView = useCallback(() => {
+    if (tabRef.current === 'files') {
+      handleFilesSubViewChange('transfers');
+      return;
+    }
+    switchTab('files', true, 'transfers');
+  }, [handleFilesSubViewChange, switchTab]);
+
   const runLiveProbe = useCallback(
     async (
       targetSite: Site,
-      options: { background?: boolean; targetTabOnSuccess?: SiteTab } = {}
+      options: {
+        background?: boolean;
+        targetTabOnSuccess?: SiteTab;
+        targetFilesViewOnSuccess?: FileManagerSubView;
+      } = {}
     ) => {
       probeAbortRef.current?.abort();
       const ctrl = new AbortController();
@@ -323,7 +408,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setReconnecting(false);
 
         if (options.targetTabOnSuccess && !userSwitchedTabRef.current) {
-          switchTab(options.targetTabOnSuccess, false);
+          switchTab(options.targetTabOnSuccess, false, options.targetFilesViewOnSuccess);
         }
         postSyncMessage({ type: 'sites-changed', siteId: targetSite.id });
         if (options.background) {
@@ -334,7 +419,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         const code = err instanceof ApiError ? err.code : 'connection_failed';
         const rawMessage = err instanceof Error ? err.message : String(err);
         const status = err instanceof ApiError ? err.status : 0;
-        const message = formatErrorHint(err, locale);
         setProbeError({ code, message: rawMessage, status });
         setReconnecting(false);
         try {
@@ -347,7 +431,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           // keep current site info
         }
         if (options.background) {
-          pushToast(t('ws.toast_reconnect_failed', { message }), 'error', 4500);
+          // Persistent cached-mode banner already displays probeErrorInfo with reconnect controls.
         } else {
           setGateState('failed');
           gateStateRef.current = 'failed';
@@ -374,6 +458,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setSite(loaded);
         setGroups(grpRes.groups || []);
         setWorkspace(wsRes);
+        setSiteDeleted(false);
+        setLoadErrorRaw(null);
         setLoadError('');
 
         const shouldRunInitialGate =
@@ -385,8 +471,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         if (!initialProbeDoneRef.current) {
           initialProbeDoneRef.current = true;
           if (shouldRunInitialGate) {
-            const desiredTab = initialTabFromUrl.current ?? 'diagnostics';
-            runLiveProbe(loaded, { targetTabOnSuccess: desiredTab });
+            const desiredTab = initialRouteFromUrl.current?.tab ?? 'diagnostics';
+            const desiredFilesView = initialRouteFromUrl.current?.filesView ?? 'browser';
+            runLiveProbe(loaded, {
+              targetTabOnSuccess: desiredTab,
+              targetFilesViewOnSuccess: desiredFilesView,
+            });
             return;
           }
         }
@@ -394,25 +484,31 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         const isCached = gateStateRef.current === 'cached';
         const filesOk = canUseFileManager(loaded, isCached, isCached ? listCachedDirs(loaded.id).length : 0);
         const liveOk = canUseLiveTools(loaded, isCached);
-        setTab((curr) => {
-          if (
-            (curr === 'files' && !filesOk) ||
-            (curr === 'transfers' && (!liveOk || loaded.runtime === 'asp')) ||
-            (curr === 'terminal' && (!liveOk || loaded.runtime === 'asp')) ||
-            (curr === 'plugins' && !liveOk)
-          ) {
-            try {
-              window.history.replaceState(null, '', buildSiteWindowUrl(siteId, 'diagnostics'));
-            } catch {
-              // ignore
-            }
-            return 'diagnostics';
+        const curr = tabRef.current;
+        if (
+          (curr === 'files' && !filesOk) ||
+          (curr === 'terminal' && (!liveOk || loaded.runtime === 'asp')) ||
+          (curr === 'plugins' && !liveOk)
+        ) {
+          setTab('diagnostics');
+          setFilesSubView('browser');
+          try {
+            window.history.replaceState(null, '', buildSiteWindowUrl(siteId, 'diagnostics'));
+          } catch {
+            // ignore
           }
-          return curr;
-        });
+        }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        setLoadError(formatErrorHint(err));
+        const isNotFound = err instanceof ApiError && (err.status === 404 || err.code === 'not_found');
+        if (isNotFound) {
+          setSite(null);
+          setLoadErrorRaw(null);
+          setLoadError('');
+        } else if (!silent || !siteRef.current) {
+          setLoadErrorRaw(err);
+          setLoadError(formatErrorHint(err));
+        }
       } finally {
         if (seq === fetchSeqRef.current) {
           setLoading(false);
@@ -456,13 +552,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     };
   }, [fetchSite, siteId]);
 
-  useEffect(() => {
-    if (site) {
-      document.title = `${site.name} [${getRuntimeMeta(site.runtime, t).label}] — NoOne`;
-    } else {
-      document.title = t('ws.window_title_fallback');
-    }
-  }, [site, t]);
+  const windowBaseTitle = site
+    ? `${site.name} [${getRuntimeMeta(site.runtime, t).label}] — NoOne`
+    : t('ws.window_title_fallback');
+  useDocumentTitleWithNotifications(windowBaseTitle);
 
   // Announce open window lifecycle and stay in sync with Control Hub and other windows
   useEffect(() => {
@@ -475,7 +568,16 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         probeAbortRef.current?.abort();
         probeAbortRef.current = null;
         setSite(null);
+        setSiteDeleted(true);
+        setLoadErrorRaw(null);
         setLoadError(t('ws.site_deleted_error'));
+        pushNotification({
+          id: `site-deleted-${siteId}`,
+          title: t('ws.notif_site_deleted_title'),
+          body: t('ws.site_deleted_error'),
+          tone: 'warning',
+          requiresDecision: false,
+        });
         try {
           window.close();
         } catch {
@@ -493,11 +595,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     });
 
     const onNavigateTab = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ tab?: SiteTab }>).detail;
-      if (
+      const detail = (ev as CustomEvent<{ tab?: SiteTab | 'transfers'; view?: FileManagerSubView }>).detail;
+      if (detail?.tab === 'transfers') {
+        openTransfersView();
+      } else if (detail?.tab === 'files') {
+        switchTab('files', true, detail.view === 'transfers' ? 'transfers' : 'browser');
+      } else if (
         detail?.tab === 'diagnostics' ||
-        detail?.tab === 'files' ||
-        detail?.tab === 'transfers' ||
         detail?.tab === 'terminal' ||
         detail?.tab === 'plugins'
       ) {
@@ -526,7 +630,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       window.removeEventListener('pagehide', onUnload);
       postSyncMessage({ type: 'site-window-bye', siteId });
     };
-  }, [fetchSite, siteId, switchTab]);
+  }, [fetchSite, openTransfersView, siteId, switchTab]);
 
   const cachedMode = gateState === 'cached';
   const gateActive = gateState === 'probing' || gateState === 'failed';
@@ -539,13 +643,30 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const filesEnabled = !gateActive && canUseFileManager(site, cachedMode, cachedDirCount);
   const filesTooltip = fileManagerDisabledReason(site, cachedMode, cachedDirCount, t);
   const liveToolsEnabled = !gateActive && canUseLiveTools(site, cachedMode);
-  const transfersEnabled = liveToolsEnabled && site?.runtime !== 'asp';
   const terminalEnabled = liveToolsEnabled && site?.runtime !== 'asp';
   const transfers = useSiteTransfers(
     site,
     cachedMode || gateActive,
-    useCallback(() => switchTab('transfers'), [switchTab])
+    openTransfersView,
+    tab === 'files'
   );
+  const pendingBrowserExportCount = useMemo(
+    () =>
+      transfers.transfers.filter(
+        (item) =>
+          item.direction === 'download' &&
+          item.destination === 'browser' &&
+          item.status === 'completed' &&
+          item.artifact_available
+      ).length,
+    [transfers.transfers]
+  );
+  const filesNavTransferBadgeCount =
+    transfers.summary.active > 0
+      ? transfers.summary.active
+      : transfers.summary.failed > 0
+      ? transfers.summary.failed
+      : pendingBrowserExportCount;
   const quickPaths = useMemo(() => extractQuickPaths(latestSnapData, t), [latestSnapData, t]);
   const defaultTerminalCwd =
     latestSnapData?.filesystem?.working_dir || latestSnapData?.filesystem?.app_root || '';
@@ -554,10 +675,20 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     (remotePath: string) => {
       if (!canUseFileManager(site, cachedMode, cachedDirCount)) return;
       setFileNavTarget({ path: remotePath, nonce: Date.now() });
-      switchTab('files');
+      switchTab('files', true, 'browser');
     },
     [cachedDirCount, cachedMode, site, switchTab]
   );
+
+  const handleBackToHub = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode);
+  }, [workspace?.desktop_mode]);
+
+  const handleReconnect = useCallback(() => {
+    if (site) {
+      void runLiveProbe(site, { background: true });
+    }
+  }, [runLiveProbe, site]);
 
   function handleEnterCachedMode(keepProbingInBackground = false) {
     if (!keepProbingInBackground) {
@@ -588,7 +719,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const sectionTitles: Record<SiteTab, string> = {
     diagnostics: t('nav.diagnostics'),
     files: t('nav.files'),
-    transfers: t('nav.transfers'),
     terminal: t('nav.terminal'),
     plugins: t('nav.plugins'),
   };
@@ -619,11 +749,20 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   const probeProgressPct = Math.min(92, Math.round(18 + (probeElapsedMs / 9500) * 74));
   const siteHasDrift = hasTrafficProfileDrift(site);
+  const classifiedLoadError = useMemo(
+    () => (loadErrorRaw ? classifyError(loadErrorRaw, locale) : null),
+    [loadErrorRaw, locale]
+  );
   const probeErrorInfo = useMemo(() => {
     if (probeError) return classifyError(probeError, locale);
     if (site?.last_error) return classifyError(site.last_error, locale);
     return null;
   }, [locale, probeError, site?.last_error]);
+  const effectiveGateError = useMemo(
+    () => probeErrorInfo ?? classifyError('connection_failed', locale),
+    [locale, probeErrorInfo]
+  );
+  const isGateConfigError = CONFIG_ERROR_CATEGORIES.has(effectiveGateError.category);
   const runtimeMismatchError = useMemo(() => {
     if (!site || !reportedRuntime || runtimesMatch(site.runtime, reportedRuntime)) return null;
     return classifyError(
@@ -649,8 +788,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         </SidebarHeader>
 
         <SidebarContent>
-          <div className="px-4 pb-1.5 pt-1">
-            <div className="flex flex-col gap-0.5">
+          <div className="px-4 pb-2 pt-1">
+            <div className="flex flex-col gap-1">
               <div className="flex items-center gap-2">
                 {site && (
                   <span
@@ -664,7 +803,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   side="right"
                   data-testid="site-window-name"
                 >
-                  {site ? site.name : t('common.loading')}
+                  {site ? site.name : loading ? t('common.loading') : t('nav.site')}
                 </TruncatedTooltip>
               </div>
               <span
@@ -683,6 +822,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'diagnostics'}
+                    aria-current={!gateActive && tab === 'diagnostics' ? 'page' : undefined}
                     disabled={!site}
                     tooltip={t('nav.diagnostics')}
                     data-testid="site-nav-diagnostics"
@@ -706,48 +846,40 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'files'}
+                    aria-current={!gateActive && tab === 'files' ? 'page' : undefined}
                     disabled={!filesEnabled}
                     tooltip={filesTooltip}
                     data-testid="site-nav-files"
-                    onClick={() => switchTab('files')}
+                    onClick={() => {
+                      if (tab === 'files') {
+                        handleFilesSubViewChange('browser');
+                      } else {
+                        switchTab('files', true, 'browser');
+                      }
+                    }}
                   >
                     <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} />
                     <span>{t('nav.files')}</span>
                   </SidebarMenuButton>
-                </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={!gateActive && tab === 'transfers'}
-                    disabled={!transfersEnabled}
-                    tooltip={
-                      site?.runtime === 'asp'
-                        ? t('ws.fm_asp_unsupported')
-                        : cachedMode
-                        ? t('ws.transfers_disabled_cached')
-                        : t('ws.transfers_title')
-                    }
-                    data-testid="site-nav-transfers"
-                    onClick={() => switchTab('transfers')}
-                  >
-                    <HugeiconsIcon icon={ArrowDataTransferVerticalIcon} strokeWidth={2} />
-                    <span>{t('nav.transfers')}</span>
-                  </SidebarMenuButton>
-                  {(transfers.summary.active > 0 || transfers.summary.total > 0) && (
+                  {filesNavTransferBadgeCount > 0 && (
                     <SidebarMenuBadge
-                      data-testid="site-nav-transfers-badge"
+                      data-testid="site-nav-files-transfers-badge"
                       className={cn(
-                        transfers.summary.active > 0 && 'bg-primary/15 text-primary font-semibold'
+                        transfers.summary.failed > 0
+                          ? 'bg-destructive/15 font-semibold text-destructive'
+                          : transfers.summary.active > 0
+                          ? 'bg-primary/15 font-semibold text-primary'
+                          : 'bg-status-warn/15 font-semibold text-status-warn'
                       )}
                     >
-                      {transfers.summary.active > 0
-                        ? transfers.summary.active
-                        : transfers.summary.total}
+                      {filesNavTransferBadgeCount}
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'terminal'}
+                    aria-current={!gateActive && tab === 'terminal' ? 'page' : undefined}
                     disabled={!terminalEnabled}
                     tooltip={
                       site?.runtime === 'asp'
@@ -766,6 +898,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'plugins'}
+                    aria-current={!gateActive && tab === 'plugins' ? 'page' : undefined}
                     disabled={!liveToolsEnabled}
                     tooltip={t('nav.plugins')}
                     data-testid="site-nav-plugins"
@@ -793,7 +926,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       {getRuntimeMeta(site.runtime, t).fullLabel}
                     </span>
                   </div>
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-col gap-1">
                     <span className="text-muted-foreground">{t('ws.target_endpoint')}</span>
                     <TruncatedTooltip
                       className="font-mono text-foreground"
@@ -805,7 +938,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </TruncatedTooltip>
                   </div>
                   {site.traffic_profile && (
-                    <div className="flex flex-col gap-0.5" data-testid="site-target-traffic-profile">
+                    <div className="flex flex-col gap-1" data-testid="site-target-traffic-profile">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-muted-foreground">{t('ws.target_profile')}</span>
                         {siteHasDrift && (
@@ -819,7 +952,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                           >
                             <span
                               tabIndex={0}
-                              className="rounded-sm bg-status-warn/15 px-1 py-0.5 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                              className="rounded-sm bg-status-warn/15 px-1 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                               data-testid="site-target-drift-badge"
                             >
                               {t('sites.profile_drift')}
@@ -835,8 +968,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         {site.traffic_profile.name}
                       </TruncatedTooltip>
                       <span className="truncate font-mono text-[10px] text-muted-foreground">
-                        {site.traffic_profile.request.method} ·{' '}
-                        {site.traffic_profile.request.carrier.type} →{' '}
+                        {effectiveTrafficProtocol(site.traffic_profile) === 'ws'
+                          ? 'WS'
+                          : site.traffic_profile.request.method}{' '}
+                        · {site.traffic_profile.request.carrier.type} →{' '}
                         {site.traffic_profile.response.carrier.type}
                       </span>
                       {(site.traffic_profile_hash || site.traffic_profile.hash) && (
@@ -847,7 +982,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         >
                           <span
                             tabIndex={0}
-                            className="truncate rounded-xs font-mono text-[10px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            className="truncate rounded-sm font-mono text-[10px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                           >
                             {t('ws.target_hash')}{' '}
                             {shortContractHash(site.traffic_profile_hash || site.traffic_profile.hash)}
@@ -857,7 +992,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </div>
                   )}
                   {site.proxy_display && (
-                    <div className="flex flex-col gap-0.5">
+                    <div className="flex flex-col gap-1">
                       <span className="text-muted-foreground">{t('ws.target_proxy')}</span>
                       <TruncatedTooltip
                         className="font-mono text-foreground"
@@ -901,7 +1036,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       <SidebarInset
         className={cn(
           'min-w-0 overflow-x-clip',
-          (tab === 'files' || tab === 'transfers') && !gateActive && 'h-svh overflow-hidden'
+          tab === 'files' && !gateActive && 'h-svh overflow-hidden'
         )}
         data-testid="site-workspace-window"
       >
@@ -913,6 +1048,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 ? t('ws.connecting')
                 : gateState === 'failed'
                 ? t('ws.connection_failed')
+                : tab === 'files' && filesSubView === 'transfers'
+                ? `${sectionTitles.files} / ${t('nav.transfers')}`
                 : sectionTitles[tab]}
               {site ? (
                 <span className="font-normal text-muted-foreground"> · {site.name}</span>
@@ -942,7 +1079,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <span
                       tabIndex={0}
-                      className="rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      className="rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                       data-testid="site-header-drift-badge"
                     >
                       {t('sites.profile_drift')}
@@ -957,11 +1094,83 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {liveRttMs} ms
                   </span>
                 )}
+                {renderCapabilityBadges(site, t)}
+                {gateState === 'connected' && !site.archived_at &&
+                  !isNativeWebSocketSite(site) &&
+                  site.capabilities?.capabilities.memory_resident &&
+                  (site.candidate_transports?.length ?? 0) > 0 &&
+                  ((site.active_transport || 'unary_http') === 'unary_http' ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="site-upgrade-transport-btn"
+                      disabled={transportChanging}
+                      onClick={async () => {
+                        setTransportChanging(true);
+                        try {
+                          const result = await api.upgradeSiteTransport(site.id);
+                          setSite(result.site);
+                          pushToast(t('ws.toast_transport_upgraded', { mode: result.active_transport }), 'success');
+                        } catch (err) {
+                          pushNotification({
+                            title: t('ws.notif_transport_failed_title'),
+                            body: formatErrorHint(err),
+                            tone: 'error',
+                            requiresDecision: true,
+                            actions: [
+                              {
+                                label: t('ws.connection_settings'),
+                                onClick: () => setSettingsOpen(true),
+                                primary: true,
+                              },
+                            ],
+                          });
+                        } finally {
+                          setTransportChanging(false);
+                        }
+                      }}
+                    >
+                      {transportChanging ? t('ws.transport_changing') : t('ws.upgrade_transport')}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="site-downgrade-transport-btn"
+                      disabled={transportChanging}
+                      onClick={async () => {
+                        setTransportChanging(true);
+                        try {
+                          const result = await api.downgradeSiteTransport(site.id);
+                          setSite(result.site);
+                          pushToast(t('ws.toast_transport_downgraded'), 'success');
+                        } catch (err) {
+                          pushNotification({
+                            title: t('ws.notif_transport_failed_title'),
+                            body: formatErrorHint(err),
+                            tone: 'error',
+                            requiresDecision: true,
+                            actions: [
+                              {
+                                label: t('ws.connection_settings'),
+                                onClick: () => setSettingsOpen(true),
+                                primary: true,
+                              },
+                            ],
+                          });
+                        } finally {
+                          setTransportChanging(false);
+                        }
+                      }}
+                    >
+                      {transportChanging ? t('ws.transport_changing') : t('ws.downgrade_transport')}
+                    </Button>
+                  ))}
                 {renderTLSBadge(site, t)}
                 {renderStatusBadge(site, t)}
               </div>
             )}
-            <TooltipGroupStrip className="flex items-center gap-0.5">
+            <TooltipGroupStrip className="flex items-center gap-1">
               {site && (
                 <TooltipLabel content={t('ws.settings_tooltip')} side="bottom">
                   <Button
@@ -990,8 +1199,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   />
                 </Button>
               </TooltipLabel>
+              <NotificationBell />
               <LocaleSwitcher />
-              <ThemeSwitcher resolvedDark={resolvedDark} onChange={setThemeMode} />
+              <ThemeSwitcher
+                themeMode={themeMode}
+                resolvedDark={resolvedDark}
+                onChange={setThemeMode}
+              />
               <TooltipLabel content="GitHub" side="bottom">
                 <a
                   href="https://github.com/ReaJason/No-One"
@@ -1011,7 +1225,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         <div
           className={cn(
             'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-            (tab === 'files' || tab === 'transfers') && !gateActive && 'min-h-0 overflow-hidden'
+            tab === 'files' && !gateActive && 'min-h-0 overflow-hidden'
           )}
         >
           {loading ? (
@@ -1021,25 +1235,43 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 <Skeleton className="h-48 w-full" />
               </div>
             </div>
-          ) : loadError || !site ? (
-            <Alert variant="destructive" data-testid="site-window-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertTitle>{t('ws.unable_load')}</AlertTitle>
-              <AlertDescription className="flex flex-col gap-3">
-                <span>{loadError || t('ws.not_found', { id: siteId })}</span>
-                <div className="flex items-center gap-2">
-                  <Button size="xs" variant="outline" onClick={() => fetchSite(false)}>
-                    {t('common.retry')}
-                  </Button>
-                  <Button
-                    size="xs"
-                    onClick={() => focusControlHubWindow(workspace?.desktop_mode)}
-                  >
-                    {t('nav.control_hub')}
-                  </Button>
-                </div>
-              </AlertDescription>
-            </Alert>
+          ) : siteDeleted || !site || Boolean(loadErrorRaw) || Boolean(loadError) ? (
+            siteDeleted ? (
+              <EmptyState
+                size="page"
+                data-testid="site-window-error"
+                icon={{ name: 'globe', tone: 'neutral' }}
+                title={t('empty.ws_deleted')}
+                description={t('empty.ws_deleted_desc')}
+                actions={[
+                  { label: t('empty.back_to_hub'), onClick: handleBackToHub, variant: 'primary' },
+                ]}
+              />
+            ) : !site && !loadErrorRaw ? (
+              <EmptyState
+                size="page"
+                data-testid="site-window-error"
+                icon={{ name: 'globe', tone: 'neutral' }}
+                title={t('empty.ws_not_found', { id: siteId })}
+                actions={[
+                  { label: t('empty.back_to_hub'), onClick: handleBackToHub, variant: 'primary' },
+                ]}
+              />
+            ) : (
+              <FailedState
+                size="page"
+                data-testid="site-window-error"
+                error={classifiedLoadError ?? classifyError(loadError || 'unknown', locale)}
+                title={t('empty.ws_failed')}
+                onRetry={() => void fetchSite()}
+                retrying={loading || refreshing}
+                secondaryAction={{
+                  label: t('empty.back_to_hub'),
+                  onClick: handleBackToHub,
+                  variant: 'ghost',
+                }}
+              />
+            )
           ) : gateState === 'probing' ? (
             /* Connection Intermediate Progress State */
             <div className="flex flex-1 items-center justify-center py-12" data-testid="site-connect-gate">
@@ -1050,7 +1282,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       <Spinner className="size-4 text-primary" />
                       {t('ws.connecting_to', { name: site.name })}
                     </div>
-                    <div className="font-mono text-xs break-all text-muted-foreground">
+                    <div className="font-mono text-xs wrap-anywhere text-muted-foreground">
                       {site.endpoint}
                     </div>
                   </div>
@@ -1066,7 +1298,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     <div
                       key={st.label}
                       className={cn(
-                        'flex items-center gap-2.5 text-xs',
+                        'flex items-center gap-3 text-xs',
                         st.done
                           ? 'text-status-ok'
                           : st.active
@@ -1136,115 +1368,107 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </div>
           ) : gateState === 'failed' ? (
             /* Connection Failed Gate with Cached Offline Fallback */
-            <div className="flex flex-1 items-center justify-center py-12" data-testid="site-connect-failed">
-              <div className="flex w-full max-w-lg flex-col gap-5">
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 font-heading text-base font-semibold text-destructive">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4" />
-                      {t('ws.failed_title', { name: site.name })}
-                    </span>
-                    {probeErrorInfo && (
-                      <span
-                        className="rounded-sm bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
-                        data-testid="connection-error-category"
-                      >
-                        {probeErrorInfo.title}
-                      </span>
-                    )}
-                  </div>
-                  <div className="font-mono text-xs break-all text-muted-foreground">
-                    {site.endpoint}
-                    {site.proxy_display
-                      ? ` · ${t('ws.via_proxy', { proxy: site.proxy_display })}`
-                      : ''}
-                  </div>
-                </div>
-
-                {probeErrorInfo && <ErrorFeedbackPanel error={probeErrorInfo} />}
-
-                {siteHasDrift && (
-                  <Alert
-                    className="border-status-warn/40 bg-status-warn/10"
-                    data-testid="offline-drift-warning"
+            <div
+              className="flex flex-1 flex-col items-center justify-center gap-3 pb-8"
+              data-testid="site-connect-failed"
+            >
+              <FailedState
+                size="page"
+                className="min-h-0 flex-none grid-rows-none py-4"
+                error={effectiveGateError}
+                title={t('empty.ws_connect_failed', { name: site.name })}
+                reassurance={hasCachedData ? t('empty.ws_connect_failed_safe') : undefined}
+                onRetry={
+                  isGateConfigError
+                    ? undefined
+                    : () =>
+                        void runLiveProbe(site, {
+                          targetTabOnSuccess: initialRouteFromUrl.current?.tab ?? 'diagnostics',
+                          targetFilesViewOnSuccess: initialRouteFromUrl.current?.filesView ?? 'browser',
+                        })
+                }
+                retrying={false}
+                retryLabel={t('ws.retry_connection')}
+                retryTestId="gate-retry-btn"
+                primaryAction={
+                  isGateConfigError
+                    ? {
+                        label: t('ws.connection_settings'),
+                        onClick: () => setSettingsOpen(true),
+                        variant: 'primary',
+                        testId: 'gate-configure-btn',
+                      }
+                    : undefined
+                }
+                secondaryAction={{
+                  label: hasCachedData ? t('ws.enter_cached') : t('ws.view_offline_diag'),
+                  onClick: () => handleEnterCachedMode(false),
+                  variant: 'ghost',
+                  testId: 'enter-cached-mode-btn',
+                }}
+              />
+              {siteHasDrift && (
+                <Alert
+                  className="w-full max-w-md border-status-warn/40 bg-status-warn/10"
+                  data-testid="offline-drift-warning"
+                >
+                  <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+                  <AlertDescription className="text-xs text-status-warn">
+                    {t('ws.drift_offline_hint', {
+                      active: shortContractHash(site.traffic_profile_hash),
+                      deployed: shortContractHash(site.deployed_traffic_hash),
+                    })}
+                  </AlertDescription>
+                </Alert>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
+                {hasCachedData && (
+                  <TooltipLabel
+                    content={formatLocalDateTime(site.latest_snapshot_at)}
+                    side="top"
+                    touchBehavior="tap"
                   >
-                    <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-                    <AlertDescription className="text-xs text-status-warn">
-                      {t('ws.drift_offline_hint', {
-                        active: shortContractHash(site.traffic_profile_hash),
-                        deployed: shortContractHash(site.deployed_traffic_hash),
+                    <span
+                      tabIndex={0}
+                      className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    >
+                      {t('ws.cached_summary', { snaps: site.snapshot_count })}
+                      {cachedDirCount > 0 ? t('ws.cached_dirs_suffix', { dirs: cachedDirCount }) : ''}
+                      {' · '}
+                      {t('ws.last_synced', {
+                        time: formatRelativeTime(site.latest_snapshot_at, locale),
                       })}
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  {hasCachedData ? (
-                    <div className="flex flex-col gap-0.5 text-xs">
-                      <span className="font-medium text-foreground">
-                        {t('ws.cached_summary', { snaps: site.snapshot_count })}
-                        {cachedDirCount > 0
-                          ? t('ws.cached_dirs_suffix', { dirs: cachedDirCount })
-                          : ''}
-                      </span>
-                      <TooltipLabel
-                        content={formatLocalDateTime(site.latest_snapshot_at)}
-                        side="top"
-                        touchBehavior="tap"
-                      >
-                        <span
-                          tabIndex={0}
-                          className="w-fit rounded-xs text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                        >
-                          {t('ws.last_synced', {
-                            time: formatRelativeTime(site.latest_snapshot_at, locale),
-                          })}
-                        </span>
-                      </TooltipLabel>
-                    </div>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      {t('nav.diagnostics')}
                     </span>
-                  )}
+                  </TooltipLabel>
+                )}
+                {isGateConfigError ? (
                   <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="enter-cached-mode-btn"
-                    onClick={() => handleEnterCachedMode(false)}
-                  >
-                    <HugeiconsIcon
-                      icon={Database01Icon}
-                      strokeWidth={2}
-                      data-icon="inline-start"
-                    />
-                    {hasCachedData ? t('ws.enter_cached') : t('ws.view_offline_diag')}
-                  </Button>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="gate-configure-btn"
-                    onClick={() => setSettingsOpen(true)}
-                  >
-                    <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
-                    {t('ws.connection_settings')}
-                  </Button>
-                  <Button
-                    size="sm"
+                    type="button"
+                    size="xs"
+                    variant="link"
+                    className="h-auto px-0"
                     data-testid="gate-retry-btn"
                     onClick={() =>
-                      runLiveProbe(site, {
-                        targetTabOnSuccess: initialTabFromUrl.current ?? 'diagnostics',
+                      void runLiveProbe(site, {
+                        targetTabOnSuccess: initialRouteFromUrl.current?.tab ?? 'diagnostics',
+                        targetFilesViewOnSuccess: initialRouteFromUrl.current?.filesView ?? 'browser',
                       })
                     }
                   >
-                    <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} data-icon="inline-start" />
                     {t('ws.retry_connection')}
                   </Button>
-                </div>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="link"
+                    className="h-auto px-0"
+                    data-testid="gate-configure-btn"
+                    onClick={() => setSettingsOpen(true)}
+                  >
+                    {t('ws.connection_settings')}
+                  </Button>
+                )}
               </div>
             </div>
           ) : (
@@ -1254,7 +1478,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
                   <AlertTitle>{t('modal.credential_binding_required')}</AlertTitle>
                   <AlertAction>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       <Button
                         size="xs"
                         data-testid="confirm-credential-btn"
@@ -1327,7 +1551,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </AlertDescription>
                   )}
                   <AlertAction>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       <Button
                         size="xs"
                         data-testid="cached-reconnect-btn"
@@ -1377,7 +1601,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 key={tab}
                 className={cn(
                   'noone-view-enter flex flex-1 flex-col gap-6',
-                  (tab === 'files' || tab === 'transfers' || tab === 'terminal') && 'min-h-0'
+                  (tab === 'files' || tab === 'terminal') && 'min-h-0'
                 )}
               >
                 {tab === 'diagnostics' && (
@@ -1404,25 +1628,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     onPathChange={setLastFileManagerPath}
                     onEditorDirtyChange={handleFileEditorDirtyChange}
                     quickPaths={quickPaths}
-                    onReconnect={
-                      cachedMode ? () => runLiveProbe(site, { background: true }) : undefined
-                    }
+                    onReconnect={handleReconnect}
+                    reconnecting={reconnecting}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onBackToDiagnostics={() => switchTab('diagnostics')}
+                    onConfirmCredential={handleConfirmCredentialInline}
+                    confirmingCredential={confirmingBind}
                     transfers={transfers}
-                    onOpenTransfers={transfersEnabled ? () => switchTab('transfers') : undefined}
-                  />
-                )}
-                {tab === 'transfers' && (
-                  <FileTransfersView
-                    key={site.id}
-                    site={site}
-                    offlineCachedMode={cachedMode}
-                    defaultRemoteDir={lastFileManagerPath}
-                    transfers={transfers}
-                    onOpenPathInFiles={
-                      canUseFileManager(site, cachedMode, cachedDirCount)
-                        ? handleOpenPathInFiles
-                        : undefined
-                    }
+                    subView={filesSubView}
+                    onSubViewChange={handleFilesSubViewChange}
                   />
                 )}
                 {tab === 'terminal' && (
@@ -1437,6 +1651,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         ? handleOpenPathInFiles
                         : undefined
                     }
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onBackToDiagnostics={() => switchTab('diagnostics')}
+                    onReconnect={handleReconnect}
+                    reconnecting={reconnecting}
                     session={terminalSession}
                     onSessionChange={setTerminalSession}
                   />
@@ -1446,6 +1664,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     key={site.id}
                     site={site}
                     offlineCachedMode={cachedMode}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onBackToDiagnostics={() => switchTab('diagnostics')}
+                    onReconnect={handleReconnect}
+                    reconnecting={reconnecting}
                   />
                 )}
               </div>
@@ -1504,7 +1726,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 const next = pendingTabSwitch;
                 setPendingTabSwitch(null);
                 fileEditorDirtyRef.current = { dirty: false, path: '' };
-                if (next) commitSwitchTab(next, true);
+                if (next) commitSwitchTab(next.tab, true, next.filesView);
               }}
             >
               {t('fm.discard_changes')}
@@ -1513,6 +1735,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         </AlertDialogContent>
       </AlertDialog>
       <Toaster />
+      <NotificationHost />
     </SidebarProvider>
   );
 }

@@ -9,6 +9,8 @@ import type { SiteConfigController } from '@/components/site-config/useSiteConfi
 import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { ZhHeadingText } from '@/components/ui/zh-heading-text';
+import { isTlsEndpointUrl } from '@/lib/endpointUrl';
 import { useI18n } from '@/lib/i18n';
 import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
@@ -61,7 +63,7 @@ export const StepConnectionTest: React.FC<Props> = ({
     <div className="flex flex-col gap-4" data-testid="wizard-panel-connect">
       <div className="flex flex-col gap-1">
         <h3 className="font-heading text-sm font-semibold text-foreground">
-          {t('wizard.connect_heading')}
+          <ZhHeadingText>{t('wizard.connect_heading')}</ZhHeadingText>
         </h3>
         <p className="text-xs text-muted-foreground">{t('wizard.connect_desc')}</p>
       </div>
@@ -98,14 +100,14 @@ export const StepConnectionTest: React.FC<Props> = ({
             <FieldDescription>{t('wizard.endpoint_enter_hint')}</FieldDescription>
           ) : null}
           {!c.endpointError &&
-            c.endpoint.trim().toLowerCase().startsWith('https://') &&
+            isTlsEndpointUrl(c.endpoint) &&
             !c.tlsVerify &&
             !c.caCertPem.trim() && (
               <div
-                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 px-2.5 py-1.5 text-[11px] text-status-warn"
+                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-[11px] text-status-warn"
                 data-testid="wizard-https-unverified-hint"
               >
-                <span className="flex items-center gap-1.5">
+                <span className="flex items-center gap-2">
                   <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
                   <span>{t('wizard.https_tls_unverified_hint')}</span>
                 </span>
@@ -129,9 +131,9 @@ export const StepConnectionTest: React.FC<Props> = ({
           ref={testFeedbackRef}
           className={
             c.testState.status === 'ok'
-              ? 'rounded-md border border-status-ok/30 bg-status-ok/5 p-3'
+              ? 'rounded-xl border border-status-ok/30 bg-status-ok/5 p-3'
               : c.testState.status === 'testing'
-              ? 'rounded-md border border-border bg-card p-3'
+              ? 'rounded-xl border border-border bg-card p-3'
               : undefined
           }
         >

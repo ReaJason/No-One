@@ -14,6 +14,7 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import type { HubTab } from '@/App';
+import { EmptyState } from '@/components/empty/EmptyState';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { flattenGroupOptions, getGroupPathLabel } from '@/lib/siteGroups';
@@ -179,9 +180,9 @@ export const QuickSwitcher: React.FC<Props> = ({
           />
         </InputGroup>
 
-        <div className="flex max-h-80 flex-col gap-4 overflow-y-auto pr-0.5">
+        <div className="flex max-h-80 flex-col gap-4 overflow-y-auto pr-1">
           {filteredSites.length > 0 && (
-            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-0.5">
+            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-1">
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.sites')}
               </div>
@@ -199,7 +200,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                   <div
                     key={st.id}
                     className={cn(
-                      'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-muted/60',
+                      'flex items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
                       activeKey === `site:${st.id}` && 'bg-muted/80'
                     )}
                   >
@@ -296,7 +297,7 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredGroups.length > 0 && (
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-1">
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.groups')}
               </div>
@@ -305,7 +306,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                   key={g.id}
                   type="button"
                   className={cn(
-                    'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60',
+                    'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
                     activeKey === `group:${g.id}` && 'bg-muted/80'
                   )}
                   onClick={() => {
@@ -332,7 +333,7 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredNav.length > 0 && (
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-1">
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.views')}
               </div>
@@ -341,7 +342,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                   key={item.id}
                   type="button"
                   className={cn(
-                    'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60',
+                    'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
                     activeKey === `nav:${item.id}` && 'bg-muted/80'
                   )}
                   onClick={() => {
@@ -368,9 +369,12 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredSites.length === 0 && filteredGroups.length === 0 && filteredNav.length === 0 && (
-            <div className="py-6 text-center text-xs text-muted-foreground">
-              {t('quick.no_matches', { query })}
-            </div>
+            <EmptyState
+              size="menu"
+              announce
+              title={t('quick.no_matches', { query })}
+              className="px-3 py-2"
+            />
           )}
         </div>
       </DialogContent>

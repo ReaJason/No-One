@@ -39,12 +39,14 @@ import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import {
   cloneTrafficProfile,
+  effectiveTrafficProtocol,
   hasTrafficProfileDrift,
+  isTrafficProfileCompatibleWithProtocol,
   serializeTrafficProfile,
   shortContractHash,
   suggestCloneName,
 } from '@/lib/trafficProfile';
-import type { Site, TrafficProfile, TrafficProfilePreview } from '@/types';
+import type { Site, TrafficProfile, TrafficProfilePreview, TrafficProfileProtocol } from '@/types';
 
 interface Props {
   expanded: boolean;
@@ -58,8 +60,9 @@ interface Props {
   rawJSON: string;
   jsonError: string;
   mode: 'structured' | 'json';
+  protocolFilter?: TrafficProfileProtocol;
   onChangeMode: (nextMode: 'structured' | 'json') => void;
-  onSelectProfile: (profile: TrafficProfile) => void;
+  onSelectProfile: (profile: TrafficProfile | null) => void;
   onChangeProfile: (profile: TrafficProfile) => void;
   onChangeRawJSON: (raw: string) => void;
   onResetToLastValidJSON: () => void;
@@ -67,6 +70,7 @@ interface Props {
   onOpenTrafficProfilesLibrary?: () => void;
   referencedSiteCount?: number;
   wizardMode?: boolean;
+  profilesError?: boolean;
   onError: (msg: string) => void;
 }
 
@@ -82,6 +86,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   rawJSON,
   jsonError,
   mode,
+  protocolFilter,
   onChangeMode,
   onSelectProfile,
   onChangeProfile,
@@ -91,6 +96,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   onOpenTrafficProfilesLibrary,
   referencedSiteCount = 0,
   wizardMode = false,
+  profilesError = false,
   onError,
 }) => {
   const { t, locale } = useI18n();
@@ -114,6 +120,15 @@ export const TrafficProfileSection: React.FC<Props> = ({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const selectedLibraryItem = profiles.find((item) => item.id === selectedProfileId);
+  const visibleProfiles = protocolFilter
+    ? profiles.filter(
+        (item) =>
+          isTrafficProfileCompatibleWithProtocol(item, protocolFilter) ||
+          item.id === selectedProfileId
+      )
+    : profiles;
+  const activeProtocol: TrafficProfileProtocol =
+    protocolFilter || effectiveTrafficProtocol(currentProfile);
   const canEditSelectedCustom = Boolean(selectedLibraryItem && !selectedLibraryItem.builtin);
   const drift = hasTrafficProfileDrift(localSite);
   const fieldEditorVisible = !wizardMode || showFieldEditor || Boolean(jsonError);
@@ -240,8 +255,8 @@ export const TrafficProfileSection: React.FC<Props> = ({
     <div
       className={
         wizardMode
-          ? 'overflow-hidden rounded-md border border-border/80 bg-muted/15'
-          : 'flex flex-col gap-2 border-t border-border/60 pt-2.5'
+          ? 'overflow-hidden rounded-2xl border border-border/80 bg-muted/15'
+          : 'flex flex-col gap-2 border-t border-border/60 pt-3'
       }
     >
       <button
@@ -255,7 +270,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
         aria-expanded={expanded}
         data-testid="toggle-traffic-profile-btn"
       >
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-2">
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
@@ -263,19 +278,20 @@ export const TrafficProfileSection: React.FC<Props> = ({
           />
           <span>{t('tp.section_title')}</span>
           {currentProfile?.name && (
-            <span className="max-w-44 truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] font-normal text-foreground">
+            <span className="max-w-44 truncate rounded-sm bg-muted px-2 py-1 font-mono text-[10px] font-normal text-foreground">
               {currentProfile.name}
             </span>
           )}
           {drift && (
-            <span className="rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn">
+            <span className="rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn">
               {t('sites.profile_drift')}
             </span>
           )}
         </span>
         {currentProfile && (
           <span className="shrink-0 font-mono text-[10px] font-normal text-muted-foreground">
-            {currentProfile.request.method} · {currentProfile.request.carrier.type}
+            {activeProtocol === 'ws' ? 'WS' : currentProfile.request.method} ·{' '}
+            {currentProfile.request.carrier.type}
           </span>
         )}
       </button>
@@ -283,23 +299,36 @@ export const TrafficProfileSection: React.FC<Props> = ({
       {expanded && (
         <Field
           className={
-            wizardMode ? 'gap-2.5 border-t border-border/70 px-3.5 py-3' : undefined
+            wizardMode ? 'gap-3 border-t border-border/70 p-3' : undefined
           }
         >
           <FieldDescription>{t('tp.description')}</FieldDescription>
           <div
             className={
               wizardMode
-                ? 'flex flex-col gap-2.5'
-                : 'flex flex-col gap-2.5 rounded-md border border-border/70 bg-muted/20 p-2.5'
+                ? 'flex flex-col gap-3'
+                : 'flex flex-col gap-3 rounded-2xl border border-border/70 bg-muted/20 p-3'
             }
           >
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="traffic-profile-select-input"
+                className="sr-only"
+              >
+                {t('tp.select_profile_aria')}
+              </label>
               <NativeSelect
+                id="traffic-profile-select-input"
+                aria-label={t('tp.select_profile_aria')}
                 className="min-w-44 flex-1"
                 data-testid="traffic-profile-select"
                 value={selectedProfileId}
                 onChange={(e) => {
+                  if (!e.target.value) {
+                    onSelectProfile(null);
+                    setPreview(null);
+                    return;
+                  }
                   const selected = profiles.find((item) => item.id === e.target.value);
                   if (selected) {
                     onSelectProfile(selected);
@@ -308,12 +337,17 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 }}
               >
                 <NativeSelectOption value="">{t('tp.unbound_option')}</NativeSelectOption>
-                {profiles.map((item) => (
+                {visibleProfiles.map((item) => (
                   <NativeSelectOption key={item.id} value={item.id}>
                     {item.name}
                     {item.builtin ? ` · ${t('tp.builtin_badge')}` : ` · ${t('tp.custom_badge')}`}
                   </NativeSelectOption>
                 ))}
+                {profilesError && profiles.length === 0 && (
+                  <NativeSelectOption value="__error__" disabled>
+                    {t('empty.tp_options_failed')}
+                  </NativeSelectOption>
+                )}
               </NativeSelect>
 
               {!wizardMode && canEditSelectedCustom && (
@@ -358,7 +392,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="xs"
@@ -431,7 +465,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
             </div>
 
             {!fieldEditorVisible && currentProfile && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm bg-background/60 px-2.5 py-1.5 font-mono text-[10px] text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm bg-background/60 px-3 py-2 font-mono text-[10px] text-muted-foreground">
                 <span>
                   {currentProfile.request.method} · {currentProfile.request.carrier.type} (
                   {currentProfile.request.encoding}) → {currentProfile.response.carrier.type} (
@@ -444,7 +478,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
             )}
 
             {!fieldEditorVisible && preview && (
-              <div className="flex flex-col gap-1.5 pt-1" data-testid="traffic-profile-preview-box">
+              <div className="flex flex-col gap-2 pt-1" data-testid="traffic-profile-preview-box">
                 <div className="text-[10px] font-semibold text-foreground">
                   {t('tp.preview_run_result')}
                 </div>
@@ -462,6 +496,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 rawJSON={rawJSON}
                 jsonError={jsonError}
                 mode={mode}
+                protocolMode={activeProtocol}
                 preview={preview}
                 muteDefaultGateWarning={isBuiltinReadOnly}
                 onChangeMode={onChangeMode}

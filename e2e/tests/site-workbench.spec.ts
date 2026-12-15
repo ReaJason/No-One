@@ -89,6 +89,8 @@ http.createServer((req, res) => mw(req, res, () => {
     // 2. Navigate to Site Workspace -> Diagnostics -> Terminal
     await page.goto(`${server.baseURL}/sites/${siteId}`);
     await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
+    await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
 
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();
@@ -124,5 +126,85 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('focus-main-window-btn').click();
     await page.waitForURL(`${server.baseURL}/`);
     await expect(page.getByTestId('home-view')).toBeVisible();
+  });
+
+  test('native ws:// workbench auto-upgrades to WebSocket and hides stream upgrade/downgrade buttons', async ({
+    page,
+  }) => {
+    const wsTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-ws-'));
+    let wsProc: ChildProcess | null = null;
+    try {
+      await page.goto(server.baseURL);
+
+      await page.getByTestId('open-create-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await selectWizardRuntime(page, 'nodejs');
+      await page.getByTestId('create-site-name').fill('Workbench Native WS');
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+      const previewPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('builtin-generate-btn').click();
+      const previewRes = await previewPromise;
+      expect(previewRes.ok()).toBeTruthy();
+      const previewBody = (await previewRes.json()) as { script: { content: string } };
+
+      const mwPath = path.join(wsTmpDir, 'noone-middleware.js');
+      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
+
+      const wsPort = await allocateFreePort();
+      const httpProbeURL = `http://127.0.0.1:${wsPort}/`;
+      const wsEndpoint = `ws://127.0.0.1:${wsPort}/`;
+      const srvPath = path.join(wsTmpDir, 'server.js');
+      fs.writeFileSync(
+        srvPath,
+        `const http = require('node:http');
+const mw = require(${JSON.stringify(mwPath)});
+const server = http.createServer((req, res) => mw(req, res, () => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+}));
+server.listen(${wsPort}, '127.0.0.1');
+`,
+        'utf8'
+      );
+      wsProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
+      await waitForHTTPReady(httpProbeURL);
+
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+      await page.getByTestId('create-site-endpoint').fill(wsEndpoint);
+      await page.getByTestId('create-site-test-btn').click();
+      await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
+
+      await wizardNext(page);
+      const createPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('create-site-submit').click();
+      const createRes = await createPromise;
+      expect(createRes.status()).toBe(201);
+      const wsSiteId = ((await createRes.json()) as { site: { id: string } }).site.id;
+
+      // Opening the workspace auto-establishes WebSocket transport without manual upgrade.
+      await page.goto(`${server.baseURL}/sites/${wsSiteId}`);
+      await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId(`site-cap-transport-${wsSiteId}`)).toHaveText('WebSocket');
+      await expect(page.getByTestId('site-upgrade-transport-btn')).toHaveCount(0);
+      await expect(page.getByTestId('site-downgrade-transport-btn')).toHaveCount(0);
+
+      // Verify live terminal execution works directly over the auto-established WebSocket stream.
+      await page.getByTestId('site-nav-terminal').click();
+      await expect(page.getByTestId('terminal-view')).toBeVisible();
+      await page.getByTestId('terminal-view').getByRole('button', { name: /id & uname/i }).click();
+      await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', {
+        timeout: 15_000,
+      });
+    } finally {
+      await stopChildProcess(wsProc);
+      fs.rmSync(wsTmpDir, { recursive: true, force: true });
+    }
   });
 });

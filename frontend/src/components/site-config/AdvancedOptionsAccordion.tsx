@@ -112,7 +112,8 @@ export const AdvancedOptionsFields: React.FC<Props> = ({ controller: c }) => {
           c.setHeaderRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: val } : r)))
         }
         onRemoveRow={(id) => c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))}
-        emptyHint={t('modal.headers_secret_hint')}
+        emptyTitle={t('empty.kv_headers')}
+        helperNote={t('modal.headers_secret_hint')}
         namePlaceholder={t('modal.header_name_placeholder')}
         valuePlaceholder={t('modal.header_value_placeholder')}
         removeAriaLabel={t('common.delete')}
@@ -138,6 +139,7 @@ export const AdvancedOptionsFields: React.FC<Props> = ({ controller: c }) => {
           c.setQueryParamRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: val } : r)))
         }
         onRemoveRow={(id) => c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))}
+        emptyTitle={t('empty.kv_query')}
         namePlaceholder={t('modal.query_name_placeholder')}
         valuePlaceholder={t('modal.query_value_placeholder')}
         nameAriaLabel={t('modal.query_name_placeholder')}

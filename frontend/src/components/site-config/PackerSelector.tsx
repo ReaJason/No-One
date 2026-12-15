@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
+import { EmptyState } from '@/components/empty/EmptyState';
 import { Badge } from '@/components/ui/badge';
 import {
   Combobox,
@@ -10,8 +11,8 @@ import {
   ComboboxList,
   useComboboxAnchor,
 } from '@/components/ui/combobox';
-import { Field, FieldLabel } from '@/components/ui/field';
-import { TruncatedTooltip } from '@/components/ui/tooltip';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { DisabledTooltipWrapper, TruncatedTooltip } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import type { JavaPackerCategory } from '@/types';
 
@@ -25,6 +26,8 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
   const { t } = useI18n();
   const categoryAnchor = useComboboxAnchor();
   const variantAnchor = useComboboxAnchor();
+  const [categoryQuery, setCategoryQuery] = useState('');
+  const [variantQuery, setVariantQuery] = useState('');
 
   const values = useMemo(
     () =>
@@ -74,7 +77,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <Field className="gap-1.5">
+      <Field className="gap-2">
         <FieldLabel htmlFor="javagen-packer-category">
           {t('modal.javagen_packer_category')}
         </FieldLabel>
@@ -82,6 +85,8 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
           autoHighlight
           items={categoryItems}
           value={activeCategory?.name ?? null}
+          itemToStringLabel={(val) => (val ? label(val) : '')}
+          onInputValueChange={(val) => setCategoryQuery(val)}
           onValueChange={selectCategory}
         >
           <ComboboxInput
@@ -92,7 +97,18 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
             placeholder={t('modal.javagen_packer_search')}
           />
           <ComboboxContent anchor={categoryAnchor}>
-            <ComboboxEmpty>{t('modal.javagen_packer_empty')}</ComboboxEmpty>
+            <ComboboxEmpty>
+              <EmptyState
+                size="menu"
+                announce
+                className="px-0 py-0 text-center"
+                title={
+                  categoryQuery.trim()
+                    ? t('modal.javagen_packer_empty', { query: categoryQuery.trim() })
+                    : t('common.no_matches')
+                }
+              />
+            </ComboboxEmpty>
             <ComboboxList>
               {(name: string) => {
                 const category = categoryByName.get(name);
@@ -110,7 +126,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
                     {childCount > 0 && (
                       <Badge
                         variant={activeCategory?.name === name ? 'secondary' : 'outline'}
-                        className="h-4 shrink-0 px-1.5 text-[10px] font-normal tabular-nums"
+                        className="h-4 shrink-0 px-2 text-[10px] font-normal tabular-nums"
                       >
                         {childCount}
                       </Badge>
@@ -123,45 +139,67 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
         </Combobox>
       </Field>
 
-      <Field className="gap-1.5">
+      <Field className="gap-2">
         <FieldLabel htmlFor="javagen-packer-variant">
           {t('modal.javagen_packer_variant')}
         </FieldLabel>
-        <Combobox
-          autoHighlight
-          items={variantItems}
-          value={value || null}
-          onValueChange={(next) => {
-            if (next) onChange(next);
-          }}
+        <DisabledTooltipWrapper
+          reason={variantItems.length <= 1 ? t('modal.javagen_packer_single_variant') : undefined}
         >
-          <ComboboxInput
-            anchorRef={variantAnchor}
-            id="javagen-packer-variant"
-            data-testid="javagen-packer-variant"
-            className="w-full"
-            placeholder={t('modal.javagen_packer_search')}
-          />
-          <ComboboxContent anchor={variantAnchor}>
-            <ComboboxEmpty>{t('modal.javagen_packer_empty')}</ComboboxEmpty>
-            <ComboboxList>
-              {(name: string) => {
-                const display = label(name);
-                return (
-                  <ComboboxItem
-                    key={name}
-                    value={name}
-                    data-testid={`javagen-packer-variant-option-${name}`}
-                  >
-                    <TruncatedTooltip focusable={false} className="min-w-0 flex-1" content={display}>
-                      {display}
-                    </TruncatedTooltip>
-                  </ComboboxItem>
-                );
-              }}
-            </ComboboxList>
-          </ComboboxContent>
-        </Combobox>
+          <Combobox
+            autoHighlight
+            disabled={variantItems.length <= 1}
+            items={variantItems}
+            value={value || null}
+            itemToStringLabel={(val) => (val ? label(val) : '')}
+            onInputValueChange={(val) => setVariantQuery(val)}
+            onValueChange={(next) => {
+              if (next) onChange(next);
+            }}
+          >
+            <ComboboxInput
+              anchorRef={variantAnchor}
+              id="javagen-packer-variant"
+              data-testid="javagen-packer-variant"
+              disabled={variantItems.length <= 1}
+              className="w-full"
+              placeholder={t('modal.javagen_packer_search')}
+            />
+            <ComboboxContent anchor={variantAnchor}>
+              <ComboboxEmpty>
+                <EmptyState
+                  size="menu"
+                  announce
+                  className="px-0 py-0 text-center"
+                  title={
+                    variantQuery.trim()
+                      ? t('modal.javagen_packer_empty', { query: variantQuery.trim() })
+                      : t('common.no_matches')
+                  }
+                />
+              </ComboboxEmpty>
+              <ComboboxList>
+                {(name: string) => {
+                  const display = label(name);
+                  return (
+                    <ComboboxItem
+                      key={name}
+                      value={name}
+                      data-testid={`javagen-packer-variant-option-${name}`}
+                    >
+                      <TruncatedTooltip focusable={false} className="min-w-0 flex-1" content={display}>
+                        {display}
+                      </TruncatedTooltip>
+                    </ComboboxItem>
+                  );
+                }}
+              </ComboboxList>
+            </ComboboxContent>
+          </Combobox>
+        </DisabledTooltipWrapper>
+        {variantItems.length <= 1 && (
+          <FieldDescription>{t('modal.javagen_packer_single_variant')}</FieldDescription>
+        )}
       </Field>
     </div>
   );
