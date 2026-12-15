@@ -133,13 +133,52 @@ public sealed class MonoAshxHost
             if (appIdField != null && string.IsNullOrEmpty(appIdField.GetValue(runtime) as string))
                 appIdField.SetValue(runtime, "noone-ashx-test");
             FieldInfo appVPathField = rtType.GetField("_appDomainAppVPath", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (appVPathField != null && appVPathField.GetValue(runtime) == null)
+            Type vpType = typeof(HttpRuntime).Assembly.GetType("System.Web.VirtualPath");
+            object rootVPath = null;
+            if (vpType != null)
             {
-                Type vpType = typeof(HttpRuntime).Assembly.GetType("System.Web.VirtualPath");
-                if (vpType != null)
+                MethodInfo create = vpType.GetMethod("Create", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new Type[] { typeof(string) }, null);
+                if (create != null) rootVPath = create.Invoke(null, new object[] { "/" });
+            }
+            if (appVPathField != null && appVPathField.GetValue(runtime) == null && rootVPath != null)
+            {
+                appVPathField.SetValue(runtime, rootVPath);
+            }
+            Type heType = typeof(HttpRuntime).Assembly.GetType("System.Web.Hosting.HostingEnvironment");
+            if (heType != null && rootVPath != null)
+            {
+                FieldInfo theHeField = heType.GetField("_theHostingEnvironment", BindingFlags.Static | BindingFlags.NonPublic);
+                if (theHeField != null && theHeField.GetValue(null) == null)
                 {
-                    MethodInfo create = vpType.GetMethod("Create", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new Type[] { typeof(string) }, null);
-                    if (create != null) appVPathField.SetValue(runtime, create.Invoke(null, new object[] { "/" }));
+                    object he = Activator.CreateInstance(heType, true);
+                    FieldInfo avp = heType.GetField("_appVirtualPath", BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (avp != null) avp.SetValue(he, rootVPath);
+                    FieldInfo appPhys = heType.GetField("_appPhysicalPath", BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (appPhys != null) appPhys.SetValue(he, appPath);
+                    Type hostType = typeof(HttpRuntime).Assembly.GetType("System.Web.Hosting.SimpleApplicationHost");
+                    if (hostType != null)
+                    {
+                        object appHost = Activator.CreateInstance(hostType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new object[] { rootVPath, appPath }, null);
+                        FieldInfo appHostField = heType.GetField("_appHost", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (appHostField != null) appHostField.SetValue(he, appHost);
+                    }
+                    Type wcfmType = typeof(HttpRuntime).Assembly.GetType("System.Web.Configuration.WebConfigurationFileMap");
+                    Type vdmType = typeof(HttpRuntime).Assembly.GetType("System.Web.Configuration.VirtualDirectoryMapping");
+                    Type umpType = typeof(HttpRuntime).Assembly.GetType("System.Web.Configuration.UserMapPath");
+                    if (wcfmType != null && vdmType != null && umpType != null)
+                    {
+                        object fileMap = Activator.CreateInstance(wcfmType);
+                        object vdirs = wcfmType.GetProperty("VirtualDirectories").GetValue(fileMap, null);
+                        PropertyInfo noTrailProp = vpType.GetProperty("VirtualPathStringNoTrailingSlash", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        string vdirKey = noTrailProp != null ? (noTrailProp.GetValue(rootVPath, null) as string) : "/";
+                        object mapping = Activator.CreateInstance(vdmType, new object[] { appPath, true });
+                        vdirs.GetType().GetMethod("Add", new Type[] { typeof(string), vdmType }).Invoke(vdirs, new object[] { vdirKey ?? "/", mapping });
+                        object mapPath = Activator.CreateInstance(umpType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new object[] { fileMap }, null);
+                        FieldInfo cmpField = heType.GetField("_configMapPath", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (cmpField != null) cmpField.SetValue(he, mapPath);
+                        FieldInfo cmp2Field = heType.GetField("_configMapPath2", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (cmp2Field != null) cmp2Field.SetValue(he, mapPath);
+                    }
                 }
             }
         }

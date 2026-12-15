@@ -533,8 +533,12 @@ func TestHTTPDuplexStreamThroughputWithLatency(t *testing.T) {
 		t.Fatalf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
 	}
 	// Previously 4 MiB at 15 ms RTT took ~1.3s (64 * (5ms + 15ms)); with async 2 MiB window + 0ms idle dispatch it finishes well under 400ms.
-	if elapsed > 600*time.Millisecond {
-		t.Fatalf("http_duplex stream download regressed: 4 MiB took %v (>600ms)", elapsed)
+	maxElapsed := 600 * time.Millisecond
+	if raceDetectorEnabled {
+		maxElapsed = 2 * time.Second
+	}
+	if elapsed > maxElapsed {
+		t.Fatalf("http_duplex stream download regressed: 4 MiB took %v (>%v)", elapsed, maxElapsed)
 	}
 }
 

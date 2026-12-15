@@ -56,8 +56,15 @@ async function stream(target, args, sink) {
   if (shell === 'bash') { executable = '/bin/bash'; }
   if (shell === 'cmd') { executable = 'cmd.exe'; argv = ['/c', cmd]; }
   if (shell === 'powershell') { executable = 'powershell.exe'; argv = ['-NoProfile', '-NonInteractive', '-Command', cmd]; }
-  const child = childProcess.spawn(executable, argv, { cwd, windowsHide: true });
+  const useProcessGroup = process.platform !== 'win32';
+  const child = childProcess.spawn(executable, argv, { cwd, windowsHide: true, detached: useProcessGroup });
   const timeout = Math.max(500, Math.min(MAX_TIMEOUT_MS, argInt(args, 'timeout_ms', DEFAULT_TIMEOUT_MS)));
+  const killChild = () => {
+    if (useProcessGroup && child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch (_) {}
+    }
+    try { child.kill('SIGKILL'); } catch (_) {}
+  };
   let exited = false;
   let stdinClosed = false;
   let notifyExit;
@@ -77,13 +84,13 @@ async function stream(target, args, sink) {
   };
   child.once('exit', onExit);
   child.once('error', onExit);
-  const timer = setTimeout(() => { child.kill('SIGKILL'); }, timeout);
+  const timer = setTimeout(() => { killChild(); }, timeout);
   timer.unref();
-  sink.onAbort = () => { closeStdin(); child.kill('SIGKILL'); };
+  sink.onAbort = () => { closeStdin(); killChild(); };
   let writing = Promise.resolve();
   const output = (chunk) => {
     writing = writing.then(() => sink.write(chunk));
-    writing.catch(() => child.kill('SIGKILL'));
+    writing.catch(() => killChild());
   };
   child.stdout.on('data', output);
   child.stderr.on('data', output);
@@ -121,7 +128,7 @@ async function stream(target, args, sink) {
   } finally {
     clearTimeout(timer);
     sink.onAbort = null;
-    child.kill('SIGKILL');
+    killChild();
   }
 }
 

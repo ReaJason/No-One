@@ -360,6 +360,9 @@ func TestFullMVPLifecycle(t *testing.T) {
 		}
 		streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		if _, err := endpoint.UpgradeTransport(streamCtx, "auto"); err != nil {
+			t.Fatalf("upgrade transport through buffering proxy: %v", err)
+		}
 		echo, err := endpoint.OpenStream(streamCtx, "echo", map[string]any{})
 		if err != nil {
 			t.Fatalf("open echo through buffering proxy: %v", err)
