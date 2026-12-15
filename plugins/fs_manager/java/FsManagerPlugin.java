@@ -1480,6 +1480,9 @@ public final class FsManagerPlugin {
     }
 
     private static int compareEntries(Object[] a, Object[] b, String sortBy, boolean desc) {
+        boolean aDir = "dir".equals(a[2]);
+        boolean bDir = "dir".equals(b[2]);
+        if (aDir != bDir) return aDir ? -1 : 1;
         int cmp;
         if ("size".equals(sortBy)) {
             long sa = ((Long) a[3]).longValue();

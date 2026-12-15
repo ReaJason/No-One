@@ -215,6 +215,9 @@ function handleList(args, allowedRoots) {
 
   const dirMult = order === 'desc' ? -1 : 1;
   entries.sort((a, b) => {
+    const aDir = a.type === 'dir' ? 0 : 1;
+    const bDir = b.type === 'dir' ? 0 : 1;
+    if (aDir !== bDir) return aDir - bDir;
     let cmp = 0;
     if (sortBy === 'size') {
       cmp = a.size - b.size;

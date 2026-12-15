@@ -165,6 +165,9 @@ return function ($action, $args) {
 
         $mult = ($order === 'desc') ? -1 : 1;
         usort($entries, function ($a, $b) use ($sortBy, $mult) {
+            $aDir = ($a['type'] === 'dir') ? 0 : 1;
+            $bDir = ($b['type'] === 'dir') ? 0 : 1;
+            if ($aDir !== $bDir) return $aDir - $bDir;
             $cmp = 0;
             if ($sortBy === 'size') {
                 $cmp = ($a['size'] < $b['size']) ? -1 : (($a['size'] > $b['size']) ? 1 : 0);

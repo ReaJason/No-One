@@ -12,6 +12,7 @@ import {
   isWindowsPath,
   joinRemotePath,
   normalizeRemotePath,
+  orderEntriesDirectoriesFirst,
   splitBreadcrumbs,
 } from './pathUtils.ts';
 
@@ -78,4 +79,18 @@ test('computes cross-platform remote basenames, parent directories, and director
   assert.equal(appendDirSeparator('C:\\inetpub'), 'C:\\inetpub\\');
   assert.equal(appendDirSeparator('C:\\'), 'C:\\');
   assert.equal(appendDirSeparator(''), '');
+});
+
+test('orderEntriesDirectoriesFirst stably partitions directories before files and other entries', () => {
+  const ordered = orderEntriesDirectoriesFirst([
+    { name: 'README.md', type: 'file' },
+    { name: 'z_dir', type: 'dir' },
+    { name: 'link', type: 'symlink' },
+    { name: 'a_dir', type: 'dir' },
+    { name: 'app.ts', type: 'file' },
+  ]);
+  assert.deepEqual(
+    ordered.map((e) => e.name),
+    ['z_dir', 'a_dir', 'README.md', 'link', 'app.ts']
+  );
 });

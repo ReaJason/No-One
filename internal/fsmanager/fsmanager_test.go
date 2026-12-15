@@ -1579,6 +1579,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 			case "list":
 				entriesJSON, _ := json.Marshal([]Entry{
 					{Name: "z.txt", Path: "/sandbox/z.txt", Type: "file", Size: 20},
+					{Name: "z_dir", Path: "/sandbox/z_dir", Type: "dir", Size: 0},
 					{Name: "a.txt", Path: "/sandbox/a.txt", Type: "file", Size: 10},
 				})
 				return map[string]any{
@@ -1586,7 +1587,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 					"boot_instance_id": "boot-decl-1",
 					"data": map[string]any{
 						"resolved_path": target,
-						"total":         int64(2),
+						"total":         int64(3),
 						"page":          int64(1),
 						"page_size":     int64(100),
 						"has_more":      false,
@@ -1767,12 +1768,13 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 	ctx := context.Background()
 	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 5*time.Second)
 
-	// 1. Default list uses declarative fs.stat_read, sorts entries by name asc, and derives ParentPath.
+	// 1. Default list uses declarative fs.stat_read, sorts directories before files by name asc, and derives ParentPath.
 	listResp, err := client.ListContext(ctx, ListRequest{Path: "/sandbox", AllowedRoots: []string{"/sandbox"}})
 	if err != nil {
 		t.Fatalf("declarative ListContext: %v", err)
 	}
-	if listResp.ParentPath != "/" || len(listResp.Entries) != 2 || listResp.Entries[0].Name != "a.txt" || listResp.Entries[1].Name != "z.txt" {
+	if listResp.ParentPath != "/" || len(listResp.Entries) != 3 ||
+		listResp.Entries[0].Name != "z_dir" || listResp.Entries[1].Name != "a.txt" || listResp.Entries[2].Name != "z.txt" {
 		t.Fatalf("unexpected declarative list response: %+v", listResp)
 	}
 	if apiCalls.Load() != 1 || pluginExecCalls.Load() != 0 {

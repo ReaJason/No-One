@@ -201,6 +201,26 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`)).toBeVisible();
   await expect(page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'logs')}`)).toBeVisible();
 
+  const readVisibleEntryNames = async () =>
+    page.locator('[data-testid="fs-entries-table"] tbody tr[data-testid^="fs-entry-"]').evaluateAll((rows) =>
+      rows.map((row) => (row.getAttribute('data-testid') || '').replace(/^fs-entry-/, ''))
+    );
+
+  // Directories must appear before files across default (name asc), name desc, and size desc sorts
+  const defaultOrder = await readVisibleEntryNames();
+  expect(defaultOrder.slice(0, 3)).toEqual(['app', 'logs', 'releases']);
+  expect(new Set(defaultOrder.slice(3))).toEqual(new Set(['README.md', 'batch_1.txt', 'batch_2.txt', 'bundle.zip']));
+
+  await page.getByTestId('fs-sort-header-name').click();
+  await expect.poll(async () => (await readVisibleEntryNames()).slice(0, 3)).toEqual(['releases', 'logs', 'app']);
+
+  await page.getByTestId('fs-sort-header-size').click();
+  await page.getByTestId('fs-sort-header-size').click();
+  await expect.poll(async () => (await readVisibleEntryNames()).slice(0, 3)).toEqual(['app', 'logs', 'releases']);
+
+  await page.getByTestId('fs-sort-header-name').click();
+  await expect.poll(async () => (await readVisibleEntryNames()).slice(0, 3)).toEqual(['app', 'logs', 'releases']);
+
   // 4. Click folder in the left directory tree to navigate into /app
   await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`).getByRole('button', { name: 'app', exact: true }).click();
   await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'app'));

@@ -522,7 +522,7 @@ func (c *Client) ListContext(ctx context.Context, req ListRequest) (*ListRespons
 	if req.Path != "" {
 		args["path"] = []byte(req.Path)
 	}
-	if sortBy == "name" && order == "asc" {
+	if sortBy == "name" && order == "asc" && page == 1 {
 		if resp, handled, err := c.listViaDeclarativeAPI(ctx, req, page, pageSize); handled {
 			return resp, err
 		}
@@ -1760,8 +1760,16 @@ func (c *Client) listViaDeclarativeAPI(ctx context.Context, req ListRequest, pag
 		entries = []Entry{}
 	}
 	hasMore := boolValue(res, "has_more")
+	if hasMore && len(c.payload) > 0 {
+		return nil, false, nil
+	}
 	if !hasMore && page == 1 && len(entries) > 1 {
 		sort.SliceStable(entries, func(i, j int) bool {
+			iDir := entries[i].Type == "dir"
+			jDir := entries[j].Type == "dir"
+			if iDir != jDir {
+				return iDir
+			}
 			return entries[i].Name < entries[j].Name
 		})
 	}

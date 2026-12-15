@@ -128,3 +128,16 @@ export function joinRemotePath(baseDir: string, inputPath: string): string {
   if (!cleanBase) return win ? `C:\\${trimmed}` : `/${trimmed}`;
   return `${cleanBase}${sep}${trimmed}`;
 }
+
+export function orderEntriesDirectoriesFirst<T extends { type: string }>(entries: readonly T[]): T[] {
+  const dirs: T[] = [];
+  const rest: T[] = [];
+  for (const entry of entries) {
+    if (entry.type === 'dir') {
+      dirs.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  return [...dirs, ...rest];
+}

@@ -195,6 +195,9 @@ public sealed class NoOnePlugin
 
         entries.Sort(delegate(FsEntry a, FsEntry b)
         {
+            bool aDir = a.Type == "dir";
+            bool bDir = b.Type == "dir";
+            if (aDir != bDir) return aDir ? -1 : 1;
             int cmp;
             if (sortBy == "size") cmp = a.Size < b.Size ? -1 : (a.Size > b.Size ? 1 : 0);
             else if (sortBy == "mtime") cmp = a.Mtime < b.Mtime ? -1 : (a.Mtime > b.Mtime ? 1 : 0);

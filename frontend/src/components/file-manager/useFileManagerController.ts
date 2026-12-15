@@ -3,7 +3,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { ApiError, type AppError, MAX_ASYNC_UPLOAD_BYTES, api, classifyError, formatErrorHint } from '@/api';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
-import { joinRemotePath, normalizeRemotePath, splitBreadcrumbs } from '@/components/file-manager/pathUtils';
+import {
+  joinRemotePath,
+  normalizeRemotePath,
+  orderEntriesDirectoriesFirst,
+  splitBreadcrumbs,
+} from '@/components/file-manager/pathUtils';
 import {
   BYTES_CHUNK_LIMIT_DEFAULT,
   LINES_CHUNK_LIMIT_DEFAULT,
@@ -977,7 +982,7 @@ export function useFileManagerController(
   }, [breadcrumbs]);
 
   const displayedEntries = useMemo(() => {
-    const list = listing?.entries || [];
+    const list = orderEntriesDirectoriesFirst(listing?.entries || []);
     const q = entryFilter.trim().toLowerCase();
     if (!q) return list;
     return list.filter((e) => e.name.toLowerCase().includes(q));
