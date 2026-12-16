@@ -321,7 +321,7 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('21');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('23');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('preview_traffic_profile');
@@ -341,10 +341,10 @@ srv.listen(${connPort}, '127.0.0.1');
 
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('21');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('23');
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('21');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('23');
 
   const spinnerFlashed = await page.evaluate(() => {
     const w = window as unknown as {

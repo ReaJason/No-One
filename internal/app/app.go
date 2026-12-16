@@ -273,7 +273,7 @@ func (s *Service) resolveSiteTargetProfile(ctx context.Context, site *store.Site
 	}
 
 	// Enrich with latest diagnostic snapshot when handshake OS is generic (e.g. .NET "Unix x.y") or version is missing.
-	if site.ID != "" && (needsOSFallback(osName) || version == "") {
+	if site.ID != "" && ctx.Err() == nil && (needsOSFallback(osName) || version == "") {
 		var err error
 		osName, pathSep, version, err = s.enrichTargetFromLatestSnapshot(ctx, site.ID, osName, pathSep, version)
 		if err != nil {
@@ -292,7 +292,7 @@ func needsOSFallback(osName string) bool {
 func (s *Service) enrichTargetFromLatestSnapshot(ctx context.Context, siteID, osName, pathSep, version string) (string, string, string, error) {
 	snapRecord, err := s.store.GetLatestSnapshot(ctx, siteID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return osName, pathSep, version, nil
 		}
 		return osName, pathSep, version, fmt.Errorf("load latest diagnostic snapshot for site %s: %w", siteID, err)
@@ -327,11 +327,18 @@ func (s *Service) resolveBuiltinPluginArtifact(ctx context.Context, site *store.
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	target, err := s.resolveSiteTargetProfile(ctx, site, sess)
-	if err != nil {
-		return nil, "", "", "", err
+	var resolved assets.ResolvedPluginArtifact
+	if pluginID == diag.DiagPluginID {
+		// diag.sys_info always uses the minimum-version universal baseline; skip extra capability probe and snapshot lookup.
+		resolved, err = assets.ResolveBaselinePluginArtifact(pluginID, site.Runtime)
+	} else {
+		var target assets.TargetProfile
+		target, err = s.resolveSiteTargetProfile(ctx, site, sess)
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		resolved, err = assets.ResolvePluginArtifact(pluginID, target)
 	}
-	resolved, err := assets.ResolvePluginArtifact(pluginID, target)
 	if err != nil {
 		return nil, "", "", "", err
 	}
