@@ -15,6 +15,7 @@ import java.lang.reflect.Method;
 import java.net.URLDecoder;
 import java.util.Locale;
 import java.util.Enumeration;
+import java.util.concurrent.CompletableFuture;
 import java.util.zip.GZIPInputStream;
 
 import org.springframework.core.io.buffer.DataBuffer;
@@ -22,6 +23,7 @@ import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
@@ -1117,7 +1119,7 @@ private static final int HEADER_BYTES = 56;
         }
         return readBodyWebFlux(exchange).flatMap(body -> {
             if (body.length < NN_MIN_FRAME_SIZE || body.length > NN_MAX_FRAME_SIZE) {
-                return writeWebFluxStatus(exchange, HttpStatus.BAD_REQUEST, null);
+                return writeWebFluxBytes(exchange, 400, "application/octet-stream", null);
             }
             if ((body[3] & FLAG_DUPLEX) != 0) {
                 Object[] out = new Object[1];
@@ -1128,12 +1130,12 @@ private static final int HEADER_BYTES = 56;
                     if (out[0] instanceof Mono) return (Mono<Void>) out[0];
                     if (out[0] instanceof byte[]) return writeWebFluxConfigured(exchange, (byte[]) out[0]);
                 }
-                return writeWebFluxStatus(exchange, HttpStatus.FORBIDDEN, null);
+                return writeWebFluxBytes(exchange, 403, "application/octet-stream", null);
             }
             return invokeWebFluxUnary(body).flatMap(wire -> wire == null
-                    ? writeWebFluxStatus(exchange, HttpStatus.FORBIDDEN, null)
+                    ? writeWebFluxBytes(exchange, 403, "application/octet-stream", null)
                     : writeWebFluxConfigured(exchange, wire));
-        }).switchIfEmpty(writeWebFluxStatus(exchange, HttpStatus.BAD_REQUEST, null))
+        }).switchIfEmpty(writeWebFluxBytes(exchange, 400, "application/octet-stream", null))
                 .onErrorResume(error -> writeWebFluxBytes(exchange, 500, "application/octet-stream", null));
     }
 
@@ -1146,16 +1148,26 @@ private static final int HEADER_BYTES = 56;
         return writeWebFluxBytes(exchange, cfgFallbackStatus(), cfgFallbackContentType(), utf8Bytes(cfgFallbackBody()));
     }
     private Mono<byte[]> invokeWebFluxUnary(byte[] body) {
-        return Mono.fromCallable(() -> {
-            byte[][] holder = new byte[1][];
-            Object current = getConnector();
-            if (current == null || (body[3] & FLAG_BOOTSTRAP) != 0) {
-                return handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+        ClassLoader applicationLoader = getClass().getClassLoader();
+        return Mono.fromFuture(CompletableFuture.supplyAsync(() -> {
+            Thread worker = Thread.currentThread();
+            ClassLoader previousLoader = worker.getContextClassLoader();
+            worker.setContextClassLoader(applicationLoader);
+            try {
+                byte[][] holder = new byte[1][];
+                Object current = getConnector();
+                if (current == null || (body[3] & FLAG_BOOTSTRAP) != 0) {
+                    return handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+                }
+                boolean accepted = current.equals(new Object[]{"frame", body, holder,
+                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+                return accepted ? holder[0] : null;
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            } finally {
+                worker.setContextClassLoader(previousLoader);
             }
-            boolean accepted = current.equals(new Object[]{"frame", body, holder,
-                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            return accepted ? holder[0] : null;
-        }).subscribeOn(Schedulers.boundedElastic());
+        }));
     }
 
     protected Mono<ResponseEntity<byte[]>> handleNnepWebFluxEntity(ServerWebExchange exchange) {
@@ -1168,7 +1180,7 @@ private static final int HEADER_BYTES = 56;
         }
         return readBodyWebFlux(exchange).flatMap(body -> {
             if (body.length < NN_MIN_FRAME_SIZE || body.length > NN_MAX_FRAME_SIZE) {
-                return Mono.just(webFluxEntity(HttpStatus.BAD_REQUEST, null));
+                return Mono.just(webFluxEntity(400, null));
             }
             if ((body[3] & FLAG_DUPLEX) != 0) {
                 Object[] out = new Object[1];
@@ -1179,13 +1191,13 @@ private static final int HEADER_BYTES = 56;
                     if (out[0] instanceof Mono) return ((Mono<Void>) out[0]).then(Mono.<ResponseEntity<byte[]>>empty());
                     if (out[0] instanceof byte[]) return Mono.just(buildWebFluxEntity(exchange, (byte[]) out[0]));
                 }
-                return Mono.just(webFluxEntity(HttpStatus.FORBIDDEN, null));
+                return Mono.just(webFluxEntity(403, null));
             }
             return invokeWebFluxUnary(body).map(wire -> wire == null
-                    ? webFluxEntity(HttpStatus.FORBIDDEN, null)
+                    ? webFluxEntity(403, null)
                     : buildWebFluxEntity(exchange, wire));
-        }).switchIfEmpty(Mono.just(webFluxEntity(HttpStatus.BAD_REQUEST, null)))
-                .onErrorResume(error -> Mono.just(webFluxEntity(HttpStatus.valueOf(500), null)));
+        }).switchIfEmpty(Mono.just(webFluxEntity(400, null)))
+                .onErrorResume(error -> Mono.just(webFluxEntity(500, null)));
     }
     protected ResponseEntity<byte[]> buildWebFluxEntity(ServerWebExchange exchange, byte[] wire) {
         return buildWebFluxEntityRaw(exchange, wire);
@@ -1202,8 +1214,7 @@ private static final int HEADER_BYTES = 56;
         }
         if (!cfgRespHasCacheControl()) headers.set(HttpHeaders.CACHE_CONTROL, "no-store");
         headers.setContentLength(body.length);
-        HttpStatus status = HttpStatus.resolve(cfgRespStatus() <= 0 ? 200 : cfgRespStatus());
-        return new ResponseEntity<byte[]>(body, headers, status == null ? HttpStatus.OK : status);
+        return createResponseEntity(cfgRespStatus(), headers, body);
     }
     protected ResponseEntity<byte[]> buildWebFluxEntityTemplate(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
@@ -1218,29 +1229,29 @@ private static final int HEADER_BYTES = 56;
     protected ResponseEntity<byte[]> buildWebFluxEntityHeader(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
         if (encoded.length > 4096) {
-            return webFluxEntity(HttpStatus.INTERNAL_SERVER_ERROR, null);
+            return webFluxEntity(500, null);
         }
         HttpHeaders headers = webFluxResponseHeaders();
         headers.set(cfgRespCarrierField(), new String(encoded, java.nio.charset.Charset.forName("UTF-8")));
         headers.setContentLength(0);
-        return new ResponseEntity<byte[]>(new byte[0], headers, webFluxSuccessStatus());
+        return createResponseEntity(cfgRespStatus(), headers, new byte[0]);
     }
     protected ResponseEntity<byte[]> buildWebFluxEntityCookie(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
         if (encoded.length > 4096) {
-            return webFluxEntity(HttpStatus.INTERNAL_SERVER_ERROR, null);
+            return webFluxEntity(500, null);
         }
         HttpHeaders headers = webFluxResponseHeaders();
         headers.add(HttpHeaders.SET_COOKIE, cfgRespCarrierField() + "="
                 + new String(encoded, java.nio.charset.Charset.forName("UTF-8")) + "; Path=/; HttpOnly");
         headers.setContentLength(0);
-        return new ResponseEntity<byte[]>(new byte[0], headers, webFluxSuccessStatus());
+        return createResponseEntity(cfgRespStatus(), headers, new byte[0]);
     }
     private ResponseEntity<byte[]> buildWebFluxEntityBytes(ServerWebExchange exchange, byte[] body) {
         HttpHeaders headers = webFluxResponseHeaders();
         byte[] value = body == null ? new byte[0] : body;
         headers.setContentLength(value.length);
-        return new ResponseEntity<byte[]>(value, headers, webFluxSuccessStatus());
+        return createResponseEntity(cfgRespStatus(), headers, value);
     }
     private HttpHeaders webFluxResponseHeaders() {
         HttpHeaders headers = new HttpHeaders();
@@ -1248,59 +1259,106 @@ private static final int HEADER_BYTES = 56;
         if (contentType != null && contentType.length() > 0) headers.set(HttpHeaders.CONTENT_TYPE, contentType);
         String[] custom = cfgRespHeaders();
         for (int i = 0; custom != null && i + 1 < custom.length; i += 2) headers.set(custom[i], custom[i + 1]);
-        if (!cfgRespHasCacheControl() && !headers.containsKey(HttpHeaders.CACHE_CONTROL)) {
+        if (!cfgRespHasCacheControl() && headers.getFirst(HttpHeaders.CACHE_CONTROL) == null) {
             headers.set(HttpHeaders.CACHE_CONTROL, "no-store");
         }
         return headers;
     }
-    private HttpStatus webFluxSuccessStatus() {
-        HttpStatus status = HttpStatus.resolve(cfgRespStatus() <= 0 ? 200 : cfgRespStatus());
-        return status == null ? HttpStatus.OK : status;
+    private static ResponseEntity<byte[]> createResponseEntity(int statusCode, HttpHeaders headers, byte[] body) {
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(statusCode <= 0 ? 200 : statusCode);
+        builder.headers(headers);
+        return builder.body(body == null ? new byte[0] : body);
     }
-    private ResponseEntity<byte[]> webFluxEntity(HttpStatus status, byte[] body) {
+    private ResponseEntity<byte[]> webFluxEntity(int statusCode, byte[] body) {
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.CONTENT_TYPE, "application/octet-stream");
         headers.set(HttpHeaders.CACHE_CONTROL, "no-store");
         byte[] value = body == null ? new byte[0] : body;
         headers.setContentLength(value.length);
-        return new ResponseEntity<byte[]>(value, headers, status);
+        return createResponseEntity(statusCode, headers, value);
     }
     protected Mono<Void> writeWebFluxConfigured(ServerWebExchange exchange, byte[] wire) {
-        return writeWebFluxEntity(exchange, buildWebFluxEntity(exchange, wire));
+        return writeWebFluxConfiguredRaw(exchange, wire);
     }
     protected Mono<Void> writeWebFluxConfiguredRaw(ServerWebExchange exchange, byte[] wire) {
         return writeWebFluxBytes(exchange, cfgRespStatus(), cfgRespContentType(), encodeConfiguredPayload(wire, null));
     }
     protected Mono<Void> writeWebFluxConfiguredTemplate(ServerWebExchange exchange, byte[] wire) {
-        return writeWebFluxEntity(exchange, buildWebFluxEntity(exchange, wire));
+        byte[] encoded = encodeConfiguredPayload(wire, null);
+        byte[] prefix = utf8Bytes(cfgRespTemplatePrefix());
+        byte[] suffix = utf8Bytes(cfgRespTemplateSuffix());
+        byte[] body = new byte[prefix.length + encoded.length + suffix.length];
+        System.arraycopy(prefix, 0, body, 0, prefix.length);
+        System.arraycopy(encoded, 0, body, prefix.length, encoded.length);
+        System.arraycopy(suffix, 0, body, prefix.length + encoded.length, suffix.length);
+        return writeWebFluxBytes(exchange, cfgRespStatus(), cfgRespContentType(), body);
     }
     protected Mono<Void> writeWebFluxConfiguredHeader(ServerWebExchange exchange, byte[] wire) {
-        return writeWebFluxEntity(exchange, buildWebFluxEntity(exchange, wire));
+        byte[] encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096) return writeWebFluxBytes(exchange, 500, "application/octet-stream", null);
+        return writeWebFluxResponse(exchange, cfgRespStatus(), cfgRespContentType(), new byte[0],
+                cfgRespCarrierField(), new String(encoded, java.nio.charset.Charset.forName("UTF-8")), false);
     }
     protected Mono<Void> writeWebFluxConfiguredCookie(ServerWebExchange exchange, byte[] wire) {
-        return writeWebFluxEntity(exchange, buildWebFluxEntity(exchange, wire));
+        byte[] encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096) return writeWebFluxBytes(exchange, 500, "application/octet-stream", null);
+        String cookie = cfgRespCarrierField() + "=" + new String(encoded, java.nio.charset.Charset.forName("UTF-8"))
+                + "; Path=/; HttpOnly";
+        return writeWebFluxResponse(exchange, cfgRespStatus(), cfgRespContentType(), new byte[0],
+                HttpHeaders.SET_COOKIE, cookie, true);
     }
-    private Mono<Void> writeWebFluxEntity(ServerWebExchange exchange, ResponseEntity<byte[]> entity) {
-        exchange.getResponse().setStatusCode(entity.getStatusCode());
-        exchange.getResponse().getHeaders().putAll(entity.getHeaders());
-        byte[] body = entity.getBody() == null ? new byte[0] : entity.getBody();
-        DataBuffer buffer = exchange.getResponse().bufferFactory().wrap(body);
-        return exchange.getResponse().writeWith(Mono.just(buffer));
+    protected static Object reflect(Object target, Class type, String name, Object[] args) {
+        try {
+            Method method = null;
+            for (Method candidate : type.getMethods()) {
+                if (name.equals(candidate.getName())) {
+                    method = candidate;
+                    break;
+                }
+            }
+            if (method == null) method = type.getDeclaredMethod(name);
+            method.setAccessible(true);
+            return method.invoke(target, args);
+        } catch (Exception error) { throw new IllegalStateException(error); }
     }
-    private Mono<Void> writeWebFluxStatus(ServerWebExchange exchange, HttpStatus status, byte[] body) {
-        return writeWebFluxBytes(exchange, status.value(), "application/octet-stream", body);
+    private static void setWebFluxStatusCode(ServerHttpResponse response, int statusCode) {
+        HttpStatus status = HttpStatus.resolve(statusCode <= 0 ? 200 : statusCode);
+        reflect(response, ServerHttpResponse.class, "setStatusCode", new Object[]{status == null ? HttpStatus.OK : status});
     }
     private Mono<Void> writeWebFluxBytes(ServerWebExchange exchange, int status, String contentType, byte[] body) {
-        if (exchange.getResponse().isCommitted()) return Mono.empty();
-        exchange.getResponse().setStatusCode(HttpStatus.resolve(status <= 0 ? 200 : status));
-        if (contentType != null && contentType.length() > 0) exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, contentType);
-        String[] headers = cfgRespHeaders();
-        for (int i = 0; headers != null && i + 1 < headers.length; i += 2) exchange.getResponse().getHeaders().set(headers[i], headers[i + 1]);
-        if (!cfgRespHasCacheControl()) exchange.getResponse().getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
+        ServerHttpResponse response = exchange.getResponse();
+        if (response.isCommitted()) return Mono.empty();
+        setWebFluxStatusCode(response, status);
+        HttpHeaders responseHeaders = response.getHeaders();
+        if (contentType != null && contentType.length() > 0) responseHeaders.set(HttpHeaders.CONTENT_TYPE, contentType);
+        String[] configuredHeaders = cfgRespHeaders();
+        for (int i = 0; configuredHeaders != null && i + 1 < configuredHeaders.length; i += 2) {
+            responseHeaders.set(configuredHeaders[i], configuredHeaders[i + 1]);
+        }
+        if (!cfgRespHasCacheControl()) responseHeaders.set(HttpHeaders.CACHE_CONTROL, "no-store");
         byte[] value = body == null ? new byte[0] : body;
-        exchange.getResponse().getHeaders().setContentLength(value.length);
-        DataBuffer buffer = exchange.getResponse().bufferFactory().wrap(value);
-        return exchange.getResponse().writeWith(Mono.just(buffer));
+        responseHeaders.setContentLength(value.length);
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(value)));
+    }
+    private Mono<Void> writeWebFluxResponse(ServerWebExchange exchange, int status, String contentType, byte[] body,
+                                            String headerName, String headerValue, boolean appendHeader) {
+        ServerHttpResponse response = exchange.getResponse();
+        if (response.isCommitted()) return Mono.empty();
+        setWebFluxStatusCode(response, status);
+        HttpHeaders responseHeaders = response.getHeaders();
+        if (contentType != null && contentType.length() > 0) responseHeaders.set(HttpHeaders.CONTENT_TYPE, contentType);
+        String[] configuredHeaders = cfgRespHeaders();
+        for (int i = 0; configuredHeaders != null && i + 1 < configuredHeaders.length; i += 2) {
+            responseHeaders.set(configuredHeaders[i], configuredHeaders[i + 1]);
+        }
+        if (!cfgRespHasCacheControl()) responseHeaders.set(HttpHeaders.CACHE_CONTROL, "no-store");
+        if (headerName != null) {
+            if (appendHeader) responseHeaders.add(headerName, headerValue);
+            else responseHeaders.set(headerName, headerValue);
+        }
+        byte[] value = body == null ? new byte[0] : body;
+        responseHeaders.setContentLength(value.length);
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(value)));
     }
     protected static byte[] decodeHex(String hex, int expected) {
         if (hex == null || hex.length() != expected * 2) {

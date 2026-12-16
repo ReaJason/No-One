@@ -1,0 +1,25 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>noone</groupId>
+  <artifactId>spring-webflux-fixture</artifactId>
+  <version>1</version>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>@BOOT_VERSION@</version>
+  </parent>
+  <properties><java.version>@JAVA_RELEASE@</java.version><start-class>SpringWebFluxFixture</start-class><spring.version>@FRAMEWORK_VERSION@</spring.version><spring-framework.version>@FRAMEWORK_VERSION@</spring-framework.version><reactor-netty.version>@REACTOR_NETTY_VERSION@</reactor-netty.version></properties>
+  <dependencies>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webflux</artifactId></dependency>
+    <dependency><groupId>@REACTOR_NETTY_GROUP@</groupId><artifactId>@REACTOR_NETTY_ARTIFACT@</artifactId><version>@REACTOR_NETTY_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-core</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-beans</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-context</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-aop</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-expression</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-web</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-webflux</artifactId><version>@FRAMEWORK_VERSION@</version></dependency>
+  </dependencies>
+  <dependencyManagement><dependencies><dependency><groupId>io.projectreactor.ipc</groupId><artifactId>reactor-netty</artifactId><version>@REACTOR_NETTY_VERSION@</version></dependency></dependencies></dependencyManagement>
+  <build><plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
+</project>

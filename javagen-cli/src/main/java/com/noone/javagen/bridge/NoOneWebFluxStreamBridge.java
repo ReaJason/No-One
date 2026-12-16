@@ -4,6 +4,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketMessage;
 import org.springframework.web.reactive.socket.WebSocketSession;
@@ -13,6 +14,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.ByteArrayOutputStream;
@@ -27,8 +29,18 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executors;
 
 public final class NoOneWebFluxStreamBridge implements InvocationHandler {
+    private static Scheduler newBlockingScheduler() {
+        return Schedulers.fromExecutorService(Executors.newCachedThreadPool());
+    }
+
+    private static <T> Mono<T> subscribeBlocking(Mono<T> source) {
+        Scheduler scheduler = newBlockingScheduler();
+        return source.subscribeOn(scheduler).doFinally(signal -> scheduler.dispose());
+    }
+
     private static final int MIN_FRAME = 72;
     private static final int MAX_FRAME = 1048648;
     private static final int FMT_CARRIER = 0;
@@ -53,6 +65,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private volatile Object connector;
     private volatile boolean shutdown;
+    private static volatile Method webFluxStatusCodeMethod;
     private final Map<String, Object[]> channels = new HashMap<>();
     private final Map muxStates = Collections.synchronizedMap(new IdentityHashMap());
 
@@ -105,17 +118,17 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private Mono<Void> handleStream(ServerWebExchange exchange) {
         byte[] upgrade = decodeBase64Url(exchange.getRequest().getHeaders().getFirst("X-NNEP-Upgrade"));
-        if (!isUpgradeHandshake(upgrade)) return writeStatus(exchange, HttpStatus.FORBIDDEN, null);
+        if (!isUpgradeHandshake(upgrade)) return writeStatus(exchange, 403, null);
         return invokeUnary(upgrade)
                 .flatMap(response -> finishUpgrade(response, exchange))
-                .onErrorResume(error -> writeStatus(exchange, HttpStatus.FORBIDDEN, null));
+                .onErrorResume(error -> writeStatus(exchange, 403, null));
     }
 
     private Mono<Void> finishUpgrade(byte[] response, ServerWebExchange exchange) {
-        if (response == null || (response[2] & 15) != 1) return writeStatus(exchange, HttpStatus.FORBIDDEN, null);
+        if (response == null || (response[2] & 15) != 1) return writeStatus(exchange, 403, null);
         if (isWebSocket(exchange)) return handleWebSocket(exchange);
         String contentType = exchange.getRequest().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
-        if (!isGrpc(contentType)) return writeStatus(exchange, HttpStatus.BAD_REQUEST, null);
+        if (!isGrpc(contentType)) return writeStatus(exchange, 400, null);
         return handleDuplex(exchange, "application/grpc-web+nnep".equalsIgnoreCase(mediaType(contentType)));
     }
 
@@ -128,8 +141,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private Mono<Void> openWebSocket(WebSocketSession session) {
-        return Mono.fromCallable(this::openSessionMux)
-                .subscribeOn(Schedulers.boundedElastic())
+        return subscribeBlocking(Mono.fromCallable(this::openSessionMux))
                 .flatMap(mux -> handleWebSocket(session, mux));
     }
 
@@ -238,8 +250,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private Mono<Void> writeDuplex(ServerWebExchange exchange, Object[] mux, Object[] format) {
         int statusCode = formatStatus(format);
-        HttpStatus resolved = HttpStatus.resolve(statusCode <= 0 ? 200 : statusCode);
-        exchange.getResponse().setStatusCode(resolved == null ? HttpStatus.OK : resolved);
+        setWebFluxStatusCode(exchange.getResponse(), statusCode);
         HttpHeaders responseHeaders = exchange.getResponse().getHeaders();
         responseHeaders.set(HttpHeaders.CONTENT_TYPE, "text/event-stream");
         responseHeaders.set(HttpHeaders.CACHE_CONTROL, "no-store, no-transform");
@@ -249,7 +260,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             if (!reservedStreamHeader(custom[i])) responseHeaders.set(custom[i], custom[i + 1]);
         }
         Flux<org.reactivestreams.Publisher<DataBuffer>> chunks = Flux.<org.reactivestreams.Publisher<DataBuffer>>create(
-                sink -> attachMux(mux, sink, exchange.getResponse().bufferFactory()),
+                sink -> attachMux(mux, sink, exchange.getResponse().bufferFactory(), false),
                 FluxSink.OverflowStrategy.BUFFER);
         return exchange.getResponse().writeAndFlushWith(chunks).doFinally(signal -> closeDuplex(mux));
     }
@@ -398,7 +409,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private Mono<Void> handleWebSocket(ServerWebExchange exchange) {
         Object strategy = exchange.getAttributes().get("org.springframework.web.reactive.socket.server.RequestUpgradeStrategy");
         if (!(strategy instanceof RequestUpgradeStrategy)) strategy = defaultUpgradeStrategy(exchange);
-        if (!(strategy instanceof RequestUpgradeStrategy)) return writeStatus(exchange, HttpStatus.NOT_IMPLEMENTED, null);
+        if (!(strategy instanceof RequestUpgradeStrategy)) return writeStatus(exchange, 501, null);
         return new HandshakeWebSocketService((RequestUpgradeStrategy) strategy).handleRequest(exchange, webSocketHandler());
     }
 
@@ -433,14 +444,14 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private Mono<Void> handleWebSocket(WebSocketSession session, Object[] mux) {
         Flux<WebSocketMessage> outbound = Flux.<WebSocketMessage>create(
-                sink -> attachMux(mux, sink, null), FluxSink.OverflowStrategy.BUFFER)
+                sink -> attachMux(mux, sink, session.bufferFactory(), true), FluxSink.OverflowStrategy.BUFFER)
                 .doFinally(signal -> closeMux(mux));
         Mono<Void> input = session.receive().concatMap(message -> {
             if (message.getType() != WebSocketMessage.Type.BINARY) return Mono.empty();
             byte[] wire = new byte[message.getPayload().readableByteCount()];
             message.getPayload().read(wire);
             if (wire.length < MIN_FRAME || wire.length > MAX_FRAME) return Mono.empty();
-            return Mono.fromRunnable(() -> feedMux(mux, wire)).subscribeOn(Schedulers.boundedElastic());
+            return subscribeBlocking(Mono.fromRunnable(() -> feedMux(mux, wire)));
         }).then();
         return Mono.when(input, session.send(outbound)).doFinally(signal -> closeMux(mux));
     }
@@ -454,14 +465,13 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private Mono<Void> handleDuplex(ServerWebExchange exchange, boolean grpcWeb) {
-        return Mono.fromCallable(() -> openGrpcMux(grpcWeb))
-                .subscribeOn(Schedulers.boundedElastic())
+        return subscribeBlocking(Mono.fromCallable(() -> openGrpcMux(grpcWeb)))
                 .flatMap(mux -> writeMux(exchange, mux))
-                .onErrorResume(error -> writeStatus(exchange, HttpStatus.FORBIDDEN, null));
+                .onErrorResume(error -> writeStatus(exchange, 403, null));
     }
 
     private Mono<Void> writeMux(ServerWebExchange exchange, Object[] mux) {
-        exchange.getResponse().setStatusCode(HttpStatus.OK);
+        setWebFluxStatusCode(exchange.getResponse(), 200);
         exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE,
                 exchange.getRequest().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE));
         exchange.getResponse().getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store, no-transform");
@@ -469,13 +479,12 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         exchange.getResponse().getHeaders().set("Trailer", "grpc-status");
         if (!grpcWeb(mux)) configureGrpcTrailers(exchange, mux);
         Flux<org.reactivestreams.Publisher<DataBuffer>> chunks = Flux.<org.reactivestreams.Publisher<DataBuffer>>create(sink -> {
-            attachMux(mux, sink, exchange.getResponse().bufferFactory());
+            attachMux(mux, sink, exchange.getResponse().bufferFactory(), false);
             exchange.getRequest().getBody().concatMap(buffer -> {
                 byte[] bytes = new byte[buffer.readableByteCount()];
                 buffer.read(bytes);
                 DataBufferUtils.release(buffer);
-                return Mono.fromCallable(() -> Integer.valueOf(feedRecords(mux, bytes, true)))
-                        .subscribeOn(Schedulers.boundedElastic());
+                return subscribeBlocking(Mono.fromCallable(() -> Integer.valueOf(feedRecords(mux, bytes, true))));
             }).doOnNext(result -> {
                 int code = result.intValue();
                 if (code == -2) throw new IllegalArgumentException("13");
@@ -602,14 +611,13 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         }
     }
 
-    private void attachMux(Object[] mux, FluxSink<?> sink, org.springframework.core.io.buffer.DataBufferFactory factory) {
+    private void attachMux(Object[] mux, FluxSink<?> sink, org.springframework.core.io.buffer.DataBufferFactory factory,
+                           boolean webSocket) {
         if (sink == null) return;
         synchronized (mux) {
-            if (factory == null) mux[MUX_WEBSOCKET_SINK] = sink;
-            else {
-                mux[MUX_HTTP_SINK] = sink;
-                mux[MUX_BUFFER_FACTORY] = factory;
-            }
+            mux[MUX_BUFFER_FACTORY] = factory;
+            if (webSocket) mux[MUX_WEBSOCKET_SINK] = sink;
+            else mux[MUX_HTTP_SINK] = sink;
         }
         sink.onCancel(() -> closeMux(mux));
         sink.onDispose(() -> closeMux(mux));
@@ -630,7 +638,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
                     byte[] frame = (byte[]) item;
                     if (webSocketSink != null) {
                         webSocketSink.next(new WebSocketMessage(WebSocketMessage.Type.BINARY,
-                                new org.springframework.core.io.buffer.DefaultDataBufferFactory().wrap(frame)));
+                                ((org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY]).wrap(frame)));
                     } else {
                         org.springframework.core.io.buffer.DataBufferFactory factory =
                                 (org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY];
@@ -753,16 +761,37 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private Mono<byte[]> invokeUnary(byte[] body) {
-        return Mono.fromCallable(() -> {
+        return subscribeBlocking(Mono.fromCallable(() -> {
             byte[][] holder = new byte[1][];
             boolean accepted = body.length >= MIN_FRAME && body.length <= MAX_FRAME
                     && connector.equals(new Object[]{"frame", body, holder,
                     Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
             return accepted ? holder[0] : null;
-        }).subscribeOn(Schedulers.boundedElastic());
+        }));
     }
 
-    private static Mono<Void> writeStatus(ServerWebExchange exchange, HttpStatus status, byte[] body) {        exchange.getResponse().setStatusCode(status);
+    private static void setWebFluxStatusCode(ServerHttpResponse response, int statusCode) {
+        try {
+            Method method = webFluxStatusCodeMethod;
+            if (method == null) {
+                for (Method candidate : ServerHttpResponse.class.getMethods()) {
+                    if ("setStatusCode".equals(candidate.getName()) && candidate.getParameterTypes().length == 1) {
+                        method = candidate;
+                        break;
+                    }
+                }
+                if (method == null) throw new NoSuchMethodException("ServerHttpResponse.setStatusCode");
+                webFluxStatusCodeMethod = method;
+            }
+            HttpStatus status = HttpStatus.resolve(statusCode <= 0 ? 200 : statusCode);
+            method.invoke(response, new Object[]{status == null ? HttpStatus.OK : status});
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static Mono<Void> writeStatus(ServerWebExchange exchange, int statusCode, byte[] body) {
+        setWebFluxStatusCode(exchange.getResponse(), statusCode);
         exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, "application/octet-stream");
         exchange.getResponse().getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
         byte[] value = body == null ? new byte[0] : body;

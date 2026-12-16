@@ -38,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       run_java_matrix:
-        description: 'Run Testcontainers Java server matrix (Tomcat, Jetty, GlassFish, WildFly)'
+        description: 'Run public Testcontainers Java server matrix'
         required: false
         type: boolean
         default: false
@@ -325,6 +325,16 @@ jobs:
             test: TestGlassFishMatrixScriptToDiagnostics
           - suite: wildfly
             test: TestWildFlyMatrixScriptToDiagnostics
+          - suite: resin
+            test: TestResinMatrixScriptToDiagnostics
+          - suite: geronimo
+            test: TestGeronimoMatrixScriptToDiagnostics
+          - suite: liberty
+            test: TestLibertyMatrixScriptToDiagnostics
+          - suite: spring-mvc
+            test: TestSpringMVCMatrix
+          - suite: spring-webflux
+            test: TestSpringWebFluxMatrix
     steps:
       - uses: actions/checkout@v4
 

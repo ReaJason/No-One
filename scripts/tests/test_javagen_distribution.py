@@ -18,7 +18,7 @@ SPEC.loader.exec_module(javagen)
 
 COORDINATES = (
     ("io.github.4ra1n", "class-obf", "1.10.1"),
-    ("io.github.test", "memshell-party-server-spring-webflux", "3.2.0"),
+    ("io.github.test", "memshell-party-server-spring-webflux", "3.4.0-SNAPSHOT"),
     ("io.github.test", "memshell-party-server-xxljob", "3.2.0"),
     ("io.github.test", "memshell-party-server-struts2", "3.0.0"),
 )

@@ -136,6 +136,18 @@ class NoOneExtendedAdapterTest {
         assertEquals(ClassLoader.class, new TestClassLoader().define(netty).getSuperclass());
     }
 
+    @Test
+    void jdk8ReactiveAdaptersDoNotRequireJdk11Chacha() throws Exception {
+        AdapterSpec[] specs = new AdapterSpec[]{
+                new AdapterSpec("WebFlux", "SpringWebFlux", ShellType.SPRING_WEBFLUX_WEB_FILTER, 8, false, "POST"),
+                new AdapterSpec("Netty", "SpringWebFlux", ShellType.NETTY_HANDLER, 8, false, "POST")
+        };
+        for (AdapterSpec spec : specs) {
+            byte[] bytes = generate(spec, "test.chacha." + spec.label, readFixtureConnector()).getShellBytes();
+            assertNoConstantPoolReferences(bytes, "javax/crypto/spec/ChaCha20ParameterSpec");
+        }
+    }
+
     private static void assertNoConstantPoolReferences(byte[] bytes, String... forbidden) {
         ClassReader reader = new ClassReader(bytes);
         for (int index = 1; index < reader.getItemCount(); index++) {
@@ -145,6 +157,69 @@ class NoOneExtendedAdapterTest {
             String value = new String(bytes, offset + 2, length, java.nio.charset.StandardCharsets.UTF_8);
             for (String prefix : forbidden) {
                 assertFalse(value.contains(prefix), "constant pool reference " + prefix + ": " + value);
+            }
+        }
+    }
+
+    @Test
+    void webFluxArtifactsAvoidSpringVersionSpecificDescriptors() throws Exception {
+        List<String> labels = new ArrayList<>();
+        List<byte[]> artifacts = new ArrayList<>();
+        Class<?>[] templates = new Class<?>[]{
+                NoOneWebFluxAdapterBase.class,
+                NoOneSpringWebFluxWebFilterAdapter.class,
+                NoOneSpringWebFluxHandlerMethodAdapter.class,
+                NoOneSpringWebFluxHandlerFunctionAdapter.class,
+                com.noone.javagen.bridge.NoOneWebFluxStreamBridge.class
+        };
+        for (Class<?> template : templates) {
+            labels.add(template.getName());
+            String resource = "/" + template.getName().replace('.', '/') + ".class";
+            try (InputStream input = template.getResourceAsStream(resource)) {
+                assertNotNull(input, resource);
+                artifacts.add(input.readAllBytes());
+            }
+        }
+        labels.add("exported WebFluxStreamBridge");
+        artifacts.add(NoOneStreamBridgeFixture.bridge(NoOneStreamBridgeFixture.WEBFLUX));
+        AdapterSpec[] generatedSpecs = new AdapterSpec[]{
+                new AdapterSpec("WebFilterDescriptors", "SpringWebFlux",
+                        ShellType.SPRING_WEBFLUX_WEB_FILTER, 8, false, "POST"),
+                new AdapterSpec("HandlerMethodDescriptors", "SpringWebFlux",
+                        ShellType.SPRING_WEBFLUX_HANDLER_METHOD, 8, false, "POST"),
+                new AdapterSpec("HandlerFunctionDescriptors", "SpringWebFlux",
+                        ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST")
+        };
+        byte[] connectorBytes = loadConnectorBytes();
+        for (AdapterSpec spec : generatedSpecs) {
+            labels.add(spec.label);
+            artifacts.add(generate(spec, "test.compatibility." + spec.label, connectorBytes).getShellBytes());
+        }
+        for (int index = 0; index < artifacts.size(); index++) {
+            assertSpringBytecodeCompatible(artifacts.get(index), labels.get(index));
+        }
+    }
+
+    private static void assertSpringBytecodeCompatible(byte[] bytes, String label) {
+        String[] forbidden = new String[]{
+                "org/springframework/http/server/reactive/ServerHttpResponse.setStatusCode:(Lorg/springframework/http/HttpStatus;)Z",
+                "org/springframework/http/ResponseEntity.<init>:(Ljava/lang/Object;Lorg/springframework/util/MultiValueMap;Lorg/springframework/http/HttpStatus;)V",
+                "org/springframework/http/ResponseEntity.status:(Lorg/springframework/http/HttpStatus;)Lorg/springframework/http/ResponseEntity$BodyBuilder;",
+                "org/springframework/http/ResponseEntity.getStatusCode:()Lorg/springframework/http/HttpStatus;",
+                "org/springframework/http/HttpHeaders.containsKey:(Ljava/lang/Object;)Z",
+                "org/springframework/http/HttpHeaders.putAll:(Ljava/util/Map;)V",
+                "org/springframework/web/reactive/function/server/ServerRequest.exchange:()Lorg/springframework/web/server/ServerWebExchange;"
+        };
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        for (org.objectweb.asm.tree.MethodNode method : node.methods) {
+            for (org.objectweb.asm.tree.AbstractInsnNode instruction : method.instructions) {
+                if (!(instruction instanceof org.objectweb.asm.tree.MethodInsnNode)) continue;
+                org.objectweb.asm.tree.MethodInsnNode call = (org.objectweb.asm.tree.MethodInsnNode) instruction;
+                String reference = call.owner + "." + call.name + ":" + call.desc;
+                for (String incompatible : forbidden) {
+                    assertFalse(incompatible.equals(reference), label + " contains " + reference + " in " + method.name);
+                }
             }
         }
     }
@@ -299,7 +374,7 @@ class NoOneExtendedAdapterTest {
             assertSame(adapter, loadedConnector.getDeclaredField("receivedHostHook").get(null));
             String frameThread = (String) loadedConnector.getDeclaredField("frameThread").get(null);
             assertNotNull(frameThread);
-            assertTrue(frameThread.startsWith("boundedElastic-"), frameThread);
+            assertFalse(frameThread.startsWith("reactor-http-"), frameThread);
         } finally {
             server.disposeNow();
         }

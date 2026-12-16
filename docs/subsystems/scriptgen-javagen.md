@@ -57,7 +57,21 @@ Go `supportedContainerComponents` 与 `Main.java` 共同维护允许生成的容
 | 门控与流量契约 | 完整支持 `TrafficProfile`（规则、载体、编码、响应头、Fallback 见 [HTTP 流量模板](traffic-profile.md)）；独立入口组件（`servlet`、`jakarta_servlet`、`spring_controller`、`spring_jakarta_controller`）要求非空 `url_pattern`；非独立入口组件要求提供 `TrafficMatch` 或包含非 Body 规则的 `TrafficProfile` |
 | 类名生成策略 | 省略 `class_name` 时容器适配器类与注册类均走上游 `MemShellGenerator` 默认随机类名生成（SpEL 约束 Packer 自动生成 `org.springframework.expression.*` 注册类）；传入 `class_name` 时精确覆盖适配器类名；连接器核心在控制面每次下发时由 Go `internal/javaclass` 采样随机 FQCN 并重写字节码，适配器从 Stage `Meta` 读取类名后动态定义 |
 
-### 4. 生成事务、密钥轮换与回滚
+### 4. Open Liberty Raw WebSocket 通道适配
+
+`websphere` 容器的 Raw WebSocket 在 `server_version` 包含 `Liberty` 时，先完成上游生成，再由 [`LibertyRawWsHelperGenerator`](../../javagen-cli/src/main/java/com/noone/javagen/LibertyRawWsHelperGenerator.java) 替换 Helper 并重建注入器。模板 [`LibertyRawWsHelper`](../../javagen-cli/src/main/java/com/noone/javagen/LibertyRawWsHelper.java) 经 `IRequest.getHttpInboundConnection()` 解包到 `HttpDispatcherLink.isc`，并使用 Liberty 的 `com.ibm.wsspi.bytebuffer.WsByteBuffer` 缓冲接口；Traditional WebSphere 保留上游 `WCCRequestImpl.isc` 与 `buffermgmt` 接口路径。随机 Helper 类名、目标 JDK 字节码版本、握手与帧处理契约保持不变；替换后同步更新 `MemShellResult` 的注入器与 Helper Base64、长度和类名元数据，JSP Packer 使用更新后的注入器。
+
+### 5. Spring 兼容注册与版本验证
+
+Spring MVC（Interceptor、Controller）与 Spring WebFlux（WebFilter、NettyHandler、HandlerMethod、HandlerFunction）全部直接使用上游 `memshell-party`（`3.4.0-SNAPSHOT`）注册模板与路径。JDK 8 响应式适配器保留 Java 6 兼容的 ChaCha 实现，JDK 11 及以上使用 JDK ChaCha API。
+
+WebFlux 适配器与桥接类在 Spring 5.0 至 7.1 间通过反射调用 `ServerHttpResponse.setStatusCode` 设置整数状态码（桥接类缓存方法句柄），并使用 `ResponseEntity.status(int)` 与 `BodyBuilder` 构造实体响应；直接响应写入路径仅调用 `HttpHeaders` 自有存取方法，避免依赖 Spring 6 前的状态码描述符和 Spring 7 移除的 `Map` 继承契约。HandlerFunction 通过反射（优先公开方法、回退声明方法）调用 `exchange` 取得 `ServerWebExchange`，覆盖 Spring 5.0 未在 `ServerRequest` 接口公开该方法的版本以及子类包装器。Unary 请求提交到 `CompletableFuture` 工作线程时传播适配器类加载器作为线程上下文类加载器，并在 `finally` 中恢复原值，使 Spring Boot 嵌套 JAR 类在首次插件加载与后续调用中均可解析。NettyHandler 聚合非 `FullHttpRequest` 与后续 `HttpContent`，在 `autoRead=false` 时于分片聚合、HTTP 响应及流结束阶段显式继续读取；跨线程处理请求前后配对 `retain`/`release`，WebSocket 升级将非聚合请求包装为 `DefaultFullHttpRequest`，握手前移除 `reactor.left.httpTrafficHandler` 与 `reactor.left.httpServerHandler`，避免未经该处理器入站事务的 `101` 出站响应被改写为 `Connection: close`，握手完成后恢复 `autoRead=true`。
+
+WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法泛型签名，并缩短私有方法及对应调用句柄的名称；宿主入口、受保护方法和 Servlet 系列私有方法名保持不变，以满足 20 KiB 首包体积护栏。
+
+[`spring_matrix_integration_test.go`](../../tests/integration/spring_matrix_integration_test.go) 使用 Maven 构建真实 Spring 应用并启动独立容器，覆盖 MVC 3.2 至 7.1 每个小版本系列的最新补丁版及 Interceptor、Controller，共 14 个版本、28 条用例；覆盖 WebFlux 5.0 至 7.1 每个小版本系列及 WebFilter、NettyHandler、HandlerMethod、HandlerFunction，共 9 个版本、36 条用例。每项检查实际 Spring Jar 与 JDK 版本、组件注册、业务请求、自动诊断和持久化；WebFlux 还验证 WebSocket 升级、升级后连接检查与快照、降级和降级后连接检查。WebFlux 夹具按目标版本选择 Reactor Netty Maven 坐标：0.7 使用 `io.projectreactor.ipc:reactor-netty`，0.8 与 0.9 使用 `io.projectreactor.netty:reactor-netty`，1.x 使用 `io.projectreactor.netty:reactor-netty-http`。`NOONE_SPRING_MATRIX_FILTER` 按完整子测试名的字符串包含关系筛选，未匹配任何用例时测试失败；`NOONE_SPRING_MATRIX_CONCURRENCY` 设置并发数。
+
+### 6. 生成事务、密钥轮换与回滚
 
 - **生成与预览隔离**：`POST /api/scripts/preview` 无持久化副作用；`POST /api/sites/{id}/script` 与 MCP `download_script` 仅用目标 `TrafficProfile` 编译产物并在成功后更新 `pending_hash`，不修改站点当前生效 `TrafficProfile` 或 `deployed_traffic_hash`。
 - **密钥轮换回滚**：`POST /api/sites/{id}/rotate-key` 先生成并校验新脚本，成功后写入 `internal/secrets` 与绑定状态；任一步失败时通过独立回滚上下文恢复旧密钥、旧绑定状态、旧运行时和旧 `pending_hash`。

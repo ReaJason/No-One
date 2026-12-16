@@ -79,66 +79,89 @@ class NoOneNettyStreamRegressionTest {
         assertTrue(NoOneAdapterBase.class != type);
         assertFalse(java.lang.reflect.InvocationHandler.class.isAssignableFrom(type));
         EventLoopGroup group = new NioEventLoopGroup(2);
-        Channel server = startServer(type, group);
+        Channel server = startManualReadServer(type, group);
         try {
-            BlockingQueue<byte[]> frames = new LinkedBlockingQueue<>();
-            java.util.concurrent.CompletableFuture<WebSocket> closed = new java.util.concurrent.CompletableFuture<>();
-            WebSocket.Listener listener = new WebSocket.Listener() {
-                @Override
-                public void onOpen(WebSocket webSocket) {
-                    webSocket.request(1);
-                }
-
-                @Override
-                public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
-                    byte[] bytes = new byte[data.remaining()];
-                    data.get(bytes);
-                    frames.add(bytes);
-                    webSocket.request(1);
-                    return null;
-                }
-
-                @Override
-                public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                    closed.complete(webSocket);
-                    return null;
-                }
-            };
-            String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                    Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID,
-                            (int) (System.currentTimeMillis() / 1000L)));
-            WebSocket webSocket = gated(HttpClient.newHttpClient().newWebSocketBuilder()
-                            .header("X-NNEP-Upgrade", upgrade))
-                    .buildAsync(URI.create("ws://127.0.0.1:" + port(server) + "/"), listener)
-                    .get(3, TimeUnit.SECONDS);
-            try {
-                byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                        new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
-                byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                        new byte[]{9, 8, 7, 6}, 2, 3, 2, 1,
-                        "netty-websocket".getBytes(StandardCharsets.UTF_8));
-                webSocket.sendBinary(ByteBuffer.wrap(open), true).join();
-                webSocket.sendBinary(ByteBuffer.wrap(data), true).join();
-                byte[] handshake = frames.poll(3, TimeUnit.SECONDS);
-                assertNotNull(handshake, "Netty WebSocket 未返回 mux_open 握手");
-                assertEquals(1, handshake[2] & 15);
-                byte[] response = frames.poll(3, TimeUnit.SECONDS);
-                assertNotNull(response, "Netty WebSocket 未返回 DATA 回显");
-                assertEquals(3, response[2] & 15);
-                assertTrue((response[3] & 1) != 0);
-                assertArrayEquals("netty-websocket".getBytes(StandardCharsets.UTF_8),
-                        Nnep2TestVectors.decryptResponsePayload(response, PSK, SITE_BASE_ID));
-            } finally {
-                if (!closed.isDone()) {
-                    try {
-                        webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-                    } catch (java.util.concurrent.CompletionException error) {
-                        if (!(error.getCause() instanceof IOException)) throw error;
-                    }
-                }
-            }
+            assertWebSocketMux(port(server), "netty-websocket");
         } finally {
             stopServer(server, group);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void generatedNettyWebSocketFeedsMuxThroughReactorNettyPipeline() throws Exception {
+        Class<?> type = NoOneServletStreamRegressionTest.generate(
+                "SpringWebFlux", ShellType.NETTY_HANDLER, "test.netty.ReactorWebSocketStream");
+        Object adapter = type.getConstructor().newInstance();
+        NoOneStreamBridgeFixture.stage(adapter, type, NoOneStreamBridgeFixture.NETTY, PSK, SITE_BASE_ID);
+        reactor.netty.DisposableServer server = reactor.netty.http.server.HttpServer.create()
+                .host("127.0.0.1").port(0)
+                .doOnChannelInit((observer, channel, address) -> channel.pipeline().addBefore(
+                        "reactor.left.httpTrafficHandler", "noOneTest", (ChannelHandler) adapter))
+                .handle((request, response) -> response.sendString(reactor.core.publisher.Mono.just("business")))
+                .bindNow();
+        try {
+            assertWebSocketMux(server.port(), "reactor-netty-websocket");
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    private static void assertWebSocketMux(int port, String payload) throws Exception {
+        BlockingQueue<byte[]> frames = new LinkedBlockingQueue<>();
+        java.util.concurrent.CompletableFuture<WebSocket> closed = new java.util.concurrent.CompletableFuture<>();
+        WebSocket.Listener listener = new WebSocket.Listener() {
+            @Override
+            public void onOpen(WebSocket webSocket) {
+                webSocket.request(1);
+            }
+
+            @Override
+            public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
+                byte[] bytes = new byte[data.remaining()];
+                data.get(bytes);
+                frames.add(bytes);
+                webSocket.request(1);
+                return null;
+            }
+
+            @Override
+            public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                closed.complete(webSocket);
+                return null;
+            }
+        };
+        String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID,
+                        (int) (System.currentTimeMillis() / 1000L)));
+        WebSocket webSocket = gated(HttpClient.newHttpClient().newWebSocketBuilder()
+                        .header("X-NNEP-Upgrade", upgrade))
+                .buildAsync(URI.create("ws://127.0.0.1:" + port + "/"), listener)
+                .get(3, TimeUnit.SECONDS);
+        try {
+            byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
+                    new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+            byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
+                    new byte[]{9, 8, 7, 6}, 2, 3, 2, 1, payload.getBytes(StandardCharsets.UTF_8));
+            webSocket.sendBinary(ByteBuffer.wrap(open), true).join();
+            webSocket.sendBinary(ByteBuffer.wrap(data), true).join();
+            byte[] handshake = frames.poll(3, TimeUnit.SECONDS);
+            assertNotNull(handshake, "Netty WebSocket 未返回 mux_open 握手");
+            assertEquals(1, handshake[2] & 15);
+            byte[] response = frames.poll(3, TimeUnit.SECONDS);
+            assertNotNull(response, "Netty WebSocket 未返回 DATA 回显");
+            assertEquals(3, response[2] & 15);
+            assertTrue((response[3] & 1) != 0);
+            assertArrayEquals(payload.getBytes(StandardCharsets.UTF_8),
+                    Nnep2TestVectors.decryptResponsePayload(response, PSK, SITE_BASE_ID));
+        } finally {
+            if (!closed.isDone()) {
+                try {
+                    webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+                } catch (java.util.concurrent.CompletionException error) {
+                    if (!(error.getCause() instanceof IOException)) throw error;
+                }
+            }
         }
     }
 
@@ -517,6 +540,36 @@ class NoOneNettyStreamRegressionTest {
     }
 
     private record GrpcWireRecord(int flag, byte[] payload) {
+    }
+
+    private static Channel startManualReadServer(Class<?> type, EventLoopGroup group) throws Exception {
+        return new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel channel) throws Exception {
+                        Object adapter = type.getConstructor().newInstance();
+                        NoOneStreamBridgeFixture.stage(adapter, type, NoOneStreamBridgeFixture.NETTY, PSK, SITE_BASE_ID);
+                        channel.config().setAutoRead(false);
+                        channel.pipeline().addLast(new HttpServerCodec());
+                        channel.pipeline().addLast((ChannelHandler) adapter);
+                        channel.pipeline().addLast(new io.netty.channel.ChannelInboundHandlerAdapter() {
+                            @Override
+                            public void handlerAdded(io.netty.channel.ChannelHandlerContext context) {
+                                context.read();
+                            }
+
+                            @Override
+                            public void channelRead(io.netty.channel.ChannelHandlerContext context, Object message) {
+                                io.netty.util.ReferenceCountUtil.release(message);
+                            }
+
+                            @Override
+                            public void channelReadComplete(io.netty.channel.ChannelHandlerContext context) {
+                                context.read();
+                            }
+                        });
+                    }
+                }).bind("127.0.0.1", 0).sync().channel();
     }
 
     private static Channel startServer(Class<?> type, EventLoopGroup group) throws Exception {

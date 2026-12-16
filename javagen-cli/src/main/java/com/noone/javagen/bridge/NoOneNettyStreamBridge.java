@@ -254,8 +254,14 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
     private boolean handleHttp(Object context, Object requestValue, Object bodyValue) {
         if (shutdown || !(context instanceof ChannelHandlerContext) || !(requestValue instanceof HttpRequest)) return false;
         if (!(bodyValue instanceof byte[]) && bodyValue != null) return false;
-        executor().execute(() -> handleStream((ChannelHandlerContext) context, (HttpRequest) requestValue, (byte[]) bodyValue));
-        return true;
+        io.netty.util.ReferenceCountUtil.retain(requestValue);
+        try {
+            executor().execute(() -> handleStream((ChannelHandlerContext) context, (HttpRequest) requestValue, (byte[]) bodyValue));
+            return true;
+        } catch (Throwable error) {
+            io.netty.util.ReferenceCountUtil.release(requestValue);
+            throw error;
+        }
     }
 
     private void handleStream(ChannelHandlerContext ctx, HttpRequest request, byte[] body) {
@@ -313,6 +319,8 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         } catch (Throwable error) {
             if (responseStarted || isWebSocket(request)) ctx.close();
             else writeResponse(ctx, request, 500, null);
+        } finally {
+            io.netty.util.ReferenceCountUtil.release(request);
         }
     }
 
@@ -550,10 +558,11 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
     }
 
     private void handleWebSocketUpgrade(ChannelHandlerContext ctx, HttpRequest request) throws Exception {
-        if (!(request instanceof io.netty.handler.codec.http.FullHttpRequest)) {
-            writeResponse(ctx, request, 400, null);
-            return;
-        }
+        io.netty.handler.codec.http.FullHttpRequest fullRequest = request instanceof io.netty.handler.codec.http.FullHttpRequest
+                ? (io.netty.handler.codec.http.FullHttpRequest) request
+                : new io.netty.handler.codec.http.DefaultFullHttpRequest(request.protocolVersion(), request.method(),
+                        request.uri(), Unpooled.EMPTY_BUFFER, request.headers(),
+                        io.netty.handler.codec.http.EmptyHttpHeaders.INSTANCE);
         io.netty.handler.codec.http.websocketx.WebSocketServerHandshakerFactory factory =
                 new io.netty.handler.codec.http.websocketx.WebSocketServerHandshakerFactory(
                         request.uri(), null, true, MAX_FRAME);
@@ -568,8 +577,13 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             return;
         }
         webSockets.put(ctx, state);
+        io.netty.channel.ChannelHandler trafficHandler = ctx.pipeline().get("reactor.left.httpTrafficHandler");
+        if (trafficHandler != null) ctx.pipeline().remove(trafficHandler);
+        io.netty.channel.ChannelHandler serverHandler = ctx.pipeline().get("reactor.left.httpServerHandler");
+        if (serverHandler != null) ctx.pipeline().remove(serverHandler);
         try {
-            handshaker.handshake(ctx.channel(), (io.netty.handler.codec.http.FullHttpRequest) request).sync();
+            handshaker.handshake(ctx.channel(), fullRequest).sync();
+            ctx.channel().config().setAutoRead(true);
         } catch (Throwable error) {
             webSockets.remove(ctx);
             closeMux(state);
@@ -872,6 +886,7 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
                 if (mode == MODE_GRPC) last.trailingHeaders().set("grpc-status", grpcStatus);
                 ctx.writeAndFlush(last);
             }
+            if (mode != MODE_UPGRADE && !ctx.channel().config().isAutoRead()) ctx.read();
             state.notifyAll();
         }
     }
@@ -991,6 +1006,7 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, value.length);
         response.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store");
         ctx.writeAndFlush(response);
+        if (!ctx.channel().config().isAutoRead()) ctx.read();
     }
 
     private static byte[] decodeBase64Url(String s) {

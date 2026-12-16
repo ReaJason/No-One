@@ -111,7 +111,13 @@ public class NoOneSpringWebFluxNettyHandlerAdapter extends NoOneNettyAdapterBase
     }
 
     @Override
-    public void channelReadComplete(ChannelHandlerContext ctx) throws Exception { ctx.fireChannelReadComplete(); }
+    public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
+        if (pendingRequest != null || streamingHttp) {
+            if (!ctx.channel().config().isAutoRead()) ctx.read();
+            return;
+        }
+        ctx.fireChannelReadComplete();
+    }
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception { ctx.fireUserEventTriggered(evt); }

@@ -49,7 +49,7 @@
 2. **五语言互通与四语言 Docker 靶场（[`.github/workflows/interop-lab.yml`](../../.github/workflows/interop-lab.yml)）**：核心代码、连接器、插件、靶场或测试路径变更时自动触发（另含每周定时巡检与手动 `workflow_dispatch`）：
    - 五语言连接器/插件互通验证（在 `ubuntu-latest` 安装 `mono-devel` 后执行 `run-interop.sh --skip-build`，含 `MonoHarness` / `TestVerifyMonoInterop`）与干净重建护栏检查。
    - 四语言 Docker 靶场集成测试（`NOONE_REQUIRE_LAB=1`）及 Chromium 与 WebKit 双引擎靶场 Playwright E2E（`mvp.spec.ts`、`javagen.spec.ts`）。
-   - 手动触发时可勾选 `run_java_matrix` 按容器并行执行 Tomcat / Jetty / GlassFish / WildFly Testcontainers 矩阵。
+   - 手动触发时可勾选 `run_java_matrix` 按容器并行执行 Tomcat / Jetty / GlassFish / WildFly / Resin / Geronimo / Open Liberty / Spring MVC / Spring WebFlux Testcontainers 矩阵。Spring 版本夹具在测试镜像构建阶段从 Maven 仓库下载锁定版本的依赖，并校验实际应用包中的 Framework 和运行时 Jar。私有镜像仓库中的 WebLogic 与 Traditional WebSphere 矩阵使用 `NOONE_TESTCONTAINERS_ENV_FILE` 指向目标 Docker 环境单独执行，不在公共 Runner 默认触发。
 3. **跨平台打包与发布（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）**：推送 `v*` 标签或手动触发（默认 `publish=false` 执行干跑打包与冒烟验证）：
    - 严格遵循 JavaGen 许可门禁：`auto` 模式下仅当提交了 `javagen-cli/legal/review.json` 且仓库变量 `NOONE_JAVAGEN_LICENSE_APPROVED=1` 时才构建 `approved` 载荷与 5 平台 `jlink` JRE；否则显式以 `--without-javagen` 构建并输出警告。
    - macOS 构建 `darwin/arm64` 与 `darwin/amd64` 的 `NoOne.app` 与 `.dmg`；未配置 `MAC_CERTIFICATE_P12` 时回退 ad-hoc 签名，配置签名与 Apple 公证凭据后执行 Developer ID 签名、`notarytool` 公证与带重试的 `stapler` 装订，并对 `arm64` 产物执行无头启动冒烟。
@@ -68,6 +68,13 @@
 # 快速护栏与 JavaGen 分发脚本单元测试
 just check
 just test-javagen
+
+# 指定远程 Docker 主机上的 Java 容器与 Spring 版本矩阵
+NOONE_REQUIRE_LAB=1 \
+NOONE_TESTCONTAINERS_DOCKER_HOST=tcp://<docker-host>:2375 \
+NOONE_REQUIRE_REMOTE_DOCKER=1 \
+  go test -count=1 -v ./tests/integration \
+  -run '^(TestWebLogicMatrixScriptToDiagnostics|TestWebSphereMatrixScriptToDiagnostics|TestLibertyMatrixScriptToDiagnostics|TestResinMatrixScriptToDiagnostics|TestGeronimoMatrixScriptToDiagnostics|TestSpringMVCMatrix|TestSpringWebFluxMatrix)$'
 
 # 五语言互通测试
 just test-interop

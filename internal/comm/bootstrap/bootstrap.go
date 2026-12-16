@@ -244,7 +244,7 @@ func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 		payload := encodeStageRequest(OpStageChunk, bundle, transferID, index, totalChunks, bundle.Payload[index*chunkCapacity:end])
 		response, stageErr := sendBootstrap(ctx, req, payload)
 		if stageErr != nil {
-			return nil, stageErr
+			return nil, fmt.Errorf("bootstrap stage chunk %d/%d: %w", index+1, totalChunks, stageErr)
 		}
 		header, plain, unpackErr := unpackBootstrap(req.Keys, response, req.OriginalHeader.TraceID, req.Now)
 		if unpackErr != nil {

@@ -1,0 +1,570 @@
+package integration_test
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	tclog "github.com/testcontainers/testcontainers-go/log"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"noone/internal/app"
+	"noone/internal/diag"
+	"noone/internal/javagen"
+)
+
+const (
+	springMatrixPort         = "8080/tcp"
+	springMatrixConcurrency  = "NOONE_SPRING_MATRIX_CONCURRENCY"
+	springMatrixFilterEnv    = "NOONE_SPRING_MATRIX_FILTER"
+	springMatrixBusinessPath = "/business"
+	springMatrixGateValue    = "spring-matrix-gate"
+)
+
+type springMatrixTarget struct {
+	frameworkVersion string
+	jdk              int
+	image            string
+	servletAPI       string
+	reactorNetty     string
+	runtimeVersion   string
+	framework        string
+	container        string
+	classMajor       int
+	javaPrefix       string
+	components       []string
+}
+
+var springMVCTargets = []springMatrixTarget{
+	{frameworkVersion: "3.2.18.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 3.1", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "4.0.9.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 3.1", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "4.1.9.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 3.1", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "4.2.9.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 3.1", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "4.3.30.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 3.1", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "5.0.20.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 3.1", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "5.1.20.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 4.0", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "5.2.25.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 4.0", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "5.3.39", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", servletAPI: "javax.servlet 4.0", components: []string{"spring_interceptor", "spring_controller"}},
+	{frameworkVersion: "6.0.23", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", servletAPI: "jakarta.servlet 5.0", components: []string{"spring_jakarta_interceptor", "spring_jakarta_controller"}},
+	{frameworkVersion: "6.1.21", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", servletAPI: "jakarta.servlet 6.0", components: []string{"spring_jakarta_interceptor", "spring_jakarta_controller"}},
+	{frameworkVersion: "6.2.19", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", servletAPI: "jakarta.servlet 6.0", components: []string{"spring_jakarta_interceptor", "spring_jakarta_controller"}},
+	{frameworkVersion: "7.0.11", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", servletAPI: "jakarta.servlet 6.1", components: []string{"spring_jakarta_interceptor", "spring_jakarta_controller"}},
+	{frameworkVersion: "7.1.0", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", servletAPI: "jakarta.servlet 6.1", components: []string{"spring_jakarta_interceptor", "spring_jakarta_controller"}},
+}
+
+var springWebFluxTargets = []springMatrixTarget{
+	{frameworkVersion: "5.0.20.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", runtimeVersion: "2.0.9.RELEASE", reactorNetty: "0.7.15.RELEASE", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "5.1.20.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", runtimeVersion: "2.1.18.RELEASE", reactorNetty: "0.8.22.RELEASE", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "5.2.25.RELEASE", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", runtimeVersion: "2.2.13.RELEASE", reactorNetty: "0.9.16.RELEASE", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "5.3.39", jdk: 8, image: "eclipse-temurin:8u472-b08-jdk", runtimeVersion: "2.7.18", reactorNetty: "1.0.39", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "6.0.23", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", runtimeVersion: "3.0.13", reactorNetty: "1.1.13", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "6.1.21", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", runtimeVersion: "3.1.12", reactorNetty: "1.1.19", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "6.2.19", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", runtimeVersion: "3.2.12", reactorNetty: "1.1.24", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "7.0.11", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", runtimeVersion: "4.0.10", reactorNetty: "1.3.9", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+	{frameworkVersion: "7.1.0", jdk: 17, image: "eclipse-temurin:17.0.17_10-jdk", runtimeVersion: "4.2.0", reactorNetty: "1.4.0", components: []string{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"}},
+}
+
+func TestSpringMVCMatrix(t *testing.T) {
+	runSpringMatrix(t, "spring_mvc", springMVCTargets)
+}
+
+func TestSpringWebFluxMatrix(t *testing.T) {
+	runSpringMatrix(t, "spring_webflux", springWebFluxTargets)
+}
+
+func runSpringMatrix(t *testing.T, containerName string, targets []springMatrixTarget) {
+	t.Helper()
+	javaMatrixRequireDocker(t)
+	javaMatrixRequireJavaGen(t)
+	concurrency := javaMatrixConcurrency(t, springMatrixConcurrency)
+	sem := make(chan struct{}, concurrency)
+	filter := strings.TrimSpace(os.Getenv(springMatrixFilterEnv))
+	selected := 0
+	for _, target := range targets {
+		for _, component := range target.components {
+			name := fmt.Sprintf("spring-%s-jdk%d-%s-%s", target.frameworkVersion, target.jdk, target.servletAPI, component)
+			if target.runtimeVersion != "" && containerName == "spring_webflux" {
+				name = fmt.Sprintf("spring-%s-jdk%d-boot-%s-reactor-netty-%s-%s", target.frameworkVersion, target.jdk, target.runtimeVersion, target.reactorNetty, component)
+			}
+			if filter != "" && !strings.Contains(name, filter) {
+				continue
+			}
+			selected++
+			t.Run(name, func(t *testing.T) {
+				if concurrency > 1 {
+					t.Parallel()
+				}
+				sem <- struct{}{}
+				t.Cleanup(func() { <-sem })
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+				defer cancel()
+				target := springNormalizeTarget(containerName, target)
+				runSpringMatrixCase(t, ctx, target, component)
+			})
+		}
+	}
+	if selected == 0 {
+		t.Fatalf("no Spring matrix cases match %s=%q", springMatrixFilterEnv, filter)
+	}
+}
+
+func springNormalizeTarget(containerName string, target springMatrixTarget) springMatrixTarget {
+	target.container = containerName
+	target.javaPrefix = fmt.Sprintf("%d.", target.jdk)
+	target.classMajor = 44 + target.jdk
+	if target.jdk == 8 {
+		target.javaPrefix = "1.8."
+		target.classMajor = 52
+	}
+	if containerName == "spring_webflux" {
+		target.framework = "spring-webflux"
+		target.servletAPI = "webflux"
+		return target
+	}
+	target.framework = "spring-mvc"
+	target.runtimeVersion = "9.0.98"
+	if target.frameworkVersion[0] < '5' {
+		target.runtimeVersion = "8.5.100"
+	}
+	if target.jdk >= 17 {
+		target.runtimeVersion = "10.1.44"
+	}
+	if target.frameworkVersion[0] >= '7' {
+		target.runtimeVersion = "11.0.18"
+	}
+	return target
+}
+
+func runSpringMatrixCase(t *testing.T, ctx context.Context, target springMatrixTarget, component string) {
+	t.Helper()
+	env := newTestEnv(t)
+	ctr := startSpringMatrixContainer(t, ctx, target)
+	assertSpringRuntimeVersions(t, ctx, ctr, target)
+	t.Logf("container logs after startup: %s", readContainerLogs(ctr.DockerContainer))
+	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:          "Spring " + target.frameworkVersion + " " + component,
+		Runtime:       "java",
+		CustomHeaders: map[string]string{javaMatrixGateHeader: springMatrixGateValue},
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	opts := javagen.JavaOptions{
+		Container:    target.container,
+		Component:    component,
+		TargetJDK:    target.jdk,
+		ClassName:    "NoOneSpringMatrixAdapter",
+		Packer:       "class",
+		URLPattern:   "/noone",
+		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: springMatrixGateValue},
+	}
+	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), site.ID, "", &opts, nil)
+	if err != nil {
+		t.Fatalf("GenerateScriptWithTrafficProfile: %v", err)
+	}
+	if len(gen.Artifacts) != 1 || gen.Artifacts[0].Encoding != "base64" {
+		t.Fatalf("class packer artifacts: %+v", gen.Artifacts)
+	}
+	injector, err := base64.StdEncoding.DecodeString(gen.Artifacts[0].Content)
+	if err != nil {
+		t.Fatalf("decode injector: %v", err)
+	}
+	if err := ctr.CopyToContainer(ctx, injector, "/tmp/noone-spring-injector.class", 0o600); err != nil {
+		t.Fatalf("copy injector: %v", err)
+	}
+	t.Cleanup(func() {
+		c := &javaMatrixContainer{ctr: ctr.DockerContainer}
+		c.removeFile("/tmp/noone-spring-injector.class")
+	})
+	assertSpringBusinessOK(t, ctr.baseURL+springMatrixBusinessPath)
+	assertSpringInjectorRegistered(t, ctr, component)
+	assertSpringBusinessOK(t, ctr.baseURL+springMatrixBusinessPath)
+	if target.container == "spring_mvc" && (component == "spring_interceptor" || component == "spring_jakarta_interceptor") {
+		assertSpringPostBusinessOK(t, ctr.baseURL+"/business")
+	}
+	endpoint := ctr.baseURL + "/noone"
+	if component == "spring_webflux_filter" || component == "spring_webflux_netty_handler" {
+		endpoint = ctr.baseURL + springMatrixBusinessPath
+	}
+	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+	result, err := env.svc.ConnectSite(ctx, app.AdminActor(), site.ID)
+	if err != nil {
+		t.Fatalf("ConnectSite %s: %v\n%s", endpoint, err, readContainerLogs(ctr.DockerContainer))
+	}
+	assertSpringConnected(t, ctx, env, site.ID, target, result)
+	assertSpringStream(t, ctx, env, site.ID, target)
+}
+
+func assertSpringRuntimeVersions(t *testing.T, ctx context.Context, ctr *springContainer, target springMatrixTarget) {
+	t.Helper()
+	exitCode, output, err := ctr.Exec(ctx, []string{"java", "-version"}, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatalf("inspect Java runtime: %v", err)
+	}
+	var raw bytes.Buffer
+	if _, err := io.Copy(&raw, output); err != nil {
+		t.Fatalf("read Java runtime: %v", err)
+	}
+	if exitCode != 0 || !strings.Contains(raw.String(), `"`+target.javaPrefix) {
+		t.Fatalf("actual Java runtime does not match JDK %d: exit=%d\n%s", target.jdk, exitCode, raw.String())
+	}
+	exitCode, output, err = ctr.Exec(ctx, []string{"jar", "tf", "/opt/noone-spring/app.jar"}, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatalf("inspect application dependencies: %v", err)
+	}
+	var entries bytes.Buffer
+	if _, err := io.Copy(&entries, output); err != nil {
+		t.Fatalf("read application dependencies: %v", err)
+	}
+	dependencies := entries.String()
+	if target.container != "spring_webflux" {
+		manifestReader, err := ctr.CopyFileFromContainer(ctx, "/opt/noone-spring/app.jar")
+		if err != nil {
+			t.Fatalf("inspect Spring MVC application: %v", err)
+		}
+		applicationBytes, err := io.ReadAll(manifestReader)
+		_ = manifestReader.Close()
+		if err != nil {
+			t.Fatalf("read Spring MVC application: %v", err)
+		}
+		application, err := zip.NewReader(bytes.NewReader(applicationBytes), int64(len(applicationBytes)))
+		if err != nil {
+			t.Fatalf("open Spring MVC application: %v", err)
+		}
+		manifestFile, err := application.Open("META-INF/MANIFEST.MF")
+		if err != nil {
+			t.Fatalf("open Spring MVC manifest: %v", err)
+		}
+		manifest, err := io.ReadAll(manifestFile)
+		_ = manifestFile.Close()
+		if err != nil {
+			t.Fatalf("read Spring MVC manifest: %v", err)
+		}
+		if !strings.Contains(string(manifest), "Spring-Version: "+target.frameworkVersion) ||
+			!strings.Contains(string(manifest), "Tomcat-Version: "+target.runtimeVersion) {
+			t.Fatalf("Spring MVC manifest versions do not match %s/%s:\n%s", target.frameworkVersion, target.runtimeVersion, manifest)
+		}
+		t.Logf("actual runtime: JDK %d, Spring %s, Tomcat %s", target.jdk, target.frameworkVersion, target.runtimeVersion)
+		return
+	}
+	for _, artifact := range []string{
+		"spring-core-" + target.frameworkVersion + ".jar",
+		"spring-webflux-" + target.frameworkVersion + ".jar",
+		"spring-boot-" + target.runtimeVersion + ".jar",
+	} {
+		if !strings.Contains(dependencies, artifact) {
+			t.Fatalf("actual dependency %s is missing from Spring WebFlux %s/%s: exit=%d\n%s", artifact, target.frameworkVersion, target.runtimeVersion, exitCode, dependencies)
+		}
+	}
+	reactorNetty := "reactor-netty-" + target.reactorNetty + ".jar"
+	if !strings.Contains(dependencies, reactorNetty) {
+		reactorNetty = "reactor-netty-core-" + target.reactorNetty + ".jar"
+	}
+	if !strings.Contains(dependencies, reactorNetty) {
+		t.Fatalf("actual Reactor Netty %s is missing: exit=%d\n%s", target.reactorNetty, exitCode, dependencies)
+	}
+	t.Logf("actual runtime: JDK %d, Spring %s, Boot %s, Reactor Netty %s", target.jdk, target.frameworkVersion, target.runtimeVersion, target.reactorNetty)
+}
+
+func assertSpringInjectorRegistered(t *testing.T, ctr *springContainer, component string) {
+	t.Helper()
+	response, err := http.Get(ctr.baseURL + "/inject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("injector response: %s", body)
+	logs := readContainerLogs(ctr.DockerContainer)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("%s injector returned HTTP %d: response=%s\n%s", component, response.StatusCode, body, logs)
+	}
+	if strings.Contains(logs, "Exception") || strings.Contains(logs, "context not found") || strings.Contains(logs, "failed") {
+		t.Fatalf("injector registration failed:\n%s", logs)
+	}
+}
+
+func assertSpringConnected(t *testing.T, ctx context.Context, env *testEnv, siteID string, target springMatrixTarget, result *app.ConnectResult) {
+	t.Helper()
+	if !result.AutoCollected || result.InitialSnapshot == nil {
+		t.Fatalf("initial diagnostics missing: auto_collected=%v error=%s", result.AutoCollected, result.AutoCollectErr)
+	}
+	var snapshot diag.SysInfoSnapshot
+	t.Logf("initial diagnostic snapshot: %s", result.InitialSnapshot.BodyJSON)
+	if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	actualMajor := target.classMajor
+	expectedContainer := "Apache Tomcat"
+	if target.container == "spring_webflux" {
+		expectedContainer = "Reactor Netty"
+	}
+	if snapshot.Runtime.Container == nil || *snapshot.Runtime.Container != expectedContainer {
+		t.Fatalf("container = %v, want %s", snapshot.Runtime.Container, expectedContainer)
+	}
+	if snapshot.Runtime.Framework != target.framework {
+		t.Fatalf("framework = %q, want %q", snapshot.Runtime.Framework, target.framework)
+	}
+	if snapshot.Runtime.Language != "java" || !strings.HasPrefix(snapshot.Runtime.LanguageVersion, target.javaPrefix) {
+		t.Fatalf("runtime = %q %q, want Java %q", snapshot.Runtime.Language, snapshot.Runtime.LanguageVersion, target.javaPrefix)
+	}
+	if !strings.HasPrefix(snapshot.Properties["java.version"], target.javaPrefix) {
+		t.Fatalf("properties[java.version] = %q, want %q", snapshot.Properties["java.version"], target.javaPrefix)
+	}
+	jvm := snapshot.Runtime.Details.JVM
+	expectedServletAPI := "javax.servlet"
+	if strings.HasPrefix(target.servletAPI, "jakarta.servlet") {
+		expectedServletAPI = "jakarta.servlet"
+	}
+	if target.container == "spring_webflux" {
+		expectedServletAPI = "none"
+	}
+	if jvm == nil || jvm.ServletAPI == nil || *jvm.ServletAPI != expectedServletAPI || jvm.ClassVersion == nil || !strings.HasPrefix(*jvm.ClassVersion, fmt.Sprintf("%d.", actualMajor)) {
+		t.Fatalf("jvm diagnostics = %+v, want servlet_api=%s class_major=%d", jvm, expectedServletAPI, actualMajor)
+	}
+	if target.container == "spring_webflux" && snapshot.Runtime.SAPIOrHost != "webflux" {
+		t.Fatalf("sapi_or_host = %q, want webflux", snapshot.Runtime.SAPIOrHost)
+	}
+	if target.container == "spring_mvc" && expectedServletAPI == "javax.servlet" && snapshot.Runtime.SAPIOrHost != "servlet-javax" {
+		t.Fatalf("sapi_or_host = %q, want servlet-javax", snapshot.Runtime.SAPIOrHost)
+	}
+	if target.container == "spring_mvc" && expectedServletAPI == "jakarta.servlet" && snapshot.Runtime.SAPIOrHost != "servlet-jakarta" {
+		t.Fatalf("sapi_or_host = %q, want servlet-jakarta", snapshot.Runtime.SAPIOrHost)
+	}
+	stored, err := env.svc.GetSnapshot(ctx, siteID, result.InitialSnapshot.RunID)
+	if err != nil || stored.Runtime != "java" || stored.SummaryText == "" {
+		t.Fatalf("persisted snapshot: stored=%+v err=%v", stored, err)
+	}
+	runtime, err := env.svc.CheckConnection(ctx, app.AdminActor(), siteID)
+	if err != nil || !strings.HasPrefix(runtime, "java ") {
+		t.Fatalf("CheckConnection: runtime=%q err=%v", runtime, err)
+	}
+}
+
+func assertSpringStream(t *testing.T, ctx context.Context, env *testEnv, siteID string, target springMatrixTarget) {
+	t.Helper()
+	if target.container != "spring_webflux" {
+		return
+	}
+	site, err := env.svc.GetSite(ctx, siteID)
+	if err != nil {
+		t.Fatalf("GetSite: %v", err)
+	}
+	if site.Capabilities == nil || !site.Capabilities.Capabilities.WebSocketUpgrade {
+		t.Fatalf("WebFlux WebSocket capability missing: %+v", site.Capabilities)
+	}
+	upgraded, err := env.svc.UpgradeSiteTransport(ctx, app.AdminActor(), siteID, "websocket")
+	if err != nil || upgraded.ActiveTransport != "websocket" {
+		t.Fatalf("UpgradeSiteTransport: result=%+v err=%v", upgraded, err)
+	}
+	runtime, err := env.svc.CheckConnection(ctx, app.AdminActor(), siteID)
+	if err != nil || !strings.HasPrefix(runtime, "java ") {
+		t.Fatalf("CheckConnection over WebSocket: runtime=%q err=%v", runtime, err)
+	}
+	snapshot, _, err := env.svc.CollectSnapshot(ctx, app.AdminActor(), siteID, "spring-webflux-"+target.frameworkVersion)
+	if err != nil || snapshot == nil || snapshot.SummaryText == "" {
+		t.Fatalf("CollectSnapshot over WebSocket: snapshot=%+v err=%v", snapshot, err)
+	}
+	stored, err := env.svc.GetSnapshot(ctx, siteID, snapshot.RunID)
+	if err != nil || stored.SummaryText == "" {
+		t.Fatalf("GetSnapshot over WebSocket: snapshot=%+v err=%v", stored, err)
+	}
+	downgraded, err := env.svc.DowngradeSiteTransport(ctx, app.AdminActor(), siteID)
+	if err != nil || downgraded.ActiveTransport != "unary_http" {
+		t.Fatalf("DowngradeSiteTransport: result=%+v err=%v", downgraded, err)
+	}
+	runtime, err = env.svc.CheckConnection(ctx, app.AdminActor(), siteID)
+	if err != nil || !strings.HasPrefix(runtime, "java ") {
+		t.Fatalf("CheckConnection after downgrade: runtime=%q err=%v", runtime, err)
+	}
+}
+
+type springContainer struct {
+	*testcontainers.DockerContainer
+	baseURL string
+}
+
+func startSpringMatrixContainer(t *testing.T, ctx context.Context, target springMatrixTarget) *springContainer {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("testdata", "spring_matrix"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerfile := filepath.Join(root, "mvc.Dockerfile")
+	if target.container == "spring_webflux" {
+		dockerfile = filepath.Join(root, "webflux.Dockerfile")
+	}
+	df, err := os.ReadFile(dockerfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servletAPI := "javax.servlet"
+	if strings.HasPrefix(target.servletAPI, "jakarta.servlet") {
+		servletAPI = "jakarta.servlet"
+	}
+	javaMajor := target.jdk
+	if target.frameworkVersion[0] < '5' {
+		javaMajor = 6
+	} else if target.frameworkVersion[0] == '5' {
+		javaMajor = 8
+	}
+	content := strings.ReplaceAll(string(df), "${BASE_IMAGE}", target.image)
+	content = strings.ReplaceAll(content, "${MAVEN_IMAGE}", fmt.Sprintf("maven:3.9.11-eclipse-temurin-%d", target.jdk))
+	content = strings.ReplaceAll(content, "${SPRING_VERSION}", target.frameworkVersion)
+	content = strings.ReplaceAll(content, "${RUNTIME_VERSION}", target.runtimeVersion)
+	content = strings.ReplaceAll(content, "${TOMCAT_VERSION}", target.runtimeVersion)
+	content = strings.ReplaceAll(content, "${REACTOR_NETTY_VERSION}", target.reactorNetty)
+	reactorGroup, reactorArtifact := "io.projectreactor.netty", "reactor-netty-http"
+	if strings.HasPrefix(target.reactorNetty, "0.") {
+		reactorArtifact = "reactor-netty"
+		if strings.HasPrefix(target.reactorNetty, "0.7.") {
+			reactorGroup = "io.projectreactor.ipc"
+		}
+	}
+	content = strings.ReplaceAll(content, "${REACTOR_NETTY_GROUP}", reactorGroup)
+	content = strings.ReplaceAll(content, "${REACTOR_NETTY_ARTIFACT}", reactorArtifact)
+	content = strings.ReplaceAll(content, "${JAVA_RELEASE}", fmt.Sprint(javaMajor))
+	digestInput := []byte(content + "\n" + servletAPI)
+	for _, name := range []string{"SpringMvcFixture.java", "SpringMvcPom.xml", "SpringWebFluxFixture.java", "SpringWebFluxPom.xml", "maven-settings.xml"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = bytes.ReplaceAll(data, []byte("@SERVLET_API@"), []byte(servletAPI))
+		digestInput = append(digestInput, data...)
+	}
+	digest := sha256.Sum256(digestInput)
+	repo := "noone-spring-matrix"
+	tag := fmt.Sprintf("%x", digest[:12])
+	req := testcontainers.ContainerRequest{
+		FromDockerfile: testcontainers.FromDockerfile{
+			ContextArchive: springBuildContext(t, root, content, servletAPI),
+			Dockerfile:     "Dockerfile",
+			Repo:           repo,
+			Tag:            tag,
+			KeepImage:      true,
+			BuildLogWriter: os.Stderr,
+		},
+		ExposedPorts: []string{springMatrixPort},
+		WaitingFor: wait.ForHTTP(springMatrixBusinessPath).WithPort(springMatrixPort).
+			WithForcedIPv4LocalHost().WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
+			WithResponseMatcher(springBusinessResponse).WithStartupTimeout(240 * time.Second),
+		Labels: map[string]string{"org.noone.test.scope": "spring-matrix"},
+	}
+	opts := []testcontainers.ContainerCustomizer{
+		testcontainers.WithLogger(tclog.TestLogger(t)),
+		testcontainers.WithImagePlatform("linux/amd64"),
+		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
+	}
+	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
+		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.PortBindings = network.PortMap{network.MustParsePort(springMatrixPort): []network.PortBinding{{HostIP: netip.MustParseAddr("127.0.0.1")}}}
+		}))
+	}
+	ctr, err := testcontainers.Run(ctx, "", opts...)
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatalf("start Spring %s: %v\n%s", target.frameworkVersion, err, readContainerLogs(ctr))
+	}
+	host, err := ctr.Host(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	port, err := ctr.MappedPort(ctx, springMatrixPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(host, port.Port()))
+	return &springContainer{DockerContainer: ctr, baseURL: baseURL}
+}
+
+func springBuildContext(t *testing.T, root, dockerfile, servletAPI string) *bytes.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o600, Size: int64(len(dockerfile))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(dockerfile)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || (filepath.Ext(entry.Name()) != ".java" && !strings.HasSuffix(entry.Name(), "Pom.xml") && entry.Name() != "maven-settings.xml") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(root, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		content = bytes.ReplaceAll(content, []byte("@SERVLET_API@"), []byte(servletAPI))
+		if err := tw.WriteHeader(&tar.Header{Name: entry.Name(), Mode: 0o600, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return bytes.NewReader(buf.Bytes())
+}
+
+func springBusinessResponse(r io.Reader) bool {
+	body, err := io.ReadAll(r)
+	return err == nil && strings.Contains(string(body), `"business_ok":true`)
+}
+
+func assertSpringPostBusinessOK(t *testing.T, endpoint string) {
+	t.Helper()
+	resp, err := http.Post(endpoint, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !springBusinessResponse(resp.Body) {
+		t.Fatalf("business request failed: %s status=%d", endpoint, resp.StatusCode)
+	}
+}
+
+func assertSpringBusinessOK(t *testing.T, endpoint string) {
+	t.Helper()
+	resp, err := http.Get(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !springBusinessResponse(resp.Body) {
+		t.Fatalf("business request failed: %s status=%d", endpoint, resp.StatusCode)
+	}
+}

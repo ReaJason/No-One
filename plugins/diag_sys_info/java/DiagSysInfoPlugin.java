@@ -100,12 +100,22 @@ public final class DiagSysInfoPlugin {
         String javaVer = prop("java.version", "1.5");
         boolean hasJakarta = hasClass("jakarta.servlet.Servlet");
         boolean hasJavax = hasClass("javax.servlet.Servlet");
-        boolean hasWebFlux = hasClass("org.springframework.web.server.WebFilter") || hasClass("reactor.netty.http.server.HttpServer");
+        boolean hasWebFlux = hasClass("org.springframework.web.server.WebFilter")
+                || hasClass("reactor.netty.http.server.HttpServer")
+                || hasClass("reactor.ipc.netty.http.server.HttpServer");
         boolean hasSpring = hasClass("org.springframework.web.servlet.DispatcherServlet");
         boolean hasDubbo = hasClass("org.apache.dubbo.rpc.Filter") || hasClass("com.alibaba.dubbo.rpc.Filter");
         boolean hasWs = hasClass("jakarta.websocket.Session") || hasClass("javax.websocket.Session");
         String framework = hasWebFlux ? "spring-webflux" : (hasSpring ? "spring-mvc" : (hasDubbo ? "dubbo" : (hasJakarta || hasJavax ? "servlet" : "standalone")));
-        String sapi = hasWebFlux ? "webflux" : (hasDubbo ? "dubbo-rpc" : (hasJakarta ? "servlet-jakarta" : (hasJavax ? "servlet-javax" : "jvm-standalone")));
+        if (hasWebFlux && hasSpring) {
+            StringBuilder stack = new StringBuilder();
+            StackTraceElement[] trace = Thread.currentThread().getStackTrace();
+            for (int i = 0; i < trace.length; i++) {
+                stack.append(trace[i].getClassName()).append(';');
+            }
+            framework = stack.indexOf("org.springframework.web.reactive.DispatcherHandler") >= 0 ? "spring-webflux" : "spring-mvc";
+        }
+        String sapi = "spring-webflux".equals(framework) ? "webflux" : (hasDubbo ? "dubbo-rpc" : (hasJakarta ? "servlet-jakarta" : (hasJavax ? "servlet-javax" : "jvm-standalone")));
         String tmpDir = prop("java.io.tmpdir", "/tmp");
         boolean tmpWritable = false;
         try { tmpWritable = new File(tmpDir).canWrite(); } catch (Throwable ignored) {}
@@ -160,15 +170,22 @@ public final class DiagSysInfoPlugin {
         kv(sb, "arch", prop("os.arch", "unknown"), true);
         if (!isHs) {
             sb.append(",\"cpu_cores\":").append(Runtime.getRuntime().availableProcessors());
-            OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
-            if (!isLinux) {
-                double la = probeLoadAvg(osBean);
-                if (la >= 0.0) sb.append(",\"load_avg\":[").append(la).append(']');
+            OperatingSystemMXBean osBean = null;
+            try {
+                osBean = ManagementFactory.getOperatingSystemMXBean();
+            } catch (Throwable t) {
+                warnings.add("host.operating_system:unavailable");
             }
-            long[] osMem = probeOsMem(osBean);
-            if (osMem != null) {
-                if (osMem[0] > 0) sb.append(",\"total_memory_bytes\":").append(osMem[0]);
-                if (osMem[1] >= 0) sb.append(",\"free_memory_bytes\":").append(osMem[1]);
+            if (osBean != null) {
+                if (!isLinux) {
+                    double la = probeLoadAvg(osBean);
+                    if (la >= 0.0) sb.append(",\"load_avg\":[").append(la).append(']');
+                }
+                long[] osMem = probeOsMem(osBean);
+                if (osMem != null) {
+                    if (osMem[0] > 0) sb.append(",\"total_memory_bytes\":").append(osMem[0]);
+                    if (osMem[1] >= 0) sb.append(",\"free_memory_bytes\":").append(osMem[1]);
+                }
             }
         }
         sb.append('}');
@@ -454,8 +471,13 @@ public final class DiagSysInfoPlugin {
     private static String detectContainer() {
         if (prop("catalina.base", "").length() > 0 || hasClass("org.apache.catalina.startup.Tomcat")) return "Apache Tomcat";
         if (prop("jetty.home", "").length() > 0 || hasClass("org.eclipse.jetty.server.Server")) return "Eclipse Jetty";
+        if (prop("weblogic.Name", "").length() > 0 || hasClass("weblogic.Server")) return "WebLogic";
+        if (prop("wlp.install.dir", "").length() > 0) return "Open Liberty";
+        if (prop("was.install.root", "").length() > 0 || hasClass("com.ibm.ws.runtime.component.ApplicationMgr")) return "WebSphere";
+        if (prop("resin.home", "").length() > 0 || hasClass("com.caucho.server.resin.Resin")) return "Resin";
         if (hasClass("io.undertow.Undertow")) return "Undertow";
-        if (hasClass("reactor.netty.http.server.HttpServer")) return "Reactor Netty";
+        if (hasClass("reactor.netty.http.server.HttpServer")
+                || hasClass("reactor.ipc.netty.http.server.HttpServer")) return "Reactor Netty";
         return null;
     }
 

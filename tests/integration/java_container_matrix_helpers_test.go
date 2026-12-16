@@ -1,7 +1,9 @@
 package integration_test
 
 import (
+	"archive/zip"
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,6 +44,7 @@ const (
 	javaMatrixRawWSGateValue     = "live"
 	javaMatrixPort               = "8080/tcp"
 	javaMatrixStartWait          = 240 * time.Second
+	javaMatrixPollInterval       = time.Second
 	javaMatrixJSPWait            = 180 * time.Second
 	javaMatrixExecTimeout        = 15 * time.Second
 	javaMatrixDefaultConcurrency = 2
@@ -51,20 +54,23 @@ const (
 )
 
 const javaMatrixBusinessPage = `<%@ page contentType="application/json; charset=UTF-8" %><%
-out.print("{\"business_ok\":true,\"server\":\"" + getServletContext().getServerInfo() + "\"}");
+out.print("{\"business_ok\":true,\"server\":\"" + application.getServerInfo() + "\"}");
 %>`
 
 type javaMatrixTarget struct {
-	version    string
-	image      string
-	platform   string
-	container  string
-	components []javaMatrixComponent
-	targetJDK  int
-	jakarta    bool
-	javaPrefix string
-	classMajor int
-	servletAPI string
+	version       string
+	image         string
+	platform      string
+	port          string
+	container     string
+	framework     string
+	components    []javaMatrixComponent
+	targetJDK     int
+	jakarta       bool
+	javaPrefix    string
+	classMajor    int
+	servletAPI    string
+	serverVersion string
 }
 
 type javaMatrixComponent struct {
@@ -97,6 +103,8 @@ type javaMatrixContainerSpec struct {
 	logCmd       string
 	files        []testcontainers.ContainerFile
 	extraOpts    []testcontainers.ContainerCustomizer
+	afterStart   func(t *testing.T, ctx context.Context, ctr *javaMatrixContainer)
+	prepare      func(t *testing.T, ctx context.Context, ctr *testcontainers.DockerContainer)
 }
 
 type javaMatrixContainer struct {
@@ -109,9 +117,31 @@ type javaMatrixContainer struct {
 	logCmd       string
 }
 
+func buildJavaMatrixWAR(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("create WAR entry %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("write WAR entry %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close WAR: %v", err)
+	}
+	return buf.Bytes()
+}
+
 func buildJavaMatrixCases(targets []javaMatrixTarget, defaultComponents []javaMatrixComponent) []javaMatrixCase {
 	cases := make([]javaMatrixCase, 0, len(targets)*len(defaultComponents))
 	for _, target := range targets {
+		if target.framework == "" {
+			target.framework = "servlet"
+		}
 		components := target.components
 		if len(components) == 0 {
 			components = defaultComponents
@@ -324,7 +354,7 @@ func javaMatrixConcurrency(t *testing.T, envVar string) int {
 	return n
 }
 
-func javaMatrixWaitHTTP(ctx context.Context, targetURL string, timeout time.Duration, ok func(int) bool) bool {
+func javaMatrixWaitHTTP(ctx context.Context, targetURL string, timeout time.Duration, ok func(*http.Response) bool) bool {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	client := &http.Client{Timeout: javaMatrixExecTimeout}
@@ -335,9 +365,10 @@ func javaMatrixWaitHTTP(ctx context.Context, targetURL string, timeout time.Dura
 		}
 		resp, err := client.Do(req)
 		if err == nil {
+			matched := ok(resp)
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
-			if ok(resp.StatusCode) {
+			if matched {
 				return true
 			}
 		}
@@ -349,7 +380,11 @@ func javaMatrixWaitHTTP(ctx context.Context, targetURL string, timeout time.Dura
 	}
 }
 
-func javaMatrixIsOK(code int) bool { return code == http.StatusOK }
+func javaMatrixIsOK(resp *http.Response) bool { return resp.StatusCode == http.StatusOK }
+
+func javaMatrixBusinessResponseMatcher(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusOK && javaMatrixBusinessResponseOK(resp.Body)
+}
 
 func javaMatrixBusinessResponseOK(r io.Reader) bool {
 	body, err := io.ReadAll(r)
@@ -364,19 +399,38 @@ func startJavaMatrixContainer(
 ) *javaMatrixContainer {
 	t.Helper()
 	businessPath := spec.contextPath + "/" + javaMatrixBusinessName
+	containerPort := target.port
+	if containerPort == "" {
+		containerPort = javaMatrixPort
+	}
 	opts := []testcontainers.ContainerCustomizer{
-		testcontainers.WithExposedPorts(javaMatrixPort),
+		testcontainers.WithExposedPorts(containerPort),
 		testcontainers.WithFiles(spec.files...),
 		testcontainers.WithWaitStrategy(
 			wait.ForHTTP(businessPath).
-				WithPort(javaMatrixPort).
+				WithPort(containerPort).
 				WithForcedIPv4LocalHost().
-				WithStatusCodeMatcher(javaMatrixIsOK).
+				WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
 				WithResponseMatcher(javaMatrixBusinessResponseOK).
 				WithPollInterval(time.Second).
 				WithStartupTimeout(javaMatrixStartWait),
 		),
 		testcontainers.WithLogger(tclog.TestLogger(t)),
+		testcontainers.WithLifecycleHooks(testcontainers.ContainerLifecycleHooks{
+			PostStarts: []testcontainers.ContainerHook{
+				func(ctx context.Context, ctr testcontainers.Container) error {
+					if spec.prepare == nil {
+						return nil
+					}
+					dockerContainer, ok := ctr.(*testcontainers.DockerContainer)
+					if !ok {
+						return fmt.Errorf("java matrix requires a Docker container, got %T", ctr)
+					}
+					spec.prepare(t, ctx, dockerContainer)
+					return nil
+				},
+			},
+		}),
 	}
 	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
 		// Local lab isolation boundary: bind dynamic host ports on loopback only.
@@ -384,7 +438,7 @@ func startJavaMatrixContainer(
 			if hc.PortBindings == nil {
 				hc.PortBindings = network.PortMap{}
 			}
-			hc.PortBindings[network.MustParsePort(javaMatrixPort)] = []network.PortBinding{
+			hc.PortBindings[network.MustParsePort(containerPort)] = []network.PortBinding{
 				{HostIP: netip.MustParseAddr("127.0.0.1")},
 			}
 		}))
@@ -407,11 +461,11 @@ func startJavaMatrixContainer(
 	if host == "localhost" {
 		host = "127.0.0.1"
 	}
-	mappedPort, err := ctr.MappedPort(ctx, javaMatrixPort)
+	mappedPort, err := ctr.MappedPort(ctx, containerPort)
 	if err != nil {
 		t.Fatalf("resolve mapped port for %s: %v", target.image, err)
 	}
-	return &javaMatrixContainer{
+	matrixContainer := &javaMatrixContainer{
 		ctr:          ctr,
 		baseURL:      fmt.Sprintf("http://%s:%s", host, mappedPort.Port()),
 		contextPath:  spec.contextPath,
@@ -420,6 +474,10 @@ func startJavaMatrixContainer(
 		removeUser:   spec.removeUser,
 		logCmd:       spec.logCmd,
 	}
+	if spec.afterStart != nil {
+		spec.afterStart(t, ctx, matrixContainer)
+	}
+	return matrixContainer
 }
 
 func (c *javaMatrixContainer) triggerInjector(t *testing.T, ctx context.Context, jsp string) {
@@ -433,9 +491,69 @@ func (c *javaMatrixContainer) triggerInjector(t *testing.T, ctx context.Context,
 		t.Fatalf("copy injector %s to container: %v", javaMatrixInjectName, err)
 	}
 	defer c.removeFile(remote)
-	if !javaMatrixWaitHTTP(ctx, c.baseURL+c.contextPath+sub+"/"+javaMatrixInjectName, javaMatrixJSPWait, javaMatrixIsOK) {
-		t.Fatalf("injector %s did not return HTTP 200:\n%s", javaMatrixInjectName, c.diagnostics())
+	injectorURL := c.baseURL + c.contextPath + sub + "/" + javaMatrixInjectName
+	waitCtx, cancel := context.WithTimeout(ctx, javaMatrixJSPWait)
+	defer cancel()
+	client := &http.Client{Timeout: javaMatrixExecTimeout}
+	for {
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, injectorURL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("read injector response: %v", readErr)
+			}
+			if resp.StatusCode == http.StatusOK {
+				t.Logf("injector response: %s", body)
+				return
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatalf("injector %s did not return HTTP 200:\n%s", javaMatrixInjectName, c.diagnostics())
+		case <-time.After(time.Second):
+		}
 	}
+}
+
+func (c *javaMatrixContainer) waitLog(ctx context.Context, pattern string, timeout time.Duration) bool {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		logs := readContainerLogs(c.ctr)
+		if strings.Contains(logs, pattern) {
+			return true
+		}
+		select {
+		case <-waitCtx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (c *javaMatrixContainer) execOutput(ctx context.Context, command ...string) (string, error) {
+	execCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	code, out, err := c.ctr.Exec(execCtx, command, tcexec.Multiplexed())
+	if err != nil {
+		return "", err
+	}
+	if out == nil {
+		return "", nil
+	}
+	raw, err := io.ReadAll(out)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return string(raw), fmt.Errorf("command %v exited %d: %s", command, code, strings.TrimSpace(string(raw)))
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 func (c *javaMatrixContainer) removeFile(remote string) {
@@ -523,11 +641,12 @@ func generateJavaMatrixScript(
 		containerName = cfg.container
 	}
 	opts := javagen.JavaOptions{
-		Container:  containerName,
-		Component:  javaMatrixComponentName(tc),
-		TargetJDK:  tc.target.targetJDK,
-		Packer:     "jsp",
-		URLPattern: javaMatrixServletPath,
+		Container:     containerName,
+		Component:     javaMatrixComponentName(tc),
+		TargetJDK:     tc.target.targetJDK,
+		Packer:        "jsp",
+		ServerVersion: tc.target.serverVersion,
+		URLPattern:    javaMatrixServletPath,
 	}
 	if tc.component.rawWS {
 		opts.URLPattern = javaMatrixRawWSPath
@@ -611,8 +730,8 @@ func assertJavaMatrixDiagnostics(t *testing.T, snapshot *diag.SysInfoSnapshot, e
 	if expectedContainer != "" && (snapshot.Runtime.Container == nil || *snapshot.Runtime.Container != expectedContainer) {
 		t.Fatalf("runtime.container = %v, want %s", snapshot.Runtime.Container, expectedContainer)
 	}
-	if snapshot.Runtime.Framework != "servlet" {
-		t.Fatalf("runtime.framework = %q, want servlet", snapshot.Runtime.Framework)
+	if snapshot.Runtime.Framework != tc.target.framework {
+		t.Fatalf("runtime.framework = %q, want %s", snapshot.Runtime.Framework, tc.target.framework)
 	}
 	jvm := snapshot.Runtime.Details.JVM
 	if jvm == nil {
@@ -627,6 +746,15 @@ func assertJavaMatrixDiagnostics(t *testing.T, snapshot *diag.SysInfoSnapshot, e
 	if !strings.HasPrefix(snapshot.Properties["java.version"], tc.target.javaPrefix) {
 		t.Fatalf("properties[java.version] = %q, want prefix %q", snapshot.Properties["java.version"], tc.target.javaPrefix)
 	}
+}
+
+func diagnosticRunDetail(t *testing.T, ctx context.Context, env *testEnv, siteID string) string {
+	t.Helper()
+	runs, err := env.svc.ListRuns(ctx, siteID, 1)
+	if err != nil || len(runs) == 0 {
+		return fmt.Sprintf("ListRuns: %v", err)
+	}
+	return fmt.Sprintf("code=%s detail=%s", runs[0].ErrorCode, runs[0].ErrorDetail)
 }
 
 func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
@@ -673,7 +801,10 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 			}
 			gen := generateJavaMatrixScript(t, ctx, env.svc, site.ID, cfg, tc, wsProfile)
 			ctr.triggerInjector(t, ctx, gen.Content)
-			assertBusinessOK(t, ctr.baseURL+ctr.contextPath+"/"+javaMatrixBusinessName)
+			businessURL := ctr.baseURL + ctr.contextPath + "/" + javaMatrixBusinessName
+			if !javaMatrixWaitHTTP(ctx, businessURL, 15*time.Second, javaMatrixBusinessResponseMatcher) {
+				t.Fatalf("business page after injection failed:\n%s", ctr.diagnostics())
+			}
 
 			endpoint := javaMatrixEndpointURL(ctr, tc)
 			if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
@@ -688,7 +819,7 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 				t.Fatalf("ping runtime = %q, want prefix %q", result.RuntimeReported, wantPrefix)
 			}
 			if !result.AutoCollected || result.InitialSnapshot == nil {
-				t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q\n%s", result.AutoCollected, result.AutoCollectErr, ctr.diagnostics())
+				t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q %s\n%s", result.AutoCollected, result.AutoCollectErr, diagnosticRunDetail(t, ctx, env, site.ID), ctr.diagnostics())
 			}
 			var snapshot diag.SysInfoSnapshot
 			if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {

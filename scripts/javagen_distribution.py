@@ -16,7 +16,7 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 PURL = re.compile(r"^pkg:maven/([^/]+)/([^/@]+)@([^?]+)(?:\?(.*))?$")
 REQUIRED = (
     "class-obf-1.10.1.jar",
-    "memshell-party-server-spring-webflux-3.2.0.jar",
+    "memshell-party-server-spring-webflux-3.4.0-SNAPSHOT.jar",
     "memshell-party-server-xxljob-3.2.0.jar",
     "memshell-party-server-struts2-3.0.0.jar",
 )

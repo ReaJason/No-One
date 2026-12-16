@@ -245,10 +245,11 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
             specializeRawWebSocketCommands(childNode);
         }
-        if (!BASE_INTERNAL.equals(baseInternal) || preferJdkChacha) {
+        if (preferJdkChacha) {
             useJdkChacha(childNode, baseInternal);
         }
         pruneUnreachableMethods(childNode, childMethods);
+        if (!BASE_INTERNAL.equals(baseInternal)) compactPrivateMethodNames(childNode);
         if (BASE_INTERNAL.equals(baseInternal)) {
             inlineAdapterConfigFields(childNode, config, baseInternal);
         }
@@ -789,10 +790,64 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         for (MethodNode method : node.methods) {
             String key = method.name + method.desc;
             if ("<init>".equals(method.name) || "<clinit>".equals(method.name) || reachable.contains(key)) {
+                if ((method.access & Opcodes.ACC_PRIVATE) != 0) method.signature = null;
                 kept.add(method);
             }
         }
         node.methods = kept;
+    }
+
+    private static void compactPrivateMethodNames(ClassNode node) {
+        Map<String, String> names = new HashMap<String, String>();
+        Set<String> occupied = new HashSet<String>();
+        for (MethodNode method : node.methods) {
+            if ((method.access & Opcodes.ACC_PRIVATE) == 0) occupied.add(method.name + method.desc);
+        }
+        int index = 0;
+        for (MethodNode method : node.methods) {
+            if ((method.access & Opcodes.ACC_PRIVATE) == 0 || "<init>".equals(method.name)
+                    || "<clinit>".equals(method.name)) continue;
+            String name;
+            do {
+                name = compactMethodName(index++);
+            } while (occupied.contains(name + method.desc));
+            occupied.add(name + method.desc);
+            names.put(method.name + method.desc, name);
+        }
+        for (MethodNode method : node.methods) {
+            String replacement = names.get(method.name + method.desc);
+            if (replacement != null) method.name = replacement;
+            if (method.instructions == null) continue;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof MethodInsnNode) {
+                    MethodInsnNode call = (MethodInsnNode) insn;
+                    if (!isAdapterOwner(node, call.owner)) continue;
+                    String name = names.get(call.name + call.desc);
+                    if (name != null) call.name = name;
+                } else if (insn instanceof InvokeDynamicInsnNode) {
+                    InvokeDynamicInsnNode dynamic = (InvokeDynamicInsnNode) insn;
+                    for (int argumentIndex = 0; argumentIndex < dynamic.bsmArgs.length; argumentIndex++) {
+                        Object argument = dynamic.bsmArgs[argumentIndex];
+                        if (!(argument instanceof Handle)) continue;
+                        Handle handle = (Handle) argument;
+                        if (!isAdapterOwner(node, handle.getOwner())) continue;
+                        String name = names.get(handle.getName() + handle.getDesc());
+                        if (name == null) continue;
+                        dynamic.bsmArgs[argumentIndex] = new Handle(handle.getTag(), handle.getOwner(), name,
+                                handle.getDesc(), handle.isInterface());
+                    }
+                }
+            }
+        }
+    }
+
+    private static String compactMethodName(int value) {
+        String name = "";
+        do {
+            name = (char) ('a' + value % 26) + name;
+            value = value / 26 - 1;
+        } while (value >= 0);
+        return name;
     }
 
     private static void stripIdentityDecodeCalls(ClassNode node) {

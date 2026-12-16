@@ -108,6 +108,88 @@ class CliGeneratorTest {
     }
 
     @Test
+    void libertyRawWebSocketUsesLibertyChannelAndBufferInterfaces() throws Exception {
+        CliRequest req = baseRequest("websphere", "raw_websocket", "jsp");
+        req.urlPattern = "/ws";
+        req.serverVersion = "Open Liberty";
+        CliResponse response = Main.generate(req);
+        assertEquals(1, response.artifacts.size());
+        Matcher payload = Pattern.compile("(?s)String base64Str = (.*?);\\s*byte\\[\\] bytecode")
+                .matcher(response.artifacts.get(0).content);
+        assertTrue(payload.find(), "JSP must embed its injector class bytes");
+        Matcher literal = Pattern.compile("\"([A-Za-z0-9+/=]*)\"")
+                .matcher(payload.group(1));
+        StringBuilder encoded = new StringBuilder();
+        while (literal.find()) encoded.append(literal.group(1));
+        assertTrue(encoded.length() > 0, "JSP injector Base64 literal missing");
+        byte[] injector = Base64.getDecoder().decode(encoded.toString());
+        byte[] helper = extractEmbeddedHelper(injector);
+        assertNotNull(helper, "JSP injector must embed its Raw WebSocket helper");
+
+        String adapter = extractGuideClass(response.deployGuide, CONNECTOR_CLASS_LINE);
+        assertEquals(adapter + "$RawWsHelper",
+                new org.objectweb.asm.ClassReader(helper).getClassName().replace('/', '.'));
+        java.util.Set<String> strings = classStringConstants(helper);
+        assertTrue(strings.contains("getHttpInboundConnection"));
+        assertTrue(strings.contains("com.ibm.ws.bytebuffer.internal.WsByteBufferPoolManagerImpl"));
+        assertTrue(strings.contains("com.ibm.wsspi.bytebuffer.WsByteBuffer"));
+        assertFalse(strings.contains("com.ibm.wsspi.buffermgmt.WsByteBuffer"));
+        assertEquals(52, (helper[6] & 0xff) << 8 | helper[7] & 0xff);
+    }
+
+    private static byte[] extractEmbeddedHelper(byte[] injector) {
+        byte[][] found = new byte[1][];
+        new org.objectweb.asm.ClassReader(injector).accept(
+                new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                                       String signature, String[] exceptions) {
+                        return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visitLdcInsn(Object value) {
+                                if (!(value instanceof String) || found[0] != null) return;
+                                try {
+                                    byte[] decoded = Base64.getDecoder().decode((String) value);
+                                    java.util.zip.GZIPInputStream input = new java.util.zip.GZIPInputStream(
+                                            new java.io.ByteArrayInputStream(decoded));
+                                    java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+                                    byte[] buffer = new byte[4096];
+                                    for (int count; (count = input.read(buffer)) >= 0; ) {
+                                        output.write(buffer, 0, count);
+                                    }
+                                    input.close();
+                                    byte[] candidate = output.toByteArray();
+                                    if (new org.objectweb.asm.ClassReader(candidate).getClassName().endsWith("$RawWsHelper")) {
+                                        found[0] = candidate;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        };
+                    }
+                }, 0);
+        return found[0];
+    }
+
+    private static java.util.Set<String> classStringConstants(byte[] classBytes) {
+        java.util.Set<String> strings = new java.util.HashSet<>();
+        new org.objectweb.asm.ClassReader(classBytes).accept(
+                new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                                       String signature, String[] exceptions) {
+                        return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visitLdcInsn(Object value) {
+                                if (value instanceof String) strings.add((String) value);
+                            }
+                        };
+                    }
+                }, 0);
+        return strings;
+    }
+
+    @Test
     void explicitClassNameOverridesAdapterWithoutAppendingSuffix() throws Exception {
         System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
         CliRequest req = baseRequest("tomcat", "filter", "jsp");
@@ -353,6 +435,217 @@ class CliGeneratorTest {
         assertEquals(1, r3.artifacts.size());
         assertTrue(r3.deployGuide.contains("JakartaControllerHandler"));
         assertTrue(r3.deployGuide.contains("/api/noone-jakarta"));
+    }
+
+    private static Object allocateWithoutInitialization(Class<?> type) throws Exception {
+        Class<?> unsafeType = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field instance = unsafeType.getDeclaredField("theUnsafe");
+        instance.setAccessible(true);
+        return unsafeType.getMethod("allocateInstance", Class.class).invoke(instance.get(null), type);
+    }
+
+    @Test
+    void springWebFluxWebFilterRegistersInDefaultWebFilterChain() throws Exception {
+        CliRequest request = baseRequest("spring_webflux", "spring_webflux_filter", "class");
+        request.className = "test.webflux.RegisteredWebFilter";
+        CliResponse response = Main.generate(request);
+        byte[] injectorBytes = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        org.objectweb.asm.tree.ClassNode injectorNode = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(injectorBytes).accept(injectorNode, 0);
+        org.objectweb.asm.tree.MethodNode inject = injectorNode.methods.stream()
+                .filter(method -> "inject".equals(method.name)).findFirst().orElseThrow(AssertionError::new);
+        boolean hasFiltersBranch = false;
+        for (org.objectweb.asm.tree.AbstractInsnNode instruction : inject.instructions.toArray()) {
+            if (instruction.getOpcode() == org.objectweb.asm.Opcodes.LDC
+                    && "filters".equals(((org.objectweb.asm.tree.LdcInsnNode) instruction).cst)) {
+                hasFiltersBranch = true;
+            }
+        }
+        assertTrue(hasFiltersBranch);
+        Class<?> injectorType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(injectorBytes);
+
+        org.springframework.web.server.WebHandler business = exchange -> reactor.core.publisher.Mono.empty();
+        org.springframework.web.server.handler.FilteringWebHandler handler =
+                new org.springframework.web.server.handler.FilteringWebHandler(business,
+                        java.util.Collections.singletonList((exchange, chain) -> chain.filter(exchange)));
+        Object injector = allocateWithoutInitialization(injectorType);
+        Class<?> registeredType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(com.reajason.javaweb.utils.CommonUtil.gzipDecompress(Base64.getDecoder().decode(
+                (String) injectorType.getMethod("getBase64String").invoke(injector))));
+        org.springframework.web.server.WebFilter registered =
+                (org.springframework.web.server.WebFilter) registeredType.getDeclaredConstructor().newInstance();
+        injectorType.getMethod("inject", org.springframework.web.server.handler.FilteringWebHandler.class, Object.class)
+                .invoke(injector, handler, registered);
+
+        assertEquals(2, handler.getFilters().size());
+        assertSame(registered, handler.getFilters().get(0));
+        injectorType.getMethod("inject", org.springframework.web.server.handler.FilteringWebHandler.class, Object.class)
+                .invoke(injector, handler, registered);
+        assertEquals(2, handler.getFilters().size());
+    }
+
+    @Test
+    void springWebFluxHandlerMethodRegistersThroughErasedSpringSignature() throws Exception {
+        CliRequest request = baseRequest("spring_webflux", "spring_webflux_handler_method", "class");
+        request.className = "test.webflux.RegisteredHandlerMethod";
+        request.urlPattern = "/noone-handler-method";
+        CliResponse response = Main.generate(request);
+        byte[] injectorBytes = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        org.objectweb.asm.tree.ClassNode injectorNode = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(injectorBytes).accept(injectorNode, 0);
+        for (org.objectweb.asm.tree.MethodNode method : injectorNode.methods) {
+            for (org.objectweb.asm.tree.AbstractInsnNode instruction : method.instructions) {
+                if (!(instruction instanceof org.objectweb.asm.tree.MethodInsnNode)) continue;
+                org.objectweb.asm.tree.MethodInsnNode call = (org.objectweb.asm.tree.MethodInsnNode) instruction;
+                assertFalse("registerMapping".equals(call.name), call.owner + "." + call.name + call.desc);
+            }
+        }
+        Class<?> injectorType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(injectorBytes);
+        Object injector = allocateWithoutInitialization(injectorType);
+        Class<?> shellType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(com.reajason.javaweb.utils.CommonUtil.gzipDecompress(Base64.getDecoder().decode(
+                (String) injectorType.getMethod("getBase64String").invoke(injector))));
+        Object shell = shellType.getDeclaredConstructor().newInstance();
+
+        org.springframework.context.support.StaticApplicationContext context =
+                new org.springframework.context.support.StaticApplicationContext();
+        context.refresh();
+        org.springframework.web.reactive.result.method.annotation.RequestMappingHandlerMapping mapping =
+                new org.springframework.web.reactive.result.method.annotation.RequestMappingHandlerMapping();
+        mapping.setApplicationContext(context);
+        mapping.afterPropertiesSet();
+        context.getBeanFactory().registerSingleton("requestMappingHandlerMapping", mapping);
+        org.springframework.web.reactive.DispatcherHandler dispatcher =
+                new org.springframework.web.reactive.DispatcherHandler(context);
+        org.springframework.web.server.handler.FilteringWebHandler filteringWebHandler =
+                new org.springframework.web.server.handler.FilteringWebHandler(dispatcher, java.util.Collections.emptyList());
+        injectorType.getMethod("inject", Object.class, Object.class)
+                .invoke(injector, filteringWebHandler, shell);
+
+        assertTrue(mapping.getHandlerMethods().keySet().stream().anyMatch(info ->
+                info.toString().contains(request.urlPattern)));
+        injectorType.getMethod("inject", Object.class, Object.class)
+                .invoke(injector, filteringWebHandler, shell);
+        assertEquals(1, mapping.getHandlerMethods().size());
+    }
+
+    @Test
+    void springWebFluxHandlerFunctionRegistersWithoutPathPatternParser() throws Exception {
+        CliRequest request = baseRequest("spring_webflux", "spring_webflux_handler_function", "class");
+        request.className = "test.webflux.RegisteredHandlerFunction";
+        request.urlPattern = "/noone-handler-function";
+        CliResponse response = Main.generate(request);
+        byte[] injectorBytes = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        org.objectweb.asm.tree.ClassNode injectorNode = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(injectorBytes).accept(injectorNode, 0);
+        boolean hasRoute = false;
+        boolean hasComposition = false;
+        for (org.objectweb.asm.tree.MethodNode method : injectorNode.methods) {
+            for (org.objectweb.asm.tree.AbstractInsnNode instruction : method.instructions) {
+                if (!(instruction instanceof org.objectweb.asm.tree.MethodInsnNode)) continue;
+                org.objectweb.asm.tree.MethodInsnNode call = (org.objectweb.asm.tree.MethodInsnNode) instruction;
+                if ("getPathPatternParser".equals(call.name)) {
+                    assertFalse(method.tryCatchBlocks.isEmpty(), "getPathPatternParser must be guarded by try/catch");
+                }
+                hasRoute |= "org/springframework/web/reactive/function/server/RouterFunctions".equals(call.owner)
+                        && "route".equals(call.name);
+                hasComposition |= "andOther".equals(call.name);
+            }
+        }
+        assertTrue(hasRoute);
+        assertTrue(hasComposition);
+        Class<?> injectorType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(injectorBytes);
+        Object injector = allocateWithoutInitialization(injectorType);
+        Class<?> shellType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(com.reajason.javaweb.utils.CommonUtil.gzipDecompress(Base64.getDecoder().decode(
+                (String) injectorType.getMethod("getBase64String").invoke(injector))));
+        Object shell = shellType.getDeclaredConstructor().newInstance();
+
+        org.springframework.web.reactive.function.server.RouterFunction<?> business =
+                org.springframework.web.reactive.function.server.RouterFunctions.route(
+                        org.springframework.web.reactive.function.server.RequestPredicates.path("/business"),
+                        serverRequest -> org.springframework.web.reactive.function.server.ServerResponse.ok().build());
+        org.springframework.web.reactive.function.server.support.RouterFunctionMapping mapping =
+                new org.springframework.web.reactive.function.server.support.RouterFunctionMapping(business);
+        org.springframework.context.support.StaticApplicationContext context =
+                new org.springframework.context.support.StaticApplicationContext();
+        context.refresh();
+        context.getBeanFactory().registerSingleton("routerFunctionMapping", mapping);
+        org.springframework.web.reactive.DispatcherHandler dispatcher =
+                new org.springframework.web.reactive.DispatcherHandler(context);
+        org.springframework.web.server.handler.FilteringWebHandler filteringWebHandler =
+                new org.springframework.web.server.handler.FilteringWebHandler(dispatcher, java.util.Collections.emptyList());
+        injectorType.getMethod("inject", Object.class, Object.class)
+                .invoke(injector, filteringWebHandler, shell);
+
+        assertNotSame(business, mapping.getRouterFunction());
+    }
+
+    public static final class RequestCounter extends io.netty.channel.ChannelInboundHandlerAdapter {
+        static final java.util.concurrent.atomic.AtomicInteger INBOUND_REQUESTS = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public void channelRead(io.netty.channel.ChannelHandlerContext context, Object message) throws Exception {
+            if (message instanceof io.netty.handler.codec.http.HttpRequest) INBOUND_REQUESTS.incrementAndGet();
+            super.channelRead(context, message);
+        }
+    }
+
+    @Test
+    void springWebFluxNettyHandlerPreservesDefaultPipeline() throws Exception {
+        CliRequest request = baseRequest("spring_webflux", "spring_webflux_netty_handler", "class");
+        request.className = "test.webflux.RegisteredNettyHandler";
+        CliResponse response = Main.generate(request);
+        byte[] injectorBytes = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        org.objectweb.asm.tree.ClassNode injectorNode = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(injectorBytes).accept(injectorNode, 0);
+        assertTrue(injectorNode.methods.stream().anyMatch(method -> "inject".equals(method.name)));
+        Class<?> injectorType = new ClassLoader(CliGeneratorTest.class.getClassLoader()) {
+            Class<?> define(byte[] bytes) {
+                return defineClass(null, bytes, 0, bytes.length);
+            }
+        }.define(injectorBytes);
+        Object injector = allocateWithoutInitialization(injectorType);
+        reactor.netty.DisposableServer server = reactor.netty.http.server.HttpServer.create().host("127.0.0.1").port(0)
+                .handle((httpRequest, httpResponse) -> httpResponse.sendString(reactor.core.publisher.Mono.just("business")))
+                .bindNow();
+        Object threadHolder = new Object() {
+            @SuppressWarnings("unused")
+            final Object val$disposableServer = server;
+        };
+        try {
+            RequestCounter.INBOUND_REQUESTS.set(0);
+            java.lang.reflect.Field handlerClass = injectorType.getDeclaredField("handlerClass");
+            handlerClass.setAccessible(true);
+            handlerClass.set(injector, RequestCounter.class);
+            injectorType.getMethod("inject", Object.class).invoke(injector, threadHolder);
+            assertEquals("business", reactor.netty.http.client.HttpClient.newConnection().host("127.0.0.1").port(server.port()).get().uri("/business")
+                    .responseContent().aggregate().asString().block());
+            assertEquals(1, RequestCounter.INBOUND_REQUESTS.get());
+        } finally {
+            server.disposeNow();
+        }
     }
 
     @Test

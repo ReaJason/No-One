@@ -6,7 +6,6 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
-
 public class NoOneSpringWebFluxHandlerFunctionAdapter extends NoOneWebFluxAdapterBase
         implements HandlerFunction<ServerResponse> {
 
@@ -16,7 +15,7 @@ public class NoOneSpringWebFluxHandlerFunctionAdapter extends NoOneWebFluxAdapte
 
     @Override
     public Mono<ServerResponse> handle(ServerRequest request) {
-        ServerWebExchange exchange = request.exchange();
+        ServerWebExchange exchange = (ServerWebExchange) reflect(request, request.getClass(), "exchange", new Object[0]);
         if (!matchesTrafficWebFlux(exchange)) {
             return ServerResponse.notFound().build();
         }

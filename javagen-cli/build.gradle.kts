@@ -29,6 +29,13 @@ java {
 
 repositories {
     mavenCentral()
+    maven {
+        url = uri("https://central.sonatype.com/repository/maven-snapshots/")
+        mavenContent {
+            snapshotsOnly()
+        }
+    }
+    maven { url = uri("https://maven.aliyun.com/repository/central") }
 }
 
 dependencyLocking {
@@ -40,7 +47,22 @@ configurations.testRuntimeClasspath {
     exclude(group = "io.github.reajason", module = "memshell-party-stub-tomcat")
 }
 
-val memshellPartyVersion = "3.3.1"
+configurations {
+    create("nettyLatestTestImplementation") {
+        extendsFrom(configurations.testImplementation.get())
+    }
+    create("nettyLatestTestRuntimeOnly") {
+        extendsFrom(configurations.testRuntimeOnly.get())
+    }
+    create("nettyLatestTestRuntimeClasspath") {
+        extendsFrom(
+            configurations["nettyLatestTestImplementation"],
+            configurations["nettyLatestTestRuntimeOnly"],
+        )
+    }
+}
+
+val memshellPartyVersion = "3.4.0-SNAPSHOT"
 
 dependencies {
     implementation(platform("io.github.reajason:memshell-party-bom:$memshellPartyVersion"))
@@ -61,6 +83,7 @@ dependencies {
     compileOnly("org.springframework:spring-webmvc:5.3.39")
     compileOnly("org.springframework:spring-webflux:5.3.39")
     compileOnly("io.projectreactor:reactor-core:3.5.20")
+    compileOnly("io.projectreactor.netty:reactor-netty-core:1.1.25")
     compileOnly("io.netty:netty-codec-http:4.1.115.Final")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
@@ -71,7 +94,9 @@ dependencies {
     testImplementation("org.springframework:spring-webmvc:5.3.39")
     testImplementation("org.springframework:spring-webflux:5.3.39")
     testImplementation("io.projectreactor:reactor-core:3.5.20")
-    testImplementation("io.projectreactor.netty:reactor-netty-http:1.1.25")
+    testImplementation("io.projectreactor.netty:reactor-netty-http:1.0.39")
+    testImplementation("org.springframework.boot:spring-boot:2.7.18")
+    "nettyLatestTestImplementation"("io.projectreactor.netty:reactor-netty-http:1.1.25")
     testImplementation("org.apache.tomcat.embed:tomcat-embed-core:9.0.98")
     testImplementation("org.eclipse.jetty:jetty-server:9.4.54.v20240208")
     testImplementation("org.eclipse.jetty:jetty-servlet:9.4.54.v20240208")
@@ -260,6 +285,8 @@ tasks.named("processTestResources") {
 
 tasks.test {
     useJUnitPlatform()
+    exclude("com/noone/javagen/adapter/NoOneNettyStreamRegressionTest*")
+    exclude("com/noone/javagen/adapter/NoOneWebFluxGrpcRegressionTest*")
     jvmArgs(
         "--add-exports", "java.xml/com.sun.org.apache.xalan.internal.xsltc.trax=ALL-UNNAMED",
         "--add-exports", "java.xml/com.sun.org.apache.xalan.internal.xsltc.runtime=ALL-UNNAMED",
@@ -268,6 +295,35 @@ tasks.test {
         "--add-opens", "java.base/java.lang=ALL-UNNAMED",
     )
 }
+
+configurations.named("nettyLatestTestRuntimeClasspath") {
+    val latestModules = setOf("reactor-netty-http", "reactor-netty-core")
+    resolutionStrategy.eachDependency {
+        if (requested.group == "io.projectreactor.netty" && requested.name in latestModules) {
+            useVersion("1.1.25")
+        }
+    }
+}
+
+val nettyLatestTest = tasks.register<Test>("nettyLatestTest") {
+    group = "verification"
+    description = "Runs HTTP/2 integration tests with Reactor Netty 1.1"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.main.get().output + sourceSets.test.get().output + configurations["nettyLatestTestRuntimeClasspath"]
+    useJUnitPlatform()
+    include("com/noone/javagen/adapter/NoOneNettyStreamRegressionTest*")
+    include("com/noone/javagen/adapter/NoOneWebFluxGrpcRegressionTest*")
+    jvmArgs(
+        "--add-exports", "java.xml/com.sun.org.apache.xalan.internal.xsltc.trax=ALL-UNNAMED",
+        "--add-exports", "java.xml/com.sun.org.apache.xalan.internal.xsltc.runtime=ALL-UNNAMED",
+        "--add-opens", "java.xml/com.sun.org.apache.xalan.internal.xsltc=ALL-UNNAMED",
+        "--add-opens", "java.base/java.util=ALL-UNNAMED",
+        "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+    )
+}
+
+tasks.check { dependsOn(nettyLatestTest) }
+tasks.test { finalizedBy(nettyLatestTest) }
 
 val runtimeSbom by tasks.registering(CyclonedxDirectTask::class) {
     group = "distribution"

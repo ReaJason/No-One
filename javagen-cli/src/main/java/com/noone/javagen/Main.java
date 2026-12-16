@@ -282,6 +282,22 @@ public class Main {
             toolConfig.setFallbackBody(valueOrDefault(responseSpec.fallbackBody, "{\"status\":\"ok\"}"));
         }
         MemShellResult result = generateConnector(config, injectorConfig, toolConfig);
+        if ("websphere".equals(server.toLowerCase(Locale.ROOT))
+                && req.serverVersion != null && req.serverVersion.toLowerCase(Locale.ROOT).contains("liberty")
+                && (ShellType.RAW_WEBSOCKET.equals(componentType) || ShellType.JAKARTA_RAW_WEBSOCKET.equals(componentType))) {
+            byte[] helper = LibertyRawWsHelperGenerator.getBytes(
+                    result.getShellClassName() + "$RawWsHelper", config);
+            result.getInjectorConfig().setHelperClassBytes(helper);
+            result.setHelperBytes(helper);
+            byte[] injector = new com.reajason.javaweb.memshell.generator.InjectorGenerator(
+                    result.getShellConfig(), result.getInjectorConfig()).generate();
+            result.setInjectorBytes(injector);
+            result.setInjectorSize(injector.length);
+            result.setInjectorBytesBase64Str(Base64.getEncoder().encodeToString(injector));
+            result.setHelperClassName(result.getShellClassName() + "$RawWsHelper");
+            result.setHelperSize(helper.length);
+            result.setHelperBytesBase64Str(Base64.getEncoder().encodeToString(helper));
+        }
 
         CliResponse resp = new CliResponse();
         resp.connectorSha256 = connectorSha;

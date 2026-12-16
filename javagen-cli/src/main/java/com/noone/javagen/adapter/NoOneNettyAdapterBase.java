@@ -1157,7 +1157,7 @@ private static final int HEADER_BYTES = 56;
             if ("header".equalsIgnoreCase(responseCarrier)) response.headers().set(cfgRespCarrierField(), responseHeaderValue);
             else response.headers().set(HttpHeaderNames.SET_COOKIE, cfgRespCarrierField() + "=" + responseHeaderValue + "; Path=/; HttpOnly");
         }
-        ctx.writeAndFlush(response);
+        flushNettyResponse(ctx, response);
     }
     protected byte[] encodeNettyResponseRaw(byte[] wire, HttpRequest request) {
         return encodeConfiguredPayload(wire, null);
@@ -1214,7 +1214,7 @@ private static final int HEADER_BYTES = 56;
         if (!cfgRespHasCacheControl()) response.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store");
         String[] headers = cfgRespHeaders();
         for (int i = 0; headers != null && i + 1 < headers.length; i += 2) response.headers().set(headers[i], headers[i + 1]);
-        ctx.writeAndFlush(response);
+        flushNettyResponse(ctx, response);
     }
     private void writeNettyResponseHeaderBody(ChannelHandlerContext ctx, int status, String value) {
         FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(status), Unpooled.wrappedBuffer(new byte[0]));
@@ -1224,7 +1224,7 @@ private static final int HEADER_BYTES = 56;
         String[] headers = cfgRespHeaders();
         for (int i = 0; headers != null && i + 1 < headers.length; i += 2) response.headers().set(headers[i], headers[i + 1]);
         response.headers().set(cfgRespCarrierField(), value);
-        ctx.writeAndFlush(response);
+        flushNettyResponse(ctx, response);
     }
     private void writeNettyResponseCookieBody(ChannelHandlerContext ctx, int status, String value) {
         FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(status), Unpooled.wrappedBuffer(new byte[0]));
@@ -1234,7 +1234,11 @@ private static final int HEADER_BYTES = 56;
         String[] headers = cfgRespHeaders();
         for (int i = 0; headers != null && i + 1 < headers.length; i += 2) response.headers().set(headers[i], headers[i + 1]);
         response.headers().set(HttpHeaderNames.SET_COOKIE, cfgRespCarrierField() + "=" + value + "; Path=/; HttpOnly");
+        flushNettyResponse(ctx, response);
+    }
+    private static void flushNettyResponse(ChannelHandlerContext ctx, FullHttpResponse response) {
         ctx.writeAndFlush(response);
+        if (!ctx.channel().config().isAutoRead()) ctx.read();
     }
     protected static byte[] decodeHex(String hex, int expected) {
         if (hex == null || hex.length() != expected * 2) {

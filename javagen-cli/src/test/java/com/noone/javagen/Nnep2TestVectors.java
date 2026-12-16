@@ -10,7 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import javax.crypto.Mac;
-import javax.crypto.spec.ChaCha20ParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 public final class Nnep2TestVectors {
@@ -260,12 +259,62 @@ public final class Nnep2TestVectors {
         }
     }
 
-    private static byte[] chacha(byte[] source, int offset, int length, byte[] key, byte[] nonce)
-            throws GeneralSecurityException {
-        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("ChaCha20");
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "ChaCha20"),
-                new ChaCha20ParameterSpec(nonce, 1));
-        return cipher.doFinal(source, offset, length);
+    private static byte[] chacha(byte[] source, int offset, int length, byte[] key, byte[] nonce) {
+        byte[] result = new byte[length];
+        int[] state = new int[16];
+        int[] working = new int[16];
+        state[0] = 0x61707865;
+        state[1] = 0x3320646e;
+        state[2] = 0x79622d32;
+        state[3] = 0x6b206574;
+        for (int index = 0; index < 8; index++) state[index + 4] = readLittleInt(key, index * 4);
+        state[13] = readLittleInt(nonce, 0);
+        state[14] = readLittleInt(nonce, 4);
+        state[15] = readLittleInt(nonce, 8);
+        byte[] block = new byte[64];
+        for (int blockOffset = 0; blockOffset < length; blockOffset += 64) {
+            state[12] = 1 + blockOffset / 64;
+            System.arraycopy(state, 0, working, 0, 16);
+            for (int round = 0; round < 10; round++) {
+                quarterRound(working, 0, 4, 8, 12);
+                quarterRound(working, 1, 5, 9, 13);
+                quarterRound(working, 2, 6, 10, 14);
+                quarterRound(working, 3, 7, 11, 15);
+                quarterRound(working, 0, 5, 10, 15);
+                quarterRound(working, 1, 6, 11, 12);
+                quarterRound(working, 2, 7, 8, 13);
+                quarterRound(working, 3, 4, 9, 14);
+            }
+            for (int index = 0; index < 16; index++) writeLittleInt(block, index * 4, working[index] + state[index]);
+            int count = Math.min(64, length - blockOffset);
+            for (int index = 0; index < count; index++) {
+                result[blockOffset + index] = (byte) (source[offset + blockOffset + index] ^ block[index]);
+            }
+        }
+        return result;
+    }
+
+    private static void quarterRound(int[] state, int first, int second, int third, int fourth) {
+        state[first] += state[second];
+        state[fourth] = Integer.rotateLeft(state[fourth] ^ state[first], 16);
+        state[third] += state[fourth];
+        state[second] = Integer.rotateLeft(state[second] ^ state[third], 12);
+        state[first] += state[second];
+        state[fourth] = Integer.rotateLeft(state[fourth] ^ state[first], 8);
+        state[third] += state[fourth];
+        state[second] = Integer.rotateLeft(state[second] ^ state[third], 7);
+    }
+
+    private static int readLittleInt(byte[] value, int offset) {
+        return (value[offset] & 255) | ((value[offset + 1] & 255) << 8)
+                | ((value[offset + 2] & 255) << 16) | ((value[offset + 3] & 255) << 24);
+    }
+
+    private static void writeLittleInt(byte[] value, int offset, int number) {
+        value[offset] = (byte) number;
+        value[offset + 1] = (byte) (number >>> 8);
+        value[offset + 2] = (byte) (number >>> 16);
+        value[offset + 3] = (byte) (number >>> 24);
     }
 
     private static byte[] hmac(byte[] key, byte[] data) throws GeneralSecurityException {
