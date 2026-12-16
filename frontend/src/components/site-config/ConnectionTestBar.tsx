@@ -102,12 +102,8 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
       {errorInfo ? (
         <ErrorFeedbackPanel error={errorInfo} compact />
       ) : (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-3 text-xs text-destructive">
-          <HugeiconsIcon
-            icon={AlertCircleIcon}
-            strokeWidth={2}
-            className="mt-0.5 size-3.5 shrink-0"
-          />
+        <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/5 p-3 text-xs text-destructive">
+          <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4 shrink-0" />
           <span className="break-words">{state.errorText}</span>
         </div>
       )}

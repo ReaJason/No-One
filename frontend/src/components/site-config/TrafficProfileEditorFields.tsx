@@ -648,7 +648,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <EmptyState size="row" className="px-0" title={t('tp.match_empty')} />
             ) : (
               <div className="flex flex-col gap-2" data-testid="tp-match-rules-list">
-                <div className="grid grid-cols-12 items-center gap-1 px-0.5 text-[10px] font-medium text-muted-foreground">
+                <div className="grid grid-cols-12 items-center gap-1 px-1 text-[10px] font-medium text-muted-foreground">
                   <span className="col-span-3">{t('tp.match_location')}</span>
                   <span className="col-span-3">{t('tp.match_name')}</span>
                   <span className="col-span-2">{t('tp.match_op')}</span>
@@ -803,10 +803,12 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1">
           <Textarea
             className="min-h-48 font-mono text-[11px]"
             data-testid="traffic-profile-editor"
+            aria-invalid={Boolean(jsonError) || undefined}
+            aria-describedby={jsonError ? 'traffic-profile-json-error' : undefined}
             readOnly={readOnly}
             value={rawJSON}
             onChange={(e) => onChangeRawJSON(e.target.value)}
@@ -814,15 +816,13 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           />
           {jsonError && (
             <div
+              id="traffic-profile-json-error"
+              role="alert"
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
               data-testid="traffic-profile-json-error"
             >
               <span className="flex min-w-0 flex-1 items-start gap-2">
-                <HugeiconsIcon
-                  icon={AlertCircleIcon}
-                  strokeWidth={2}
-                  className="mt-0.5 size-3.5 shrink-0"
-                />
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4 shrink-0" />
                 <span className="break-words">
                   {t('tp.json_error_title')}: {jsonError}
                 </span>

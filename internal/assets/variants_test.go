@@ -1,0 +1,302 @@
+package assets
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestParseRuntimeVersion(t *testing.T) {
+	cases := []struct {
+		runtime  string
+		raw      string
+		wantMaj  int
+		wantMin  int
+		wantCore bool
+	}{
+		{"java", "1.5.0_22", 5, 0, false},
+		{"java", "1.8.0_381", 8, 0, false},
+		{"java", "11.0.24", 11, 0, false},
+		{"java", "17.0.17", 17, 0, false},
+		{"java", "21.0.5+11-LTS", 21, 0, false},
+		{"java", "27-ea", 27, 0, false},
+		{"dotnet", "2.0.50727.8974", 2, 0, false},
+		{"dotnet", "4.0.30319.42000", 4, 0, false},
+		{"dotnet", ".NET Framework 4.8.9181.0", 4, 8, false},
+		{"dotnet", "Mono 6.12.0.200", 6, 12, false},
+		{"dotnet", ".NET Core 3.1.32", 3, 1, true},
+		{"dotnet", "6.0.32", 6, 0, true},
+		{"dotnet", ".NET 8.0.10", 8, 0, true},
+		{"dotnet", "8.0.10", 8, 0, true},
+		{"php", "5.3.29", 5, 3, false},
+		{"php", "7.4.33", 7, 4, false},
+		{"php", "8.3.12-alpine", 8, 3, false},
+		{"nodejs", "v16.20.2", 16, 20, false},
+		{"nodejs", "v20.17.0", 20, 17, false},
+		{"nodejs", "v22.23.5", 22, 23, false},
+		{"asp", "JScript 5.6", 5, 6, false},
+		{"asp", "JScript 5.8.16384", 5, 8, false},
+		{"nodejs", "test", 0, 0, false},
+	}
+
+	for _, tc := range cases {
+		maj, minorVer, isCore := ParseRuntimeVersion(tc.runtime, tc.raw)
+		if maj != tc.wantMaj || minorVer != tc.wantMin || isCore != tc.wantCore {
+			t.Errorf("ParseRuntimeVersion(%q, %q) = (%d, %d, %v), want (%d, %d, %v)",
+				tc.runtime, tc.raw, maj, minorVer, isCore, tc.wantMaj, tc.wantMin, tc.wantCore)
+		}
+	}
+}
+
+func TestNormalizeOSFamily(t *testing.T) {
+	cases := []struct {
+		osName  string
+		pathSep string
+		want    string
+	}{
+		{"Linux", "/", OSLinux},
+		{"Linux 6.6.12-linuxkit #1 SMP", "/", OSLinux},
+		{"Windows 11", `\`, OSWindows},
+		{"Windows_NT", `\`, OSWindows},
+		{"WINNT", `\`, OSWindows},
+		{"win32", `\`, OSWindows},
+		{"Mac OS X", "/", OSDarwin},
+		{"darwin", "/", OSDarwin},
+		{"Unix 6.6.12.0", "/", OSUnix},
+		{"FreeBSD", "/", OSUnix},
+		{"", `\`, OSWindows},
+		{"", "/", OSUnix},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		if got := NormalizeOSFamily(tc.osName, tc.pathSep); got != tc.want {
+			t.Errorf("NormalizeOSFamily(%q, %q) = %q, want %q", tc.osName, tc.pathSep, got, tc.want)
+		}
+	}
+}
+
+func TestResolvePluginArtifactSelectionMatrix(t *testing.T) {
+	cases := []struct {
+		name        string
+		pluginID    string
+		target      TargetProfile
+		wantVariant string
+	}{
+		{
+			name:        "java unknown target falls back to java5-universal",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("java", "", "", "", ""),
+			wantVariant: "java5-universal",
+		},
+		{
+			name:        "java 1.6 on linux falls back to java5-universal",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("java", "Linux", "/", "1.6.0_45", ""),
+			wantVariant: "java5-universal",
+		},
+		{
+			name:        "java 1.8 on linux selects java8-unix for fs.manager",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("java", "Linux", "/", "1.8.0_381", ""),
+			wantVariant: "java8-unix",
+		},
+		{
+			name:        "java 17 on linux selects java11-unix for fs.manager",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("java", "Linux", "/", "17.0.17", ""),
+			wantVariant: "java11-unix",
+		},
+		{
+			name:        "java 21 on windows selects java11-windows for cmd.exec",
+			pluginID:    PluginIDCmdExec,
+			target:      BuildTargetProfile("java", "Windows Server 2022", `\`, "21.0.4", ""),
+			wantVariant: "java11-windows",
+		},
+		{
+			name:        "java 8 on linux selects java8-linux for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("java", "Linux", "/", "1.8.0_381", ""),
+			wantVariant: "java8-linux",
+		},
+		{
+			name:        "java 17 on linux selects java11-linux for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("java", "Linux", "/", "17.0.17", ""),
+			wantVariant: "java11-linux",
+		},
+		{
+			name:        "java 17 on darwin selects java11-unix for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("java", "Mac OS X", "/", "17.0.17", ""),
+			wantVariant: "java11-unix",
+		},
+		{
+			name:        "java 11 on windows selects java11-windows for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("java", "Windows 10", `\`, "11.0.22", ""),
+			wantVariant: "java11-windows",
+		},
+		{
+			name:        "dotnet framework 4.8 on windows keeps net35-universal",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("dotnet", "Microsoft Windows NT 10.0", `\`, "4.0.30319.42000", "appdomain_mem"),
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "mono 6.12 on linux keeps net35-universal",
+			pluginID:    PluginIDCmdExec,
+			target:      BuildTargetProfile("dotnet", "Linux", "/", "Mono 6.12.0", "appdomain_mem"),
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "dotnet 8 on unix handshake selects net8-unix",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("dotnet", "Unix 6.6.12", "/", "8.0.10", "collectible_alc"),
+			wantVariant: "net8-unix",
+		},
+		{
+			name:        "dotnet 8 on linux selects net8-linux for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("dotnet", "Linux 6.6.12", "/", ".NET 8.0.10", "collectible_alc"),
+			wantVariant: "net8-linux",
+		},
+		{
+			name:        "dotnet 8 on windows selects net8-windows",
+			pluginID:    PluginIDCmdExec,
+			target:      BuildTargetProfile("dotnet", "Microsoft Windows NT 10.0.20348.0", `\`, "8.0.10", "collectible_alc"),
+			wantVariant: "net8-windows",
+		},
+		{
+			name:        "php 5.6 on linux keeps php53-universal",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("php", "Linux", "/", "5.6.40", ""),
+			wantVariant: "php53-universal",
+		},
+		{
+			name:        "php 8.3 on linux selects php80-linux for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("php", "Linux", "/", "8.3.6", ""),
+			wantVariant: "php80-linux",
+		},
+		{
+			name:        "php 8.2 on windows selects php80-windows for cmd.exec",
+			pluginID:    PluginIDCmdExec,
+			target:      BuildTargetProfile("php", "WINNT", `\`, "8.2.10", ""),
+			wantVariant: "php80-windows",
+		},
+		{
+			name:        "nodejs 16 on linux keeps node16-universal",
+			pluginID:    PluginIDFsManager,
+			target:      BuildTargetProfile("nodejs", "linux", "/", "v16.20.2", "vm_context"),
+			wantVariant: "node16-universal",
+		},
+		{
+			name:        "nodejs 22 on linux selects node20-linux for sys.proc_net",
+			pluginID:    PluginIDProcNet,
+			target:      BuildTargetProfile("nodejs", "linux", "/", "v22.23.5", "vm_context"),
+			wantVariant: "node20-linux",
+		},
+		{
+			name:        "nodejs 20 on win32 selects node20-windows for cmd.exec",
+			pluginID:    PluginIDCmdExec,
+			target:      BuildTargetProfile("nodejs", "win32", `\`, "v20.11.0", "vm_context"),
+			wantVariant: "node20-windows",
+		},
+		{
+			name:        "asp JScript 5.6 keeps asp-universal",
+			pluginID:    PluginIDPortScan,
+			target:      BuildTargetProfile("asp", "Windows_NT", `\`, "JScript 5.6", ""),
+			wantVariant: "asp-universal",
+		},
+		{
+			name:        "asp JScript 5.8 on Windows selects jscript58-windows",
+			pluginID:    PluginIDPortScan,
+			target:      BuildTargetProfile("asp", "Windows_NT", `\`, "JScript 5.8", ""),
+			wantVariant: "jscript58-windows",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := ResolvePluginArtifact(tc.pluginID, tc.target)
+			if err != nil {
+				t.Fatalf("ResolvePluginArtifact(%q, %+v) failed: %v", tc.pluginID, tc.target, err)
+			}
+			if res.Spec.VariantID != tc.wantVariant {
+				t.Errorf("got variant %q (dist=%s), want %q", res.Spec.VariantID, res.Spec.DistPath, tc.wantVariant)
+			}
+			if len(res.Payload) == 0 {
+				t.Errorf("resolved payload for %q is empty", res.Spec.VariantID)
+			}
+		})
+	}
+}
+
+func TestDiagSysInfoAlwaysUsesMinimumVersionUniversalBaseline(t *testing.T) {
+	cases := []struct {
+		runtime     string
+		target      TargetProfile
+		wantVariant string
+	}{
+		{"java", BuildTargetProfile("java", "Linux", "/", "21.0.5", "collectible_loader"), "java5-universal"},
+		{"dotnet", BuildTargetProfile("dotnet", "Microsoft Windows NT 10.0.20348.0", `\`, "8.0.10", "collectible_alc"), "net35-universal"},
+		{"php", BuildTargetProfile("php", "Linux", "/", "8.3.12", "process_mem"), "php53-universal"},
+		{"nodejs", BuildTargetProfile("nodejs", "linux", "/", "v22.23.5", "vm_context"), "node16-universal"},
+		{"asp", BuildTargetProfile("asp", "Windows_NT", `\`, "5.8.16384", "process_mem"), "asp-universal"},
+	}
+	for _, tc := range cases {
+		variants := ListPluginVariants(PluginIDDiagSysInfo, tc.runtime)
+		if len(variants) != 1 || !variants[0].Baseline || variants[0].MinMajor != 0 || len(variants[0].OSFamilies) != 0 {
+			t.Fatalf("diag.sys_info/%s must only register a single minimum-version universal baseline, got %+v", tc.runtime, variants)
+		}
+		res, err := ResolvePluginArtifact(PluginIDDiagSysInfo, tc.target)
+		if err != nil {
+			t.Fatalf("ResolvePluginArtifact(diag.sys_info, %s): %v", tc.runtime, err)
+		}
+		if res.Spec.VariantID != tc.wantVariant {
+			t.Fatalf("diag.sys_info/%s resolved %q, want minimum-version universal %q", tc.runtime, res.Spec.VariantID, tc.wantVariant)
+		}
+	}
+}
+
+func TestSpecializedVariantsAreSmallerOrTargetedAgainstBaseline(t *testing.T) {
+	for _, pluginID := range []string{
+		PluginIDFsManager,
+		PluginIDCmdExec,
+		PluginIDProcNet,
+	} {
+		for _, rt := range []string{"java", "dotnet", "php", "nodejs"} {
+			base, err := ResolveBaselinePluginArtifact(pluginID, rt)
+			if err != nil {
+				t.Fatalf("baseline %s/%s: %v", pluginID, rt, err)
+			}
+			variants := ListPluginVariants(pluginID, rt)
+			if len(variants) < 2 {
+				t.Fatalf("%s/%s expected multiple variants, got %d", pluginID, rt, len(variants))
+			}
+			for _, v := range variants {
+				if v.Baseline {
+					continue
+				}
+				payload, err := readCached(v.DistPath)
+				if err != nil {
+					t.Fatalf("read %s: %v", v.DistPath, err)
+				}
+				if len(payload) >= len(base.Payload) {
+					t.Errorf("%s/%s variant %s (%d bytes) should be smaller than universal baseline (%d bytes)",
+						pluginID, rt, v.VariantID, len(payload), len(base.Payload))
+				}
+			}
+		}
+	}
+}
+
+func TestResolvePluginArtifactReturnsErrUnsupportedRuntime(t *testing.T) {
+	_, err := ResolvePluginArtifact(PluginIDCmdExec, BuildTargetProfile("asp", "Windows", `\`, "5.8", ""))
+	if !errors.Is(err, ErrUnsupportedRuntime) {
+		t.Fatalf("expected ErrUnsupportedRuntime for asp cmd.exec, got %v", err)
+	}
+	_, err = ResolveBaselinePluginArtifact(PluginIDFsManager, "asp")
+	if !errors.Is(err, ErrUnsupportedRuntime) {
+		t.Fatalf("expected ErrUnsupportedRuntime for asp baseline fs.manager, got %v", err)
+	}
+}

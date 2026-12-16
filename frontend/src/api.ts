@@ -51,6 +51,13 @@ import type {
   PluginExecResponse,
   PluginLoadResponse,
   PluginUnloadResponse,
+  PortScanCatalogResponse,
+  PortScanPresetInput,
+  PortScanRequest,
+  PortScanResponse,
+  RiskPortPreset,
+  ProcNetRequest,
+  ProcNetResponse,
   RuntimeType,
   Site,
   SiteGroup,
@@ -310,6 +317,11 @@ export const api = {
     req<{ ok: boolean; mode: string }>('/api/theme', {
       method: 'POST',
       body: JSON.stringify({ mode }),
+    }),
+  setTextSize: (size: number) =>
+    req<{ ok: boolean; size: number }>('/api/text-size', {
+      method: 'POST',
+      body: JSON.stringify({ size }),
     }),
   exportDatabase: (destPath?: string) =>
     req<ExportResult>('/api/workspace/export', {
@@ -770,6 +782,44 @@ export const api = {
 
   cmdExec: (siteId: string, body: CmdExecRequest, signal?: AbortSignal) =>
     req<CmdExecResponse>(sitePath(siteId, '/cmd/exec'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+
+  getPortScanCatalog: () => req<PortScanCatalogResponse>('/api/portscan/catalog'),
+  listPortScanPresets: () => req<{ presets: RiskPortPreset[] }>('/api/portscan/presets'),
+  createPortScanPreset: (body: PortScanPresetInput) =>
+    req<{ preset: RiskPortPreset }>('/api/portscan/presets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePortScanPreset: (id: string, body: PortScanPresetInput) =>
+    req<{ preset: RiskPortPreset }>(`/api/portscan/presets/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deletePortScanPreset: (id: string) =>
+    req<{ deleted: boolean }>(`/api/portscan/presets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  resetPortScanPresets: () =>
+    req<{ presets: RiskPortPreset[] }>('/api/portscan/presets/reset', {
+      method: 'POST',
+    }),
+  scanSitePorts: (siteId: string, body: PortScanRequest, signal?: AbortSignal) =>
+    req<PortScanResponse>(sitePath(siteId, '/portscan'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+
+  collectSiteProcNet: (
+    siteId: string,
+    body: ProcNetRequest = { mode: 'all' },
+    signal?: AbortSignal
+  ) =>
+    req<ProcNetResponse>(sitePath(siteId, '/procnet'), {
       method: 'POST',
       body: JSON.stringify(body),
       signal,

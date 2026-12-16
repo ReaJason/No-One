@@ -1,9 +1,48 @@
-import { useMemo } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
+
+interface FieldContextValue {
+  defaultDescriptionId: string;
+  defaultErrorId: string;
+  describedBy: string | undefined;
+  registerDescription: (id: string) => () => void;
+  registerError: (id: string) => () => void;
+}
+
+const FieldContext = createContext<FieldContextValue | null>(null);
+
+function mergeAriaDescribedBy(
+  ...values: Array<string | false | null | undefined>
+): string | undefined {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const value of values) {
+    if (!value) continue;
+    for (const token of value.split(/\s+/)) {
+      if (!token || seen.has(token)) continue;
+      seen.add(token);
+      ordered.push(token);
+    }
+  }
+  return ordered.length > 0 ? ordered.join(' ') : undefined;
+}
+
+function useFieldDescribedBy(explicit?: string): string | undefined {
+  const field = useContext(FieldContext);
+  return mergeAriaDescribedBy(explicit, field?.describedBy);
+}
 
 function FieldSet({ className, ...props }: React.ComponentProps<'fieldset'>) {
   return (
@@ -28,7 +67,7 @@ function FieldLegend({
       data-slot="field-legend"
       data-variant={variant}
       className={cn(
-        'mb-2.5 font-medium data-[variant=label]:text-xs data-[variant=legend]:text-sm',
+        'mb-2 font-medium data-[variant=label]:text-xs data-[variant=legend]:text-sm',
         className
       )}
       {...props}
@@ -41,7 +80,7 @@ function FieldGroup({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="field-group"
       className={cn(
-        'group/field-group @container/field-group flex w-full flex-col gap-5 data-[slot=checkbox-group]:gap-3 *:data-[slot=field-group]:gap-4',
+        'group/field-group @container/field-group flex w-full flex-col gap-3 data-[slot=checkbox-group]:gap-3 *:data-[slot=field-group]:gap-3',
         className
       )}
       {...props}
@@ -49,14 +88,14 @@ function FieldGroup({ className, ...props }: React.ComponentProps<'div'>) {
   );
 }
 
-const fieldVariants = cva('group/field flex w-full gap-2 data-[invalid=true]:text-destructive', {
+const fieldVariants = cva('group/field flex w-full data-[invalid=true]:text-destructive', {
   variants: {
     orientation: {
-      vertical: 'flex-col *:w-full [&>.sr-only]:w-auto',
+      vertical: 'flex-col gap-1 *:w-full [&>.sr-only]:w-auto',
       horizontal:
-        'flex-row items-center has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px',
+        'flex-row items-center gap-2 has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto',
       responsive:
-        'flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px',
+        'flex-col gap-1 *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:gap-2 @md/field-group:*:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto',
     },
   },
   defaultVariants: {
@@ -67,16 +106,55 @@ const fieldVariants = cva('group/field flex w-full gap-2 data-[invalid=true]:tex
 function Field({
   className,
   orientation = 'vertical',
+  children,
   ...props
 }: React.ComponentProps<'div'> & VariantProps<typeof fieldVariants>) {
+  const baseId = useId();
+  const [descriptionIds, setDescriptionIds] = useState<string[]>([]);
+  const [errorIds, setErrorIds] = useState<string[]>([]);
+
+  const registerDescription = useCallback((id: string) => {
+    setDescriptionIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    return () => {
+      setDescriptionIds((prev) => prev.filter((item) => item !== id));
+    };
+  }, []);
+
+  const registerError = useCallback((id: string) => {
+    setErrorIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    return () => {
+      setErrorIds((prev) => prev.filter((item) => item !== id));
+    };
+  }, []);
+
+  const describedBy = useMemo(
+    () => mergeAriaDescribedBy(...descriptionIds, ...errorIds),
+    [descriptionIds, errorIds]
+  );
+
+  const contextValue = useMemo<FieldContextValue>(
+    () => ({
+      defaultDescriptionId: `${baseId}-desc`,
+      defaultErrorId: `${baseId}-err`,
+      describedBy,
+      registerDescription,
+      registerError,
+    }),
+    [baseId, describedBy, registerDescription, registerError]
+  );
+
   return (
-    <div
-      role="group"
-      data-slot="field"
-      data-orientation={orientation}
-      className={cn(fieldVariants({ orientation }), className)}
-      {...props}
-    />
+    <FieldContext.Provider value={contextValue}>
+      <div
+        role="group"
+        data-slot="field"
+        data-orientation={orientation}
+        className={cn(fieldVariants({ orientation }), className)}
+        {...props}
+      >
+        {children}
+      </div>
+    </FieldContext.Provider>
   );
 }
 
@@ -117,13 +195,22 @@ function FieldTitle({ className, ...props }: React.ComponentProps<'div'>) {
   );
 }
 
-function FieldDescription({ className, ...props }: React.ComponentProps<'p'>) {
+function FieldDescription({ className, id, ...props }: React.ComponentProps<'p'>) {
+  const field = useContext(FieldContext);
+  const autoSuffix = useId();
+  const resolvedId = id ?? (field ? `${field.defaultDescriptionId}${autoSuffix}` : undefined);
+
+  useLayoutEffect(() => {
+    if (!field || !resolvedId) return;
+    return field.registerDescription(resolvedId);
+  }, [field, resolvedId]);
+
   return (
     <p
+      id={resolvedId}
       data-slot="field-description"
       className={cn(
-        'text-xs/relaxed leading-normal font-normal text-muted-foreground [[data-variant=legend]+&]:-mt-1.5',
-        'last:mt-0 nth-last-2:-mt-1',
+        'text-xs/relaxed leading-normal font-normal text-muted-foreground [[data-variant=legend]+&]:-mt-1',
         '[&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
         className
       )}
@@ -166,10 +253,15 @@ function FieldError({
   className,
   children,
   errors,
+  id,
   ...props
 }: React.ComponentProps<'div'> & {
   errors?: Array<{ message?: string } | undefined>;
 }) {
+  const field = useContext(FieldContext);
+  const autoSuffix = useId();
+  const resolvedId = id ?? (field ? `${field.defaultErrorId}${autoSuffix}` : undefined);
+
   const content = useMemo(() => {
     if (children) {
       return children;
@@ -192,12 +284,18 @@ function FieldError({
     );
   }, [children, errors]);
 
+  useLayoutEffect(() => {
+    if (!field || !resolvedId || !content) return;
+    return field.registerError(resolvedId);
+  }, [field, resolvedId, content]);
+
   if (!content) {
     return null;
   }
 
   return (
     <div
+      id={resolvedId}
       role="alert"
       data-slot="field-error"
       className={cn('text-xs font-normal text-destructive', className)}
@@ -219,4 +317,6 @@ export {
   FieldSet,
   FieldContent,
   FieldTitle,
+  mergeAriaDescribedBy,
+  useFieldDescribedBy,
 };

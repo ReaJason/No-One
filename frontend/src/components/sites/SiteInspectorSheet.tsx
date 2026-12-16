@@ -6,9 +6,11 @@ import {
   ArrowUpRight01Icon,
   CommandLineIcon,
   Copy01Icon,
+  CpuIcon,
   Folder01Icon,
   PencilEdit01Icon,
   PuzzleIcon,
+  Radar01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 
@@ -121,6 +123,28 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               : undefined,
     },
     {
+      id: 'portscan',
+      label: t('sites.inspector_tool_portscan'),
+      icon: Radar01Icon,
+      disabled: !readyForLiveTools,
+      disabledReason: site.archived_at
+        ? t('ws.fm_archived')
+        : !readyForLiveTools
+          ? t('ws.fm_need_connect')
+          : undefined,
+    },
+    {
+      id: 'procnet',
+      label: t('sites.inspector_tool_procnet'),
+      icon: CpuIcon,
+      disabled: !readyForLiveTools,
+      disabledReason: site.archived_at
+        ? t('ws.fm_archived')
+        : !readyForLiveTools
+          ? t('ws.fm_need_connect')
+          : undefined,
+    },
+    {
       id: 'plugins',
       label: t('sites.inspector_tool_plugins'),
       icon: PuzzleIcon,
@@ -145,7 +169,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
         className="w-full gap-0 p-0 sm:max-w-md"
         data-testid="site-inspector-sheet"
       >
-        <SheetHeader className="border-b border-border px-5 py-4 pr-12">
+        <SheetHeader className="border-b border-border px-6 py-4 pr-8">
           <SheetTitle className="flex items-center gap-2">
             <span className="truncate">{site.name}</span>
           </SheetTitle>
@@ -156,9 +180,9 @@ export const SiteInspectorSheet: React.FC<Props> = ({
           </SheetDescription>
         </SheetHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4 text-xs">
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-4 text-xs">
           {/* Status & Primary Entry */}
-          <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/20 p-3">
+          <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/20 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {renderStatusBadge(site, t)}
@@ -221,7 +245,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_transport_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-3">
+            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4">
               <dt className="text-muted-foreground">{t('sites.inspector_endpoint')}</dt>
               <dd className="flex min-w-0 items-center gap-2">
                 <TruncatedTooltip
@@ -296,7 +320,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_activity_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-3">
+            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4">
               <dt className="text-muted-foreground">{t('sites.inspector_last_connected')}</dt>
               <TooltipLabel
                 content={
@@ -318,7 +342,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
           </div>
         </div>
 
-        <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-5 py-3">
+        <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-6 py-4">
           <div className="flex items-center gap-2">
             {canPing && (
               <Button

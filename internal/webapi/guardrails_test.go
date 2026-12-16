@@ -247,6 +247,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/activity/export":                                   {http.MethodGet, "/api/activity/export?format=xml", "", "", http.StatusBadRequest, "invalid_input"},
 		"POST /api/windows/site/{id}":                                {http.MethodPost, "/api/windows/site/missing-site", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/theme":                                            {http.MethodPost, "/api/theme", `{"mode":"neon"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/text-size":                                        {http.MethodPost, "/api/text-size", `{"size":999}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/desktop/save-file":                                {http.MethodPost, "/api/desktop/save-file", `{"filename":"../escape.jsp","content":"x"}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/groups":                                           {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/groups/{id}":                                     {http.MethodPatch, "/api/groups/missing-group", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
@@ -272,6 +273,11 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/transport/upgrade":                     {http.MethodPost, "/api/sites/missing-site/transport/upgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/transport/downgrade":                   {http.MethodPost, "/api/sites/missing-site/transport/downgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/collect":                               {http.MethodPost, "/api/sites/missing-site/collect", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/portscan":                              {http.MethodPost, "/api/sites/missing-site/portscan", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/portscan/presets":                                 {http.MethodPost, "/api/portscan/presets", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/portscan/presets/{id}":                           {http.MethodPatch, "/api/portscan/presets/missing-preset", `{"name":"x","risk_level":"high","ports":[80]}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/portscan/presets/{id}":                          {http.MethodDelete, "/api/portscan/presets/missing-preset", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/procnet":                               {http.MethodPost, "/api/sites/missing-site/procnet", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/snapshots/{runId}":                      {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/list":                             {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/read":                             {http.MethodGet, "/api/sites/missing-site/files/read?path=/etc/hosts", "", "", http.StatusNotFound, "not_found"},
@@ -306,20 +312,23 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 
 	// Parameterless read-only/idempotent endpoints without error-triggering input parameters.
 	exemptFromErrorProbe := map[string]bool{
-		"GET /api/workspace":            true,
-		"GET /api/windows":              true,
-		"POST /api/windows/main":        true,
-		"GET /api/groups":               true,
-		"GET /api/traffic-profiles":     true,
-		"GET /api/javagen/status":       true,
-		"GET /api/sites":                true,
-		"GET /api/sites/{id}/snapshots": true,
-		"GET /api/sites/{id}/runs":      true,
-		"GET /api/mcp/status":           true,
-		"POST /api/mcp/stop":            true,
-		"GET /api/mcp/key":              true,
-		"POST /api/mcp/key/rotate":      true,
-		"GET /api/mcp/permissions":      true,
+		"GET /api/workspace":               true,
+		"GET /api/windows":                 true,
+		"POST /api/windows/main":           true,
+		"GET /api/groups":                  true,
+		"GET /api/traffic-profiles":        true,
+		"GET /api/javagen/status":          true,
+		"GET /api/sites":                   true,
+		"GET /api/portscan/catalog":        true,
+		"GET /api/portscan/presets":        true,
+		"POST /api/portscan/presets/reset": true,
+		"GET /api/sites/{id}/snapshots":    true,
+		"GET /api/sites/{id}/runs":         true,
+		"GET /api/mcp/status":              true,
+		"POST /api/mcp/stop":               true,
+		"GET /api/mcp/key":                 true,
+		"POST /api/mcp/key/rotate":         true,
+		"GET /api/mcp/permissions":         true,
 	}
 
 	for _, rt := range srv.Routes() {
@@ -605,6 +614,30 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/cmd/exec": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/cmd/exec", []byte(`{"command":"id"}`), "application/json")
 		},
+		"POST /api/sites/{id}/portscan": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/portscan", []byte(`{"ip":"127.0.0.1","ports":[22,80]}`), "application/json")
+		},
+		"POST /api/portscan/presets": func() {
+			rec := send(http.MethodPost, "/api/portscan/presets", []byte(`{"name":"Audit Preset","risk_level":"high","ports":[8443]}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/portscan/presets status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"PATCH /api/portscan/presets/{id}": func() {
+			_ = send(http.MethodPatch, "/api/portscan/presets/database", []byte(`{"name":"Database Updated","risk_level":"critical","ports":[3306,6379]}`), "application/json")
+		},
+		"DELETE /api/portscan/presets/{id}": func() {
+			_ = send(http.MethodDelete, "/api/portscan/presets/missing-preset", nil, "")
+		},
+		"POST /api/portscan/presets/reset": func() {
+			rec := send(http.MethodPost, "/api/portscan/presets/reset", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/portscan/presets/reset status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/procnet": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/procnet", []byte(`{"mode":"all"}`), "application/json")
+		},
 		"GET /api/sites/{id}/logs/tail": func() {
 			_ = send(http.MethodGet, "/api/sites/"+siteID+"/logs/tail?path=/var/log/app.log", nil, "")
 		},
@@ -711,6 +744,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/cancel",
 		"POST /api/sites/{id}/files/transfers/{taskId}/retry",
 		"POST /api/sites/{id}/cmd/exec",
+		"POST /api/sites/{id}/portscan",
+		"POST /api/portscan/presets",
+		"PATCH /api/portscan/presets/{id}",
+		"DELETE /api/portscan/presets/{id}",
+		"POST /api/portscan/presets/reset",
+		"POST /api/sites/{id}/procnet",
 		"GET /api/sites/{id}/logs/tail",
 		"GET /api/sites/{id}/plugins",
 		"POST /api/sites/{id}/plugins/load",

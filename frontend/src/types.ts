@@ -551,7 +551,7 @@ export interface DevBrowserSessionResult {
   session_mode: 'dev_browser';
 }
 
-export type SiteTab = 'diagnostics' | 'files' | 'terminal' | 'plugins';
+export type SiteTab = 'diagnostics' | 'files' | 'terminal' | 'portscan' | 'procnet' | 'plugins';
 
 export type FileManagerSubView = 'browser' | 'transfers';
 
@@ -573,6 +573,130 @@ export interface CmdExecResponse {
   timed_out?: boolean;
 }
 
+export type RiskPortLevel = 'critical' | 'high' | 'medium' | 'info';
+
+export interface RiskPortSpec {
+  port: number;
+  service: string;
+  category: string;
+  risk_level: Exclude<RiskPortLevel, 'info'>;
+}
+
+export interface RiskPortPreset {
+  id: string;
+  name: string;
+  description?: string;
+  risk_level: Exclude<RiskPortLevel, 'info'>;
+  ports: number[];
+  builtin: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PortScanPresetInput {
+  name: string;
+  description?: string;
+  risk_level: Exclude<RiskPortLevel, 'info'>;
+  ports?: number[];
+  ports_expr?: string;
+}
+
+export interface PortScanCatalogResponse {
+  ports: RiskPortSpec[];
+  presets: RiskPortPreset[];
+  default_ip: string;
+  default_timeout: number;
+  max_ports: number;
+}
+
+export interface PortScanRequest {
+  ip?: string;
+  ports?: number[];
+  ports_expr?: string;
+  include_common_risk_ports?: boolean;
+  timeout_ms?: number;
+  concurrency?: number;
+}
+
+export interface PortScanFinding {
+  port: number;
+  service: string;
+  category: string;
+  risk_level: RiskPortLevel;
+  common_risk: boolean;
+}
+
+export interface PortScanSummary {
+  total_requested: number;
+  checked_count: number;
+  open_count: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  info_count: number;
+}
+
+export interface PortScanResponse {
+  ip: string;
+  open_ports: number[];
+  findings: PortScanFinding[];
+  summary: PortScanSummary;
+  backend: string;
+  duration_ms: number;
+  truncated?: boolean;
+}
+
+export type ProcNetMode = 'all' | 'proc' | 'net';
+
+export interface ProcNetRequest {
+  mode?: ProcNetMode;
+  timeout_ms?: number;
+}
+
+export interface ProcessEntry {
+  pid: number;
+  ppid: number;
+  name: string;
+  user?: string;
+  state?: string;
+  memory_kb?: number;
+  command?: string;
+  port_count: number;
+}
+
+export interface PortEntry {
+  id: string;
+  protocol: string;
+  local_addr: string;
+  local_port: number;
+  remote_addr?: string;
+  remote_port?: number;
+  state: string;
+  pid: number;
+  process?: string;
+}
+
+export interface ProcNetSummary {
+  process_count: number;
+  port_count: number;
+  listening_count: number;
+  established_count: number;
+  correlated_pid_count: number;
+}
+
+export interface ProcNetResponse {
+  os: string;
+  mode: ProcNetMode;
+  backend: string;
+  duration_ms: number;
+  truncated?: boolean;
+  warnings?: string[];
+  processes: ProcessEntry[];
+  ports: PortEntry[];
+  summary: ProcNetSummary;
+}
+
 export interface CachedPluginInfo {
   PluginID: string;
   PluginVer: string;
@@ -584,6 +708,7 @@ export interface CachedPluginInfo {
 export interface BuiltinPluginDescriptor {
   plugin_id: string;
   plugin_ver: string;
+  variant?: string;
   description: string;
   supported: boolean;
   size_bytes: number;

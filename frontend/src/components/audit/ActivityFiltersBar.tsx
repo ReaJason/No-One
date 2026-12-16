@@ -112,7 +112,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
             value={filters.requestId}
             placeholder={t('local.search_audit_placeholder')}
             data-testid="activity-request-id-filter"
-            className="h-7 pl-8 pr-7 font-mono text-xs"
+            className="h-7 pl-8 pr-8 font-mono text-xs"
             onChange={(e) => onRequestIdChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -185,7 +185,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
                     {kind === 'category' && (
                       <Badge
                         variant="outline"
-                        className="h-4 shrink-0 px-1.5 text-[10px] font-normal"
+                        className="h-4 shrink-0 px-2 text-[10px] font-normal"
                       >
                         {t('local.action_badge_category')}
                       </Badge>

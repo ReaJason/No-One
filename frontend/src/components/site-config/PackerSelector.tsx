@@ -70,7 +70,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <Field className="gap-2">
+      <Field>
         <FieldLabel htmlFor="javagen-packer-category">
           {t('modal.javagen_packer_category')}
         </FieldLabel>
@@ -136,7 +136,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
         </Combobox>
       </Field>
 
-      <Field className="gap-2">
+      <Field>
         <FieldLabel htmlFor="javagen-packer-variant">
           {t('modal.javagen_packer_variant')}
         </FieldLabel>

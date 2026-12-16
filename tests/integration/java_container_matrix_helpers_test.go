@@ -47,30 +47,38 @@ const (
 	javaMatrixPollInterval       = time.Second
 	javaMatrixJSPWait            = 180 * time.Second
 	javaMatrixExecTimeout        = 15 * time.Second
+	javaMatrixTargetBaseTimeout  = 8 * time.Minute
+	javaMatrixPerComponentBuffer = 3 * time.Minute
 	javaMatrixDefaultConcurrency = 2
 	testcontainersEnvFileEnv     = "NOONE_TESTCONTAINERS_ENV_FILE"
 	testcontainersDockerHostEnv  = "NOONE_TESTCONTAINERS_DOCKER_HOST"
 	requireRemoteDockerEnv       = "NOONE_REQUIRE_REMOTE_DOCKER"
+	containerMatrixEnv           = "NOONE_CONTAINER_MATRIX"
+	labLockHeldEnv               = "NOONE_LAB_LOCK_HELD"
 )
+
+var integrationTestProcessStartedAt = time.Now()
 
 const javaMatrixBusinessPage = `<%@ page contentType="application/json; charset=UTF-8" %><%
 out.print("{\"business_ok\":true,\"server\":\"" + application.getServerInfo() + "\"}");
 %>`
 
 type javaMatrixTarget struct {
-	version       string
-	image         string
-	platform      string
-	port          string
-	container     string
-	framework     string
-	components    []javaMatrixComponent
-	targetJDK     int
-	jakarta       bool
-	javaPrefix    string
-	classMajor    int
-	servletAPI    string
-	serverVersion string
+	version                string
+	image                  string
+	platform               string
+	port                   string
+	container              string
+	framework              string
+	components             []javaMatrixComponent
+	targetJDK              int
+	jakarta                bool
+	javaPrefix             string
+	classMajor             int
+	servletAPI             string
+	serverVersion          string
+	fullPlugins            bool
+	expectedPluginVariants map[string]string
 }
 
 type javaMatrixComponent struct {
@@ -82,6 +90,11 @@ type javaMatrixComponent struct {
 type javaMatrixCase struct {
 	target    javaMatrixTarget
 	component javaMatrixComponent
+}
+
+type javaMatrixTargetRun struct {
+	target     javaMatrixTarget
+	components []javaMatrixComponent
 }
 
 type javaMatrixSuiteConfig struct {
@@ -136,8 +149,8 @@ func buildJavaMatrixWAR(t *testing.T, entries map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func buildJavaMatrixCases(targets []javaMatrixTarget, defaultComponents []javaMatrixComponent) []javaMatrixCase {
-	cases := make([]javaMatrixCase, 0, len(targets)*len(defaultComponents))
+func buildJavaMatrixTargetRuns(targets []javaMatrixTarget, defaultComponents []javaMatrixComponent) []javaMatrixTargetRun {
+	runs := make([]javaMatrixTargetRun, 0, len(targets))
 	for _, target := range targets {
 		if target.framework == "" {
 			target.framework = "servlet"
@@ -146,11 +159,40 @@ func buildJavaMatrixCases(targets []javaMatrixTarget, defaultComponents []javaMa
 		if len(components) == 0 {
 			components = defaultComponents
 		}
-		for _, component := range components {
-			cases = append(cases, javaMatrixCase{target: target, component: component})
+		if len(components) == 0 {
+			continue
+		}
+		runs = append(runs, javaMatrixTargetRun{
+			target:     target,
+			components: append([]javaMatrixComponent(nil), components...),
+		})
+	}
+	return runs
+}
+
+func javaMatrixTargetTimeout(componentCount int) time.Duration {
+	if componentCount <= 1 {
+		return javaMatrixTargetBaseTimeout
+	}
+	return javaMatrixTargetBaseTimeout + time.Duration(componentCount-1)*javaMatrixPerComponentBuffer
+}
+
+func javaMatrixGateValue(baseGate, componentName string) string {
+	return baseGate + "-" + componentName
+}
+
+func javaMatrixInjectFilename(componentName string) string {
+	var b strings.Builder
+	b.WriteString("noone-matrix-")
+	for _, r := range strings.ToLower(strings.TrimSpace(componentName)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
 		}
 	}
-	return cases
+	b.WriteString(".jsp")
+	return b.String()
 }
 
 func isLoopbackDockerHost(host string) bool {
@@ -269,8 +311,66 @@ func resolveDockerDaemonHost(ctx context.Context) (host string, err error) {
 	return provider.DaemonHost(healthCtx)
 }
 
+func containerMatrixEnabled() bool {
+	v := strings.TrimSpace(os.Getenv(containerMatrixEnv))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func labLockHeld() bool {
+	v := strings.TrimSpace(os.Getenv(labLockHeldEnv))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func checkContainerMatrixGate() (skipReason string, err error) {
+	if !containerMatrixEnabled() {
+		return fmt.Sprintf(
+			"standalone Testcontainers matrix disabled by default (set %s=1 or use just test-matrix-*)",
+			containerMatrixEnv,
+		), nil
+	}
+	if labLockHeld() {
+		return "", fmt.Errorf(
+			"standalone Testcontainers matrix must not run while holding the shared lab lock (%s=1); run without scripts/with_lab_lock.py or use just test-matrix-*",
+			labLockHeldEnv,
+		)
+	}
+	return "", nil
+}
+
+func validateContainerMatrixTimeoutBudget(startedAt, deadline time.Time, hasDeadline bool, minSingleTarget time.Duration) error {
+	if !hasDeadline || minSingleTarget <= 0 {
+		return nil
+	}
+	configured := deadline.Sub(startedAt)
+	const startupSlack = 5 * time.Second
+	if configured+startupSlack < minSingleTarget {
+		return fmt.Errorf(
+			"go test package timeout (%s) is shorter than single-target budget (%s); pass -timeout >= %s (or -timeout 0) or run via just test-matrix-*",
+			configured.Round(time.Second),
+			minSingleTarget,
+			minSingleTarget,
+		)
+	}
+	return nil
+}
+
+func requireContainerMatrixTimeoutBudget(t *testing.T, minSingleTarget time.Duration) {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if err := validateContainerMatrixTimeoutBudget(integrationTestProcessStartedAt, deadline, ok, minSingleTarget); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func javaMatrixRequireDocker(t *testing.T) {
 	t.Helper()
+	skipReason, gateErr := checkContainerMatrixGate()
+	if gateErr != nil {
+		t.Fatal(gateErr)
+	}
+	if skipReason != "" {
+		t.Skip(skipReason)
+	}
 	applyLocalTestcontainersEnv(t)
 
 	configuredHost := strings.TrimSpace(os.Getenv("DOCKER_HOST"))
@@ -281,17 +381,10 @@ func javaMatrixRequireDocker(t *testing.T) {
 
 	daemonHost, err := resolveDockerDaemonHost(context.Background())
 	if err != nil {
-		if requireLabMode() {
-			t.Fatalf("docker daemon unreachable while NOONE_REQUIRE_LAB=1: %v", err)
-		}
-		t.Skipf("docker daemon unreachable: %v", err)
+		t.Fatalf("docker daemon unreachable while %s=1: %v", containerMatrixEnv, err)
 	}
 	if wantRemote && isLoopbackDockerHost(daemonHost) {
-		msg := fmt.Sprintf("remote Docker host required (DOCKER_HOST=%q), refusing fallback to local host %q", configuredHost, daemonHost)
-		if requireLabMode() {
-			t.Fatal(msg)
-		}
-		t.Skip(msg)
+		t.Fatalf("remote Docker host required (DOCKER_HOST=%q), refusing fallback to local host %q", configuredHost, daemonHost)
 	}
 }
 
@@ -307,8 +400,8 @@ func javaMatrixRequireJavaGen(t *testing.T) {
 	}
 	status := javagen.DefaultRunner().Status()
 	if !status.Available {
-		if requireLabMode() {
-			t.Fatalf("javagen runtime unavailable at %s while NOONE_REQUIRE_LAB=1: %s", dir, status.Reason)
+		if requireLabMode() || containerMatrixEnabled() {
+			t.Fatalf("javagen runtime unavailable at %s: %s", dir, status.Reason)
 		}
 		t.Skipf("javagen runtime unavailable at %s: %s", dir, status.Reason)
 	}
@@ -332,8 +425,8 @@ func locateJavaGenDir(t *testing.T) string {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			if requireLabMode() {
-				t.Fatal("build/javagen/javagen-cli.jar not staged while NOONE_REQUIRE_LAB=1; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
+			if requireLabMode() || containerMatrixEnabled() {
+				t.Fatal("build/javagen/javagen-cli.jar not staged; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
 			}
 			t.Skip("build/javagen/javagen-cli.jar not staged; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
 		}
@@ -482,16 +575,21 @@ func startJavaMatrixContainer(
 
 func (c *javaMatrixContainer) triggerInjector(t *testing.T, ctx context.Context, jsp string) {
 	t.Helper()
+	c.triggerInjectorFile(t, ctx, javaMatrixInjectName, jsp)
+}
+
+func (c *javaMatrixContainer) triggerInjectorFile(t *testing.T, ctx context.Context, filename, jsp string) {
+	t.Helper()
 	sub := ""
 	if c.injectSubdir != "" {
 		sub = "/" + strings.Trim(c.injectSubdir, "/")
 	}
-	remote := c.deployDir + sub + "/" + javaMatrixInjectName
+	remote := c.deployDir + sub + "/" + filename
 	if err := c.ctr.CopyToContainer(ctx, []byte(jsp), remote, 0o644); err != nil {
-		t.Fatalf("copy injector %s to container: %v", javaMatrixInjectName, err)
+		t.Fatalf("copy injector %s to container: %v", filename, err)
 	}
 	defer c.removeFile(remote)
-	injectorURL := c.baseURL + c.contextPath + sub + "/" + javaMatrixInjectName
+	injectorURL := c.baseURL + c.contextPath + sub + "/" + filename
 	waitCtx, cancel := context.WithTimeout(ctx, javaMatrixJSPWait)
 	defer cancel()
 	client := &http.Client{Timeout: javaMatrixExecTimeout}
@@ -514,7 +612,7 @@ func (c *javaMatrixContainer) triggerInjector(t *testing.T, ctx context.Context,
 		}
 		select {
 		case <-waitCtx.Done():
-			t.Fatalf("injector %s did not return HTTP 200:\n%s", javaMatrixInjectName, c.diagnostics())
+			t.Fatalf("injector %s did not return HTTP 200:\n%s", filename, c.diagnostics())
 		case <-time.After(time.Second):
 		}
 	}
@@ -636,6 +734,20 @@ func generateJavaMatrixScript(
 	profile *traffic.TrafficProfile,
 ) *scriptgen.GeneratedScript {
 	t.Helper()
+	return generateJavaMatrixScriptWithGate(t, ctx, svc, siteID, cfg, tc, profile, javaMatrixGateValue(cfg.gateValue, tc.component.name))
+}
+
+func generateJavaMatrixScriptWithGate(
+	t *testing.T,
+	ctx context.Context,
+	svc *app.Service,
+	siteID string,
+	cfg javaMatrixSuiteConfig,
+	tc javaMatrixCase,
+	profile *traffic.TrafficProfile,
+	gateValue string,
+) *scriptgen.GeneratedScript {
+	t.Helper()
 	containerName := tc.target.container
 	if containerName == "" {
 		containerName = cfg.container
@@ -651,7 +763,7 @@ func generateJavaMatrixScript(
 	if tc.component.rawWS {
 		opts.URLPattern = javaMatrixRawWSPath
 	} else {
-		opts.TrafficMatch = &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: cfg.gateValue}
+		opts.TrafficMatch = &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: gateValue}
 		if !tc.component.standalone {
 			opts.URLPattern = ""
 		}
@@ -670,7 +782,7 @@ func generateJavaMatrixScript(
 		t.Fatalf("script sha256 %q differs from artifact sha256 %q", gen.SHA256, gen.Artifacts[0].SHA256)
 	}
 	wantGateHeader := javaMatrixGateHeader
-	wantGateValue := cfg.gateValue
+	wantGateValue := gateValue
 	if tc.component.rawWS {
 		wantGateHeader = javaMatrixRawWSGateHeader
 		wantGateValue = javaMatrixRawWSGateValue
@@ -763,9 +875,19 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 	javaMatrixRequireJavaGen(t)
 	concurrency := javaMatrixConcurrency(t, cfg.concurrencyEnv)
 	sem := make(chan struct{}, concurrency)
+	runs := buildJavaMatrixTargetRuns(cfg.targets, cfg.components)
+	var maxTargetTimeout time.Duration
+	for _, run := range runs {
+		budgetCount := len(run.components)
+		if run.target.fullPlugins {
+			budgetCount++
+		}
+		maxTargetTimeout = max(maxTargetTimeout, javaMatrixTargetTimeout(budgetCount))
+	}
+	requireContainerMatrixTimeoutBudget(t, maxTargetTimeout)
 
-	for _, tc := range buildJavaMatrixCases(cfg.targets, cfg.components) {
-		t.Run(tc.target.version+"/"+tc.component.name, func(t *testing.T) {
+	for _, run := range runs {
+		t.Run(run.target.version, func(t *testing.T) {
 			if concurrency > 1 {
 				t.Parallel()
 			}
@@ -773,74 +895,101 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 			// Register before starting the container so LIFO cleanup releases the slot after termination.
 			t.Cleanup(func() { <-sem })
 
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+			budgetCount := len(run.components)
+			if run.target.fullPlugins {
+				budgetCount++
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), javaMatrixTargetTimeout(budgetCount))
 			defer cancel()
 
-			env := newTestEnv(t)
-			ctr := cfg.start(t, ctx, tc.target)
-
-			createIn := app.CreateSiteInput{
-				Name:    cfg.sitePrefix + " " + tc.target.version + " " + tc.component.name,
-				Runtime: "java",
+			ctr := cfg.start(t, ctx, run.target)
+			for _, component := range run.components {
+				tc := javaMatrixCase{target: run.target, component: component}
+				t.Run(component.name, func(t *testing.T) {
+					runJavaMatrixComponentCase(t, ctx, cfg, ctr, tc)
+				})
 			}
-			var wsProfile *traffic.TrafficProfile
-			if tc.component.rawWS {
-				var err error
-				wsProfile, err = env.svc.GetTrafficProfile(ctx, javaMatrixRawWSProfileID)
-				if err != nil {
-					t.Fatalf("GetTrafficProfile(%s): %v", javaMatrixRawWSProfileID, err)
-				}
-				createIn.TrafficProfileID = wsProfile.ID
-			} else {
-				createIn.CustomHeaders = map[string]string{javaMatrixGateHeader: cfg.gateValue}
-			}
-
-			site, err := env.svc.CreateSite(ctx, createIn)
-			if err != nil {
-				t.Fatalf("CreateSite: %v", err)
-			}
-			gen := generateJavaMatrixScript(t, ctx, env.svc, site.ID, cfg, tc, wsProfile)
-			ctr.triggerInjector(t, ctx, gen.Content)
-			businessURL := ctr.baseURL + ctr.contextPath + "/" + javaMatrixBusinessName
-			if !javaMatrixWaitHTTP(ctx, businessURL, 15*time.Second, javaMatrixBusinessResponseMatcher) {
-				t.Fatalf("business page after injection failed:\n%s", ctr.diagnostics())
-			}
-
-			endpoint := javaMatrixEndpointURL(ctr, tc)
-			if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
-				t.Fatalf("UpdateSite endpoint: %v", err)
-			}
-			result, err := env.svc.ConnectSite(ctx, app.AdminActor(), site.ID)
-			if err != nil {
-				t.Fatalf("ConnectSite %s: %v\n%s", endpoint, err, ctr.diagnostics())
-			}
-			wantPrefix := "java " + tc.target.javaPrefix
-			if !strings.HasPrefix(result.RuntimeReported, wantPrefix) {
-				t.Fatalf("ping runtime = %q, want prefix %q", result.RuntimeReported, wantPrefix)
-			}
-			if !result.AutoCollected || result.InitialSnapshot == nil {
-				t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q %s\n%s", result.AutoCollected, result.AutoCollectErr, diagnosticRunDetail(t, ctx, env, site.ID), ctr.diagnostics())
-			}
-			var snapshot diag.SysInfoSnapshot
-			if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
-				t.Fatalf("decode snapshot body: %v", err)
-			}
-			assertJavaMatrixDiagnostics(t, &snapshot, cfg.expectedContainer, tc)
-
-			stored, err := env.svc.GetSnapshot(ctx, site.ID, result.InitialSnapshot.RunID)
-			if err != nil {
-				t.Fatalf("GetSnapshot: %v", err)
-			}
-			if stored.Runtime != "java" || stored.SummaryText == "" {
-				t.Fatalf("persisted snapshot runtime=%q summary=%q", stored.Runtime, stored.SummaryText)
-			}
-			if tc.component.rawWS {
-				assertJavaMatrixRawWebSocketTransport(
-					t, ctx, env.svc, site.ID, endpoint, wantPrefix,
-					"rawws-"+cfg.container+"-"+tc.target.version, ctr,
-				)
+			if run.target.fullPlugins {
+				t.Run("plugins", func(t *testing.T) {
+					runJavaMatrixFullPluginsSuite(t, ctx, cfg, ctr, run.target)
+				})
 			}
 		})
+	}
+}
+
+func runJavaMatrixComponentCase(
+	t *testing.T,
+	ctx context.Context,
+	cfg javaMatrixSuiteConfig,
+	ctr *javaMatrixContainer,
+	tc javaMatrixCase,
+) {
+	t.Helper()
+	env := newTestEnv(t)
+
+	createIn := app.CreateSiteInput{
+		Name:    cfg.sitePrefix + " " + tc.target.version + " " + tc.component.name,
+		Runtime: "java",
+	}
+	var wsProfile *traffic.TrafficProfile
+	if tc.component.rawWS {
+		var err error
+		wsProfile, err = env.svc.GetTrafficProfile(ctx, javaMatrixRawWSProfileID)
+		if err != nil {
+			t.Fatalf("GetTrafficProfile(%s): %v", javaMatrixRawWSProfileID, err)
+		}
+		createIn.TrafficProfileID = wsProfile.ID
+	} else {
+		createIn.CustomHeaders = map[string]string{
+			javaMatrixGateHeader: javaMatrixGateValue(cfg.gateValue, tc.component.name),
+		}
+	}
+
+	site, err := env.svc.CreateSite(ctx, createIn)
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	gen := generateJavaMatrixScript(t, ctx, env.svc, site.ID, cfg, tc, wsProfile)
+	ctr.triggerInjectorFile(t, ctx, javaMatrixInjectFilename(tc.component.name), gen.Content)
+	businessURL := ctr.baseURL + ctr.contextPath + "/" + javaMatrixBusinessName
+	if !javaMatrixWaitHTTP(ctx, businessURL, 15*time.Second, javaMatrixBusinessResponseMatcher) {
+		t.Fatalf("business page after injection failed:\n%s", ctr.diagnostics())
+	}
+
+	endpoint := javaMatrixEndpointURL(ctr, tc)
+	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+		t.Fatalf("UpdateSite endpoint: %v", err)
+	}
+	result, err := env.svc.ConnectSite(ctx, app.AdminActor(), site.ID)
+	if err != nil {
+		t.Fatalf("ConnectSite %s: %v\n%s", endpoint, err, ctr.diagnostics())
+	}
+	wantPrefix := "java " + tc.target.javaPrefix
+	if !strings.HasPrefix(result.RuntimeReported, wantPrefix) {
+		t.Fatalf("ping runtime = %q, want prefix %q", result.RuntimeReported, wantPrefix)
+	}
+	if !result.AutoCollected || result.InitialSnapshot == nil {
+		t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q %s\n%s", result.AutoCollected, result.AutoCollectErr, diagnosticRunDetail(t, ctx, env, site.ID), ctr.diagnostics())
+	}
+	var snapshot diag.SysInfoSnapshot
+	if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
+		t.Fatalf("decode snapshot body: %v", err)
+	}
+	assertJavaMatrixDiagnostics(t, &snapshot, cfg.expectedContainer, tc)
+
+	stored, err := env.svc.GetSnapshot(ctx, site.ID, result.InitialSnapshot.RunID)
+	if err != nil {
+		t.Fatalf("GetSnapshot: %v", err)
+	}
+	if stored.Runtime != "java" || stored.SummaryText == "" {
+		t.Fatalf("persisted snapshot runtime=%q summary=%q", stored.Runtime, stored.SummaryText)
+	}
+	if tc.component.rawWS {
+		assertJavaMatrixRawWebSocketTransport(
+			t, ctx, env.svc, site.ID, endpoint, wantPrefix,
+			"rawws-"+cfg.container+"-"+tc.target.version, ctr,
+		)
 	}
 }
 
@@ -888,6 +1037,135 @@ func TestApplyLocalTestcontainersEnv(t *testing.T) {
 
 		if got := os.Getenv("DOCKER_HOST"); got != "tcp://10.0.0.20:2375" {
 			t.Fatalf("DOCKER_HOST = %q, want explicit tcp://10.0.0.20:2375", got)
+		}
+	})
+}
+
+func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
+	runs := buildJavaMatrixTargetRuns(
+		[]javaMatrixTarget{
+			{version: "10.1"},
+			{version: "9.4.57", framework: "custom", components: []javaMatrixComponent{{name: "filter"}, {name: "customizer"}}},
+		},
+		[]javaMatrixComponent{
+			{name: "filter"},
+			{name: "valve"},
+			{name: "servlet", standalone: true},
+			{name: "raw_websocket", rawWS: true},
+		},
+	)
+	if len(runs) != 2 {
+		t.Fatalf("len(runs) = %d, want 2", len(runs))
+	}
+	if runs[0].target.framework != "servlet" || len(runs[0].components) != 4 {
+		t.Fatalf("unexpected default target run: %+v", runs[0])
+	}
+	if runs[1].target.framework != "custom" || len(runs[1].components) != 2 {
+		t.Fatalf("unexpected override target run: %+v", runs[1])
+	}
+
+	seenGates := make(map[string]struct{})
+	seenFiles := make(map[string]struct{})
+	for _, comp := range runs[0].components {
+		gate := javaMatrixGateValue("tomcat-matrix-gate", comp.name)
+		if _, dup := seenGates[gate]; dup {
+			t.Fatalf("duplicate gate value %q", gate)
+		}
+		seenGates[gate] = struct{}{}
+
+		file := javaMatrixInjectFilename(comp.name)
+		if !strings.HasPrefix(file, "noone-matrix-") || !strings.HasSuffix(file, ".jsp") {
+			t.Fatalf("unexpected inject filename %q for component %q", file, comp.name)
+		}
+		if _, dup := seenFiles[file]; dup {
+			t.Fatalf("duplicate inject filename %q", file)
+		}
+		seenFiles[file] = struct{}{}
+	}
+	if got := javaMatrixInjectFilename("raw_websocket"); got != "noone-matrix-raw-websocket.jsp" {
+		t.Fatalf("javaMatrixInjectFilename(raw_websocket) = %q, want noone-matrix-raw-websocket.jsp", got)
+	}
+	if got := javaMatrixTargetTimeout(4); got != javaMatrixTargetBaseTimeout+3*javaMatrixPerComponentBuffer {
+		t.Fatalf("javaMatrixTargetTimeout(4) = %v, want %v", got, javaMatrixTargetBaseTimeout+3*javaMatrixPerComponentBuffer)
+	}
+
+	fullPluginTargets := make(map[string]map[string]string)
+	for _, target := range tomcatTargets {
+		if target.fullPlugins {
+			fullPluginTargets[target.version] = target.expectedPluginVariants
+		}
+	}
+	if len(fullPluginTargets) != 3 {
+		t.Fatalf("expected 3 Tomcat fullPlugins targets (JDK 6/8/11+ tiers), got %d: %v", len(fullPluginTargets), fullPluginTargets)
+	}
+	for _, wantVer := range []string{"5.5", "8", "11.0"} {
+		variants, ok := fullPluginTargets[wantVer]
+		if !ok || len(variants) != 5 {
+			t.Fatalf("Tomcat %s expected 5 plugin variant assertions, got %v", wantVer, variants)
+		}
+	}
+}
+
+func TestContainerMatrixGateAndTimeoutBudget(t *testing.T) {
+	t.Run("disabled_by_default_even_with_require_lab", func(t *testing.T) {
+		t.Setenv(containerMatrixEnv, "")
+		t.Setenv(labLockHeldEnv, "")
+		t.Setenv("NOONE_REQUIRE_LAB", "1")
+		skipReason, err := checkContainerMatrixGate()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if skipReason == "" {
+			t.Fatal("expected standalone container matrix to skip when NOONE_CONTAINER_MATRIX is unset")
+		}
+	})
+
+	t.Run("explicit_zero_disables_matrix", func(t *testing.T) {
+		t.Setenv(containerMatrixEnv, "0")
+		t.Setenv(labLockHeldEnv, "1")
+		skipReason, err := checkContainerMatrixGate()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if skipReason == "" {
+			t.Fatal("expected NOONE_CONTAINER_MATRIX=0 to skip before checking lab lock")
+		}
+	})
+
+	t.Run("rejects_shared_lab_lock_when_enabled", func(t *testing.T) {
+		t.Setenv(containerMatrixEnv, "1")
+		t.Setenv(labLockHeldEnv, "1")
+		skipReason, err := checkContainerMatrixGate()
+		if err == nil {
+			t.Fatalf("expected error when %s=1 and %s=1, got skipReason=%q", containerMatrixEnv, labLockHeldEnv, skipReason)
+		}
+	})
+
+	t.Run("allows_unlocked_opt_in", func(t *testing.T) {
+		t.Setenv(containerMatrixEnv, "1")
+		t.Setenv(labLockHeldEnv, "")
+		skipReason, err := checkContainerMatrixGate()
+		if err != nil || skipReason != "" {
+			t.Fatalf("expected enabled unlocked gate to pass, got skipReason=%q err=%v", skipReason, err)
+		}
+	})
+
+	t.Run("timeout_budget_validation", func(t *testing.T) {
+		start := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+		if err := validateContainerMatrixTimeoutBudget(start, time.Time{}, false, 24*time.Minute); err != nil {
+			t.Fatalf("no deadline (-timeout 0) should pass, got: %v", err)
+		}
+		if err := validateContainerMatrixTimeoutBudget(start, start.Add(10*time.Minute), true, dotnetMatrixTargetTimeout(3)); err == nil {
+			t.Fatal("expected default 10m timeout to fail for 21m .NET single-target budget")
+		}
+		if err := validateContainerMatrixTimeoutBudget(start, start.Add(10*time.Minute), true, dotnetMatrixTargetTimeout(4)); err == nil {
+			t.Fatal("expected default 10m timeout to fail for 24m .NET single-target budget")
+		}
+		if err := validateContainerMatrixTimeoutBudget(start, start.Add(24*time.Minute-2*time.Second), true, dotnetMatrixTargetTimeout(4)); err != nil {
+			t.Fatalf("exact 24m timeout within startup slack should pass, got: %v", err)
+		}
+		if err := validateContainerMatrixTimeoutBudget(start, start.Add(60*time.Minute), true, dotnetMatrixTargetTimeout(4)); err != nil {
+			t.Fatalf("60m timeout should pass for 24m .NET budget, got: %v", err)
 		}
 	})
 }

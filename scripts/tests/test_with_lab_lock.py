@@ -78,6 +78,40 @@ class LabLockTest(unittest.TestCase):
         config = SCRIPT.parent.parent / "e2e" / "playwright.config.ts"
         self.assertIn("process.env.NOONE_LAB_LOCK_HELD = '1';", config.read_text())
 
+    def test_justfile_separates_lab_regression_and_container_matrices(self):
+        justfile = (SCRIPT.parent.parent / "justfile").read_text()
+
+        def recipe_body(name):
+            marker = f"\n{name} *args:\n"
+            idx = justfile.find(marker)
+            self.assertNotEqual(idx, -1, f"missing recipe {name}")
+            rest = justfile[idx + len(marker) :]
+            lines = []
+            for line in rest.splitlines():
+                if line and not line.startswith((" ", "\t")):
+                    break
+                lines.append(line)
+            return "\n".join(lines)
+
+        integration = recipe_body("test-integration")
+        self.assertIn("scripts/with_lab_lock.py", integration)
+        self.assertIn("NOONE_LAB_LOCK_HELD=1", integration)
+        self.assertIn("NOONE_CONTAINER_MATRIX=0", integration)
+        self.assertIn("-timeout 20m", integration)
+
+        for name in (
+            "test-matrix-java",
+            "test-matrix-node",
+            "test-matrix-nextjs-cve",
+            "test-matrix-dotnet",
+            "test-matrix-php",
+        ):
+            body = recipe_body(name)
+            self.assertIn("NOONE_CONTAINER_MATRIX=1", body, name)
+            self.assertNotIn("with_lab_lock.py", body, name)
+            self.assertNotIn("NOONE_LAB_LOCK_HELD", body, name)
+            self.assertIn("-timeout ", body, name)
+
     def test_owner_exit_releases_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

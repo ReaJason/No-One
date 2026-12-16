@@ -84,7 +84,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         data-slot="empty-state"
         data-size="menu"
         data-testid={testId}
-        className={cn('px-2 py-1.5 text-left text-xs text-muted-foreground', className)}
+        className={cn('px-2 py-2 text-left text-xs text-muted-foreground', className)}
         {...liveProps}
       >
         {title}
@@ -123,7 +123,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         data-slot="empty-state"
         data-size="card"
         data-testid={testId}
-        className={cn('noone-empty-enter flex items-center gap-3 px-3 py-3', className)}
+        className={cn('noone-empty-enter flex items-center gap-3 p-4', className)}
       >
         {icon && (
           <span
@@ -173,7 +173,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
             {title}
           </div>
           {description && (
-            <div className="mt-1.5 text-xs/relaxed text-balance text-muted-foreground">
+            <div className="mt-1 text-xs/relaxed text-balance text-muted-foreground">
               {description}
             </div>
           )}

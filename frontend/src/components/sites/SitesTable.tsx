@@ -217,7 +217,7 @@ export const SitesTable: React.FC<Props> = ({
                     )}
                   </div>
                   {st.endpoint && (
-                    <div className="mt-0.5 flex items-center gap-1">
+                    <div className="mt-1 flex items-center gap-1">
                       <TruncatedTooltip
                         className="max-w-xs font-mono text-[11px] text-muted-foreground"
                         content={st.endpoint}

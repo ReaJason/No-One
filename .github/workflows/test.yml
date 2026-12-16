@@ -89,11 +89,11 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install Mono runtime and compiler (Linux)
+      - name: Install Mono and PHP CLI (Linux)
         if: runner.os == 'Linux' && matrix.part == ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel
+          sudo apt-get install -y --no-install-recommends mono-devel php-cli
 
       - name: Gofmt
         if: runner.os == 'Linux' && matrix.part == ''
@@ -124,15 +124,19 @@ jobs:
           CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run ./...
           CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run --build-tags=interop ./tests/interop/...
 
-      - name: Compile integration tests
+      - name: Compile integration tests and run matrix grouping/isolation tests
         if: matrix.part == ''
         shell: bash
-        run: CGO_ENABLED=0 go test -run '^$' ./tests/integration/...
+        run: >-
+          CGO_ENABLED=0 go test -v -count=1 ./tests/integration/...
+          -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$'
 
       - name: Go test (CGO_ENABLED=0)
         if: matrix.part == ''
         timeout-minutes: 20
         shell: bash
+        env:
+          NOONE_REQUIRE_PHP_LINT: ${{ runner.os == 'Linux' && '1' || '' }}
         run: CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
 
       - name: Native macOS binary headless smoke test

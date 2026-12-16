@@ -297,13 +297,13 @@ export const TrafficProfileSection: React.FC<Props> = ({
       </button>
 
       {expanded && (
-        <Field className={wizardMode ? 'gap-3 border-t border-border/70 p-3' : undefined}>
+        <Field className={wizardMode ? 'border-t border-border/70 p-4' : undefined}>
           <FieldDescription>{t('tp.description')}</FieldDescription>
           <div
             className={
               wizardMode
-                ? 'flex flex-col gap-3'
-                : 'flex flex-col gap-3 rounded-2xl border border-border/70 bg-muted/20 p-3'
+                ? 'mt-2 flex flex-col gap-3'
+                : 'mt-2 flex flex-col gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4'
             }
           >
             <div className="flex flex-wrap items-center gap-2">

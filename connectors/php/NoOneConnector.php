@@ -9,6 +9,11 @@ class NoOneInt64
     public $value;
     public function __construct($value) { $this->value = $value; }
 }
+class NoOneList
+{
+    public $items;
+    public function __construct($items = array()) { $this->items = is_array($items) ? array_values($items) : array(); }
+}
 class NoOneConnector
 {
     const HEADER_SIZE = 56;
@@ -199,7 +204,7 @@ class NoOneConnector
             'runtime' => array('language' => 'php', 'version' => PHP_VERSION, 'container' => php_sapi_name(), 'os' => PHP_OS, 'arch' => PHP_INT_SIZE === 8 ? 'amd64' : '386', 'work_dir' => (string) getcwd(), 'path_sep' => DIRECTORY_SEPARATOR, 'worker_model' => $resident ? 'resident' : 'request', 'reactive' => $swoole || ($this->runtimeFlags & 1) !== 0),
             'capabilities' => $caps,
             'limits' => array('max_payload_bytes' => self::MAX_PAYLOAD_BYTES, 'max_cache_bytes' => self::MAX_CACHE_BYTES, 'max_cached_plugins' => self::MAX_CACHED_PLUGINS),
-            'cached_plugins' => $this->cachedPluginIDs(),
+            'cached_plugins' => new NoOneList($this->cachedPluginIDs()),
             'cache_mode' => $this->cacheMode === 'ephemeral' ? 'none' : $this->cacheMode,
             'builtin_apis' => array('sys.env_probe', 'fs.stat_read', 'log.tail'),
         );
@@ -273,7 +278,7 @@ class NoOneConnector
             $names = scandir($resolved); $entries = array();
             foreach ($names as $name) if ($name !== '.' && $name !== '..') $entries[] = self::fileStat($resolved . DIRECTORY_SEPARATOR . $name);
             $total = count($entries); $slice = array_slice($entries, ($page - 1) * $pageSize, $pageSize);
-            return self::dataResp(array('ok' => '1', 'resolved_path' => $resolved, 'entries' => $slice, 'total' => $total, 'page' => $page, 'page_size' => $pageSize, 'has_more' => $page * $pageSize < $total));
+            return self::dataResp(array('ok' => '1', 'resolved_path' => $resolved, 'entries' => new NoOneList($slice), 'total' => $total, 'page' => $page, 'page_size' => $pageSize, 'has_more' => $page * $pageSize < $total));
         }
         $stat = self::fileStat($resolved);
         if ($method === 'fs.stat_read' && $action === 'stat') return self::dataResp($stat);
@@ -377,14 +382,14 @@ class NoOneConnector
         return $r;
     }
 
-    private function loadPlugin($id, $ver, $payload, $expect)
+    private function loadPlugin($id, $ver, $payload, $expect, $needFn = false)
     {
         if (!self::isValidPluginId($id)) return array('error' => 'invalid_plugin_id', 'detail' => null);
         if (!self::isValidPluginVer($ver)) return array('error' => 'invalid_plugin_ver', 'detail' => null);
         if ($payload === '' || strlen($payload) > self::MAX_PAYLOAD_BYTES) return array('error' => 'invalid_payload', 'detail' => null);
         $sha = hash('sha256', $payload, true);
         if ($expect !== null && (strlen($expect) !== 32 || !self::constantTimeEquals($sha, $expect))) return array('error' => 'digest_mismatch', 'detail' => null);
-        $old = $this->cacheGet($id, false);
+        $old = $this->cacheGet($id, $needFn);
         if ($old !== null && $old['ver'] === $ver && self::constantTimeEquals($old['sha256'], $sha)) { $this->cacheTouch($id); return array('entry' => $old, 'loaded' => false, 'evicted' => array()); }
         $compiled = self::compilePluginSafe($payload);
         if ($compiled['error'] !== null) return array('error' => $compiled['error_code'], 'detail' => $compiled['error']);
@@ -411,7 +416,7 @@ class NoOneConnector
         if ($payload !== '') {
             if ($wantCache && !$this->isResident() && !$this->hasSharedCache()) return self::errResp('cache_unsupported', null);
             if ($wantCache) {
-                $loaded = $this->loadPlugin($id, $ver, $payload, isset($req['sha256']) ? self::bytes($req['sha256']) : null);
+                $loaded = $this->loadPlugin($id, $ver, $payload, isset($req['sha256']) ? self::bytes($req['sha256']) : null, true);
                 if (isset($loaded['error'])) return self::errResp($loaded['error'], $loaded['detail']);
                 $entry = $loaded['entry']; $hit = !$loaded['loaded'];
             } else {
@@ -448,7 +453,7 @@ class NoOneConnector
     {
         $entries = $this->cacheListMRU(); $ids = array(); $details = array(); $bytes = 0;
         foreach ($entries as $e) { $ids[] = $e['id'] . '@' . $e['ver']; $bytes += $e['size']; $details[] = array('plugin_id' => $e['id'], 'plugin_ver' => $e['ver'], 'hits' => $e['hits'], 'size' => $e['size'], 'sha256' => bin2hex($e['sha256'])); }
-        return array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'cache_mode' => $this->cacheMode === 'ephemeral' ? 'none' : $this->cacheMode, 'cache_count' => count($ids), 'cache_cap' => 16, 'cache_bytes' => $bytes, 'cache_max_bytes' => self::MAX_CACHE_BYTES, 'max_payload_bytes' => self::MAX_PAYLOAD_BYTES, 'plugins' => $ids, 'plugin_details' => $details);
+        return array('status' => 'ok', 'runtime' => self::runtimeLabel(), 'cache_mode' => $this->cacheMode === 'ephemeral' ? 'none' : $this->cacheMode, 'cache_count' => count($ids), 'cache_cap' => 16, 'cache_bytes' => $bytes, 'cache_max_bytes' => self::MAX_CACHE_BYTES, 'max_payload_bytes' => self::MAX_PAYLOAD_BYTES, 'plugins' => new NoOneList($ids), 'plugin_details' => new NoOneList($details));
     }
 
     private function handlePluginUnload($req)
@@ -463,6 +468,16 @@ class NoOneConnector
     private function cacheGet($id, $needFn)
     {
         if (isset($this->pluginCache[$id])) {
+            if ($needFn && (!isset($this->pluginCache[$id]['fn']) || !is_callable($this->pluginCache[$id]['fn']))) {
+                if (!isset($this->pluginCache[$id]['src']) || !is_string($this->pluginCache[$id]['src'])) {
+                    return null;
+                }
+                $compiled = self::compilePluginSafe($this->pluginCache[$id]['src']);
+                if ($compiled['error'] !== null) {
+                    return null;
+                }
+                $this->pluginCache[$id]['fn'] = $compiled['fn'];
+            }
             return $this->pluginCache[$id];
         }
         if ($this->hasSharedCache()) {
@@ -870,6 +885,11 @@ class NoOneConnector
         if ($v === null) return "\0";
         if (is_bool($v)) return "\x01" . ($v ? "\x01" : "\0");
         if ($v instanceof NoOneInt64) return self::writeInt64($v->value);
+        if ($v instanceof NoOneList) {
+            $out = "\x06" . pack('N', count($v->items));
+            foreach ($v->items as $item) $out .= self::ntlvWrite($item, $depth + 1, $elements);
+            return $out;
+        }
         if (is_int($v) || is_float($v)) {
             if (!is_finite((float) $v) || floor((float) $v) != (float) $v) throw new InvalidArgumentException('invalid integer');
             if ($v >= -2147483648 && $v <= 2147483647) return "\x02" . pack('N', (int) $v);

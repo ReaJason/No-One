@@ -10,6 +10,7 @@ import {
   McpServerIcon,
   PuzzleIcon,
   Search01Icon,
+  Settings01Icon,
   SlidersHorizontalIcon,
 } from '@hugeicons/core-free-icons';
 
@@ -104,6 +105,7 @@ export const QuickSwitcher: React.FC<Props> = ({
       { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: SlidersHorizontalIcon },
       { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
       { id: 'local', label: t('nav.local_data'), icon: Database01Icon },
+      { id: 'settings', label: t('nav.settings'), icon: Settings01Icon },
     ],
     [t]
   );

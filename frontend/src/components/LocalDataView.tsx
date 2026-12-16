@@ -351,15 +351,15 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
 
         {wsLoading && !ws && !wsError ? (
           <div className="grid grid-cols-1 gap-6 md:grid-cols-3" data-testid="ws-loading">
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1">
               <Skeleton className="h-3.5 w-24" />
               <Skeleton className="h-4 w-48" />
             </div>
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1">
               <Skeleton className="h-3.5 w-24" />
               <Skeleton className="h-4 w-52" />
             </div>
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1">
               <Skeleton className="h-3.5 w-24" />
               <Skeleton className="h-4 w-48" />
             </div>

@@ -26,11 +26,11 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
   return (
     <div
       className={cn(
-        'flex flex-col gap-2.5 rounded-md border px-3.5 py-3 text-xs',
+        'flex flex-col gap-3 rounded-md border p-4 text-xs',
         isWarning
           ? 'border-status-warn/40 bg-status-warn/8 text-foreground'
           : 'border-destructive/25 bg-destructive/5 text-foreground',
-        compact && 'gap-2 px-3 py-2.5',
+        compact && 'gap-2 p-3',
         className
       )}
       data-testid={compact ? 'error-feedback-compact' : 'connection-error-card'}
@@ -39,10 +39,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
         <HugeiconsIcon
           icon={AlertCircleIcon}
           strokeWidth={2}
-          className={cn(
-            'mt-0.5 size-3.5 shrink-0',
-            isWarning ? 'text-status-warn' : 'text-destructive'
-          )}
+          className={cn('size-4 shrink-0', isWarning ? 'text-status-warn' : 'text-destructive')}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div
@@ -61,7 +58,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
       </div>
 
       {error.nextSteps.length > 0 && (
-        <div className="flex flex-col gap-1 pl-5.5" data-testid="connection-error-next-steps">
+        <div className="flex flex-col gap-1 pl-6" data-testid="connection-error-next-steps">
           <span className="text-[11px] font-medium text-muted-foreground">
             {t('err.next_steps_title')}
           </span>
@@ -75,7 +72,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
         </div>
       )}
 
-      <ErrorDetailsDisclosure error={error} className="pl-5.5" />
+      <ErrorDetailsDisclosure error={error} className="pl-6" />
     </div>
   );
 };

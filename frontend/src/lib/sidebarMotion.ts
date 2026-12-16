@@ -59,15 +59,23 @@ interface BoxMetrics {
   h: number;
 }
 
+function getEffectiveCssZoom(): number {
+  if (typeof document === 'undefined') return 1;
+  const raw = document.documentElement.style.getPropertyValue('--noone-css-zoom');
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
 function measureRow(container: HTMLElement, row: HTMLElement): BoxMetrics | null {
   const rect = row.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
   const cRect = container.getBoundingClientRect();
+  const zoom = getEffectiveCssZoom();
   return {
-    x: rect.left - cRect.left + container.scrollLeft,
-    y: rect.top - cRect.top + container.scrollTop,
-    w: rect.width,
-    h: rect.height,
+    x: (rect.left - cRect.left) / zoom + container.scrollLeft,
+    y: (rect.top - cRect.top) / zoom + container.scrollTop,
+    w: rect.width / zoom,
+    h: rect.height / zoom,
   };
 }
 
@@ -428,12 +436,18 @@ export function attachSidebarHighlight(
     cancelPreview();
   };
 
+  const onTextSizeChanged = () => {
+    updateScrollFade();
+    sync(false);
+  };
+
   document.addEventListener('pointerdown', onDocDown, true);
   document.addEventListener('mousedown', onDocDown, true);
   document.addEventListener('pointerup', onDocUp, true);
   document.addEventListener('mouseup', onDocUp, true);
   document.addEventListener('pointercancel', onResetPress, true);
   window.addEventListener('blur', onResetPress);
+  window.addEventListener('noone:text-size-changed', onTextSizeChanged);
   container.addEventListener('pointermove', onPointerMove, { passive: true });
   container.addEventListener('pointerleave', onPointerLeave);
   container.addEventListener('click', onClickCapture, { capture: true, passive: true });
@@ -500,6 +514,7 @@ export function attachSidebarHighlight(
       document.removeEventListener('mouseup', onDocUp, true);
       document.removeEventListener('pointercancel', onResetPress, true);
       window.removeEventListener('blur', onResetPress);
+      window.removeEventListener('noone:text-size-changed', onTextSizeChanged);
       container.removeEventListener('pointermove', onPointerMove);
       container.removeEventListener('pointerleave', onPointerLeave);
       container.removeEventListener('click', onClickCapture, true);
@@ -622,15 +637,16 @@ export function attachSidebarNavlamp(sidebarRoot: HTMLElement): () => void {
       if (Math.abs(to - nowVal) > 0.002) busy = true;
       lit.set(textEl, nowVal);
 
+      const zoom = getEffectiveCssZoom();
       const textRect = textEl.getBoundingClientRect();
       textEl.classList.add('noone-lamp-lit');
       textEl.style.setProperty('--si', nowVal.toFixed(3));
-      textEl.style.setProperty('--lx', `${(x - textRect.left).toFixed(1)}px`);
+      textEl.style.setProperty('--lx', `${((x - textRect.left) / zoom).toFixed(1)}px`);
 
       if (iconEl && iconEl.isConnected) {
         const iconRect = iconEl.getBoundingClientRect();
         const iconCenter = iconRect.left + iconRect.width / 2;
-        const heat = lampHeat(Math.abs(x - iconCenter) / LAMP_RADIUS);
+        const heat = lampHeat(Math.abs(x - iconCenter) / (LAMP_RADIUS * zoom));
         iconEl.classList.add('noone-lamp-lit');
         iconEl.style.setProperty('--si', nowVal.toFixed(3));
         iconEl.style.setProperty('--iw', heat.toFixed(3));

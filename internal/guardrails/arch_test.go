@@ -19,8 +19,10 @@ import (
 	"strings"
 	"testing"
 
+	"noone/internal/assets"
 	"noone/internal/builder"
 	"noone/internal/comm/traffic"
+	"noone/internal/javaclass"
 	"noone/internal/scriptgen"
 )
 
@@ -216,9 +218,8 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		t.Fatalf("walk dist: %v", err)
 	}
 
-	// 2. Verify classfile magic + exact bytecode version for each single .class artifact.
-	//    Connector and ALL Java plugins MUST target Java 1.5 (49.0) so Java 5+ JVMs can load them.
-	expectedVersions := []struct {
+	// 2. Verify classfile magic + exact bytecode version for each core/mux/bridge single .class artifact.
+	expectedCoreVersions := []struct {
 		rel   string
 		major uint16
 		minor uint16
@@ -229,11 +230,8 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		{"internal/assets/dist/mux/JakartaServletStreamBridge.class", 50, 0},
 		{"internal/assets/dist/mux/WebFluxStreamBridge.class", 52, 0},
 		{"internal/assets/dist/mux/NettyStreamBridge.class", 52, 0},
-		{"internal/assets/dist/plugins/DiagSysInfoPlugin.class", 49, 0},
-		{"internal/assets/dist/plugins/FsManagerPlugin.class", 49, 0},
-		{"internal/assets/dist/plugins/CmdExecPlugin.class", 49, 0},
 	}
-	for _, tc := range expectedVersions {
+	for _, tc := range expectedCoreVersions {
 		data, err := os.ReadFile(filepath.Join(root, tc.rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", tc.rel, err)
@@ -248,7 +246,36 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		}
 	}
 
-	// 2b. Universal plugin bytecode ceiling: EVERY embedded Java plugin .class must be <= 49.0 (Java 1.5+).
+	// 2b. Per-variant Java plugin bytecode & class randomization check:
+	//     Baseline variants must be 49.0 (Java 1.5), JDK 8 variants 52.0, JDK 11 variants 55.0.
+	javaVariantSpecs := make(map[string]assets.PluginVariantSpec)
+	javaSourceSpecs := make(map[string]assets.PluginVariantSpec)
+	for _, spec := range assets.AllPluginVariants() {
+		if spec.Runtime != "java" {
+			continue
+		}
+		relDist := filepath.ToSlash(filepath.Join("internal", "assets", filepath.FromSlash(spec.DistPath)))
+		javaVariantSpecs[relDist] = spec
+		javaSourceSpecs[spec.SourcePath] = spec
+
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relDist)))
+		if err != nil {
+			t.Fatalf("read %s: %v", relDist, err)
+		}
+		if len(data) < 8 || binary.BigEndian.Uint32(data[0:4]) != 0xCAFEBABE {
+			t.Fatalf("%s is not a valid Java classfile", relDist)
+		}
+		minor := binary.BigEndian.Uint16(data[4:6])
+		major := binary.BigEndian.Uint16(data[6:8])
+		if major != spec.BytecodeMajor || minor != 0 {
+			t.Errorf("%s (%s) bytecode version = %d.%d, want %d.0", relDist, spec.VariantID, major, minor, spec.BytecodeMajor)
+		}
+		renamed, fqcn, err := javaclass.RandomizeClassName(data, "Plugin")
+		if err != nil || len(renamed) == 0 || !strings.HasSuffix(fqcn, "Plugin") {
+			t.Errorf("%s (%s) failed RandomizeClassName: %v", relDist, spec.VariantID, err)
+		}
+	}
+
 	pluginsDistDir := filepath.Join(distDir, "plugins")
 	if err := filepath.WalkDir(pluginsDistDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -257,26 +284,52 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		if d.IsDir() || !strings.HasSuffix(d.Name(), ".class") {
 			return nil
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if len(data) < 8 || binary.BigEndian.Uint32(data[0:4]) != 0xCAFEBABE {
-			t.Errorf("%s is not a valid Java classfile", path)
-			return nil
-		}
-		major := binary.BigEndian.Uint16(data[6:8])
-		if major > 49 {
-			t.Errorf("%s bytecode major = %d, exceeds Java 1.5 ceiling (49); compile with -source 1.5 -target 1.5", path, major)
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if _, ok := javaVariantSpecs[rel]; !ok {
+			t.Errorf("unregistered Java plugin classfile in dist: %s", rel)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("walk %s: %v", pluginsDistDir, err)
 	}
 
-	// 3. Static source guard: no inner classes, anonymous classes, lambdas, or post-Java-1.5 compile-time APIs in Java target sources.
+	// 3. Static source guard: every Java target source must declare 1 top-level class with no anonymous inner classes or lambdas;
+	//    Java 1.5 target sources (core, mux, and baseline plugins) must also avoid post-Java-1.5 compile-time APIs.
 	reClassDecl := regexp.MustCompile(`\bclass\s+[A-Za-z_][A-Za-z0-9_]*`)
-	reAnonClass := regexp.MustCompile(`\bnew\s+[A-Za-z_][A-Za-z0-9_$.<>]*\s*\([^;{}]*\)\s*\{`)
+	reNewHead := regexp.MustCompile(`\bnew\s+[A-Za-z_][A-Za-z0-9_$.<>]*\s*\(`)
+	findAnonymousClass := func(src string) string {
+		for _, loc := range reNewHead.FindAllStringIndex(src, -1) {
+			openIdx := loc[1] - 1
+			depth := 0
+			closeIdx := -1
+			for i := openIdx; i < len(src); i++ {
+				switch src[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						closeIdx = i
+					}
+				}
+				if closeIdx >= 0 {
+					break
+				}
+			}
+			if closeIdx < 0 {
+				continue
+			}
+			j := closeIdx + 1
+			for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') {
+				j++
+			}
+			if j < len(src) && src[j] == '{' {
+				return src[loc[0] : j+1]
+			}
+		}
+		return ""
+	}
 	javaSources := []string{"connectors/java/NoOneConnector.java", "connectors/java/mux/NoOneMuxEngine.java"}
 	if err := filepath.WalkDir(filepath.Join(root, "plugins"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -312,18 +365,22 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		clean := stripJavaCommentsAndStrings(string(raw))
-		if strings.Contains(clean, "->") {
-			t.Errorf("%s contains Java lambda (->), which emits synthetic/inner classes", rel)
-		}
 		if matches := reClassDecl.FindAllString(clean, -1); len(matches) != 1 {
 			t.Errorf("%s declares %d classes (%v); must declare exactly 1 top-level class", rel, len(matches), matches)
 		}
-		if m := reAnonClass.FindString(clean); m != "" {
+		if m := findAnonymousClass(clean); m != "" {
 			t.Errorf("%s appears to declare an anonymous class (%q), which produces $1.class", rel, m)
 		}
-		for _, api := range forbiddenJava15APIs {
-			if strings.Contains(clean, api) {
-				t.Errorf("%s uses post-Java-1.5 compile-time API %q; use Java 1.5 APIs or dynamic reflection", rel, api)
+		if strings.Contains(clean, "->") {
+			t.Errorf("%s must not contain Java lambda (->)", rel)
+		}
+		spec, isPlugin := javaSourceSpecs[rel]
+		isJava15Target := !isPlugin || spec.BytecodeMajor <= 49
+		if isJava15Target {
+			for _, api := range forbiddenJava15APIs {
+				if strings.Contains(clean, api) {
+					t.Errorf("%s targets Java 1.5 and uses post-Java-1.5 compile-time API %q", rel, api)
+				}
 			}
 		}
 	}
@@ -491,20 +548,28 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 		{"connectors/php/NoOneConnector.php", "internal/assets/dist/NoOneConnector.php"},
 		{"connectors/node/NoOneConnector.js", "internal/assets/dist/NoOneConnector.js"},
 		{"connectors/node/mux/node_mux_ext.js", "internal/assets/dist/mux/node_mux_ext.js"},
-		{"plugins/diag_sys_info/php/diag_sys_info.php", "internal/assets/dist/plugins/diag_sys_info.php"},
-		{"plugins/diag_sys_info/node/diag_sys_info.js", "internal/assets/dist/plugins/diag_sys_info.js"},
-		{"plugins/diag_sys_info/asp/diag_sys_info.asp.js", "internal/assets/dist/plugins/diag_sys_info.asp.js"},
-		{"plugins/fs_manager/php/fs_manager.php", "internal/assets/dist/plugins/fs_manager.php"},
-		{"plugins/fs_manager/node/fs_manager.js", "internal/assets/dist/plugins/fs_manager.js"},
-		{"plugins/cmd_exec/php/cmd_exec.php", "internal/assets/dist/plugins/cmd_exec.php"},
-		{"plugins/cmd_exec/node/cmd_exec.js", "internal/assets/dist/plugins/cmd_exec.js"},
+	}
+	nodeSources := []string{
+		"connectors/node/NoOneConnector.js",
+		"connectors/node/mux/node_mux_ext.js",
+	}
+	registeredDistFiles := make(map[string]bool)
+	for _, spec := range assets.AllPluginVariants() {
+		relDist := filepath.ToSlash(filepath.Join("internal", "assets", filepath.FromSlash(spec.DistPath)))
+		registeredDistFiles[relDist] = true
+		if spec.Runtime == "php" || spec.Runtime == "nodejs" || spec.Runtime == "asp" {
+			pairs = append(pairs, [2]string{spec.SourcePath, relDist})
+		}
+		if spec.Runtime == "nodejs" {
+			nodeSources = append(nodeSources, spec.SourcePath)
+		}
 	}
 	for _, p := range pairs {
-		src, err := os.ReadFile(filepath.Join(root, p[0]))
+		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p[0])))
 		if err != nil {
 			t.Fatalf("read %s: %v", p[0], err)
 		}
-		dst, err := os.ReadFile(filepath.Join(root, p[1]))
+		dst, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p[1])))
 		if err != nil {
 			t.Fatalf("read %s: %v", p[1], err)
 		}
@@ -513,22 +578,34 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 		}
 	}
 
+	pluginsDir := filepath.Join(root, "internal", "assets", "dist", "plugins")
+	if err := filepath.WalkDir(pluginsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if !registeredDistFiles[rel] {
+			t.Errorf("unregistered plugin artifact in dist/plugins: %s", rel)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk dist/plugins: %v", err)
+	}
+
 	// Node.js connector & plugins must only require built-in Node modules (zero npm deps).
 	allowedBuiltins := map[string]bool{
 		"crypto": true, "vm": true, "os": true, "v8": true, "path": true,
 		"util": true, "zlib": true, "perf_hooks": true, "url": true,
-		"querystring": true, "fs": true, "http": true, "https": true,
+		"querystring": true, "fs": true, "net": true, "http": true, "https": true,
 		"child_process": true, "async_hooks": true,
 	}
 	reRequire := regexp.MustCompile(`require\s*\(\s*['"]([^'"]+)['"]\s*\)`)
-	for _, rel := range []string{
-		"connectors/node/NoOneConnector.js",
-		"connectors/node/mux/node_mux_ext.js",
-		"plugins/diag_sys_info/node/diag_sys_info.js",
-		"plugins/fs_manager/node/fs_manager.js",
-		"plugins/cmd_exec/node/cmd_exec.js",
-	} {
-		raw, err := os.ReadFile(filepath.Join(root, rel))
+	for _, rel := range nodeSources {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -636,38 +713,39 @@ func stripPHPLiterals(text string) string {
 
 func TestPHP53SyntaxCompatibility(t *testing.T) {
 	root := repoRoot(t)
-	paths := []string{filepath.Join(root, "connectors", "php")}
-	if err := filepath.WalkDir(filepath.Join(root, "plugins"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	php53Files := []string{filepath.Join(root, "connectors", "php", "NoOneConnector.php")}
+	var phpModernFiles []string
+	for _, spec := range assets.AllPluginVariants() {
+		if spec.Runtime != "php" {
+			continue
 		}
-		if !d.IsDir() || d.Name() != "php" {
-			return nil
+		full := filepath.Join(root, filepath.FromSlash(spec.SourcePath))
+		if spec.Baseline || spec.MinMajor < 8 {
+			php53Files = append(php53Files, full)
+		} else {
+			phpModernFiles = append(phpModernFiles, full)
 		}
-		paths = append(paths, path)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
-	for _, dir := range paths {
-		if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".php") {
-				return nil
-			}
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			if err := checkPHP53Source(path, string(raw)); err != nil {
-				t.Error(err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+	for _, path := range php53Files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
 		}
+		if err := checkPHP53Source(path, string(raw)); err != nil {
+			t.Error(err)
+		}
+	}
+	if phpBin, err := exec.LookPath("php"); err == nil {
+		for _, path := range phpModernFiles {
+			out, err := exec.Command(phpBin, "-l", path).CombinedOutput()
+			if err != nil {
+				t.Errorf("php -l %s failed: %v\n%s", path, err, string(out))
+			}
+		}
+	} else if os.Getenv("NOONE_REQUIRE_PHP_LINT") == "1" {
+		t.Fatalf("php binary is required when NOONE_REQUIRE_PHP_LINT=1 to verify %d PHP 8 plugin variants: %v", len(phpModernFiles), err)
+	} else {
+		t.Logf("php not found in PATH; skipping php -l for %d PHP 8 variants", len(phpModernFiles))
 	}
 	profile := traffic.DefaultTrafficProfile()
 	for _, prof := range []string{"standalone", "prepend"} {

@@ -1,0 +1,288 @@
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Hashtable;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.GZIPOutputStream;
+
+@SuppressWarnings({"rawtypes", "unchecked"})
+public final class ProcNetPlugin_j11_linux {
+
+    private static final int MAX_PROCS = 2048;
+    private static final int MAX_PORTS = 4096;
+    private static final int MAX_CMDLINE_BYTES = 4096;
+    private static final int MAX_PROC_TEXT_CHARS = 2 * 1024 * 1024;
+
+    public boolean equals(Object obj) {
+        if (obj == this) return true;
+        if (!(obj instanceof Object[])) return false;
+        Object[] ctx = (Object[]) obj;
+        if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
+        String action = (String) ctx[0];
+        if ("close".equals(action)) return true;
+        if ("exec".equals(action) && ctx.length >= 3 && ctx[1] instanceof Map && ctx[2] instanceof Map) {
+            runCollect((Map) ctx[1], (Map) ctx[2], !(ctx[2] instanceof Hashtable));
+            return true;
+        }
+        return false;
+    }
+
+    private static void runCollect(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String mode = argStr(args, "m", "all").strip().toLowerCase(Locale.ROOT);
+        if (!"proc".equals(mode) && !"net".equals(mode)) mode = "all";
+        boolean wantProc = !"net".equals(mode);
+        boolean wantNet = !"proc".equals(mode);
+
+        boolean[] truncFlag = new boolean[]{false};
+        String[] parts;
+        try {
+            parts = collectLinuxProc(wantProc, wantNet, truncFlag);
+        } catch (Throwable t) {
+            setErr(out, nativeTypes, "collect_failed", t.getClass().getSimpleName().concat(": ").concat(String.valueOf(t.getMessage())));
+            return;
+        }
+
+        byte[] pBytes = parts[0].getBytes(StandardCharsets.UTF_8);
+        byte[] nBytes = parts[1].getBytes(StandardCharsets.UTF_8);
+        String zFlag = "0";
+        if (pBytes.length + nBytes.length > 512) {
+            byte[] zp = pBytes.length > 0 ? gzipBytes(pBytes) : pBytes;
+            byte[] zn = nBytes.length > 0 ? gzipBytes(nBytes) : nBytes;
+            if (zp != null && zn != null && (zp.length + zn.length < pBytes.length + nBytes.length)) {
+                pBytes = zp;
+                nBytes = zn;
+                zFlag = "g";
+            }
+        }
+
+        putStr(out, nativeTypes, "ok", "1");
+        putStr(out, nativeTypes, "os", "linux");
+        putStr(out, nativeTypes, "pf", wantProc ? "lp" : "");
+        putStr(out, nativeTypes, "nf", wantNet ? "ln" : "");
+        out.put("p", pBytes);
+        out.put("n", nBytes);
+        if (!parts[2].isEmpty()) putStr(out, nativeTypes, "u", parts[2]);
+        putStr(out, nativeTypes, "z", zFlag);
+        putStr(out, nativeTypes, "b", "procfs");
+        putStr(out, nativeTypes, "ms", String.valueOf(System.currentTimeMillis() - t0));
+        if (truncFlag[0]) putStr(out, nativeTypes, "tr", "1");
+    }
+
+    private static String[] collectLinuxProc(boolean wantProc, boolean wantNet, boolean[] truncFlag) throws Exception {
+        List netRows = new ArrayList();
+        Set needInodes = new HashSet();
+        if (wantNet) {
+            String[] specs = {"t:/proc/net/tcp", "t6:/proc/net/tcp6", "u:/proc/net/udp", "u6:/proc/net/udp6"};
+            for (int f = 0; f < specs.length; f++) {
+                int sep = specs[f].indexOf(':');
+                String tag = specs[f].substring(0, sep);
+                String raw = readTextFile(Path.of(specs[f].substring(sep + 1)), 512 * 1024);
+                if (raw.isEmpty()) continue;
+                String[] lines = raw.split("\n");
+                for (int i = 1; i < lines.length; i++) {
+                    String line = lines[i].strip();
+                    if (line.isEmpty()) continue;
+                    String[] cols = line.split("\\s+");
+                    if (cols.length < 10) continue;
+                    if (netRows.size() >= MAX_PORTS) { truncFlag[0] = true; break; }
+                    String inode = cols[9];
+                    netRows.add(new String[]{tag, cols[1], cols[2], cols[3], inode});
+                    if (!"0".equals(inode)) needInodes.add(inode);
+                }
+            }
+        }
+
+        Map inodeToPid = new HashMap();
+        Set usedUids = new HashSet();
+        StringBuilder procSb = new StringBuilder();
+        int procCount = 0;
+
+        DirectoryStream procStream = Files.newDirectoryStream(Path.of("/proc"));
+        try {
+            for (Iterator it = procStream.iterator(); it.hasNext();) {
+                Path dir = (Path) it.next();
+                Path fn = dir.getFileName();
+                if (fn == null) continue;
+                String pid = fn.toString();
+                if (!isDigits(pid)) continue;
+                if (wantProc) {
+                    if (procCount < MAX_PROCS && procSb.length() < MAX_PROC_TEXT_CHARS) {
+                        if (appendProcStatus(dir, pid, usedUids, procSb)) procCount++;
+                    } else {
+                        truncFlag[0] = true;
+                    }
+                }
+                if (!needInodes.isEmpty() && inodeToPid.size() < needInodes.size()) {
+                    scanProcFds(dir, pid, needInodes, inodeToPid);
+                }
+            }
+        } finally {
+            closeQuietly(procStream);
+        }
+
+        StringBuilder netSb = new StringBuilder();
+        for (int i = 0; i < netRows.size(); i++) {
+            String[] row = (String[]) netRows.get(i);
+            String pid = (String) inodeToPid.get(row[4]);
+            netSb.append(row[0]).append('\t').append(row[1]).append('\t').append(row[2])
+                .append('\t').append(row[3]).append('\t').append(pid != null ? pid : "0").append('\n');
+        }
+
+        StringBuilder uidSb = new StringBuilder();
+        if (!usedUids.isEmpty()) {
+            String pwRaw = readTextFile(Path.of("/etc/passwd"), 65536);
+            if (!pwRaw.isEmpty()) {
+                for (String line : pwRaw.split("\n")) {
+                    String[] cols = line.split(":");
+                    if (cols.length >= 3 && usedUids.contains(cols[2])) {
+                        uidSb.append(cols[2]).append('\t').append(cols[0]).append('\n');
+                    }
+                }
+            }
+        }
+        return new String[]{procSb.toString(), netSb.toString(), uidSb.toString()};
+    }
+
+    private static boolean appendProcStatus(Path dir, String pid, Set usedUids, StringBuilder procSb) {
+        String st = readTextFile(dir.resolve("status"), 2048);
+        if (st.isEmpty()) return false;
+        String name = "", state = "", ppid = "0", uid = "", rss = "0";
+        for (String l : st.split("\n")) {
+            if (l.startsWith("Name:")) name = cleanTab(l.substring(5).strip());
+            else if (l.startsWith("State:")) {
+                String v = l.substring(6).strip();
+                if (!v.isEmpty()) state = v.substring(0, 1);
+            } else if (l.startsWith("PPid:")) ppid = l.substring(5).strip();
+            else if (l.startsWith("Uid:")) {
+                String[] u = l.substring(4).strip().split("\\s+");
+                if (u.length > 0) uid = u[0];
+            } else if (l.startsWith("VmRSS:")) {
+                String[] r = l.substring(6).strip().split("\\s+");
+                if (r.length > 0) rss = r[0];
+            }
+        }
+        if (!uid.isEmpty()) usedUids.add(uid);
+        String cmd = readCmdline(dir.resolve("cmdline"), MAX_CMDLINE_BYTES);
+        procSb.append(pid).append('\t').append(ppid).append('\t').append(uid)
+            .append('\t').append(state).append('\t').append(rss)
+            .append('\t').append(name).append('\t').append(cmd).append('\n');
+        return true;
+    }
+
+    private static void scanProcFds(Path dir, String pid, Set needInodes, Map inodeToPid) {
+        DirectoryStream fds = null;
+        try {
+            fds = Files.newDirectoryStream(dir.resolve("fd"));
+            for (Iterator it = fds.iterator(); it.hasNext();) {
+                Path fd = (Path) it.next();
+                String target;
+                try { target = Files.readSymbolicLink(fd).toString(); } catch (Throwable ignored) { continue; }
+                int idx = target.indexOf("socket:[");
+                if (idx < 0) continue;
+                int end = target.indexOf(']', idx + 8);
+                if (end <= idx + 8) continue;
+                String ino = target.substring(idx + 8, end);
+                if (needInodes.contains(ino) && !inodeToPid.containsKey(ino)) inodeToPid.put(ino, pid);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            closeQuietly(fds);
+        }
+    }
+
+    private static String readTextFile(Path p, int maxBytes) {
+        InputStream in = null;
+        try {
+            in = Files.newInputStream(p);
+            return new String(in.readNBytes(maxBytes), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            closeQuietly(in);
+        }
+    }
+
+    private static String readCmdline(Path p, int maxBytes) {
+        InputStream in = null;
+        try {
+            in = Files.newInputStream(p);
+            byte[] buf = in.readNBytes(maxBytes);
+            if (buf.length == 0) return "";
+            for (int i = 0; i < buf.length; i++) {
+                byte b = buf[i];
+                if (b == 0 || b == '\t' || b == '\r' || b == '\n') buf[i] = ' ';
+            }
+            return new String(buf, StandardCharsets.UTF_8).strip();
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            closeQuietly(in);
+        }
+    }
+
+    private static void closeQuietly(Closeable c) {
+        if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
+    }
+
+    private static String cleanTab(String s) {
+        return s.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ');
+    }
+
+    private static boolean isDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private static byte[] gzipBytes(byte[] src) {
+        GZIPOutputStream gz = null;
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            gz = new GZIPOutputStream(bos);
+            gz.write(src);
+            gz.close();
+            gz = null;
+            return bos.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            closeQuietly(gz);
+        }
+    }
+
+    private static String argStr(Map args, String key, String def) {
+        Object v = args.get(key);
+        if (v == null) return def;
+        if (v instanceof byte[]) {
+            byte[] b = (byte[]) v;
+            return b.length == 0 ? def : new String(b, StandardCharsets.UTF_8);
+        }
+        String s = String.valueOf(v);
+        return s.isEmpty() ? def : s;
+    }
+
+    private static void putStr(Map out, boolean nativeTypes, String key, String val) {
+        out.put(key, nativeTypes ? val : val.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void setErr(Map out, boolean nativeTypes, String code, String msg) {
+        putStr(out, nativeTypes, "ok", "0");
+        putStr(out, nativeTypes, "error_code", code);
+        putStr(out, nativeTypes, "error_message", msg != null ? msg : code);
+    }
+}

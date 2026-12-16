@@ -76,6 +76,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
                 step={1}
                 data-testid={`${idPrefix}-chunk-input`}
                 aria-label={t('fm.chunk_size_custom_kib')}
+                aria-describedby={`${idPrefix}-chunk-unit`}
                 className="h-7 w-24 font-mono text-xs tabular-nums"
                 value={settings.chunkSizeKiB}
                 onChange={(e) => {
@@ -85,7 +86,12 @@ export const TransferSettingsFields: React.FC<Props> = ({
                   }
                 }}
               />
-              <span className="font-mono text-[11px] text-muted-foreground">KiB</span>
+              <span
+                id={`${idPrefix}-chunk-unit`}
+                className="font-mono text-[11px] text-muted-foreground"
+              >
+                KiB
+              </span>
             </div>
           </div>
           <FieldDescription>{t('fm.chunk_size_hint')}</FieldDescription>

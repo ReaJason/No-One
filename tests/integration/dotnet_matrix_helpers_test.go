@@ -1,0 +1,345 @@
+package integration_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
+
+	"noone/internal/app"
+	"noone/internal/assets"
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/traffic"
+	"noone/internal/diag"
+)
+
+const (
+	dotnetMatrixPort               = "8080/tcp"
+	dotnetMatrixBusinessPath       = "/business"
+	dotnetMatrixGateHeader         = "X-NoOne-DotNet-Gate"
+	dotnetMatrixConcurrencyEnv     = "NOONE_DOTNET_MATRIX_CONCURRENCY"
+	dotnetMatrixFilterEnv          = "NOONE_DOTNET_MATRIX_FILTER"
+	dotnetMatrixStartWait          = 240 * time.Second
+	dotnetMatrixTargetBaseTimeout  = 15 * time.Minute
+	dotnetMatrixPerScenarioBuffer  = 3 * time.Minute
+	dotnetMatrixCustomFallbackBody = `{"fallback":"dotnet-matrix-gate-denied"}`
+)
+
+var (
+	dotnet35PluginVariants = map[string]string{
+		assets.PluginIDDiagSysInfo: "net35-universal",
+		assets.PluginIDFsManager:   "net35-universal",
+		assets.PluginIDCmdExec:     "net35-universal",
+		assets.PluginIDPortScan:    "net35-universal",
+		assets.PluginIDProcNet:     "net35-universal",
+	}
+	dotnet8LinuxPluginVariants = map[string]string{
+		assets.PluginIDDiagSysInfo: "net35-universal",
+		assets.PluginIDFsManager:   "net8-unix",
+		assets.PluginIDCmdExec:     "net8-unix",
+		assets.PluginIDPortScan:    "net8-universal",
+		assets.PluginIDProcNet:     "net8-linux",
+	}
+)
+
+type dotnetMatrixExpectation struct {
+	isCore                 bool
+	framework              string
+	sapiOrHost             string
+	hostTrack              string
+	localCacheStore        string
+	frameworkDescPrefix    string
+	clrVersionPrefix       string
+	processName            string
+	hasBash                bool
+	expectPIDCorrelation   bool
+	expectedPluginVariants map[string]string
+}
+
+func dotnetMatrixTargetTimeout(scenarioCount int) time.Duration {
+	if scenarioCount <= 1 {
+		return dotnetMatrixTargetBaseTimeout
+	}
+	return dotnetMatrixTargetBaseTimeout + time.Duration(scenarioCount-1)*dotnetMatrixPerScenarioBuffer
+}
+
+func dotnetMatrixCustomTrafficProfile(t *testing.T, gateValue string) *traffic.TrafficProfile {
+	t.Helper()
+	tp := traffic.DefaultTrafficProfile()
+	tp.ID = "dotnet-matrix-custom"
+	tp.Name = "DotNet Matrix Custom"
+	tp.Request.Carrier = traffic.CarrierSpec{
+		Type:     traffic.CarrierTemplate,
+		Template: `{"payload":"{{payload}}","meta":"ok"}`,
+	}
+	tp.Request.Encoding = traffic.EncodingBase64URL
+	tp.Request.ContentType = "application/json"
+	tp.Request.Match = []traffic.MatchRule{
+		{
+			Location: "header",
+			Name:     dotnetMatrixGateHeader,
+			Op:       "exact",
+			Value:    gateValue,
+		},
+	}
+	tp.Response.Carrier = traffic.CarrierSpec{
+		Type:     traffic.CarrierTemplate,
+		Template: `{"result":"{{payload}}","ok":true}`,
+	}
+	tp.Response.Encoding = traffic.EncodingBase64URL
+	tp.Response.ContentType = "application/json"
+	tp.Response.StatusCode = http.StatusOK
+	tp.Response.FallbackStatus = http.StatusNotFound
+	tp.Response.FallbackContentType = "application/json; charset=utf-8"
+	tp.Response.FallbackBody = dotnetMatrixCustomFallbackBody
+	withHash, err := tp.WithHash()
+	if err != nil {
+		t.Fatalf("compute custom traffic profile hash: %v", err)
+	}
+	return &withHash
+}
+
+func assertDotNetMatrixBusinessOK(t *testing.T, targetURL string) {
+	t.Helper()
+	cli := &http.Client{Timeout: javaMatrixExecTimeout}
+	resp, err := cli.Get(targetURL)
+	if err != nil {
+		t.Fatalf("business request %s failed: %v", targetURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read business response %s: %v", targetURL, err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"business_ok":true`) {
+		t.Fatalf("business request %s unexpected status=%d body=%s", targetURL, resp.StatusCode, string(body))
+	}
+}
+
+func assertDotNetMatrixFallback(t *testing.T, targetURL string, wantStatus int, wantBodySubstr string) {
+	t.Helper()
+	cli := &http.Client{Timeout: javaMatrixExecTimeout}
+	resp, err := cli.Get(targetURL)
+	if err != nil {
+		t.Fatalf("fallback request %s failed: %v", targetURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read fallback response %s: %v", targetURL, err)
+	}
+	if resp.StatusCode != wantStatus || !strings.Contains(string(body), wantBodySubstr) {
+		t.Fatalf("fallback request %s got status=%d body=%q, want status=%d containing %q", targetURL, resp.StatusCode, string(body), wantStatus, wantBodySubstr)
+	}
+}
+
+func assertDotNetMatrixDiagnostics(t *testing.T, snapshot *diag.SysInfoSnapshot, expect dotnetMatrixExpectation) {
+	t.Helper()
+	if snapshot.Runtime.Language != "dotnet" {
+		t.Fatalf("runtime.language = %q, want dotnet", snapshot.Runtime.Language)
+	}
+	if snapshot.Runtime.Framework != expect.framework {
+		t.Fatalf("runtime.framework = %q, want %q", snapshot.Runtime.Framework, expect.framework)
+	}
+	if snapshot.Runtime.SAPIOrHost != expect.sapiOrHost {
+		t.Fatalf("runtime.sapi_or_host = %q, want %q", snapshot.Runtime.SAPIOrHost, expect.sapiOrHost)
+	}
+	dn := snapshot.Runtime.Details.DotNet
+	if dn == nil {
+		t.Fatalf("runtime.details.dotnet missing in diagnostic snapshot")
+	}
+	if dn.IsCore != expect.isCore {
+		t.Fatalf("dotnet.is_core = %v, want %v", dn.IsCore, expect.isCore)
+	}
+	if dn.IsAspNetCore != expect.isCore {
+		t.Fatalf("dotnet.is_aspnet_core = %v, want %v", dn.IsAspNetCore, expect.isCore)
+	}
+	if dn.IsIISHosted != !expect.isCore {
+		t.Fatalf("dotnet.is_iis_hosted = %v, want %v", dn.IsIISHosted, !expect.isCore)
+	}
+	if dn.CollectibleALC != expect.isCore {
+		t.Fatalf("dotnet.assembly_load_context_collectible = %v, want %v", dn.CollectibleALC, expect.isCore)
+	}
+	if expect.clrVersionPrefix != "" {
+		if !strings.HasPrefix(dn.CLRVersion, expect.clrVersionPrefix) {
+			t.Fatalf("dotnet.clr_version = %q, want prefix %q", dn.CLRVersion, expect.clrVersionPrefix)
+		}
+	}
+	if expect.frameworkDescPrefix != "" {
+		if dn.FrameworkDesc == nil || !strings.HasPrefix(*dn.FrameworkDesc, expect.frameworkDescPrefix) {
+			t.Fatalf("dotnet.framework_description = %v, want prefix %q", dn.FrameworkDesc, expect.frameworkDescPrefix)
+		}
+	}
+}
+
+func assertDotNetMatrixConnected(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	siteID string,
+	expect dotnetMatrixExpectation,
+	result *app.ConnectResult,
+	logsFn func() string,
+) {
+	t.Helper()
+	if !strings.HasPrefix(result.RuntimeReported, "dotnet ") {
+		t.Fatalf("ping runtime = %q, want prefix \"dotnet \"", result.RuntimeReported)
+	}
+	if !result.AutoCollected || result.InitialSnapshot == nil {
+		t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q %s\n%s",
+			result.AutoCollected, result.AutoCollectErr, diagnosticRunDetail(t, ctx, env, siteID), logsFn())
+	}
+	var snapshot diag.SysInfoSnapshot
+	if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
+		t.Fatalf("decode snapshot body: %v", err)
+	}
+	assertDotNetMatrixDiagnostics(t, &snapshot, expect)
+
+	storedSite, err := env.svc.GetSite(ctx, siteID)
+	if err != nil {
+		t.Fatalf("GetSite: %v", err)
+	}
+	if storedSite.Capabilities == nil {
+		t.Fatalf("site capabilities missing after ConnectSite")
+	}
+	caps := storedSite.Capabilities.Capabilities
+	if !caps.MemoryResident || caps.HostTrack != expect.hostTrack || caps.LocalCacheStore != expect.localCacheStore {
+		t.Fatalf("unexpected capabilities: %+v (want host_track=%q local_cache_store=%q)", caps, expect.hostTrack, expect.localCacheStore)
+	}
+
+	stored, err := env.svc.GetSnapshot(ctx, siteID, result.InitialSnapshot.RunID)
+	if err != nil || stored.Runtime != "dotnet" || stored.SummaryText == "" {
+		t.Fatalf("persisted snapshot: stored=%+v err=%v", stored, err)
+	}
+	rtLabel, err := env.svc.CheckConnection(ctx, app.AdminActor(), siteID)
+	if err != nil || !strings.HasPrefix(rtLabel, "dotnet ") {
+		t.Fatalf("CheckConnection failed: runtime=%q err=%v\n%s", rtLabel, err, logsFn())
+	}
+}
+
+func assertDotNetMatrixStreamRoundTrip(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	siteID string,
+	mode handshake.TransportMode,
+	snapshotLabel string,
+	logsFn func() string,
+) {
+	t.Helper()
+	actor := app.AdminActor()
+	upgraded, err := env.svc.UpgradeSiteTransport(ctx, actor, siteID, string(mode))
+	if err != nil || upgraded.ActiveTransport != string(mode) {
+		t.Fatalf("UpgradeSiteTransport(%s): res=%+v err=%v\n%s", mode, upgraded, err, logsFn())
+	}
+	rtLabel, err := env.svc.CheckConnection(ctx, actor, siteID)
+	if err != nil || !strings.HasPrefix(rtLabel, "dotnet ") {
+		t.Fatalf("CheckConnection over %s failed: runtime=%q err=%v\n%s", mode, rtLabel, err, logsFn())
+	}
+	snap, _, err := env.svc.CollectSnapshot(ctx, actor, siteID, snapshotLabel)
+	if err != nil || snap == nil || snap.SummaryText == "" {
+		t.Fatalf("CollectSnapshot over %s failed: snap=%+v err=%v\n%s", mode, snap, err, logsFn())
+	}
+	stored, err := env.svc.GetSnapshot(ctx, siteID, snap.RunID)
+	if err != nil || stored.SummaryText == "" {
+		t.Fatalf("GetSnapshot over %s failed: stored=%+v err=%v", mode, stored, err)
+	}
+	downgraded, err := env.svc.DowngradeSiteTransport(ctx, actor, siteID)
+	if err != nil || downgraded.ActiveTransport != string(handshake.TransportUnaryHTTP) {
+		t.Fatalf("DowngradeSiteTransport after %s: res=%+v err=%v\n%s", mode, downgraded, err, logsFn())
+	}
+	rtLabel, err = env.svc.CheckConnection(ctx, actor, siteID)
+	if err != nil || !strings.HasPrefix(rtLabel, "dotnet ") {
+		t.Fatalf("CheckConnection after downgrade from %s failed: runtime=%q err=%v\n%s", mode, rtLabel, err, logsFn())
+	}
+}
+
+func dotnetBuildContextArchive(t *testing.T, dockerfile string, files map[string][]byte) (*bytes.Reader, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	h := sha256.New()
+
+	writeEntry := func(name string, data []byte) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data))}); err != nil {
+			t.Fatalf("write tar header %s: %v", name, err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatalf("write tar body %s: %v", name, err)
+		}
+		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(data)
+		_, _ = h.Write([]byte{0})
+	}
+
+	writeEntry("Dockerfile", []byte(dockerfile))
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	// Deterministic tar & digest ordering.
+	for i := 0; i < len(names); i++ {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+	for _, name := range names {
+		writeEntry(name, files[name])
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar archive: %v", err)
+	}
+	sum := h.Sum(nil)
+	return bytes.NewReader(buf.Bytes()), fmt.Sprintf("%x", sum[:12])
+}
+
+func dotnetMatrixTestdataDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("testdata", "dotnet_matrix"))
+	if err != nil {
+		t.Fatalf("resolve dotnet_matrix testdata dir: %v", err)
+	}
+	return dir
+}
+
+func dotnetExecInContainer(t *testing.T, ctx context.Context, ctr *testcontainers.DockerContainer, cmd ...string) string {
+	t.Helper()
+	code, out, err := ctr.Exec(ctx, cmd, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatalf("exec %v in container: %v", cmd, err)
+	}
+	var raw bytes.Buffer
+	if out != nil {
+		if _, err := io.Copy(&raw, out); err != nil {
+			t.Fatalf("read exec output for %v: %v", cmd, err)
+		}
+	}
+	if code != 0 {
+		t.Fatalf("exec %v exited %d:\n%s", cmd, code, raw.String())
+	}
+	return strings.TrimSpace(raw.String())
+}
+
+func dotnetReadTestdataFile(t *testing.T, dir, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("read testdata %s: %v", name, err)
+	}
+	return data
+}

@@ -18,6 +18,8 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
+	"noone/internal/portscan"
+	"noone/internal/procnet"
 	"noone/internal/store"
 )
 
@@ -155,6 +157,22 @@ type getSnapshotArgs struct {
 type collectSnapshotArgs struct {
 	SiteID         string `json:"site_id" jsonschema:"Target site ID"`
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key for deduplication"`
+}
+
+type scanRiskPortsArgs struct {
+	SiteID                 string `json:"site_id" jsonschema:"Target site ID"`
+	IP                     string `json:"ip,omitempty" jsonschema:"Target IP address or host to probe from the site (default 127.0.0.1)"`
+	Ports                  []int  `json:"ports,omitempty" jsonschema:"Optional explicit TCP port list (1-65535); defaults to common high-risk ports when omitted"`
+	PortsExpr              string `json:"ports_expr,omitempty" jsonschema:"Optional comma-separated ports or ranges such as '22,80,8000-8010'"`
+	IncludeCommonRiskPorts bool   `json:"include_common_risk_ports,omitempty" jsonschema:"Include built-in common high-risk ports in addition to explicit ports"`
+	TimeoutMS              int    `json:"timeout_ms,omitempty" jsonschema:"Per-port TCP connect timeout in milliseconds (100-5000, default 800)"`
+	Concurrency            int    `json:"concurrency,omitempty" jsonschema:"Maximum concurrent TCP probes (1-128, default 64)"`
+}
+
+type inspectProcessPortsArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID"`
+	Mode      string `json:"mode,omitempty" jsonschema:"Collection mode: all (default), proc, or net"`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Command timeout in milliseconds (1000-20000, default 8000)"`
 }
 
 type fileListArgs struct {
@@ -587,6 +605,64 @@ func (s *Server) diagTools() []ToolSpec {
 			},
 		),
 		newToolSpec(
+			"scan_risk_ports",
+			"Scan target IP and specified or common high-risk TCP ports from a site (net.port_scan plugin; supports all 5 runtimes).",
+			"diagnostics",
+			"",
+			[]string{"net.port_scan"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args scanRiskPortsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				resp, err := s.app.ScanPorts(ctx, actor, args.SiteID, portscan.ScanRequest{
+					IP:                     args.IP,
+					Ports:                  args.Ports,
+					PortsExpr:              args.PortsExpr,
+					IncludeCommonRiskPorts: args.IncludeCommonRiskPorts,
+					TimeoutMS:              args.TimeoutMS,
+					Concurrency:            args.Concurrency,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				out, err := s.sanitizeToolMap(ctx, resp)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
+			},
+		),
+		newToolSpec(
+			"inspect_process_ports",
+			"Collect running processes and listening/active network ports correlated by PID (sys.proc_net plugin; supports all 5 runtimes).",
+			"diagnostics",
+			"",
+			[]string{"sys.proc_net"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectProcessPortsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				resp, err := s.app.CollectProcNet(ctx, actor, args.SiteID, procnet.SnapshotRequest{
+					Mode:      args.Mode,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				out, err := s.sanitizeToolMap(ctx, resp)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, out, nil
+			},
+		),
+		newToolSpec(
 			"list_snapshots",
 			"List historical diagnostic snapshots for a website.",
 			"diagnostics",
@@ -662,6 +738,18 @@ func (s *Server) diagTools() []ToolSpec {
 			},
 		),
 	}
+}
+
+func (s *Server) sanitizeToolMap(ctx context.Context, v any) (map[string]any, error) {
+	sanitized, err := s.app.SanitizeEndpointValue(ctx, toMap(v))
+	if err != nil {
+		return nil, err
+	}
+	out, ok := sanitized.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("unexpected sanitized tool payload type %T", sanitized)
+	}
+	return out, nil
 }
 
 func (s *Server) sanitizeToolContent(ctx context.Context, out map[string]any) error {

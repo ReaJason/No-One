@@ -26,6 +26,7 @@ type desktopWindowManager struct {
 	siteWins      map[string]*mygo.Window
 	cascadeIdx    int
 	lastSaveDir   string
+	zoomFactor    float64
 }
 
 func newDesktopWindowManager(baseURL, preloadScript string) *desktopWindowManager {
@@ -33,6 +34,7 @@ func newDesktopWindowManager(baseURL, preloadScript string) *desktopWindowManage
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		preloadScript: preloadScript,
 		siteWins:      make(map[string]*mygo.Window),
+		zoomFactor:    1.0,
 	}
 }
 
@@ -115,7 +117,11 @@ func (m *desktopWindowManager) OpenMainWindow() {
 
 	m.mu.Lock()
 	m.mainWin = win
+	zoom := m.zoomFactor
 	m.mu.Unlock()
+	if zoom != 1.0 && win.Page() != nil {
+		win.Page().SetZoomFactor(zoom)
+	}
 }
 
 func (m *desktopWindowManager) FocusMainWindow() error {
@@ -205,7 +211,11 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, 
 
 	m.mu.Lock()
 	m.siteWins[siteID] = win
+	zoom := m.zoomFactor
 	m.mu.Unlock()
+	if zoom != 1.0 && win.Page() != nil {
+		win.Page().SetZoomFactor(zoom)
+	}
 	m.notifyMainWindowsChanged()
 
 	return false, nil
@@ -231,6 +241,30 @@ func (m *desktopWindowManager) SetThemeSource(mode string) {
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
+func (m *desktopWindowManager) SetZoomFactor(factor float64) {
+	if factor < 1.0 || factor > 2.0 {
+		factor = 1.0
+	}
+	m.mu.Lock()
+	m.zoomFactor = factor
+	targets := make([]*mygo.Window, 0, len(m.siteWins)+1)
+	if m.mainWin != nil && !m.mainWin.IsDestroyed() {
+		targets = append(targets, m.mainWin)
+	}
+	for _, win := range m.siteWins {
+		if win != nil && !win.IsDestroyed() {
+			targets = append(targets, win)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, win := range targets {
+		if page := win.Page(); page != nil {
+			page.SetZoomFactor(factor)
+		}
 	}
 }
 

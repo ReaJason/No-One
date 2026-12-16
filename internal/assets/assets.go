@@ -60,70 +60,54 @@ func ConnectorArtifact(runtime string) ([]byte, error) {
 	}
 }
 
-// DiagPluginArtifact returns the raw diag.sys_info v1.0.0 plugin bytes and optional entry class.
-// Callers must treat the returned slice as read-only.
+// DiagPluginArtifact returns the baseline universal diag.sys_info v1.0.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
 func DiagPluginArtifact(runtime string) (payload []byte, entry string, err error) {
-	switch runtime {
-	case "java":
-		b, err := readCached("dist/plugins/DiagSysInfoPlugin.class")
-		return b, "", err
-	case "php":
-		b, err := readCached("dist/plugins/diag_sys_info.php")
-		return b, "", err
-	case "dotnet":
-		b, err := readCached("dist/plugins/DiagSysInfoPlugin.dll")
-		return b, "NoOnePlugin", err
-	case "nodejs":
-		b, err := readCached("dist/plugins/diag_sys_info.js")
-		return b, "", err
-	case "asp":
-		b, err := readCached("dist/plugins/diag_sys_info.asp.js")
-		return b, "", err
-	default:
+	res, err := ResolveBaselinePluginArtifact(PluginIDDiagSysInfo, runtime)
+	if err != nil {
 		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
 	}
+	return res.Payload, res.Spec.Entry, nil
 }
 
-// FsManagerPluginArtifact returns the raw fs.manager v1.1.0 plugin bytes and optional entry class.
-// Callers must treat the returned slice as read-only.
+// FsManagerPluginArtifact returns the baseline universal fs.manager v1.1.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
 func FsManagerPluginArtifact(runtime string) (payload []byte, entry string, err error) {
-	switch runtime {
-	case "java":
-		b, err := readCached("dist/plugins/FsManagerPlugin.class")
-		return b, "", err
-	case "php":
-		b, err := readCached("dist/plugins/fs_manager.php")
-		return b, "", err
-	case "dotnet":
-		b, err := readCached("dist/plugins/FsManagerPlugin.dll")
-		return b, "NoOnePlugin", err
-	case "nodejs":
-		b, err := readCached("dist/plugins/fs_manager.js")
-		return b, "", err
-	default:
+	res, err := ResolveBaselinePluginArtifact(PluginIDFsManager, runtime)
+	if err != nil {
 		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
 	}
+	return res.Payload, res.Spec.Entry, nil
 }
 
-// CmdExecPluginArtifact returns the raw cmd.exec v1.0.0 plugin bytes and optional entry class.
-// Callers must treat the returned slice as read-only.
+// CmdExecPluginArtifact returns the baseline universal cmd.exec v1.0.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
 func CmdExecPluginArtifact(runtime string) (payload []byte, entry string, err error) {
-	switch runtime {
-	case "java":
-		b, err := readCached("dist/plugins/CmdExecPlugin.class")
-		return b, "", err
-	case "php":
-		b, err := readCached("dist/plugins/cmd_exec.php")
-		return b, "", err
-	case "dotnet":
-		b, err := readCached("dist/plugins/CmdExecPlugin.dll")
-		return b, "NoOnePlugin", err
-	case "nodejs":
-		b, err := readCached("dist/plugins/cmd_exec.js")
-		return b, "", err
-	default:
+	res, err := ResolveBaselinePluginArtifact(PluginIDCmdExec, runtime)
+	if err != nil {
 		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
 	}
+	return res.Payload, res.Spec.Entry, nil
+}
+
+// PortScanPluginArtifact returns the baseline universal net.port_scan v1.0.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
+func PortScanPluginArtifact(runtime string) (payload []byte, entry string, err error) {
+	res, err := ResolveBaselinePluginArtifact(PluginIDPortScan, runtime)
+	if err != nil {
+		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
+	}
+	return res.Payload, res.Spec.Entry, nil
+}
+
+// ProcNetPluginArtifact returns the baseline universal sys.proc_net v1.0.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
+func ProcNetPluginArtifact(runtime string) (payload []byte, entry string, err error) {
+	res, err := ResolveBaselinePluginArtifact(PluginIDProcNet, runtime)
+	if err != nil {
+		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
+	}
+	return res.Payload, res.Spec.Entry, nil
 }
 
 type StreamExtensionBundle struct {

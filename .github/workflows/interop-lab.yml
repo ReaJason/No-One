@@ -42,6 +42,26 @@ on:
         required: false
         type: boolean
         default: false
+      run_node_matrix:
+        description: 'Run public Testcontainers Node.js version matrix'
+        required: false
+        type: boolean
+        default: false
+      run_nextjs_cve:
+        description: 'Run Next.js RSC CVE-2025-55182/CVE-2025-66478 full-plugin case'
+        required: false
+        type: boolean
+        default: false
+      run_dotnet_matrix:
+        description: 'Run public Testcontainers .NET (ASP.NET Core & Mono ASHX) version matrix'
+        required: false
+        type: boolean
+        default: false
+      run_php_matrix:
+        description: 'Run public Testcontainers PHP (Apache, FPM+Nginx, CLI-Server, FrankenPHP & edge scenarios) matrix'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: interop-lab-${{ github.ref }}
@@ -196,9 +216,8 @@ jobs:
         timeout-minutes: 20
         env:
           NOONE_REQUIRE_LAB: '1'
-        run: |
-          go test -v -count=1 -timeout 20m ./tests/integration \
-            -run '^(TestFullMVPLifecycle|TestJavaGenWebAPIAndMCPIntegration|TestCustomQueryParams|TestRotateSiteKeyWithOptionsFailurePreservesPSK|TestMCPDownloadUpdateAndConnectSiteFlow)$'
+          NOONE_CONTAINER_MATRIX: '0'
+        run: go test -v -count=1 -timeout 20m ./tests/integration/...
 
       - name: Dump lab logs on failure
         if: failure()
@@ -353,4 +372,100 @@ jobs:
 
       - name: Run ${{ matrix.suite }} container matrix
         timeout-minutes: 45
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
+        run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
+
+  node-container-matrix:
+    name: nodejs matrix
+    if: github.event_name == 'workflow_dispatch' && inputs.run_node_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run Node.js official image matrix
+        timeout-minutes: 35
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
+        run: go test -v -count=1 -timeout 35m ./tests/integration -run '^TestNodeMatrixScriptToDiagnostics$'
+
+  nextjs-cve-case:
+    name: nextjs rsc cve
+    if: github.event_name == 'workflow_dispatch' && inputs.run_nextjs_cve
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run Next.js RSC CVE full-plugin verification
+        timeout-minutes: 15
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
+        run: go test -v -count=1 -timeout 15m ./tests/integration -run '^TestNextJSRSCDeserializationCVE202555182FullPlugins$'
+
+  dotnet-container-matrix:
+    name: dotnet matrix (${{ matrix.suite }})
+    if: github.event_name == 'workflow_dispatch' && inputs.run_dotnet_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: aspnetcore
+            test: TestDotNetAspNetCoreMatrix
+          - suite: mono-ashx
+            test: TestDotNetMonoAshxMatrix
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run .NET ${{ matrix.suite }} container matrix
+        timeout-minutes: 60
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
+        run: go test -v -count=1 -timeout 60m ./tests/integration -run '^${{ matrix.test }}$'
+
+  php-container-matrix:
+    name: php matrix (${{ matrix.suite }})
+    if: github.event_name == 'workflow_dispatch' && inputs.run_php_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: apache
+            test: TestPHPApacheMatrixScriptToDiagnostics
+          - suite: fpm-nginx
+            test: TestPHPFPMMatrixScriptToDiagnostics
+          - suite: cli-server
+            test: TestPHPCLIServerMatrixScriptToDiagnostics
+          - suite: frankenphp
+            test: TestFrankenPHPMatrixScriptToDiagnostics
+          - suite: runtime-edges
+            test: TestPHPRuntimeEdgeScenarios
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run PHP ${{ matrix.suite }} container matrix
+        timeout-minutes: 45
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
         run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'

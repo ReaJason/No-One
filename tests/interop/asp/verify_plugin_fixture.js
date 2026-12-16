@@ -6,11 +6,21 @@ const vectorPath = process.argv[2] || path.join(__dirname, '..', 'vectors.json')
 const outPath = process.argv[3] || path.join(__dirname, '..', 'testdata', 'plugin_out_asp.json');
 const aspPath = path.join(__dirname, '..', '..', '..', 'connectors', 'asp', 'NoOneConnector.asp');
 const diagPath = path.join(__dirname, '..', '..', '..', 'plugins', 'diag_sys_info', 'asp', 'diag_sys_info.asp.js');
+const portScanPath = path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'asp', 'port_scan.asp.js');
+const portScan58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'asp', 'port_scan_js58_win.asp.js');
+const procNetPath = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net.asp.js');
+const procNet58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net_js58_win.asp.js');
 const source = fs.readFileSync(aspPath, 'utf8').match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/)[1];
 const diagSource = fs.readFileSync(diagPath, 'utf8');
+const portScanSource = fs.readFileSync(portScanPath, 'utf8');
+const portScan58Source = fs.readFileSync(portScan58Path, 'utf8');
+const procNetSource = fs.readFileSync(procNetPath, 'utf8');
+const procNet58Source = fs.readFileSync(procNet58Path, 'utf8');
 for (const re of [/\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/, /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/, /\bJSON\b/]) {
   if (re.test(source)) throw new Error('non-ES3 connector construct: ' + re);
-  if (re.test(diagSource)) throw new Error('non-ES3 plugin construct: ' + re);
+  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source]]) {
+    if (re.test(code)) throw new Error('non-ES3 ' + label + ' plugin construct: ' + re);
+  }
 }
 const v = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
 const hex = h => Array.from(Buffer.from(h, 'hex'));
@@ -24,10 +34,28 @@ function makeHost() {
     'WScript.Shell': { Environment: () => ({ Item: key => (env.find(x => x.indexOf(key + '=') === 0) || '').substr(key.length + 1), _items: env }) },
     'ADODB.Stream': {}, 'ADODB.Connection': {}, 'MSXML2.ServerXMLHTTP': {},
   };
+  function makeWinHttp() {
+    let targetPort = 0;
+    return {
+      Status: 0,
+      SetTimeouts() {},
+      Open(_m, url) {
+        const m = String(url).match(/:(\d+)\//);
+        targetPort = m ? parseInt(m[1], 10) : 0;
+      },
+      Send() {},
+      WaitForResponse() {
+        if (targetPort === 80) { this.Status = 200; return true; }
+        if (targetPort === 6379) { const err = new Error('invalid http'); err.number = -2147012744; throw err; }
+        const err = new Error('cannot connect'); err.number = -2147012867; throw err;
+      },
+      Abort() {},
+    };
+  }
   return {
     Enumerator: function (col) { let i = 0; const items = col._items || []; this.atEnd = () => i >= items.length; this.item = () => items[i]; this.moveNext = () => { i++; }; },
     ScriptEngine: () => 'JScript', ScriptEngineMajorVersion: () => 5, ScriptEngineMinorVersion: () => 8, ScriptEngineBuildVersion: () => 16384,
-    Server: { ScriptTimeout: 90, MapPath: () => 'C:\\inetpub\\wwwroot\\app', CreateObject: name => { if (!com[name]) throw new Error('COM unavailable'); return com[name]; } },
+    Server: { ScriptTimeout: 90, MapPath: () => 'C:\\inetpub\\wwwroot\\app', CreateObject: name => { if (name === 'WinHttp.WinHttpRequest.5.1') return makeWinHttp(); if (!com[name]) throw new Error('COM unavailable'); return com[name]; } },
     Request: { ServerVariables: key => serverVars[key] || '', Cookies: { _keys: [] } },
   };
 }
@@ -64,6 +92,18 @@ const list = call({ op: 'plugin_list' }, 'plugin_list');
 assert(host.nnepGet(list, 'plugins').length === 1 && host.nnepGet(list, 'plugin_details')[0].k_hits >= 1, 'plugin list failed');
 const unload = call({ op: 'plugin_unload', plugin_id: '*' }, 'unload_all');
 assert(host.nnepGet(unload, 'unloaded') === 1, 'unload failed');
+const packedAspPorts = host.nnepBin([0, 80, 24, 235, 253, 233]);
+const psRes = call({ op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: host.nnepStringBytes(portScanSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(portScanSource))), cache: true, args: { ip: '127.0.0.1', p: packedAspPorts, t: 500, c: 8 } }, 'port_scan_exec');
+const psData = host.nnepGet(psRes, 'data');
+assert(host.nnepGetStr(psData, 'ok') === '1' && host.nnepGetStr(psData, 'b') === 'winhttp' && host.nnepGetStr(psData, 'n') === '3', 'asp port_scan status mismatch');
+const psOpen = host.nnepGet(psData, 'o');
+assert(psOpen && psOpen.length === 4 && ((psOpen[0] << 8) | psOpen[1]) === 80 && ((psOpen[2] << 8) | psOpen[3]) === 6379, 'asp port_scan open ports mismatch');
+const unload2 = call({ op: 'plugin_unload', plugin_id: '*' }, 'unload_port_scan');
+assert(host.nnepGet(unload2, 'unloaded') === 1, 'unload port_scan failed');
+const ps58Res = call({ op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: host.nnepStringBytes(portScan58Source), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(portScan58Source))), cache: false, args: { ip: '127.0.0.1', p: packedAspPorts, t: 500, c: 8 } }, 'port_scan_js58_exec');
+const ps58Data = host.nnepGet(ps58Res, 'data');
+const ps58Open = host.nnepGet(ps58Data, 'o');
+assert(host.nnepGetStr(ps58Data, 'ok') === '1' && ps58Open && ps58Open.length === 4 && ((ps58Open[0] << 8) | ps58Open[1]) === 80 && ((ps58Open[2] << 8) | ps58Open[3]) === 6379, 'jscript58 port_scan mismatch');
 const ephHost = makeHost(); vm.createContext(ephHost); vm.runInContext(source, ephHost);
 const eph = new ephHost.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base_id_hex), 'ephemeral');
 assert(eph.cacheMode === 'ephemeral', 'ephemeral cache mode missing');

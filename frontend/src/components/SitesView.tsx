@@ -863,7 +863,7 @@ export const SitesView: React.FC<Props> = ({
       {bulkFailures.length > 0 && (
         <Alert variant="destructive" data-testid="sites-bulk-error-banner">
           <AlertTitle>{t('sites.bulk_failed_title', { count: bulkFailures.length })}</AlertTitle>
-          <AlertDescription className="flex flex-col gap-0.5">
+          <AlertDescription className="flex flex-col gap-1">
             {bulkFailures.map((item, idx) => (
               <span key={`${item.name}-${idx}`}>
                 {item.name}: {item.reason}

@@ -431,6 +431,7 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 	javaMatrixRequireDocker(t)
 	javaMatrixRequireJavaGen(t)
+	requireContainerMatrixTimeoutBudget(t, 6*time.Minute)
 
 	cases := []struct {
 		name      string

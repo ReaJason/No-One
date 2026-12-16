@@ -286,15 +286,14 @@ public sealed class NoOneConnector
         if (op == "plugin_list") return Success(Map().A("plugins", CachedPluginList()).A("cache_mode", AlcType != null ? "collectible_alc" : "appdomain_mem"));
         if (op == "plugin_unload")
         {
-            UnloadPlugins(GetString(req, "plugin_id"));
-            return Success(Map());
+            return Success(Map().A("unloaded", UnloadPlugins(GetString(req, "plugin_id"))));
         }
-        return Error("unknown_op", "unsupported operation");
+        return Error("unknown_op", "unsupported");
     }
 
     private Dictionary<string, object> StageTransport(Dictionary<string, object> request)
     {
-        if ((_runtimeFlags & (CapabilityReactive | CapabilityHTTPDuplex)) == 0) return Error("capability_unsupported", "host track does not support staged streams");
+        if ((_runtimeFlags & (CapabilityReactive | CapabilityHTTPDuplex)) == 0) return Error("capability_unsupported", "streams unsupported");
         lock (_transportLock)
         {
             if (_muxEngine != null) return TransportResponse(true);
@@ -530,7 +529,7 @@ public sealed class NoOneConnector
                 int page = Math.Max(1, GetInt(args, "page", 1));
                 int pageSize = Math.Max(1, Math.Min(500, GetInt(args, "page_size", 100)));
                 int offset = paged ? (page - 1) * pageSize : GetInt(args, "offset", 0);
-                if (offset < 0) return Error("invalid_argument", "offset must be nonnegative");
+                if (offset < 0) return Error("invalid_argument", "negative offset");
                 int limit = paged ? pageSize : Math.Max(1, Math.Min(500, GetInt(args, "limit", 100)));
                 List<object> e = new List<object>();
                 List<string> items = new List<string>(Directory.GetDirectories(path));
@@ -553,11 +552,12 @@ public sealed class NoOneConnector
             FileInfo info = new FileInfo(path);
             if (!info.Exists) return Error("path_not_found", "path not found");
             long offsetLong = GetLong(args, "offset", 0);
-            if (offsetLong < 0) return Error("invalid_argument", "offset must be nonnegative");
+            if (offsetLong < 0) return Error("invalid_argument", "negative offset");
+            if (offsetLong > info.Length) return Error("invalid_range", "out of range");
             int length = Math.Max(1, Math.Min(MaxPayloadBytes / 2, GetInt(args, "length", GetInt(args, "limit", 65536))));
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                fs.Seek(Math.Min(offsetLong, fs.Length), SeekOrigin.Begin);
+                fs.Seek(offsetLong, SeekOrigin.Begin);
                 byte[] buf = new byte[(int)Math.Min(length, fs.Length - fs.Position)];
                 int got = 0;
                 while (got < buf.Length) { int n = fs.Read(buf, got, buf.Length - got); if (n == 0) break; got += n; }
@@ -721,7 +721,7 @@ public sealed class NoOneConnector
         return null;
     }
 
-    private void UnloadPlugins(string id)
+    private int UnloadPlugins(string id)
     {
         List<PluginEntry> dispose = new List<PluginEntry>();
         lock (_cacheLock)
@@ -744,6 +744,7 @@ public sealed class NoOneConnector
             }
         }
         DisposeEntries(dispose);
+        return dispose.Count;
     }
 
     private void TouchEntry(PluginEntry entry)
@@ -832,6 +833,18 @@ public sealed class NoOneConnector
         if (map == null) return "";
         object value; if (!map.TryGetValue(key, out value) || value == null) return "";
         if (value is byte[]) return Encoding.UTF8.GetString((byte[])value);
+        List<object> list = value as List<object>;
+        if (list != null)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (i > 0) sb.Append('\n');
+                object item = list[i];
+                if (item != null) sb.Append(item is byte[] ? Encoding.UTF8.GetString((byte[])item) : Convert.ToString(item, CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
     private static byte[] GetBytes(Dictionary<string, object> map, string key)

@@ -4,58 +4,105 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
-jdk_bin="${JDK8_HOME:+$JDK8_HOME/bin/}"
-if [[ -z "$jdk_bin" && -x /usr/libexec/java_home ]]; then
+jdk8_bin="${JDK8_HOME:+$JDK8_HOME/bin/}"
+if [[ -z "$jdk8_bin" && -x /usr/libexec/java_home ]]; then
   jdk8=$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)
   if [[ -n "$jdk8" ]]; then
-    jdk_bin="$jdk8/bin/"
+    jdk8_bin="$jdk8/bin/"
   fi
 fi
-javac="${jdk_bin}javac"
+javac8="${jdk8_bin}javac"
+
+modern_javac=""
+if [[ -n "${MODERN_JAVA:-}" ]]; then
+  cand="$(dirname "$MODERN_JAVA")/javac"
+  if [[ -x "$cand" ]]; then
+    modern_javac="$cand"
+  fi
+fi
+if [[ -z "$modern_javac" ]] && command -v javac >/dev/null 2>&1; then
+  if javac --help 2>&1 | grep -q -- '--release'; then
+    modern_javac="$(command -v javac)"
+  fi
+fi
+if [[ -z "$modern_javac" && -x /usr/libexec/java_home ]]; then
+  jdk_mod=$(/usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home -v 11+ 2>/dev/null || true)
+  if [[ -n "$jdk_mod" && -x "$jdk_mod/bin/javac" ]]; then
+    modern_javac="$jdk_mod/bin/javac"
+  fi
+fi
+if [[ -z "$modern_javac" ]]; then
+  echo 'A modern JDK 11+ javac (supporting --release 8 and --release 11) is required to build multi-version Java plugins.' >&2
+  exit 1
+fi
 
 work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT
 
-# 1. Build Java single .class connector + plugins (1.5 / major 49.0)
-mkdir -p "$work_dir/java-conn" "$work_dir/java-mux" "$work_dir/java-diag" "$work_dir/java-fs" "$work_dir/java-cmd"
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-conn" connectors/java/NoOneConnector.java
-classes=("$work_dir/java-conn"/*.class)
-if [[ ${#classes[@]} -ne 1 || ! -f "$work_dir/java-conn/NoOneConnector.class" ]]; then
-  echo 'The Java connector must compile to NoOneConnector.class alone.' >&2
-  exit 1
-fi
+dist_dir="internal/assets/dist"
+rm -rf "$dist_dir/plugins"
+mkdir -p "$dist_dir/plugins" "$dist_dir/mux"
 
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-mux" connectors/java/mux/NoOneMuxEngine.java
-mux_classes=("$work_dir/java-mux"/*.class)
-if [[ ${#mux_classes[@]} -ne 1 || ! -f "$work_dir/java-mux/NoOneMuxEngine.class" ]]; then
-  echo 'The Java mux engine must compile to NoOneMuxEngine.class alone.' >&2
-  exit 1
-fi
+compile_java_single() {
+  local compiler="$1"
+  local level="$2"
+  local src="$3"
+  local out_file="$4"
+  local cls_name
+  cls_name="$(basename "${src%.java}")"
+  local stage_dir="$work_dir/java-$cls_name"
+  mkdir -p "$stage_dir"
 
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-diag" plugins/diag_sys_info/java/DiagSysInfoPlugin.java
-diag_classes=("$work_dir/java-diag"/*.class)
-if [[ ${#diag_classes[@]} -ne 1 || ! -f "$work_dir/java-diag/DiagSysInfoPlugin.class" ]]; then
-  echo 'DiagSysInfoPlugin must compile to DiagSysInfoPlugin.class alone.' >&2
-  exit 1
-fi
+  if [[ "$level" == "1.5" ]]; then
+    "$compiler" -g:none -source 1.5 -target 1.5 -d "$stage_dir" "$src"
+  else
+    "$compiler" -g:none --release "$level" -d "$stage_dir" "$src"
+  fi
 
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-fs" plugins/fs_manager/java/FsManagerPlugin.java
-fs_classes=("$work_dir/java-fs"/*.class)
-if [[ ${#fs_classes[@]} -ne 1 || ! -f "$work_dir/java-fs/FsManagerPlugin.class" ]]; then
-  echo 'FsManagerPlugin must compile to FsManagerPlugin.class alone.' >&2
-  exit 1
-fi
+  local classes=("$stage_dir"/*.class)
+  if [[ ${#classes[@]} -ne 1 || ! -f "$stage_dir/$cls_name.class" ]]; then
+    echo "$src must compile to a single $cls_name.class without inner/synthetic classes (got: ${classes[*]})." >&2
+    exit 1
+  fi
+  mv "$stage_dir/$cls_name.class" "$out_file"
+}
 
-"$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-cmd" plugins/cmd_exec/java/CmdExecPlugin.java
-cmd_classes=("$work_dir/java-cmd"/*.class)
-if [[ ${#cmd_classes[@]} -ne 1 || ! -f "$work_dir/java-cmd/CmdExecPlugin.class" ]]; then
-  echo 'CmdExecPlugin must compile to CmdExecPlugin.class alone.' >&2
-  exit 1
-fi
+# 1. Build Java 1.5 core connector, mux engine, and baseline universal plugins (major 49.0)
+compile_java_single "$javac8" "1.5" "connectors/java/NoOneConnector.java" "$dist_dir/NoOneConnector.class"
+compile_java_single "$javac8" "1.5" "connectors/java/mux/NoOneMuxEngine.java" "$dist_dir/mux/NoOneMuxEngine.class"
 
-# 2. Export Java host stream bridges and build .NET Framework 3.5 connectors + plugins
+compile_java_single "$javac8" "1.5" "plugins/diag_sys_info/java/DiagSysInfoPlugin.java" "$dist_dir/plugins/DiagSysInfoPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/fs_manager/java/FsManagerPlugin.java" "$dist_dir/plugins/FsManagerPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/cmd_exec/java/CmdExecPlugin.java" "$dist_dir/plugins/CmdExecPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/port_scan/java/PortScanPlugin.java" "$dist_dir/plugins/PortScanPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/proc_net/java/ProcNetPlugin.java" "$dist_dir/plugins/ProcNetPlugin.class"
+
+# 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) OS-targeted Java business plugin variants
+compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
+compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_win.java"   "$dist_dir/plugins/FsManagerPlugin_j8_win.class"
+compile_java_single "$modern_javac" "11" "plugins/fs_manager/java/FsManagerPlugin_j11_unix.java" "$dist_dir/plugins/FsManagerPlugin_j11_unix.class"
+compile_java_single "$modern_javac" "11" "plugins/fs_manager/java/FsManagerPlugin_j11_win.java"  "$dist_dir/plugins/FsManagerPlugin_j11_win.class"
+
+compile_java_single "$modern_javac" "8"  "plugins/cmd_exec/java/CmdExecPlugin_j8_unix.java"  "$dist_dir/plugins/CmdExecPlugin_j8_unix.class"
+compile_java_single "$modern_javac" "8"  "plugins/cmd_exec/java/CmdExecPlugin_j8_win.java"   "$dist_dir/plugins/CmdExecPlugin_j8_win.class"
+compile_java_single "$modern_javac" "11" "plugins/cmd_exec/java/CmdExecPlugin_j11_unix.java" "$dist_dir/plugins/CmdExecPlugin_j11_unix.class"
+compile_java_single "$modern_javac" "11" "plugins/cmd_exec/java/CmdExecPlugin_j11_win.java"  "$dist_dir/plugins/CmdExecPlugin_j11_win.class"
+
+compile_java_single "$modern_javac" "8"  "plugins/port_scan/java/PortScanPlugin_j8.java"  "$dist_dir/plugins/PortScanPlugin_j8.class"
+compile_java_single "$modern_javac" "11" "plugins/port_scan/java/PortScanPlugin_j11.java" "$dist_dir/plugins/PortScanPlugin_j11.class"
+
+compile_java_single "$modern_javac" "8"  "plugins/proc_net/java/ProcNetPlugin_j8_linux.java"  "$dist_dir/plugins/ProcNetPlugin_j8_linux.class"
+compile_java_single "$modern_javac" "8"  "plugins/proc_net/java/ProcNetPlugin_j8_unix.java"   "$dist_dir/plugins/ProcNetPlugin_j8_unix.class"
+compile_java_single "$modern_javac" "8"  "plugins/proc_net/java/ProcNetPlugin_j8_win.java"    "$dist_dir/plugins/ProcNetPlugin_j8_win.class"
+compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j11_linux.java" "$dist_dir/plugins/ProcNetPlugin_j11_linux.class"
+compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j11_unix.java"  "$dist_dir/plugins/ProcNetPlugin_j11_unix.class"
+compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j11_win.java"   "$dist_dir/plugins/ProcNetPlugin_j11_win.class"
+
+# 2. Export Java host stream bridges and build .NET connectors + baseline/modern plugins
 mkdir -p "$work_dir/java-bridges"
 (cd javagen-cli && ./gradlew exportStreamBridges --console=plain -PstreamBridgeOut="$work_dir/java-bridges")
+cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
+  "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
 
 dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
 if [[ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" ]]; then
@@ -68,21 +115,50 @@ if [[ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" || ! -f "$work_dir/dotnet-b
   echo 'Failed to build .NET stream extensions.' >&2
   exit 1
 fi
-dotnet build plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj -c Release -o "$work_dir/dotnet-diag" -nologo -v quiet
-dotnet build plugins/fs_manager/dotnet/FsManagerPlugin.csproj -c Release -o "$work_dir/dotnet-fs" -nologo -v quiet
-dotnet build plugins/cmd_exec/dotnet/CmdExecPlugin.csproj -c Release -o "$work_dir/dotnet-cmd" -nologo -v quiet
-
-# 3. Stage all release connector & plugin artifacts into internal/assets/dist/
-dist_dir="internal/assets/dist"
-mkdir -p "$dist_dir/plugins" "$dist_dir/mux"
-
-mv "$work_dir/java-conn/NoOneConnector.class" "$dist_dir/NoOneConnector.class"
-mv "$work_dir/java-mux/NoOneMuxEngine.class" "$dist_dir/mux/NoOneMuxEngine.class"
-cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
-  "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
 mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
 mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
 mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
+
+build_dotnet_plugin() {
+  local csproj="$1"
+  local asm_name="$2"
+  local variant_os="$3"
+  local out_file="$4"
+  local stage_out="$work_dir/dotnet-out/$asm_name"
+  local stage_obj="$work_dir/dotnet-obj/$asm_name/"
+  local args=(-c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet)
+  if [[ -n "$variant_os" ]]; then
+    args+=(-p:VariantOS="$variant_os")
+  fi
+  dotnet build "$csproj" "${args[@]}"
+  if [[ ! -f "$stage_out/$asm_name.dll" ]]; then
+    echo "Failed to build $asm_name.dll from $csproj." >&2
+    exit 1
+  fi
+  mv "$stage_out/$asm_name.dll" "$out_file"
+}
+
+# 2a. .NET Framework 3.5 universal baseline plugins
+build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
+build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsManagerPlugin"   "" "$dist_dir/plugins/FsManagerPlugin.dll"
+build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
+build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
+
+# 2b. .NET 8 OS-targeted modern business plugins
+build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
+build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win"  "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
+
+build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix"    "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
+build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
+
+build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
+
+# 3. Stage script connectors & all PHP / Node.js / Classic ASP plugin variants into internal/assets/dist/
 cp connectors/dotnet/NoOneConnector.ashx "$dist_dir/NoOneConnector.ashx"
 cp connectors/php/NoOneConnector.php "$dist_dir/NoOneConnector.php"
 cp connectors/node/NoOneConnector.js "$dist_dir/NoOneConnector.js"
@@ -90,25 +166,45 @@ cp connectors/node/mux/node_mux_ext.js "$dist_dir/mux/node_mux_ext.js"
 awk '/^\/\/ BEGIN INSTALLED COLLECTOR$/ {print; print "function nnepInstalledCollector(action, ctx) {"; while ((getline line < "plugins/diag_sys_info/asp/diag_sys_info.asp.js") > 0) print line; print "}"; next} {print}' \
   connectors/asp/NoOneConnector.asp > "$dist_dir/NoOneConnector.asp"
 
-mv "$work_dir/java-diag/DiagSysInfoPlugin.class" "$dist_dir/plugins/DiagSysInfoPlugin.class"
-mv "$work_dir/dotnet-diag/DiagSysInfoPlugin.dll" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
-cp plugins/diag_sys_info/php/diag_sys_info.php "$dist_dir/plugins/diag_sys_info.php"
-cp plugins/diag_sys_info/node/diag_sys_info.js "$dist_dir/plugins/diag_sys_info.js"
-cp plugins/diag_sys_info/asp/diag_sys_info.asp.js "$dist_dir/plugins/diag_sys_info.asp.js"
-
-mv "$work_dir/java-fs/FsManagerPlugin.class" "$dist_dir/plugins/FsManagerPlugin.class"
-mv "$work_dir/dotnet-fs/FsManagerPlugin.dll" "$dist_dir/plugins/FsManagerPlugin.dll"
-cp plugins/fs_manager/php/fs_manager.php "$dist_dir/plugins/fs_manager.php"
-cp plugins/fs_manager/node/fs_manager.js "$dist_dir/plugins/fs_manager.js"
-
-mv "$work_dir/java-cmd/CmdExecPlugin.class" "$dist_dir/plugins/CmdExecPlugin.class"
-mv "$work_dir/dotnet-cmd/CmdExecPlugin.dll" "$dist_dir/plugins/CmdExecPlugin.dll"
-cp plugins/cmd_exec/php/cmd_exec.php "$dist_dir/plugins/cmd_exec.php"
-cp plugins/cmd_exec/node/cmd_exec.js "$dist_dir/plugins/cmd_exec.js"
+for f in \
+  plugins/diag_sys_info/php/diag_sys_info.php \
+  plugins/diag_sys_info/node/diag_sys_info.js \
+  plugins/diag_sys_info/asp/diag_sys_info.asp.js \
+  plugins/fs_manager/php/fs_manager.php \
+  plugins/fs_manager/php/fs_manager_php8_unix.php \
+  plugins/fs_manager/php/fs_manager_php8_win.php \
+  plugins/fs_manager/node/fs_manager.js \
+  plugins/fs_manager/node/fs_manager_node20_unix.js \
+  plugins/fs_manager/node/fs_manager_node20_win.js \
+  plugins/cmd_exec/php/cmd_exec.php \
+  plugins/cmd_exec/php/cmd_exec_php8_unix.php \
+  plugins/cmd_exec/php/cmd_exec_php8_win.php \
+  plugins/cmd_exec/node/cmd_exec.js \
+  plugins/cmd_exec/node/cmd_exec_node20_unix.js \
+  plugins/cmd_exec/node/cmd_exec_node20_win.js \
+  plugins/port_scan/php/port_scan.php \
+  plugins/port_scan/php/port_scan_php8.php \
+  plugins/port_scan/node/port_scan.js \
+  plugins/port_scan/node/port_scan_node20.js \
+  plugins/port_scan/asp/port_scan.asp.js \
+  plugins/port_scan/asp/port_scan_js58_win.asp.js \
+  plugins/proc_net/php/proc_net.php \
+  plugins/proc_net/php/proc_net_php8_linux.php \
+  plugins/proc_net/php/proc_net_php8_unix.php \
+  plugins/proc_net/php/proc_net_php8_win.php \
+  plugins/proc_net/node/proc_net.js \
+  plugins/proc_net/node/proc_net_node20_linux.js \
+  plugins/proc_net/node/proc_net_node20_unix.js \
+  plugins/proc_net/node/proc_net_node20_win.js \
+  plugins/proc_net/asp/proc_net.asp.js \
+  plugins/proc_net/asp/proc_net_js58_win.asp.js
+do
+  cp "$f" "$dist_dir/plugins/$(basename "$f")"
+done
 
 # 4. Record deterministic SHA-256 manifest of all connector, bridge & plugin sources for guardrail verification
 LC_ALL=C find connectors plugins javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' \) \
   ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs shasum -a 256 > "$dist_dir/sources.sha256"
 LC_ALL=C find "$dist_dir/mux" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
 
-echo "Built connectors & plugins into $dist_dir/"
+echo "Built connectors & multi-variant plugins into $dist_dir/"

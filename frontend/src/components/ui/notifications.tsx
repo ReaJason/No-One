@@ -504,13 +504,13 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
         <div
           ref={innerRef}
           className={cn(
-            'flex flex-col gap-2.5 p-3 transition-opacity duration-150',
+            'flex flex-col gap-3 p-4 transition-opacity duration-150',
             hideBehindContent && !expanded && 'opacity-0'
           )}
         >
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-3">
             <NotificationAvatar item={item} />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-[14px] leading-5 font-semibold text-popover-foreground">
                   {item.title}
@@ -526,7 +526,7 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
           </div>
 
           {sortedActions.length > 0 && (
-            <div className="flex items-center justify-end gap-1.5">
+            <div className="flex items-center justify-end gap-2">
               {sortedActions.map((act, idx) => (
                 <button
                   key={`${act.label}-${idx}`}
@@ -660,7 +660,7 @@ export const NotificationHost: React.FC = () => {
             </div>
 
             {expanded && shown.length > 1 && (
-              <div className="flex justify-end pt-0.5">
+              <div className="flex justify-end pt-1">
                 <button
                   type="button"
                   data-testid="notification-clear-all-btn"
@@ -668,7 +668,7 @@ export const NotificationHost: React.FC = () => {
                     clearScreenNotifications();
                     setExpanded(false);
                   }}
-                  className="inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-xl)] border border-border bg-popover/95 px-2.5 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground"
+                  className="inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-xl)] border border-border bg-popover/95 px-3 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground"
                 >
                   {t('notif.clear_all')}
                 </button>
@@ -754,13 +754,13 @@ export const NotificationBell: React.FC = () => {
       {open && (
         <div
           data-testid="notification-inbox"
-          className="window-no-drag absolute right-0 z-40 mt-1.5 flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[var(--radius-3xl)] border border-border bg-popover text-popover-foreground shadow-xl"
+          className="window-no-drag absolute right-0 z-40 mt-2 flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[var(--radius-3xl)] border border-border bg-popover text-popover-foreground shadow-xl"
         >
-          <div className="flex items-center justify-between border-b border-border/80 px-3.5 py-2.5">
+          <div className="flex items-center justify-between border-b border-border/80 px-4 py-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-foreground">{t('notif.title')}</span>
               {waitingCount > 0 && (
-                <span className="rounded-full bg-primary/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
+                <span className="rounded-full bg-primary/12 px-2 py-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-primary">
                   {waitingCount}
                 </span>
               )}
@@ -776,7 +776,7 @@ export const NotificationBell: React.FC = () => {
 
           <div className="max-h-80 overflow-y-auto">
             {items.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-xs text-muted-foreground">
+              <div className="flex flex-col items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                 <HugeiconsIcon icon={BellIcon} strokeWidth={1.6} className="size-5 opacity-40" />
                 <span>{t('notif.empty')}</span>
               </div>
@@ -792,13 +792,13 @@ export const NotificationBell: React.FC = () => {
                       key={item.id}
                       data-testid={`notification-inbox-item-${item.id}`}
                       className={cn(
-                        'flex flex-col gap-2 px-3.5 py-3 transition-colors hover:bg-muted/35',
+                        'flex flex-col gap-3 px-4 py-3 transition-colors hover:bg-muted/35',
                         needsAction && 'bg-primary/[0.03]'
                       )}
                     >
-                      <div className="flex items-start gap-2.5">
+                      <div className="flex items-start gap-3">
                         <NotificationAvatar item={item} />
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <div className="flex items-baseline justify-between gap-2">
                             <span className="truncate text-[13px] font-semibold text-foreground">
                               {item.title}
@@ -811,7 +811,7 @@ export const NotificationBell: React.FC = () => {
                             {item.body}
                           </p>
                           {needsAction && (
-                            <span className="mt-0.5 inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn">
+                            <span className="mt-1 inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] leading-none font-medium text-status-warn">
                               {t('notif.needs_action')}
                             </span>
                           )}
@@ -829,7 +829,7 @@ export const NotificationBell: React.FC = () => {
                       </div>
 
                       {sortedActions.length > 0 && (
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-2">
                           {sortedActions.map((act, idx) => (
                             <Button
                               key={`${act.label}-${idx}`}
@@ -854,7 +854,7 @@ export const NotificationBell: React.FC = () => {
           </div>
 
           {permState !== 'unsupported' && (
-            <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-3.5 py-2 text-[11px] text-muted-foreground">
+            <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-[11px] text-muted-foreground">
               {permState === 'granted' ? (
                 <span>{t('notif.desktop_enabled')}</span>
               ) : permState === 'denied' ? (

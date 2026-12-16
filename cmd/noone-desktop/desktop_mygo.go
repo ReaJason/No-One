@@ -22,6 +22,7 @@ func runDesktopApp(cfg desktopRunConfig) error {
 	winMgr := newDesktopWindowManager(cfg.uiURL, preloadScript)
 	cfg.apiSrv.SetWindowManager(winMgr)
 	cfg.apiSrv.SetThemeController(winMgr)
+	cfg.apiSrv.SetZoomController(winMgr)
 	cfg.apiSrv.SetFileSaver(winMgr)
 
 	mygo.App.WhenReady(winMgr.OpenMainWindow)

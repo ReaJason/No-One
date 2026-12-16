@@ -30,7 +30,43 @@ test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation',
     if (server) await server.stop();
   });
 
-  test('live Node.js workbench: terminal execution, tab-switch state preservation, WKWebView click recovery, plugins, and hub navigation', async ({ page }) => {
+  test('live Node.js workbench: terminal execution, tab-switch state preservation, WKWebView click recovery, plugins, and hub navigation', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
+    await page.addInitScript(() => {
+      const state = { lastCopied: '' };
+      (window as unknown as { __copiedSpy: typeof state }).__copiedSpy = state;
+      const origClipboard = navigator.clipboard;
+      const writeText = async (text: string) => {
+        state.lastCopied = text;
+        if (origClipboard?.writeText) {
+          try {
+            await origClipboard.writeText(text);
+          } catch {
+            // Headless WebKit may reject native clipboard access without user OS focus
+          }
+        }
+      };
+      try {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText,
+            readText: async () => state.lastCopied,
+          },
+        });
+      } catch {
+        if (origClipboard) {
+          origClipboard.writeText = writeText;
+        }
+      }
+    });
+
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
@@ -67,7 +103,8 @@ http.createServer((req, res) => mw(req, res, () => {
 `,
       'utf8'
     );
-    nodeProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
+    const longProcArg = `--e2e-procnet-flag=${'a'.repeat(300)}-tail-marker`;
+    nodeProc = spawn(process.execPath, [srvPath, longProcArg], { stdio: 'pipe' });
     await waitForHTTPReady(nodeEndpoint);
 
     await wizardNext(page);
@@ -141,10 +178,155 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible();
     await expect(page.getByTestId('plugins-view')).toContainText('cmd.exec');
+    await expect(page.getByTestId('plugins-view')).toContainText('net.port_scan');
+    await expect(page.getByTestId('plugins-view')).toContainText('sys.proc_net');
+    await expect(page.getByTestId('plugins-view')).toContainText('node16-universal');
+    await expect(page.getByTestId('plugins-view')).toContainText('node20-unix');
+    await expect(page.getByTestId('plugins-view')).toContainText('node20-universal');
 
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();
     await expect(page.getByTestId('terminal-entry')).toHaveCount(5);
+
+    // 3b. Risk Port Scan: scan live open target port and guaranteed-closed port via net.port_scan
+    const closedPort = await allocateFreePort();
+    await page.getByTestId('site-nav-portscan').click();
+    await expect(page.getByTestId('portscan-form')).toBeVisible();
+    await page.getByTestId('portscan-ip-input').fill('127.0.0.1');
+    await page.getByTestId('portscan-include-common').click();
+    await page.getByTestId('portscan-ports-input').fill(`${nodePort}, ${closedPort}`);
+    await page.getByTestId('portscan-start-btn').click();
+    await expect(page.getByTestId('portscan-results')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('portscan-open-count')).toHaveText('1');
+    await expect(page.getByTestId(`portscan-finding-${nodePort}`)).toBeVisible();
+    await expect(page.getByTestId(`portscan-finding-${closedPort}`)).toHaveCount(0);
+
+    // 3c. Process & Port Correlation: entering sidebar auto-scans, renders independent panels, and links bidirectionally by PID
+    const targetPid = nodeProc?.pid;
+    expect(targetPid).toBeTruthy();
+    const procNetPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('site-nav-procnet').click();
+    const procNetRes = await procNetPromise;
+    expect(procNetRes.ok()).toBeTruthy();
+    await expect(page.getByTestId('procnet-view')).toBeVisible();
+    await expect(page.getByTestId('procnet-proc-panel')).toBeVisible();
+    await expect(page.getByTestId('procnet-port-panel')).toBeVisible();
+
+    const targetProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
+    const targetPortRow = page.getByTestId(`procnet-port-row-${nodePort}-${targetPid}`).first();
+    await expect(targetProcRow).toBeVisible({ timeout: 15_000 });
+    await expect(targetPortRow).toBeVisible({ timeout: 15_000 });
+
+    // Inline copy button copies full command line (>256 bytes) without toggling row selection
+    await page.getByTestId(`procnet-copy-cmd-${targetPid}`).click();
+    await expect(targetProcRow).toHaveAttribute('data-selected', 'false');
+    const inlineCopied = await page.evaluate(
+      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+    );
+    expect(inlineCopied).toContain(srvPath);
+    expect(inlineCopied).toContain(longProcArg);
+
+    // Process -> Port link highlights matching port row(s) and opens selected process command card
+    await page.getByTestId(`procnet-proc-link-${targetPid}`).click();
+    await expect(targetProcRow).toHaveAttribute('data-selected', 'true');
+    await expect(targetPortRow).toHaveAttribute('data-selected', 'true');
+    await expect(page.getByTestId('procnet-selected-proc-card')).toBeVisible();
+    await expect(page.getByTestId('procnet-selected-command')).toContainText(longProcArg);
+
+    await page.evaluate(() => {
+      (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied = '';
+    });
+    await page.getByTestId('procnet-selected-copy-cmd-btn').click();
+    const detailCopied = await page.evaluate(
+      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+    );
+    expect(detailCopied).toContain(srvPath);
+    expect(detailCopied).toContain(longProcArg);
+
+    // Clear link hides detail card, then Port -> Process link reopens it and highlights matching process row
+    await page.getByTestId('procnet-clear-link-btn').click();
+    await expect(targetProcRow).toHaveAttribute('data-selected', 'false');
+    await expect(page.getByTestId('procnet-selected-proc-card')).toHaveCount(0);
+    await targetPortRow.getByTestId(`procnet-port-link-${targetPid}`).click();
+    await expect(targetProcRow).toHaveAttribute('data-selected', 'true');
+    await expect(targetPortRow).toHaveAttribute('data-selected', 'true');
+    await expect(page.getByTestId('procnet-selected-proc-card')).toBeVisible();
+    await expect(page.getByTestId('procnet-selected-command')).toContainText(longProcArg);
+
+    // Independent process refresh keeps port panel intact
+    const refreshProcPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('procnet-refresh-proc-btn').click();
+    const refreshProcRes = await refreshProcPromise;
+    expect(refreshProcRes.ok()).toBeTruthy();
+    await expect(targetPortRow).toBeVisible();
+
+    // Syncing locale changes from another window updates UI labels without re-collecting procnet data or re-probing the site
+    let unexpectedProcNetRequests = 0;
+    let unexpectedProbeRequests = 0;
+    const onSiteRequest = (req: { url: () => string; method: () => string }) => {
+      if (req.method() !== 'POST') return;
+      if (req.url().endsWith(`/api/sites/${siteId}/procnet`)) {
+        unexpectedProcNetRequests += 1;
+      } else if (
+        req.url().endsWith(`/api/sites/${siteId}/check`) ||
+        req.url().endsWith(`/api/sites/${siteId}/connect`)
+      ) {
+        unexpectedProbeRequests += 1;
+      }
+    };
+    page.on('request', onSiteRequest);
+    const settingsPage = await page.context().newPage();
+    try {
+      await settingsPage.goto(`${server.baseURL}/?tab=settings`);
+      await expect(settingsPage.getByTestId('locale-option-zh')).toBeVisible({ timeout: 15_000 });
+      await settingsPage.getByTestId('locale-option-zh').click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+      await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('全部刷新');
+      await settingsPage.getByTestId('locale-option-en').click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('Refresh All');
+      await page.waitForTimeout(300);
+      expect(unexpectedProcNetRequests).toBe(0);
+      expect(unexpectedProbeRequests).toBe(0);
+    } finally {
+      page.off('request', onSiteRequest);
+      await settingsPage.close();
+    }
+
+    // 3d. Built-in process regex tag highlights Node.js process and supports custom regex rules in Settings
+    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toBeVisible();
+    await expect(page.getByTestId('procnet-tag-filter-bar')).toBeVisible();
+    await page.getByTestId('procnet-tag-filter-builtin-nodejs').click();
+    await expect(targetProcRow).toBeVisible();
+    await page.getByTestId('procnet-tag-filter-builtin-nodejs').click();
+
+    // Navigate directly from ProcNetView to Settings -> Process Tags
+    await page.getByTestId('procnet-tag-settings-btn').click();
+    await expect(page.getByTestId('settings-pane-process_tags')).toBeVisible({ timeout: 15_000 });
+
+    // Live regex tester matches built-in HIDS rule
+    await page.getByTestId('proc-tags-tester-input').fill('/usr/local/aegis/AliYunDun');
+    await expect(page.getByTestId('proc-tags-tester-result')).toContainText('HIDS / EDR');
+
+    // Add a custom danger rule matching the live target process's command line
+    await page.getByTestId('proc-tags-add-btn').click();
+    await page.getByTestId('proc-tags-input-label').fill('Custom Target');
+    await page.getByTestId('proc-tags-input-pattern').fill('e2e-procnet-flag');
+    await page.getByTestId('proc-tags-tone-danger').click();
+    await page.getByTestId('proc-tags-save-btn').click();
+    await expect(page.getByTestId('settings-pane-process_tags')).toContainText('Custom Target');
+
+    // Re-open site ProcNet view -> custom danger tag highlights the target process row
+    await page.goto(`${server.baseURL}/sites/${siteId}?tab=procnet`);
+    await expect(page.getByTestId('procnet-view')).toBeVisible({ timeout: 15_000 });
+    const reloadedProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
+    await expect(reloadedProcRow).toBeVisible({ timeout: 15_000 });
+    await expect(reloadedProcRow).toHaveAttribute('data-tagged', 'danger');
+    await expect(reloadedProcRow).toContainText('Custom Target');
 
     // 4. Control Hub navigation returns to Home
     await page.getByTestId('focus-main-window-btn').click();

@@ -103,13 +103,22 @@ $cfg['tag'] = substr(hash_hmac('sha256', 'php-slot', $cfg['prk']), 0, 16);
 $cfg['mem'] = '';
 if (function_exists('apcu_store') && (!function_exists('apcu_enabled') || apcu_enabled())) $cfg['mem'] = 'apcu';
 elseif (function_exists('apc_store')) $cfg['mem'] = 'apc';
-$cfg['temp'] = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
-$cfg['disk'] = $cfg['temp'] !== '' && @is_dir($cfg['temp']) && @is_writable($cfg['temp']);
+$base = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
+$cfg['temp'] = $base !== '' ? $base . DIRECTORY_SEPARATOR . '.nn_' . $cfg['tag'] : '';
+$cfg['disk'] = $base !== '' && @is_dir($base) && @is_writable($base) && (!@file_exists($cfg['temp']) || (!@is_link($cfg['temp']) && @is_dir($cfg['temp']) && @is_writable($cfg['temp'])));
 $cfg['caps'] = ($cfg['mem'] !== '' ? 1 : ($cfg['disk'] ? 2 : 0)) | (function_exists('gzdecode') ? 4 : 0);
 $cfg['resident'] = extension_loaded('swoole') || extension_loaded('openswoole') || getenv('RR_MODE');
 
 if (!function_exists('nooneBootstrapRequest')) {
 function nnRand($len) {
+    if (function_exists('random_bytes')) {
+        try {
+            $res = call_user_func('random_bytes', $len);
+            if (is_string($res) && strlen($res) === $len) return $res;
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
+    }
     $res = @file_get_contents('/dev/urandom', false, null, 0, $len);
     if (is_string($res) && strlen($res) === $len) return $res;
     if (function_exists('openssl_random_pseudo_bytes')) {
@@ -169,7 +178,33 @@ function nnChaCha($key, $ctr, $nonce, $src) {
     return $out;
 }
 
-function nnPath($cfg, $slot) { return $cfg['temp'] . DIRECTORY_SEPARATOR . '.nn_' . $cfg['tag'] . '_' . $slot; }
+function nnDir($cfg) {
+    if (!$cfg['disk']) return false;
+    $d = $cfg['temp'];
+    if (@is_link($d)) return false;
+    if (!@is_dir($d)) {
+        if (!@mkdir($d, 0700, true) && !@is_dir($d)) return false;
+        @chmod($d, 0700);
+    }
+    return !@is_link($d) && @is_dir($d) && @is_writable($d);
+}
+
+function nnPath($cfg, $slot) { return $cfg['temp'] . DIRECTORY_SEPARATOR . $slot; }
+
+function nnLock($cfg, $timeout) {
+    if (!nnDir($cfg)) return false;
+    $path = nnPath($cfg, 'lock');
+    if (@is_link($path)) return false;
+    $fp = @fopen($path, 'c');
+    if (!is_resource($fp)) return false;
+    @chmod($path, 0600);
+    $deadline = microtime(true) + $timeout;
+    while (true) {
+        if (@flock($fp, LOCK_EX | LOCK_NB)) return $fp;
+        if (microtime(true) >= $deadline) { @fclose($fp); return false; }
+        usleep(5000);
+    }
+}
 
 function nnRead($cfg, $slot, &$found) {
     $found = false;
@@ -190,14 +225,22 @@ function nnRead($cfg, $slot, &$found) {
 
 function nnWrite($cfg, $slot, $plain, $ttl) {
     if ($cfg['mem'] !== '') return call_user_func($cfg['mem'] . '_store', 'nn:' . $cfg['tag'] . ':' . $slot, $plain, $ttl);
-    if (!$cfg['disk']) return false;
+    if (!nnDir($cfg)) return false;
     $nonce = nnRand(12);
     $body = $nonce . nnChaCha($cfg['encrypt'], 1, $nonce, $plain);
     $stored = $body . substr(hash_hmac('sha256', $body, $cfg['sign'], true), 0, 16);
     $tmp = @tempnam($cfg['temp'], '.nt');
     if ($tmp === false) return false;
     @chmod($tmp, 0600);
-    $ok = @file_put_contents($tmp, $stored, LOCK_EX) === strlen($stored) && @rename($tmp, nnPath($cfg, $slot));
+    $dst = nnPath($cfg, $slot);
+    $ok = @file_put_contents($tmp, $stored, LOCK_EX) === strlen($stored);
+    if ($ok) {
+        $ok = @rename($tmp, $dst);
+        if (!$ok && DIRECTORY_SEPARATOR === '\\') {
+            @unlink($dst);
+            $ok = @rename($tmp, $dst);
+        }
+    }
     if (!$ok) @unlink($tmp);
     return $ok;
 }
@@ -211,28 +254,31 @@ function nnAcceptNonce($cfg, $nonce) {
     if (($cfg['caps'] & 3) === 0) return true;
     $lock = null;
     if ($cfg['mem'] === '' && $cfg['disk']) {
-        $lock = @fopen(nnPath($cfg, 'lock'), 'c');
+        $lock = nnLock($cfg, 2.0);
         if ($lock === false) return false;
-        if (!@flock($lock, LOCK_EX)) { fclose($lock); return false; }
     }
-    $found = false;
-    $enc = nnRead($cfg, 'replay', $found);
-    $ring = $found ? json_decode($enc, true) : array();
-    if (!is_array($ring)) $ring = array();
-    $key = bin2hex($nonce);
-    $now = time();
-    foreach ($ring as $old => $ts) if (!is_int($ts) || $now - $ts > 240) unset($ring[$old]);
-    $ok = !isset($ring[$key]);
-    if ($ok) {
-        if (count($ring) >= 256) {
-            asort($ring, SORT_NUMERIC);
-            $oldest = array_keys($ring);
-            unset($ring[$oldest[0]]);
+    $ok = false;
+    try {
+        $found = false;
+        $enc = nnRead($cfg, 'replay', $found);
+        $ring = $found ? json_decode($enc, true) : array();
+        if (!is_array($ring)) $ring = array();
+        $key = bin2hex($nonce);
+        $now = time();
+        foreach ($ring as $old => $ts) if (!is_int($ts) || $now - $ts > 240) unset($ring[$old]);
+        $ok = !isset($ring[$key]);
+        if ($ok) {
+            if (count($ring) >= 256) {
+                asort($ring, SORT_NUMERIC);
+                $oldest = array_keys($ring);
+                unset($ring[$oldest[0]]);
+            }
+            $ring[$key] = $now;
+            $ok = nnWrite($cfg, 'replay', json_encode($ring), 300);
         }
-        $ring[$key] = $now;
-        $ok = nnWrite($cfg, 'replay', json_encode($ring), 300);
-    }
-    if (is_resource($lock)) { flock($lock, LOCK_UN); fclose($lock); }
+    } catch (Throwable $e) { $ok = false; }
+    catch (Exception $e) { $ok = false; }
+    if (is_resource($lock)) { @flock($lock, LOCK_UN); @fclose($lock); }
     return $ok;
 }
 
@@ -462,13 +508,19 @@ return strtolower($name) === 'content-type' && isset($_SERVER['CONTENT_TYPE']) ?
 	fmt.Fprintf(&out, "$isBody = %s;\n", boolLiteral(body))
 	if body && tp.Request.Carrier.Type != traffic.CarrierMultipartField && tp.Request.Carrier.Type != traffic.CarrierFormField {
 		out.WriteString(`$body = '';
-if ($gate && isset($_SERVER['CONTENT_LENGTH']) && is_numeric($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] <= $cfg['max_req']) {
+$cl = isset($_SERVER['CONTENT_LENGTH']) ? trim((string) $_SERVER['CONTENT_LENGTH']) : '';
+if ($gate && ($cl === '' || (is_numeric($cl) && (int) $cl <= $cfg['max_req']))) {
     $st = @fopen('php://input', 'rb');
     if (is_resource($st)) {
-        while (!feof($st)) $body .= fread($st, 8192);
+        while (!feof($st)) {
+            $chunk = fread($st, 8192);
+            if ($chunk === false) { $body = null; break; }
+            if ($chunk === '') break;
+            $body .= $chunk;
+            if (strlen($body) > $cfg['max_req']) { $body = null; break; }
+        }
         fclose($st);
     }
-    if (strlen($body) > $cfg['max_req']) $body = null;
 }
 `)
 	}
@@ -490,7 +542,7 @@ if ($gate && isset($_SERVER['CONTENT_LENGTH']) && is_numeric($_SERVER['CONTENT_L
 }
 `)
 	case traffic.CarrierFormField:
-		out.WriteString("if ($gate && isset($_POST[$cfg['field']]) && is_string($_POST[$cfg['field']]) && (!isset($_SERVER['CONTENT_LENGTH']) || (int) $_SERVER['CONTENT_LENGTH'] <= $cfg['max_req'])) $carrier = $_POST[$cfg['field']];\n")
+		out.WriteString("if ($gate && isset($_POST[$cfg['field']]) && is_string($_POST[$cfg['field']]) && (!isset($_SERVER['CONTENT_LENGTH']) || trim((string) $_SERVER['CONTENT_LENGTH']) === '' || (is_numeric($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] <= $cfg['max_req']))) $carrier = $_POST[$cfg['field']];\n")
 	case traffic.CarrierMultipartField:
 		out.WriteString(`$f = $cfg['field'];
 if ($gate && isset($_FILES[$f]['tmp_name']) && (!isset($_FILES[$f]['error']) || (int) $_FILES[$f]['error'] === UPLOAD_ERR_OK)) $carrier = @file_get_contents($_FILES[$f]['tmp_name']);
@@ -519,11 +571,16 @@ elseif ($gate && isset($_POST[$f]) && is_string($_POST[$f])) $carrier = $_POST[$
 	out.WriteString(`if (is_string($wire) && strlen($wire) >= 72 && strlen($wire) <= 1048648) {
     $lvl = ob_get_level();
     ob_start();
+    set_error_handler(function () { return true; });
     try { $out = nooneBootstrapRequest($cfg, $wire, $isBody); }
     catch (Throwable $e) { $out = null; }
     catch (Exception $e) { $out = null; }
-    while (ob_get_level() > $lvl) ob_end_clean();
+    restore_error_handler();
+    while (ob_get_level() > $lvl && @ob_end_clean()) {}
     if (is_string($out)) {
+        @ini_set('display_errors', '0');
+        @ini_set('zlib.output_compression', '0');
+        while (ob_get_level() > 0 && @ob_end_clean()) {}
 `)
 	switch tp.Response.Encoding {
 	case traffic.EncodingRaw:

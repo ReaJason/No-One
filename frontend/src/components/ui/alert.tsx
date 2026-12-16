@@ -5,7 +5,7 @@ import { cn } from 'cn';
 import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 
 const alertVariants = cva(
-  "group/alert relative grid w-full gap-1 rounded-md border px-3 py-2 text-left text-xs has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-18 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 *:[svg]:row-span-2 *:[svg]:translate-y-0 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  "group/alert relative grid w-full gap-1 rounded-md border px-4 py-3 text-left text-xs has-data-[slot=alert-action]:grid-cols-[1fr_auto] has-data-[slot=alert-action]:gap-x-3 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_1fr_auto] *:[svg]:row-span-2 *:[svg]:translate-y-0 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -72,7 +72,7 @@ function AlertAction({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="alert-action"
       className={cn(
-        'absolute top-[calc(--spacing(1.25))] right-[calc(--spacing(1.25))]',
+        'col-start-2 row-span-2 self-center justify-self-end group-has-[>svg]/alert:col-start-3',
         className
       )}
       {...props}

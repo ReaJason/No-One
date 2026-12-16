@@ -27,14 +27,12 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-    const systemBtn = page.getByTestId('theme-option-system');
-    const darkBtn = page.getByTestId('theme-option-dark');
-    const githubLink = page.getByTestId('github-link');
+    const bellBtn = page.getByTestId('notification-bell-btn');
+    const settingsBtn = page.getByTestId('header-settings-btn');
     const tooltip = page.getByRole('tooltip');
 
-    const systemBox = (await systemBtn.boundingBox())!;
-    const darkBox = (await darkBtn.boundingBox())!;
-    const githubBox = (await githubLink.boundingBox())!;
+    const bellBox = (await bellBtn.boundingBox())!;
+    const settingsBox = (await settingsBtn.boundingBox())!;
 
     const center = (b: { x: number; y: number; width: number; height: number }) => ({
       x: b.x + b.width / 2,
@@ -42,44 +40,37 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     });
 
     // 1. Fast sweep across the toolbar opens no labels.
-    await page.mouse.move(center(systemBox).x, center(systemBox).y);
+    await page.mouse.move(center(bellBox).x, center(bellBox).y);
     await page.waitForTimeout(80);
-    await page.mouse.move(center(darkBox).x, center(darkBox).y);
-    await page.waitForTimeout(80);
-    await page.mouse.move(center(githubBox).x, center(githubBox).y);
+    await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
     await page.waitForTimeout(80);
     await page.mouse.move(20, 200);
     await page.waitForTimeout(120);
     await expect(tooltip).toHaveCount(0);
 
     // 2. Resting on one button opens after 500ms (not yet open at 260ms).
-    await page.mouse.move(center(systemBox).x, center(systemBox).y);
+    await page.mouse.move(center(bellBox).x, center(bellBox).y);
     await page.waitForTimeout(260);
     await expect(tooltip).toHaveCount(0);
 
     await expect(tooltip).toBeVisible({ timeout: 1_000 });
     const firstPopupId = await tooltip.getAttribute('id');
     expect(firstPopupId).toBeTruthy();
-    await expect(systemBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
+    await expect(bellBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
 
-    // 3. Moving across the gap into sibling triggers swaps text in place using the same popup.
-    await page.mouse.move(center(darkBox).x, center(darkBox).y);
+    // 3. Moving across the gap into sibling trigger swaps text in place using the same popup.
+    await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveAttribute('id', firstPopupId!);
-    await expect(tooltip).toContainText(/dark|深色/i);
-    await expect(darkBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
-
-    await page.mouse.move(center(githubBox).x, center(githubBox).y);
-    await expect(tooltip).toBeVisible();
-    await expect(tooltip).toHaveAttribute('id', firstPopupId!);
-    await expect(tooltip).toHaveText('GitHub');
+    await expect(tooltip).toContainText(/settings|设置/i);
+    await expect(settingsBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
 
     // 4. Leaving the group hides immediately; re-entering within 400ms shows immediately.
     await page.mouse.move(20, 200);
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
 
     await page.waitForTimeout(150);
-    await page.mouse.move(center(darkBox).x, center(darkBox).y);
+    await page.mouse.move(center(bellBox).x, center(bellBox).y);
     await expect(tooltip).toBeVisible({ timeout: 220 });
 
     // 5. Leaving for more than 400ms restores the 500ms wait.
@@ -87,16 +78,14 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
     await page.waitForTimeout(520);
 
-    await page.mouse.move(center(githubBox).x, center(githubBox).y);
+    await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
     await page.waitForTimeout(260);
     await expect(tooltip).toHaveCount(0);
     await expect(tooltip).toBeVisible({ timeout: 1_000 });
-    await expect(tooltip).toHaveText('GitHub');
+    await expect(tooltip).toContainText(/settings|设置/i);
 
     // 6. Pressing the trigger hides its label and keeps it hidden until the pointer leaves.
-    await page.mouse.move(center(darkBox).x, center(darkBox).y);
-    await expect(tooltip).toBeVisible();
-    await darkBtn.click();
+    await settingsBtn.click();
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
     await page.waitForTimeout(650);
     await expect(tooltip).toHaveCount(0);
@@ -116,22 +105,22 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-    const githubLink = page.getByTestId('github-link');
+    const settingsBtn = page.getByTestId('header-settings-btn');
     const tooltip = page.getByRole('tooltip');
 
     // Establish keyboard modality then focus trigger.
     await page.keyboard.press('Tab');
-    await githubLink.focus();
+    await settingsBtn.focus();
     await expect(tooltip).toBeVisible({ timeout: 300 });
-    await expect(tooltip).toHaveText('GitHub');
+    await expect(tooltip).toContainText(/settings|设置/i);
     const popupId = await tooltip.getAttribute('id');
     expect(popupId).toBeTruthy();
-    await expect(githubLink).toHaveAttribute('aria-describedby', new RegExp(popupId!));
+    await expect(settingsBtn).toHaveAttribute('aria-describedby', new RegExp(popupId!));
 
     // Escape closes tooltip and keeps focus on trigger.
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
-    await expect(githubLink).toBeFocused();
+    await expect(settingsBtn).toBeFocused();
 
     // Group row actions: hovering keeps count visible and never opens menu; clicking opens DropdownMenu.
     await page.getByTestId('create-group-btn').click();

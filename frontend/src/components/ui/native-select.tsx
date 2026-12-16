@@ -3,11 +3,19 @@ import { cn } from 'cn';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { UnfoldMoreIcon } from '@hugeicons/core-free-icons';
 
+import { useFieldDescribedBy } from '@/components/ui/field';
+
 type NativeSelectProps = Omit<React.ComponentProps<'select'>, 'size'> & {
   size?: 'sm' | 'default';
 };
 
-function NativeSelect({ className, size = 'default', ...props }: NativeSelectProps) {
+function NativeSelect({
+  className,
+  size = 'default',
+  'aria-describedby': ariaDescribedBy,
+  ...props
+}: NativeSelectProps) {
+  const describedBy = useFieldDescribedBy(ariaDescribedBy);
   return (
     <div
       className={cn(
@@ -20,6 +28,7 @@ function NativeSelect({ className, size = 'default', ...props }: NativeSelectPro
       <select
         data-slot="native-select"
         data-size={size}
+        aria-describedby={describedBy}
         className="h-8 w-full min-w-0 appearance-none rounded-md border border-input bg-transparent py-1 pr-8 pl-3 text-xs transition-colors outline-none select-none selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 data-[size=sm]:h-7 data-[size=sm]:py-0 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
         {...props}
       />

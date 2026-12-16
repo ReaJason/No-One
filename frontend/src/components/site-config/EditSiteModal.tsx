@@ -30,7 +30,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Spinner } from '@/components/ui/spinner';
@@ -120,15 +120,15 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
         className="flex max-h-[86vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
         data-testid="edit-site-modal"
       >
-        <DialogHeader className="shrink-0 border-b border-border px-4 py-4 pr-12">
-          <DialogTitle className="flex items-center gap-2">
+        <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
+          <DialogTitle className="flex items-center gap-2 pr-8">
             <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
             <span className="truncate">{c.localSite?.name || ''}</span>
           </DialogTitle>
         </DialogHeader>
 
         {c.error && (
-          <Alert variant="destructive" className="mx-5 mt-3 w-auto shrink-0">
+          <Alert variant="destructive" className="mx-6 mt-3 w-auto shrink-0">
             <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
             <AlertDescription>{c.error}</AlertDescription>
           </Alert>
@@ -136,7 +136,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
         {c.redeployRequiredFilename && (
           <Alert
-            className="mx-5 mt-3 w-auto shrink-0 border-status-warn/40 bg-status-warn/8"
+            className="mx-6 mt-3 w-auto shrink-0 border-status-warn/40 bg-status-warn/8"
             data-testid="key-rotated-redeploy-banner"
           >
             <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
@@ -148,7 +148,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
         {c.localSite && !c.localSite.credential_bound && !c.localSite.archived_at && (
           <Alert
-            className="mx-5 mt-3 w-auto shrink-0 border-status-warn/40"
+            className="mx-6 mt-3 w-auto shrink-0 border-status-warn/40"
             data-testid="unbound-credential-banner"
           >
             <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
@@ -178,7 +178,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             onValueChange={(val) => setActiveTab(val as EditSiteTab)}
             className="flex min-h-0 flex-1 flex-col gap-0"
           >
-            <div className="shrink-0 border-b border-border bg-muted/20 px-4 py-2">
+            <div className="shrink-0 border-b border-border bg-muted/20 px-6 py-2">
               <TabsList aria-label={t('edit_site.tabs_aria')}>
                 <TabsTrigger value="connection" data-testid="edit-site-tab-connection">
                   {t('edit_site.tab_connection')}
@@ -195,8 +195,8 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsList>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              <TabsContent value="connection" className="mt-0 flex flex-col gap-4">
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+              <TabsContent value="connection" className="mt-0 flex flex-col gap-6">
                 <FieldGroup className="gap-3">
                   <Field>
                     <FieldLabel htmlFor="edit-site-name-input">{t('modal.site_name')}</FieldLabel>
@@ -264,9 +264,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       onChange={(e) => c.setEndpoint(e.target.value)}
                       placeholder={runtimeMeta.endpointPlaceholder}
                     />
-                    {c.endpointError && (
-                      <p className="text-[11px] text-destructive">{c.endpointError}</p>
-                    )}
+                    {c.endpointError && <FieldError>{c.endpointError}</FieldError>}
                   </Field>
 
                   <Field>
@@ -317,7 +315,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   </Field>
                 </FieldGroup>
 
-                <div className="rounded-2xl border border-border bg-card p-3">
+                <div className="rounded-2xl border border-border bg-card p-4">
                   <ConnectionTestBar
                     state={c.testState}
                     runtimeLabel={runtimeMeta.label}
@@ -335,7 +333,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 </div>
               </TabsContent>
 
-              <TabsContent value="transport" className="mt-0 flex flex-col gap-3">
+              <TabsContent value="transport" className="mt-0 flex flex-col gap-4">
                 <TlsOptionsSection
                   expanded={c.showAdvancedTLS}
                   onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
@@ -508,7 +506,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 />
               </TabsContent>
 
-              <TabsContent value="maintenance" className="mt-0 flex flex-col gap-4">
+              <TabsContent value="maintenance" className="mt-0 flex flex-col gap-6">
                 <div className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">
@@ -545,7 +543,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 </div>
 
                 {c.localSite && pendingOrDriftHash && !c.localSite.archived_at && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-status-warn/40 bg-status-warn/5 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-status-warn/40 bg-status-warn/5 p-4 text-xs">
                     <span className="font-mono text-status-warn">
                       {t('sites.profile_drift')} · {shortContractHash(pendingOrDriftHash)}
                     </span>
@@ -578,12 +576,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           </Tabs>
 
           {contractChanged && (
-            <div className="border-t border-status-warn/30 bg-status-warn/10 px-5 py-2 text-[11px] text-status-warn">
+            <div className="border-t border-status-warn/30 bg-status-warn/10 px-6 py-2 text-[11px] text-status-warn">
               {t('modal.contract_change_warning')}
             </div>
           )}
 
-          <DialogFooter className="shrink-0 border-t border-border bg-muted/20 p-4">
+          <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-6 py-4">
             <Button
               type="button"
               variant="outline"

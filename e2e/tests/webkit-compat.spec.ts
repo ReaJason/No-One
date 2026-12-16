@@ -151,7 +151,12 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('mcp-view')).toBeVisible();
 
   await page.getByTestId('nav-local').click();
+  await expect(page.getByTestId('local-data-view')).toBeVisible();
+
+  await page.getByTestId('nav-settings').click();
+  await expect(page.getByTestId('settings-view')).toBeVisible();
   await expect(page.getByTestId('theme-switcher')).toBeVisible();
+  await expect(page.getByTestId('locale-switcher')).toBeVisible();
 
   // Clicking footer MCP status navigates back to MCP Access cleanly
   await page.getByTestId('footer-mcp-status').click();

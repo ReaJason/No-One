@@ -28,6 +28,8 @@ import (
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
+	"noone/internal/portscan"
+	"noone/internal/procnet"
 	"noone/internal/store"
 )
 
@@ -49,6 +51,10 @@ type ThemeController interface {
 	SetThemeSource(mode string)
 }
 
+type ZoomController interface {
+	SetZoomFactor(factor float64)
+}
+
 type FileSaver interface {
 	SaveFile(filename string, data []byte) (savedPath string, canceled bool, err error)
 }
@@ -67,6 +73,7 @@ type Server struct {
 	devOrigin    string
 	windowMgr    WindowManager
 	themeCtrl    ThemeController
+	zoomCtrl     ZoomController
 	fileSaver    FileSaver
 }
 
@@ -91,6 +98,8 @@ func (s *Server) SessionToken() string { return s.sessionToken }
 func (s *Server) SetWindowManager(wm WindowManager) { s.windowMgr = wm }
 
 func (s *Server) SetThemeController(tc ThemeController) { s.themeCtrl = tc }
+
+func (s *Server) SetZoomController(zc ZoomController) { s.zoomCtrl = zc }
 
 func (s *Server) SetFileSaver(saver FileSaver) { s.fileSaver = saver }
 
@@ -307,6 +316,26 @@ func (s *Server) handleSetTheme(w http.ResponseWriter, r *http.Request) {
 		s.themeCtrl.SetThemeSource(mode)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode})
+}
+
+func (s *Server) handleSetTextSize(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Size int `json:"size"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	switch body.Size {
+	case 100, 110, 115, 120, 125, 150:
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "size must be one of 100, 110, 115, 120, 125, or 150")
+		return
+	}
+	if s.zoomCtrl != nil {
+		s.zoomCtrl.SetZoomFactor(float64(body.Size) / 100.0)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "size": body.Size})
 }
 
 const maxDesktopSavePayloadBytes = 32 << 20
@@ -1453,6 +1482,103 @@ func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handlePortScanCatalog(w http.ResponseWriter, r *http.Request) {
+	ports, presets, err := s.app.EffectiveRiskPortCatalog(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ports":           ports,
+		"presets":         presets,
+		"default_ip":      portscan.DefaultIP,
+		"default_timeout": portscan.DefaultTimeoutMS,
+		"max_ports":       portscan.MaxPorts,
+	})
+}
+
+func (s *Server) handleListPortScanPresets(w http.ResponseWriter, r *http.Request) {
+	presets, err := s.app.ListPortScanPresets(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"presets": presets})
+}
+
+func (s *Server) handleCreatePortScanPreset(w http.ResponseWriter, r *http.Request) {
+	var in app.PortScanPresetInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	preset, err := s.app.CreatePortScanPreset(r.Context(), app.AdminActor(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"preset": preset})
+}
+
+func (s *Server) handleUpdatePortScanPreset(w http.ResponseWriter, r *http.Request) {
+	var in app.PortScanPresetInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	preset, err := s.app.UpdatePortScanPreset(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"preset": preset})
+}
+
+func (s *Server) handleDeletePortScanPreset(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeletePortScanPreset(r.Context(), app.AdminActor(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleResetPortScanPresets(w http.ResponseWriter, r *http.Request) {
+	presets, err := s.app.ResetPortScanPresets(r.Context(), app.AdminActor())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"presets": presets})
+}
+
+func (s *Server) handlePortScan(w http.ResponseWriter, r *http.Request) {
+	var in portscan.ScanRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ScanPorts(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleCollectProcNet(w http.ResponseWriter, r *http.Request) {
+	var in procnet.SnapshotRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.CollectProcNet(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleListSitePlugins(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.app.ListSitePlugins(r.Context(), app.AdminActor(), r.PathValue("id"))
 	if err != nil {
@@ -1798,6 +1924,30 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, ce.Code, ce.Message)
+		return
+	}
+	if pse, ok := errors.AsType[*portscan.Error](err); ok {
+		status := http.StatusBadRequest
+		switch pse.Code {
+		case "net_disabled", "com_unavailable", "unsupported_runtime":
+			status = http.StatusForbidden
+		case "scan_timeout":
+			status = http.StatusGatewayTimeout
+		case "resolve_failed", "scan_failed":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, pse.Code, pse.Message)
+		return
+	}
+	if pne, ok := errors.AsType[*procnet.Error](err); ok {
+		status := http.StatusBadRequest
+		switch pne.Code {
+		case "unsupported_runtime":
+			status = http.StatusForbidden
+		case "collect_failed", "decode_failed":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, pne.Code, pne.Message)
 		return
 	}
 	if se, ok := errors.AsType[*session.SessionError](err); ok {

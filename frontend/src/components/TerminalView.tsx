@@ -546,7 +546,7 @@ export const TerminalView: React.FC<Props> = ({
               />
             </InputGroup>
           )}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <label
               htmlFor="terminal-interpreter-select"
               className="text-[11px] text-muted-foreground"
@@ -571,7 +571,7 @@ export const TerminalView: React.FC<Props> = ({
             </NativeSelect>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <span id="terminal-timeout-label" className="text-[11px] text-muted-foreground">
               {t('term.timeout')}
             </span>
@@ -655,7 +655,7 @@ export const TerminalView: React.FC<Props> = ({
       {/* Transcript Pane */}
       <div
         ref={scrollRef}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-2xl border border-border/70 bg-muted/20 p-3 font-mono text-xs"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-2xl border border-border/70 bg-muted/20 p-4 font-mono text-xs"
         data-testid="terminal-transcript"
       >
         {entries.length === 0 ? (
@@ -762,19 +762,19 @@ export const TerminalView: React.FC<Props> = ({
                     <HugeiconsIcon
                       icon={AlertCircleIcon}
                       strokeWidth={2}
-                      className="mt-0.5 size-3.5 shrink-0"
+                      className="size-4 shrink-0"
                     />
                     <span className="break-words">{entry.error}</span>
                   </div>
                 ) : (
                   <>
                     {resp?.stdout && (
-                      <pre className="max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-foreground">
+                      <pre className="noone-log-text max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere leading-relaxed text-foreground">
                         {resp.stdout}
                       </pre>
                     )}
                     {resp?.stderr && (
-                      <pre className="max-h-60 overflow-auto rounded-sm bg-destructive/8 p-2 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-destructive">
+                      <pre className="noone-log-text max-h-60 overflow-auto rounded-sm bg-destructive/8 p-2 whitespace-pre-wrap wrap-anywhere leading-relaxed text-destructive">
                         {resp.stderr}
                       </pre>
                     )}

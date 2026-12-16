@@ -19,6 +19,59 @@
           document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
           const savedLocale = localStorage.getItem('noone-locale');
           document.documentElement.lang = savedLocale === 'zh' ? 'zh-CN' : 'en';
+          const rawApp = localStorage.getItem('noone-appearance-settings');
+          if (rawApp) {
+            const app = JSON.parse(rawApp);
+            if (app && typeof app === 'object') {
+              const accents = ['blue', 'purple', 'orange', 'teal', 'pink', 'green'];
+              if (accents.includes(app.accent)) {
+                document.documentElement.dataset.accent = app.accent;
+              } else if (typeof app.accent === 'string' && /^#[0-9a-f]{6}$/i.test(app.accent)) {
+                const hex = app.accent.toLowerCase();
+                document.documentElement.dataset.accent = hex;
+                document.documentElement.style.setProperty('--primary', hex);
+                document.documentElement.style.setProperty('--sidebar-primary', hex);
+                document.documentElement.style.setProperty('--ring', hex);
+                document.documentElement.style.setProperty('--sidebar-ring', hex);
+              }
+              const clean = (v) =>
+                typeof v === 'string' ? v.replace(/["'\\;{}<>]/g, '').trim() : '';
+              const uiFont = clean(app.interfaceFont);
+              if (uiFont && uiFont !== 'system') {
+                document.documentElement.style.setProperty(
+                  '--noone-ui-font',
+                  uiFont === 'IBM Plex Sans'
+                    ? "'IBM Plex Sans Variable', 'IBM Plex Sans', sans-serif"
+                    : '"' +
+                        uiFont +
+                        '", \'IBM Plex Sans Variable\', -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+                );
+              }
+              const monoFont = clean(app.monoFont);
+              if (monoFont && monoFont !== 'system') {
+                document.documentElement.style.setProperty(
+                  '--noone-mono-font',
+                  '"' + monoFont + '", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
+                );
+              }
+              const validSizes = [100, 110, 115, 120, 125, 150];
+              const ts = Number(app.textSize);
+              if (validSizes.includes(ts) && ts !== 100) {
+                const factor = String(ts / 100);
+                document.documentElement.dataset.textSize = String(ts);
+                if (window.__NOONE__ && window.__NOONE__.token) {
+                  document.documentElement.style.setProperty('--noone-zoom', factor);
+                } else {
+                  document.documentElement.style.zoom = factor;
+                  document.documentElement.style.setProperty('--noone-css-zoom', factor);
+                }
+              }
+              const lpx = Math.round(Number(app.logFontSize));
+              if (Number.isFinite(lpx) && lpx >= 11 && lpx <= 18 && lpx !== 11) {
+                document.documentElement.style.setProperty('--noone-log-font-size', lpx + 'px');
+              }
+            }
+          }
         } catch {}
       })();
     </script>

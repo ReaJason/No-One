@@ -6,12 +6,13 @@ import {
   AppWindowIcon,
   CheckmarkCircle02Icon,
   CommandLineIcon,
+  CpuIcon,
   Database01Icon,
   Folder01Icon,
-  GithubIcon,
   Link01Icon,
   PencilEdit01Icon,
   PuzzleIcon,
+  Radar01Icon,
   RefreshIcon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
@@ -32,8 +33,9 @@ import { FailedState } from '@/components/empty/FailedState';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { FileManagerView } from '@/components/FileManagerView';
-import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { PluginsView } from '@/components/PluginsView';
+import { PortScanView } from '@/components/PortScanView';
+import { ProcNetView } from '@/components/ProcNetView';
 import { SiteConfigModal } from '@/components/SiteConfigModal';
 import {
   renderCapabilityBadges,
@@ -45,7 +47,6 @@ import {
   createInitialTerminalSession,
   type TerminalSessionState,
 } from '@/components/TerminalView';
-import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
@@ -106,6 +107,7 @@ import {
   focusControlHubWindow,
   postSyncMessage,
   subscribeSyncMessages,
+  useSyncedAppearance,
   useSyncedTheme,
 } from '@/lib/windowSync';
 import type { FileManagerSubView, Site, SiteGroup, SiteTab, WorkspaceInfo } from '@/types';
@@ -184,7 +186,13 @@ function parseInitialRoute(): InitialSiteRoute | null {
     const view = params.get('view');
     return { tab: 'files', filesView: view === 'transfers' ? 'transfers' : 'browser' };
   }
-  if (raw === 'diagnostics' || raw === 'terminal' || raw === 'plugins') {
+  if (
+    raw === 'diagnostics' ||
+    raw === 'terminal' ||
+    raw === 'portscan' ||
+    raw === 'procnet' ||
+    raw === 'plugins'
+  ) {
     return { tab: raw, filesView: 'browser' };
   }
   return null;
@@ -249,8 +257,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const tabRef = useRef<SiteTab>(tab);
   tabRef.current = tab;
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
+  const { resolvedDark } = useSyncedTheme();
+  useSyncedAppearance(resolvedDark);
   const { t, locale } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // Connection intermediate state & offline cached mode
   const [gateState, setGateState] = useState<GateState>('none');
@@ -426,7 +437,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         }
         postSyncMessage({ type: 'sites-changed', siteId: targetSite.id });
         if (options.background) {
-          pushToast(t('ws.toast_reconnected', { name: updatedSite.name, rtt }), 'success');
+          pushToast(
+            tRef.current('ws.toast_reconnected', { name: updatedSite.name, rtt }),
+            'success'
+          );
         }
       } catch (err) {
         if (ctrl.signal.aborted || probeAbortRef.current !== ctrl) return;
@@ -452,7 +466,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         }
       }
     },
-    [switchTab, t]
+    [switchTab]
   );
 
   const fetchSite = useCallback(
@@ -506,6 +520,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         if (
           (curr === 'files' && !filesOk) ||
           (curr === 'terminal' && (!liveOk || loaded.runtime === 'asp')) ||
+          (curr === 'portscan' && !liveOk) ||
+          (curr === 'procnet' && !liveOk) ||
           (curr === 'plugins' && !liveOk)
         ) {
           setTab('diagnostics');
@@ -577,9 +593,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     : t('ws.window_title_fallback');
   useDocumentTitleWithNotifications(windowBaseTitle);
 
-  const tRef = useRef(t);
-  tRef.current = t;
-
   // Announce open window lifecycle and stay in sync with Control Hub and other windows
   useEffect(() => {
     postSyncMessage({ type: 'site-window-hello', siteId });
@@ -627,6 +640,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       } else if (
         detail?.tab === 'diagnostics' ||
         detail?.tab === 'terminal' ||
+        detail?.tab === 'portscan' ||
+        detail?.tab === 'procnet' ||
         detail?.tab === 'plugins'
       ) {
         switchTab(detail.tab);
@@ -746,6 +761,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     diagnostics: t('nav.diagnostics'),
     files: t('nav.files'),
     terminal: t('nav.terminal'),
+    portscan: t('nav.portscan'),
+    procnet: t('nav.procnet'),
     plugins: t('nav.plugins'),
   };
 
@@ -921,6 +938,32 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} />
                     <span>{t('nav.terminal')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={!gateActive && tab === 'portscan'}
+                    aria-current={!gateActive && tab === 'portscan' ? 'page' : undefined}
+                    disabled={!liveToolsEnabled}
+                    tooltip={liveToolsEnabled ? t('nav.portscan') : t('portscan.offline')}
+                    data-testid="site-nav-portscan"
+                    onClick={() => switchTab('portscan')}
+                  >
+                    <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} />
+                    <span>{t('nav.portscan')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={!gateActive && tab === 'procnet'}
+                    aria-current={!gateActive && tab === 'procnet' ? 'page' : undefined}
+                    disabled={!liveToolsEnabled}
+                    tooltip={liveToolsEnabled ? t('nav.procnet') : t('procnet.offline')}
+                    data-testid="site-nav-procnet"
+                    onClick={() => switchTab('procnet')}
+                  >
+                    <HugeiconsIcon icon={CpuIcon} strokeWidth={2} />
+                    <span>{t('nav.procnet')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
                 <SidebarMenuItem>
@@ -1233,24 +1276,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </Button>
               </TooltipLabel>
               <NotificationBell />
-              <LocaleSwitcher />
-              <ThemeSwitcher
-                themeMode={themeMode}
-                resolvedDark={resolvedDark}
-                onChange={setThemeMode}
-              />
-              <TooltipLabel content="GitHub" side="bottom">
-                <a
-                  href="https://github.com/ReaJason/No-One"
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="GitHub"
-                  data-testid="github-link"
-                  className="window-no-drag inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-4" />
-                </a>
-              </TooltipLabel>
             </TooltipGroupStrip>
           </TooltipGroup>
         </header>
@@ -1308,10 +1333,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           ) : gateState === 'probing' ? (
             /* Connection Intermediate Progress State */
             <div
-              className="flex flex-1 items-center justify-center py-12"
+              className="flex flex-1 items-center justify-center py-8"
               data-testid="site-connect-gate"
             >
-              <div className="flex w-full max-w-lg flex-col gap-5">
+              <div className="flex w-full max-w-lg flex-col gap-6">
                 <div className="flex items-baseline justify-between gap-3">
                   <div className="flex min-w-0 flex-col gap-1">
                     <div className="flex items-center gap-2 font-heading text-base font-semibold text-foreground">
@@ -1706,6 +1731,41 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     reconnecting={reconnecting}
                     session={terminalSession}
                     onSessionChange={setTerminalSession}
+                  />
+                )}
+                {tab === 'portscan' && (
+                  <PortScanView
+                    key={site.id}
+                    site={site}
+                    offlineCachedMode={cachedMode}
+                    suggestedTargets={latestSnapData?.network?.local_ips}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onOpenPresetSettings={() =>
+                      void focusControlHubWindow(workspace?.desktop_mode, {
+                        tab: 'settings',
+                        settingsTab: 'portscan',
+                      })
+                    }
+                    onBackToDiagnostics={() => switchTab('diagnostics')}
+                    onReconnect={handleReconnect}
+                    reconnecting={reconnecting}
+                  />
+                )}
+                {tab === 'procnet' && (
+                  <ProcNetView
+                    key={site.id}
+                    site={site}
+                    offlineCachedMode={cachedMode}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onOpenTagSettings={() =>
+                      void focusControlHubWindow(workspace?.desktop_mode, {
+                        tab: 'settings',
+                        settingsTab: 'process_tags',
+                      })
+                    }
+                    onBackToDiagnostics={() => switchTab('diagnostics')}
+                    onReconnect={handleReconnect}
+                    reconnecting={reconnecting}
                   />
                 )}
                 {tab === 'plugins' && (

@@ -248,8 +248,8 @@ export const FileViewerPanel: React.FC<Props> = ({
       <div className="flex shrink-0 flex-col gap-2 pb-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-start gap-2">
-            <FileTypeIcon fileName={activeFileName} className="mt-0.5 size-4 shrink-0" />
-            <div className="min-w-0">
+            <FileTypeIcon fileName={activeFileName} className="size-4 shrink-0" />
+            <div className="flex min-w-0 flex-col gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate font-mono text-xs font-semibold text-foreground">
                   {activeFileName}
@@ -264,7 +264,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 )}
               </div>
               <div
-                className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground"
+                className="font-mono text-[11px] tabular-nums text-muted-foreground"
                 data-testid="fs-viewer-meta"
               >
                 {fmtSize(activeFile.file_size, false)} · {activeFile.encoding} · {headerRangeLabel}
@@ -309,7 +309,7 @@ export const FileViewerPanel: React.FC<Props> = ({
           </TooltipGroup>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl
             size="xs"
             aria-label={t('fm.read_mode_aria')}
@@ -472,7 +472,7 @@ export const FileViewerPanel: React.FC<Props> = ({
               <pre
                 ref={hexScrollRef}
                 className={cn(
-                  'min-h-0 flex-1 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-[11px] leading-relaxed text-foreground transition-opacity',
+                  'noone-log-text min-h-0 flex-1 overflow-auto rounded-md bg-muted/35 p-3 font-mono leading-relaxed text-foreground transition-opacity',
                   loadingFile && !editing && 'opacity-70'
                 )}
                 data-testid="fs-hex-dump"
@@ -484,7 +484,7 @@ export const FileViewerPanel: React.FC<Props> = ({
         ) : editing ? (
           <div className="flex min-h-0 flex-1 flex-col">
             <Textarea
-              className="min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed"
+              className="noone-log-text min-h-0 flex-1 resize-none font-mono leading-relaxed"
               data-testid="fs-editor-textarea"
               value={editorText}
               onChange={(e) => onEditorTextChange(e.target.value)}
@@ -511,7 +511,7 @@ export const FileViewerPanel: React.FC<Props> = ({
             <div
               ref={textScrollRef}
               className={cn(
-                'min-h-0 flex-1 overflow-auto rounded-md bg-muted/30 font-mono text-xs leading-relaxed text-foreground transition-opacity',
+                'noone-log-text min-h-0 flex-1 overflow-auto rounded-md bg-muted/30 font-mono leading-relaxed text-foreground transition-opacity',
                 loadingFile && !editing && 'opacity-70'
               )}
               data-testid="fs-file-content"
@@ -594,12 +594,13 @@ export const FileViewerPanel: React.FC<Props> = ({
               </NativeSelect>
             </div>
 
-            <form className="flex shrink-0 flex-col items-end gap-0.5" onSubmit={handleJumpSubmit}>
+            <form className="flex shrink-0 flex-col items-end gap-1" onSubmit={handleJumpSubmit}>
               <div className="flex items-center gap-1">
                 <Input
                   type="text"
                   inputMode="numeric"
                   aria-invalid={Boolean(jumpError)}
+                  aria-describedby={jumpError ? 'fs-chunk-jump-error' : undefined}
                   className={cn(
                     'h-6 w-16 px-2 font-mono text-[11px] tabular-nums',
                     jumpError && 'border-destructive focus-visible:ring-destructive/40'
@@ -634,6 +635,7 @@ export const FileViewerPanel: React.FC<Props> = ({
               </div>
               {jumpError && (
                 <span
+                  id="fs-chunk-jump-error"
                   role="alert"
                   className="text-[10px] text-destructive"
                   data-testid="fs-chunk-jump-error"

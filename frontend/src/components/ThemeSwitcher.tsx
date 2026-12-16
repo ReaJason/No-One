@@ -36,7 +36,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
           value="system"
           aria-label={t('nav.theme_system')}
           data-testid="theme-option-system"
-          className="px-1.5"
+          className="px-2"
         >
           <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-3.5" />
         </SegmentedControlItem>
@@ -46,7 +46,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
           value="light"
           aria-label={t('nav.theme_light_mode')}
           data-testid="theme-option-light"
-          className="px-1.5"
+          className="px-2"
         >
           <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-3.5" />
         </SegmentedControlItem>
@@ -56,7 +56,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
           value="dark"
           aria-label={t('nav.theme_dark_mode')}
           data-testid="theme-option-dark"
-          className="px-1.5"
+          className="px-2"
         >
           <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-3.5" />
         </SegmentedControlItem>

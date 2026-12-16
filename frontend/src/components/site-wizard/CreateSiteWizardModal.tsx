@@ -264,8 +264,8 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
           className="flex h-[min(720px,88vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
           data-testid="create-site-modal"
         >
-          <DialogHeader className="shrink-0 border-b border-border px-4 py-4 pr-12">
-            <DialogTitle className="flex items-center justify-between gap-2">
+          <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
+            <DialogTitle className="flex items-center justify-between gap-2 pr-8">
               <span className="flex items-center gap-2">
                 <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
                 {t('modal.new_site')}
@@ -284,7 +284,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
           />
 
           {c.error && (
-            <Alert variant="destructive" className="mx-5 mt-3 w-auto shrink-0">
+            <Alert variant="destructive" className="mx-6 mt-3 w-auto shrink-0">
               <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
               <AlertDescription>{c.error}</AlertDescription>
             </Alert>
@@ -299,7 +299,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
             }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div ref={scrollBodyRef} className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div ref={scrollBodyRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
               {step === 1 && (
                 <StepRuntimeBasics
                   controller={c}
@@ -333,7 +333,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
               )}
             </div>
 
-            <DialogFooter className="shrink-0 border-t border-border bg-muted/20 p-4 sm:items-center sm:justify-between">
+            <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-6 py-4 sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 {step > 1 ? (
                   <Button

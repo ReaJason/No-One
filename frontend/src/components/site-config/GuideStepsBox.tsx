@@ -56,7 +56,7 @@ export const GuideStepsBox: React.FC<{
 
   return (
     <div
-      className={`flex flex-col gap-3 overflow-auto rounded-xl border border-border/60 bg-muted/30 p-3 text-xs leading-relaxed text-foreground ${maxHeightClass}`}
+      className={`flex flex-col gap-3 overflow-auto rounded-xl border border-border/60 bg-muted/30 p-4 text-xs leading-relaxed text-foreground ${maxHeightClass}`}
       data-testid={testId}
     >
       {lines.map((line, idx) => {
@@ -71,7 +71,7 @@ export const GuideStepsBox: React.FC<{
         if (stepMatch) {
           return (
             <div key={idx} className="flex items-start gap-3">
-              <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-[10px] font-semibold text-primary">
+              <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-[10px] font-semibold text-primary">
                 {stepMatch[1]}
               </span>
               <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">

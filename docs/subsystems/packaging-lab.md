@@ -37,19 +37,21 @@
 | `aspnet8` | `mcr.microsoft.com/dotnet/aspnet:8.0-alpine` | 经 `lab-nginx` 暴露 |
 | `lab-nginx` | `nginx:stable-alpine` | `127.0.0.1:28081`、`28082`、`28442`、`28443`、`28085`、`28445`、`28089`、`28090` |
 
-靶场各容器均挂载独立 `/sandbox`、只读 `/sandbox/readonly_dir` 以及越界哨兵文件 `/sandbox_outside_secret.txt`，并注入 `TEST_SECRET_CANARY` 环境变量用于验证诊断脱敏与路径白名单不越界。集成与 E2E 闭环顺序为：`just lab-up` → `just lab-seed` → `just test-integration` / `just e2e` → 结束时可用 `just lab-rollback` 与 `just lab-down` 清理。`just test-integration`、`just e2e`、`just lab-up`、`just lab-down` 及沙箱重置/回滚脚本通过 `scripts/with_lab_lock.py` 对同一靶场持有进程间排他锁；Playwright 在全局 setup 获取锁，保证 Chromium/WebKit 项目与 Go 集成测试串行操作部署文件、容器和沙箱。`TestFullMVPLifecycle/A03_BufferingProxyHTTPDuplex` 通过 `28090` 的请求缓冲代理执行 300 KiB 双向 echo，并断言实际载体降级为 HTTPDuplex。
+靶场各容器均挂载独立 `/sandbox`、只读 `/sandbox/readonly_dir` 以及越界哨兵文件 `/sandbox_outside_secret.txt`，并注入 `TEST_SECRET_CANARY` 环境变量用于验证诊断脱敏与路径白名单不越界。集成与 E2E 闭环顺序为：`just lab-up` → `just lab-seed` → `just test-integration` / `just e2e` → 结束时可用 `just lab-rollback` 与 `just lab-down` 清理。`just test-integration`、`just e2e`、`just lab-up`、`just lab-down` 及沙箱重置/回滚脚本通过 `scripts/with_lab_lock.py` 对同一靶场持有进程间排他锁；Playwright 在全局 setup 获取锁，保证 Chromium/WebKit 项目与 Go 常规靶场回归串行操作部署文件、容器和沙箱。`just test-integration` 显式设置 `NOONE_CONTAINER_MATRIX=0` 与 `-timeout 20m`，仅执行四语言共享靶场回归（`TestFullMVPLifecycle`）、本地 JavaGen/WebAPI/MCP/WS 集成测试及无 Docker 矩阵单元护栏，自动跳过全部独立 Testcontainers 容器矩阵。`TestFullMVPLifecycle/A03_BufferingProxyHTTPDuplex` 通过 `28090` 的请求缓冲代理执行 300 KiB 双向 echo，并断言实际载体降级为 HTTPDuplex。
+
+独立 Testcontainers 容器矩阵与独立容器边界场景（Java 容器/Spring、Node.js、Next.js RSC CVE、.NET ASP.NET Core/Mono、PHP Apache/FPM/CLI/FrankenPHP 与运行时边界）均通过 `NOONE_CONTAINER_MATRIX=1` 显式启用，不触碰共享四语言靶场且不获取 `lab/runtime/.test.lock`，统一通过 `just test-matrix-java`、`just test-matrix-node`、`just test-matrix-nextjs-cve`、`just test-matrix-dotnet`、`just test-matrix-php` 以独立包级 `-timeout` 预算执行。其中独立 Testcontainers 用例 `TestNextJSRSCDeserializationCVE202555182FullPlugins` 使用 Docker Hub 镜像 `vulhub/nextjs:15.5.6` 启动 Next.js 15.5.6（React 19.1.0）服务，经 CVE-2025-55182 / CVE-2025-66478 RSC 反序列化入口加载生成的 CJS 连接器并挂载 HTTP 路由，随后按 Node.js 运行时矩阵同一套校验执行 `diag.sys_info`、5 个内置插件全量 action、WebSocket 流式上传/下载、活跃流态异步插件执行与插件生命周期验证。
 
 ### 3. GitHub Actions CI/CD 流水线
 
 1. **核心护栏与跨平台测试（[`.github/workflows/test.yml`](../../.github/workflows/test.yml)）**：在推送主分支（`master`/`main`）与 PR 时自动执行：
-   - Go 跨平台矩阵（`ubuntu-latest`、`ubuntu-latest` `-race`、`macos-latest`、`windows-latest`），覆盖全仓库 `gofmt`、`scripts/*.sh` 语法检查（`bash -n`）、`go vet ./...`、`tests/integration` 编译校验、零 CGO 全量单测与架构护栏；其中 `ubuntu-latest` 安装 `mono-devel` 以启用真实 Mono `System.Web` 的 `.ashx` 集成测试，`windows-latest` 自动探测系统自带 .NET Framework 4.x `csc.exe` 运行同一套 `.ashx` 集成测试，并在 macOS 与 Windows 原生执行二进制无头启动冒烟；主分支推送按 `(OS, Arch, Part)` 滚动刷新并清理旧 Go 缓存。
+   - Go 跨平台矩阵（`ubuntu-latest`、`ubuntu-latest` `-race`、`macos-latest`、`windows-latest`），覆盖全仓库 `gofmt`、`scripts/*.sh` 语法检查（`bash -n`）、`go vet ./...`、`tests/integration` 编译校验与无 Docker 矩阵分组/门禁/超时预算测试（`Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation`、`TestContainerMatrixGateAndTimeoutBudget`）、零 CGO 全量单测与架构护栏；其中 `ubuntu-latest` 安装 `mono-devel` 以启用真实 Mono `System.Web` 的 `.ashx` 集成测试，`windows-latest` 自动探测系统自带 .NET Framework 4.x `csc.exe` 运行同一套 `.ashx` 集成测试，并在 macOS 与 Windows 原生执行二进制无头启动冒烟；主分支推送按 `(OS, Arch, Part)` 滚动刷新并清理旧 Go 缓存。
    - 前端单测、i18n 校验、TypeScript 与 Vite 构建，随后执行五平台零 CGO `nogui,embedui` 交叉编译与 Linux 二进制无头冒烟启动。
    - `javagen-cli` Gradle 锁依赖测试、分发脚本单测与 `pending` 清单校验。
    - 无靶场 Playwright 浏览器 E2E：在 Linux 上以 Chromium 与 WebKit 双引擎运行全部隔离工作区用例，并在 `macos-latest` 上执行真实 Darwin WebKit 兼容性测试（`webkit-compat.spec.ts`）。
 2. **五语言互通与四语言 Docker 靶场（[`.github/workflows/interop-lab.yml`](../../.github/workflows/interop-lab.yml)）**：核心代码、连接器、插件、靶场或测试路径变更时自动触发（另含每周定时巡检与手动 `workflow_dispatch`）：
    - 五语言连接器/插件互通验证（在 `ubuntu-latest` 安装 `mono-devel` 后执行 `run-interop.sh --skip-build`，含 `MonoHarness` / `TestVerifyMonoInterop`）与干净重建护栏检查。
-   - 四语言 Docker 靶场集成测试（`NOONE_REQUIRE_LAB=1`）及 Chromium 与 WebKit 双引擎靶场 Playwright E2E（`mvp.spec.ts`、`javagen.spec.ts`）。
-   - 手动触发时可勾选 `run_java_matrix` 按容器并行执行 Tomcat / Jetty / GlassFish / WildFly / Resin / Geronimo / Open Liberty / Spring MVC / Spring WebFlux Testcontainers 矩阵。Spring 版本夹具在测试镜像构建阶段从 Maven 仓库下载锁定版本的依赖，并校验实际应用包中的 Framework 和运行时 Jar。私有镜像仓库中的 WebLogic 与 Traditional WebSphere 矩阵使用 `NOONE_TESTCONTAINERS_ENV_FILE` 指向目标 Docker 环境单独执行，不在公共 Runner 默认触发。
+   - 四语言 Docker 靶场常规集成测试（`NOONE_REQUIRE_LAB=1`、`NOONE_CONTAINER_MATRIX=0`、`-timeout 20m`）及 Chromium 与 WebKit 双引擎靶场 Playwright E2E（`mvp.spec.ts`、`javagen.spec.ts`）。
+   - 手动触发时可勾选 `run_java_matrix`（`NOONE_CONTAINER_MATRIX=1`、单套件 `-timeout 45m`）按容器并行执行 Tomcat / Jetty / GlassFish / WildFly / Resin / Geronimo / Open Liberty / Spring MVC / Spring WebFlux Testcontainers 矩阵，也可勾选 `run_node_matrix`（`-timeout 35m`）执行 Node.js 官方镜像版本矩阵（[`node_matrix_integration_test.go`](../../tests/integration/node_matrix_integration_test.go)），勾选 `run_dotnet_matrix`（单套件 `-timeout 60m`）执行 .NET 官方镜像版本矩阵（[`dotnet_aspnetcore_matrix_integration_test.go`](../../tests/integration/dotnet_aspnetcore_matrix_integration_test.go)、[`dotnet_mono_matrix_integration_test.go`](../../tests/integration/dotnet_mono_matrix_integration_test.go)），或勾选 `run_php_matrix`（单套件 `-timeout 45m`）按宿主 SAPI 并行执行 PHP 公开镜像矩阵（[`php_apache_matrix_integration_test.go`](../../tests/integration/php_apache_matrix_integration_test.go)、[`php_fpm_matrix_integration_test.go`](../../tests/integration/php_fpm_matrix_integration_test.go)、[`php_sapi_matrix_integration_test.go`](../../tests/integration/php_sapi_matrix_integration_test.go)）。Java 各矩阵按目标版本复用单个容器并串行校验其全部部署组件（通过组件级独立门控头、注册文件名、路由与类名隔离，避免重复启停容器）；Tomcat 矩阵按 Java 插件变体档位在代表版本（`5.5`/JDK 6 → `java5-universal`、`8`/JDK 8 → `java8-*`、`11.0`/JDK 21 → `java11-*`）上额外执行 5 个内置插件的全细项 action 与生命周期验证。Spring 版本夹具在测试镜像构建阶段从 Maven 仓库下载锁定版本的依赖，并校验实际应用包中的 Framework 和运行时 Jar。私有镜像仓库中的 WebLogic 与 Traditional WebSphere 矩阵使用 `NOONE_TESTCONTAINERS_ENV_FILE` 指向目标 Docker 环境单独执行，不在公共 Runner 默认触发。Node.js 矩阵直接使用 Docker Hub 官方 `library/node` 镜像覆盖 Node 16 / 18 / 20 / 22（Debian 与 Alpine）/ 24，按版本复用单个容器并在独立子进程中串行校验 `cjs`/`esm`、`middleware`/`install`/`http2_install`、业务请求体回放与业务 WebSocket 透传、JSON/Form/Header `TrafficProfile`、WebSocket/HTTPDuplex/HTTP2 gRPC 持久流升级与降级，并在代表版本（`16` → `node16-universal`、`20` 与 `22-alpine` → `node20-*`）上执行 5 个内置插件全量 action、WebSocket 流式上传/下载、活跃流态异步插件执行与插件生命周期验证。手动触发还可勾选 `run_nextjs_cve`（`-timeout 15m`）使用 Docker Hub 镜像 `vulhub/nextjs:15.5.6` 执行 Next.js RSC 反序列化 CVE 完整插件用例（[`node_nextjs_rsc_cve_integration_test.go`](../../tests/integration/node_nextjs_rsc_cve_integration_test.go)）。.NET 矩阵覆盖公开 ASP.NET Core 镜像（`mcr.microsoft.com/dotnet/sdk` 6.0 / 7.0 / 8.0 / 8.0-alpine / 9.0 / 10.0）与 Docker Hub 官方 Mono 镜像（`mono:5.20` / `6.10` / `6.12`），按版本复用单个容器校验 `aspnet-core` 与 `iis-ashx` 默认及自定义 `TrafficProfile`、WebSocket / HTTPDuplex 流传输升级与降级，并在代表版本（`net6.0` / `mono-6.12` → `net35-universal`，`net8.0` / `net8.0-alpine` / `net10.0` → `net8-*`）上执行 5 个内置插件全细项 action 与生命周期验证。PHP 矩阵使用 Docker Hub 公开镜像覆盖 Apache `apache2handler`（`vulhub/php:5.3-apache` 与 `php:5.5–8.5-apache`）、PHP-FPM + Nginx `fpm-fcgi`（`php:5.6/7.4/8.0/8.4/8.5-fpm-alpine` + `nginx:stable-alpine`）、内置 `cli-server`（`php:5.6/7.4/8.4/8.5-cli-alpine`）与 FrankenPHP（`dunglas/frankenphp:1-php8.2–8.5`），按版本复用容器验证 `standalone` 与 `prepend`（`.htaccess` / `.user.ini` / `auto_prepend_file`）部署模式，在代表版本（`5.3`/`7.4` → `php53-universal`、`8.0`/`8.4` → `php80-*`）上执行 5 个内置插件全细项 action 与生命周期验证，并通过 `TestPHPRuntimeEdgeScenarios` 覆盖全部内置 HTTP `TrafficProfile`、`disable_functions` 后端降级、`open_basedir` 下的 `OpStageInline` 无状态内联引导及 `webdevops/php-apache:8.3` 的 APCu 共享内存缓存生命周期。五个 PHP 套件共用 `NOONE_PHP_MATRIX_FILTER`（按目标版本、镜像名或边界场景路径子串匹配）：当筛选条件在至少一个 PHP 套件中命中时，其余零匹配套件自动跳过；当全部五个 PHP 套件均无匹配时失败。
 3. **跨平台打包与发布（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）**：推送 `v*` 标签或手动触发（默认 `publish=false` 执行干跑打包与冒烟验证）：
    - 严格遵循 JavaGen 许可门禁：`auto` 模式下仅当提交了 `javagen-cli/legal/review.json` 且仓库变量 `NOONE_JAVAGEN_LICENSE_APPROVED=1` 时才构建 `approved` 载荷与 5 平台 `jlink` JRE；否则显式以 `--without-javagen` 构建并输出警告。
    - macOS 构建 `darwin/arm64` 与 `darwin/amd64` 的 `NoOne.app` 与 `.dmg`；未配置 `MAC_CERTIFICATE_P12` 时回退 ad-hoc 签名，配置签名与 Apple 公证凭据后执行 Developer ID 签名、`notarytool` 公证与带重试的 `stapler` 装订，并对 `arm64` 产物执行无头启动冒烟。
@@ -60,7 +62,8 @@
 1. **沙箱原地清理约束**：`scripts/seed-sandbox.sh` 必须使用 `find ... -mindepth 1` 原地清空挂载目录内容，禁止 `rm -rf` 删除顶层挂载目录本身，避免破坏 Docker bind-mount inode 导致容器内看到过期目录；该约束由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestSeedSandboxClearsInPlace` 检验。
 2. **许可证与完整性发布门禁**：`build-javagen.sh` 与 `javagen_distribution.py` 对上游 JAR 集合做逐文件 SHA-256 与 SBOM 核对；`license_review.status` 为 `pending` 时阻断生产随包发布。
 3. **平台匹配强校验**：`build-macos.sh` 与 `build-cross-platform.sh` 仅允许打包与目标 OS/架构匹配的平台 JRE；`build-macos.sh` 要求在 macOS 宿主执行（依赖 `codesign` 与 `hdiutil`）。
-4. **靶场隔离边界**：靶场端口全部绑定 `127.0.0.1`，禁止暴露到公网或非回环网卡；E2E 与集成测试使用独立临时工作区与 `-secret-mode file`。共享靶场锁文件位于 `lab/runtime/.test.lock`，由 `with_lab_lock.py` 的 `lab_lock` 管理，锁等待不计入浏览器单用例超时。外层运行器通过 `NOONE_LAB_LOCK_HELD=1` 标记子进程已持有锁，沙箱脚本据此避免递归申请；直接执行脚本仍会获取排他锁。
+4. **靶场隔离边界与锁范围**：靶场端口全部绑定 `127.0.0.1`，禁止暴露到公网或非回环网卡；E2E 与集成测试使用独立临时工作区与 `-secret-mode file`。共享靶场锁文件位于 `lab/runtime/.test.lock`，由 `with_lab_lock.py` 的 `lab_lock` 管理，仅保护共享四语言靶场的启停、沙箱重置/回滚、`just test-integration` 与 `just e2e`，锁等待不计入浏览器单用例超时。外层运行器通过 `NOONE_LAB_LOCK_HELD=1` 标记子进程已持有锁，沙箱脚本据此避免递归申请；直接执行脚本仍会获取排他锁。
+5. **独立容器矩阵门禁与超时预算**：所有独立 Testcontainers 容器矩阵及边界场景默认跳过，必须显式设置 `NOONE_CONTAINER_MATRIX=1`（或调用 `just test-matrix-*`）才会运行；启用后若检测到 `NOONE_LAB_LOCK_HELD=1` 直接失败，防止长耗时矩阵长时间阻塞共享靶场锁。启动容器前由 `requireContainerMatrixTimeoutBudget`（[`java_container_matrix_helpers_test.go`](../../tests/integration/java_container_matrix_helpers_test.go)）校验 `go test -timeout` 包级超时不得小于所选目标的单目标超时预算（例如 .NET 单目标 21–24 分钟、Spring 23–29 分钟、Node.js 20–22 分钟），避免沿用 Go 默认 10 分钟包级超时导致中途中断；显式启用后若 Docker 或 `build/javagen` 不可用按失败处理。
 
 ## 验证命令
 
@@ -69,17 +72,36 @@
 just check
 just test-javagen
 
+# 独立 Java 容器与 Spring Testcontainers 矩阵（不持有共享靶场锁，默认 -timeout 120m，支持透传 -run/-timeout）
+just test-matrix-java -run '^TestTomcatMatrixScriptToDiagnostics$' -timeout 45m
+
 # 指定远程 Docker 主机上的 Java 容器与 Spring 版本矩阵
-NOONE_REQUIRE_LAB=1 \
+NOONE_CONTAINER_MATRIX=1 \
 NOONE_TESTCONTAINERS_DOCKER_HOST=tcp://<docker-host>:2375 \
 NOONE_REQUIRE_REMOTE_DOCKER=1 \
-  go test -count=1 -v ./tests/integration \
+  go test -count=1 -v -timeout 120m ./tests/integration \
   -run '^(TestWebLogicMatrixScriptToDiagnostics|TestWebSphereMatrixScriptToDiagnostics|TestLibertyMatrixScriptToDiagnostics|TestResinMatrixScriptToDiagnostics|TestGeronimoMatrixScriptToDiagnostics|TestSpringMVCMatrix|TestSpringWebFluxMatrix)$'
+
+# 定向执行单个 Spring 叶子组件（两层 -run 路径或 NOONE_SPRING_MATRIX_FILTER）
+just test-matrix-java -timeout 45m \
+  -run '^TestSpringWebFluxMatrix$/^spring-6\.1\.21-jdk17-boot-3\.1\.12-reactor-netty-1\.1\.19$/^spring_webflux_handler_function$'
+
+# Docker Hub 官方镜像上的 Node.js 版本矩阵（支持 NOONE_NODE_MATRIX_FILTER / NOONE_NODE_MATRIX_CONCURRENCY，默认 -timeout 35m）
+just test-matrix-node
+
+# 公开镜像上的 .NET (ASP.NET Core 与 Mono ASHX) 版本矩阵（支持 NOONE_DOTNET_MATRIX_FILTER / NOONE_DOTNET_MATRIX_CONCURRENCY，默认 -timeout 90m）
+just test-matrix-dotnet
+
+# Docker Hub 公开镜像上的 PHP 版本、SAPI 与运行时边界矩阵（支持 NOONE_PHP_MATRIX_FILTER 与各套件并发环境变量，默认 -timeout 90m）
+just test-matrix-php
+
+# Next.js RSC 反序列化漏洞（CVE-2025-55182 / CVE-2025-66478）全量插件验证（默认 -timeout 15m）
+just test-matrix-nextjs-cve
 
 # 五语言互通测试
 just test-interop
 
-# 四语言靶场、集成测试与 Playwright E2E
+# 四语言共享靶场常规回归与 Playwright E2E（持有共享靶场锁，跳过独立容器矩阵，默认 -timeout 20m）
 just lab-up
 just lab-seed
 just test-integration

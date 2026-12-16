@@ -1842,3 +1842,398 @@ func TestNodeGeneratedHostRejectsInvalidDuplexUplinkWith403(t *testing.T) {
 		t.Fatalf("unknown channel duplex_up fell through to business handler: body=%q", body)
 	}
 }
+
+func TestNodeGeneratedHostResponseGuardsAndBodyEdgeCases(t *testing.T) {
+	filename, keys := generateNodeHost(t, "cjs")
+	server := fmt.Sprintf(`import http from 'node:http';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const mw = require(%q);
+const server = http.createServer((req, res) => {
+  if (req.url === '/pre-sent') {
+    res.writeHead(202, { 'Content-Type': 'text/plain' });
+    res.write('early:');
+    Promise.resolve(mw(req, res, () => {
+      res.write('should-not-run');
+    })).then(() => {
+      if (!res.writableEnded) res.end('done');
+    }).catch((err) => {
+      process.stderr.write('PRE_SENT_ERR:' + err.message + '\n');
+    });
+    return;
+  }
+  if (req.url === '/utf8-encoding') {
+    req.setEncoding('utf8');
+  }
+  Promise.resolve(mw(req, res, () => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('biz:' + Buffer.concat(chunks).toString('utf8'));
+    });
+  })).catch((err) => {
+    process.stderr.write('MW_ERR:' + err.message + '\n');
+  });
+});
+server.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + server.address().port + '\n'));
+`, filename)
+	port, stderr := startNodeServer(t, server)
+	endpoint := "http://127.0.0.1:" + port
+
+	// 1. Client resets TCP connection mid-body (aborted/close path in nnBody).
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\n\r\npartial-body"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+
+	// 2. Response with headers already sent before middleware miss must not throw ERR_HTTP_HEADERS_SENT.
+	resp, err := http.Post(endpoint+"/pre-sent", "text/plain", strings.NewReader("ordinary"))
+	if err != nil {
+		t.Fatalf("pre-sent request: %v stderr=%s", err, stderr)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusAccepted || string(body) != "early:" {
+		t.Fatalf("pre-sent response status=%d body=%q stderr=%s", resp.StatusCode, body, stderr)
+	}
+
+	// 3. Request with req.setEncoding('utf8') producing string chunks must not throw and must replay cleanly.
+	resp, err = http.Post(endpoint+"/utf8-encoding", "application/octet-stream", strings.NewReader("hello-utf8-body"))
+	if err != nil {
+		t.Fatalf("utf8 request: %v stderr=%s", err, stderr)
+	}
+	body, err = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != "biz:hello-utf8-body" {
+		t.Fatalf("utf8 replay status=%d body=%q stderr=%s", resp.StatusCode, body, stderr)
+	}
+
+	// 4. Subsequent normal NNEP Unary echo still succeeds cleanly.
+	unaryEcho(t, endpoint+"/", keys, []byte("after-edge-cases"))
+	if stderr.Len() > 0 {
+		t.Fatalf("unexpected stderr: %s", stderr)
+	}
+}
+
+func TestNodeGeneratedHostServerCloseCleansActiveSessions(t *testing.T) {
+	filename, keys := generateNodeHost(t, "cjs")
+	server := fmt.Sprintf(`import http from 'node:http';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const mw = require(%q);
+const server = http.createServer((req, res) => {
+  if (req.url === '/__shutdown') {
+    res.writeHead(200, { 'Connection': 'close' });
+    res.end('closing');
+    setImmediate(() => {
+      server.close(() => {
+        process.stdout.write('SERVER_CLOSED\n');
+        process.exit(0);
+      });
+    });
+    return;
+  }
+  res.writeHead(200);
+  res.end('ok');
+});
+mw.install(server);
+server.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + server.address().port + '\n'));
+`, filename)
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.mjs")
+	if err := os.WriteFile(path, []byte(server), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, path)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	reader := bufio.NewReader(stdout)
+	var port string
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("startup failed: %v stderr=%s", err, stderr)
+		}
+		if strings.HasPrefix(line, "READY:") {
+			port = strings.TrimSpace(strings.TrimPrefix(line, "READY:"))
+			break
+		}
+	}
+
+	endpoint := "http://127.0.0.1:" + port + "/"
+	sess := newNodeSession(t, endpoint, keys)
+	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
+		t.Fatalf("UpgradeTransport: %v stderr=%s", err, stderr)
+	}
+	verifyNodeEchoStream(t, sess, handshake.TransportHTTPDuplex, "before-close")
+
+	// Trigger graceful server.close() while SSE downlink is active.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/__shutdown")
+	if err != nil {
+		t.Fatalf("shutdown request: %v stderr=%s", err, stderr)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	// Wait for SERVER_CLOSED well before the 60s mux idle timeout.
+	doneCh := make(chan error, 1)
+	go func() {
+		for {
+			line, readErr := reader.ReadString('\n')
+			if strings.TrimSpace(line) == "SERVER_CLOSED" {
+				doneCh <- nil
+				return
+			}
+			if readErr != nil {
+				doneCh <- readErr
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("server did not close cleanly: %v stderr=%s", err, stderr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("server.close() hung with active HTTPDuplex session; stderr=%s", stderr)
+	}
+	if stderr.Len() > 0 {
+		t.Fatalf("unexpected stderr on shutdown: %s", stderr)
+	}
+}
+
+func TestNodeMuxErrorResilienceAndDrainBackpressure(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	connectorPath, err := filepath.Abs(filepath.Join("..", "..", "..", "connectors", "node", "NoOneConnector.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	muxPath, err := filepath.Abs(filepath.Join("..", "..", "..", "connectors", "node", "mux", "node_mux_ext.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`'use strict';
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const { NoOneConnector, packFrame, encodeMap } = require(%q);
+
+const psk = Buffer.alloc(32, 0x42);
+const conn = new NoOneConnector(psk);
+const muxPayload = fs.readFileSync(%q);
+const muxHash = crypto.createHash('sha256').update(muxPayload).digest();
+const stageRes = conn.transportStage({ mux_payload: muxPayload, mux_sha256: muxHash });
+assert.strictEqual(stageRes.status, 'ok');
+const bridge = conn.streamBridge;
+
+function makeAuthHeader() {
+  const nonce = Buffer.alloc(12);
+  nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+  crypto.randomBytes(8).copy(nonce, 4);
+  const wire = packFrame(conn.keys, conn.endpointID, 1, 0, nonce, crypto.randomBytes(16), 0, encodeMap({ ver: 2 }));
+  return wire.toString('base64url');
+}
+
+async function testGRPCAndSSEErrorResilience() {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/sse-duplex') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        bridge.handleDuplexFrame(Buffer.concat(chunks), req, res, { carrier: 'raw_body', encoding: 'base64url', headers: {}, status: 200 });
+      });
+      return;
+    }
+    bridge.handleHTTP(req, res).catch(() => {});
+  });
+  conn.attachServer(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  // 1. Open a real gRPC-Web stream and abruptly reset the socket mid-request.
+  await new Promise((resolve, reject) => {
+    const sock = net.createConnection(port, '127.0.0.1', () => {
+      sock.write(
+        'POST / HTTP/1.1\r\n' +
+        'Host: 127.0.0.1\r\n' +
+        'Content-Type: application/grpc-web+nnep\r\n' +
+        'X-NNEP-Upgrade: ' + makeAuthHeader() + '\r\n' +
+        'Transfer-Encoding: chunked\r\n\r\n'
+      );
+    });
+    sock.once('data', () => {
+      sock.resetAndDestroy ? sock.resetAndDestroy() : sock.destroy();
+      resolve();
+    });
+    sock.once('error', reject);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.strictEqual(bridge.sessions.size, 0, 'gRPC session leaked after abrupt reset');
+
+  // 2. Open a real HTTPDuplex SSE downlink and abruptly reset the TCP socket.
+  const nonce = Buffer.alloc(12);
+  nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+  crypto.randomBytes(8).copy(nonce, 4);
+  const channel = crypto.randomBytes(16).toString('hex');
+  const duplexWire = packFrame(conn.keys, conn.endpointID, 0, 64, nonce, crypto.randomBytes(16), 0, encodeMap({ op: 'duplex_down', channel }));
+  await new Promise((resolve, reject) => {
+    const sock = net.createConnection(port, '127.0.0.1', () => {
+      const head = Buffer.from(
+        'POST /sse-duplex HTTP/1.1\r\n' +
+        'Host: 127.0.0.1\r\n' +
+        'Content-Type: application/octet-stream\r\n' +
+        'Content-Length: ' + duplexWire.length + '\r\n\r\n'
+      );
+      sock.write(Buffer.concat([head, duplexWire]));
+    });
+    sock.once('data', () => {
+      assert.strictEqual(bridge.sessions.size, 1, 'SSE session should be active before reset');
+      sock.resetAndDestroy ? sock.resetAndDestroy() : sock.destroy();
+      resolve();
+    });
+    sock.once('error', reject);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.strictEqual(bridge.sessions.size, 0, 'SSE session leaked after abrupt TCP reset');
+
+  await new Promise((resolve) => server.close(resolve));
+  assert.strictEqual(conn.streamEngine, null, 'server close should unstage streamEngine');
+}
+
+async function testDrainBackpressureOverRealTCP() {
+  // Re-stage after previous server.close() unstaged it.
+  const restage = conn.transportStage({ mux_payload: muxPayload, mux_sha256: muxHash });
+  assert.strictEqual(restage.status, 'ok');
+  const activeBridge = conn.streamBridge;
+
+  // Create a real loopback TCP socket pair where client pauses reading to trigger kernel backpressure.
+  let serverSocket;
+  const tcpServer = net.createServer((sock) => { serverSocket = sock; });
+  await new Promise((resolve) => tcpServer.listen(0, '127.0.0.1', resolve));
+  const clientSocket = net.createConnection(tcpServer.address().port, '127.0.0.1');
+  await new Promise((resolve) => clientSocket.once('connect', resolve));
+  while (!serverSocket) await new Promise((resolve) => setTimeout(resolve, 5));
+
+  clientSocket.pause();
+  const transport = new activeBridge.WebSocketTransport(serverSocket);
+  const session = activeBridge.openMux(crypto.randomBytes(16).toString('hex'), transport);
+  const traceID = crypto.randomBytes(16);
+  const stream = new activeBridge.MuxStream(session, 1, traceID, 'echo', {});
+  stream.sendWindow = 8 * 1024 * 1024;
+  session.streams.set(1, stream);
+
+  let sawBackpressure = false;
+  let drainResumed = false;
+  const totalPayload = Buffer.alloc(6 * 1024 * 1024, 0x5a);
+  const writePromise = stream.write(totalPayload).then(() => { drainResumed = true; });
+
+  // Poll until backpressure engages while client is paused.
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    if (transport.isBackpressured()) {
+      sawBackpressure = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.strictEqual(sawBackpressure, true, 'expected real TCP socket write backpressure');
+  assert.strictEqual(drainResumed, false, 'stream.write must pause while transport is backpressured');
+
+  // Resume client reading and verify all frames drain and stream.write completes.
+  const expectedMinBytes = totalPayload.length;
+  let receivedBytes = 0;
+  let resolveAllReceived;
+  const allReceived = new Promise((resolve) => { resolveAllReceived = resolve; });
+  clientSocket.on('data', (chunk) => {
+    receivedBytes += chunk.length;
+    if (receivedBytes >= expectedMinBytes) resolveAllReceived();
+  });
+  clientSocket.resume();
+
+  await writePromise;
+  assert.strictEqual(drainResumed, true);
+  assert.strictEqual(transport.isBackpressured(), false);
+  let waitTimer;
+  try {
+    await Promise.race([
+      allReceived,
+      new Promise((_, reject) => {
+        waitTimer = setTimeout(() => reject(new Error('timed out waiting for framed bytes: ' + receivedBytes)), 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(waitTimer);
+  }
+
+  session.close();
+  clientSocket.destroy();
+  await new Promise((resolve) => tcpServer.close(resolve));
+  assert.ok(receivedBytes > expectedMinBytes, 'expected all framed bytes to arrive: ' + receivedBytes);
+}
+
+(async () => {
+  await testGRPCAndSSEErrorResilience();
+  await testDrainBackpressureOverRealTCP();
+  process.stdout.write('MUX_RESILIENCE_OK\n');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`, connectorPath, muxPath)
+
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "verify_mux_resilience.js")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, scriptPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("verify_mux_resilience failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "MUX_RESILIENCE_OK") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+}

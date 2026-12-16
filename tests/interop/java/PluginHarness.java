@@ -18,6 +18,12 @@ public final class PluginHarness extends ClassLoader {
         return defineClass("NoOneConnector", bytes, 0, bytes.length);
     }
 
+    private Object loadAnonymousPlugin(String path) throws Exception {
+        byte[] bytes = readAllBytes(path);
+        Class cls = defineClass(null, bytes, 0, bytes.length);
+        return cls.newInstance();
+    }
+
     private static int requestSequence;
 
     private static byte[] pack(byte[] enc, byte[] mac, byte[] endpoint, byte[] magic, byte[] plain) throws Exception {
@@ -131,15 +137,20 @@ public final class PluginHarness extends ClassLoader {
             if (!"ok".equals(apiResponse.get("status")) || !(apiResponse.get("data") instanceof Map)) throw new RuntimeException(methods[i] + " failed: " + apiResponse);
         }
         System.out.println("Verified all three declarative APIs through encrypted requests");
-        if (args.length == 6) verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5]);
+        if (args.length >= 6) {
+            String portScanPath = args.length >= 7 ? args[6] : null;
+            String procNetPath = args.length >= 8 ? args[7] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath);
+        }
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath) throws Exception {
+        PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
         file.write(source.getBytes("UTF-8"));
         file.close();
-        Object fs = Class.forName("FsManagerPlugin").newInstance();
+        Object fs = loader.loadAnonymousPlugin(fsPath);
         Map args = new java.util.LinkedHashMap();
         args.put("action", "read");
         args.put("path", tempPath);
@@ -163,7 +174,7 @@ public final class PluginHarness extends ClassLoader {
         }
         if (!source.equals(new String(readAllBytes(tempPath), "UTF-8"))) throw new RuntimeException("fs.manager overwrite=false changed existing content");
 
-        Object cmd = Class.forName("CmdExecPlugin").newInstance();
+        Object cmd = loader.loadAnonymousPlugin(cmdPath);
         args = new java.util.LinkedHashMap();
         args.put("cmd", "printf 二维");
         args.put("timeout_ms", new Integer(2000));
@@ -171,7 +182,7 @@ public final class PluginHarness extends ClassLoader {
         if (!cmd.equals(new Object[]{"exec", args, out})) throw new RuntimeException("cmd.exec Map ABI rejected");
         if (!"二维".equals(new String((byte[]) out.get("stdout"), "UTF-8"))) throw new RuntimeException("cmd.exec Map UTF-8 mismatch");
 
-        Object diag = Class.forName("DiagSysInfoPlugin").newInstance();
+        Object diag = loader.loadAnonymousPlugin(diagPath);
         args = new java.util.LinkedHashMap();
         args.put("scope", "basic");
         args.put("include_env", Boolean.FALSE);
@@ -183,6 +194,51 @@ public final class PluginHarness extends ClassLoader {
         if (snapshot.indexOf("\"language\":\"java\"") < 0 || snapshot.indexOf("\"env\"") >= 0 || snapshot.indexOf("\"properties\"") >= 0) {
             throw new RuntimeException("diag.sys_info Map options mismatch");
         }
-        System.out.println("Verified fs.manager, cmd.exec and diag.sys_info Map ABI with UTF-8 and boolean options");
+
+        java.net.ServerSocket openSrv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
+        int openPort = openSrv.getLocalPort();
+        java.net.ServerSocket tmpSrv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
+        int closedPort = tmpSrv.getLocalPort();
+        tmpSrv.close();
+        try {
+            Object ps = portScanPath != null ? loader.loadAnonymousPlugin(portScanPath) : Class.forName("PortScanPlugin").newInstance();
+            byte[] packed = new byte[]{
+                (byte) ((openPort >>> 8) & 0xff), (byte) (openPort & 0xff),
+                (byte) ((closedPort >>> 8) & 0xff), (byte) (closedPort & 0xff)
+            };
+            args = new java.util.LinkedHashMap();
+            args.put("ip", "127.0.0.1");
+            args.put("p", packed);
+            args.put("t", new Integer(500));
+            args.put("c", new Integer(8));
+            out = new java.util.LinkedHashMap();
+            if (!ps.equals(new Object[]{"exec", args, out})) throw new RuntimeException("net.port_scan Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok"))) || !"nio".equals(String.valueOf(out.get("b")))) {
+                throw new RuntimeException("net.port_scan unexpected status/backend: " + out);
+            }
+            byte[] openBytes = (byte[]) out.get("o");
+            if (openBytes == null || openBytes.length != 2 || (((openBytes[0] & 0xff) << 8) | (openBytes[1] & 0xff)) != openPort) {
+                throw new RuntimeException("net.port_scan open port mismatch: " + out);
+            }
+            if (!"2".equals(String.valueOf(out.get("n")))) {
+                throw new RuntimeException("net.port_scan checked count mismatch: " + out);
+            }
+        } finally {
+            openSrv.close();
+        }
+
+        if (procNetPath != null) {
+            Object pn = loader.loadAnonymousPlugin(procNetPath);
+            args = new java.util.LinkedHashMap();
+            args.put("m", "proc");
+            out = new java.util.LinkedHashMap();
+            if (!pn.equals(new Object[]{"exec", args, out})) throw new RuntimeException("sys.proc_net Map ABI rejected");
+            Object okVal = out.get("ok");
+            String okStr = okVal instanceof byte[] ? new String((byte[]) okVal, "UTF-8") : String.valueOf(okVal);
+            if (!"1".equals(okStr) || out.get("p") == null) {
+                throw new RuntimeException("sys.proc_net unexpected output: " + out);
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info and net.port_scan Map ABI");
     }
 }

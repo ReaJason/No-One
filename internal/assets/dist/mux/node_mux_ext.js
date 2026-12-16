@@ -34,8 +34,76 @@ const streamNonce = owner.streamNonce.bind(owner);
 const sessions = new Map();
 let mountedServer = null;
 let upgradeHandler = null;
+let closeHandler = null;
+let origServerClose = null;
+let serverCloseWrapper = null;
 let capturedListeners = [];
 let initialListeners = [];
+
+function noop() {}
+
+class DrainGate {
+  constructor(writable, onFailure) {
+    this.writable = writable;
+    this.onFailure = onFailure;
+    this.backpressured = false;
+    this.closed = false;
+    this.drainPromise = null;
+    this.resolveDrain = null;
+    this._onDrain = () => {
+      this.backpressured = false;
+      this.notify();
+    };
+    this._onFailure = () => {
+      this.close();
+      if (this.onFailure) this.onFailure();
+    };
+    writable.on('drain', this._onDrain);
+    writable.on('error', this._onFailure);
+    writable.on('close', this._onFailure);
+  }
+
+  write(chunk) {
+    if (this.closed || this.writable.destroyed || this.writable.writableEnded) return false;
+    try {
+      const ok = this.writable.write(chunk);
+      if (ok === false) this.backpressured = true;
+      return ok;
+    } catch (_) {
+      this._onFailure();
+      return false;
+    }
+  }
+
+  wait() {
+    if (this.closed || !this.backpressured) return Promise.resolve();
+    if (!this.drainPromise) {
+      this.drainPromise = new Promise((resolve) => {
+        this.resolveDrain = resolve;
+      });
+    }
+    return this.drainPromise;
+  }
+
+  notify() {
+    if (!this.resolveDrain) return;
+    const resolve = this.resolveDrain;
+    this.resolveDrain = null;
+    this.drainPromise = null;
+    resolve();
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.backpressured = false;
+    this.writable.removeListener('drain', this._onDrain);
+    this.writable.removeListener('error', this._onFailure);
+    this.writable.removeListener('close', this._onFailure);
+    if (!this.writable.destroyed) this.writable.once('error', noop);
+    this.notify();
+  }
+}
 
 function text(value, fallback) {
   if (value === undefined || value === null) return fallback || '';
@@ -105,7 +173,18 @@ class MuxSession {
       nonce.writeUInt32BE(this.sendSeq % 4294967296, 8);
     }
     this.transport.write(streamPack(mode, flags, nonce, traceID, streamID, plain));
-    return true;
+    return !this.closed;
+  }
+
+  isBackpressured() {
+    return Boolean(this.transport && typeof this.transport.isBackpressured === 'function' && this.transport.isBackpressured());
+  }
+
+  waitDrain() {
+    if (this.closed || !this.transport || typeof this.transport.waitDrain !== 'function') {
+      return Promise.resolve();
+    }
+    return this.transport.waitDrain();
   }
 
   feed(wire, now) {
@@ -131,6 +210,21 @@ class MuxSession {
       if (hdr.mode !== MODE_UNARY && hdr.mode !== MODE_HANDSHAKE) return false;
       const req = streamDecode(hdr.plain);
       if (!req) return false;
+      if (text(req.op) === 'plugin_exec') {
+        Promise.resolve()
+          .then(() => owner.context.run({ connector: owner, header: hdr, request: req }, () => owner.pluginExecAsync(req)))
+          .then((response) => {
+            const out = response || owner.streamError('exec_failed');
+            out.boot_instance_id = owner.bootInstanceID;
+            this.send(hdr.mode, out.status === 'error' ? FLAG_ERROR : 0, 0, hdr.traceID, streamEncode(out));
+          })
+          .catch(() => {
+            const out = owner.streamError('exec_failed');
+            out.boot_instance_id = owner.bootInstanceID;
+            this.send(hdr.mode, FLAG_ERROR, 0, hdr.traceID, streamEncode(out));
+          });
+        return true;
+      }
       const response = owner.streamDispatch(req, hdr);
       response.boot_instance_id = owner.bootInstanceID;
       return this.send(hdr.mode, response.status === 'error' ? FLAG_ERROR : 0, 0, hdr.traceID, streamEncode(response));
@@ -229,6 +323,21 @@ class MuxStream {
     return new Promise((resolve) => this.waiters.add(resolve));
   }
 
+  waitOrDrain() {
+    if (this.closed || !this.session.isBackpressured()) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        this.waiters.delete(finish);
+        resolve();
+      };
+      this.waiters.add(finish);
+      this.session.waitDrain().then(finish);
+    });
+  }
+
   async write(data) {
     const buf = Buffer.from(data || '');
     if (!buf.length) return;
@@ -243,6 +352,10 @@ class MuxStream {
         await this.wait();
         continue;
       }
+      if (this.session.isBackpressured()) {
+        await this.waitOrDrain();
+        continue;
+      }
       this.sending = true;
       try {
         while (this.pending.length && this.sendWindow > 0 && !this.closed) {
@@ -252,10 +365,14 @@ class MuxStream {
           this.sendWindow -= chunkLen;
           if (chunkLen === buf.length) this.pending.shift();
           else this.pending[0] = buf.subarray(chunkLen);
+          if (this.session.isBackpressured()) break;
         }
       } finally {
         this.sending = false;
         this.signal();
+      }
+      if (!this.closed && this.session.isBackpressured()) {
+        await this.waitOrDrain();
       }
     }
     if (!this.pending.length && this.ended) this.finish();
@@ -411,12 +528,11 @@ class WebSocketTransport {
     this.closed = false;
     this.onFrame = null;
     this.onClose = null;
-    socket.on('close', () => this.close());
-    socket.on('error', () => this.close());
+    this.gate = new DrainGate(socket, () => this.close());
   }
 
   write(data) {
-    if (this.closed || this.socket.destroyed) return;
+    if (this.closed || this.socket.destroyed) return false;
     let header;
     if (data.length < 126) {
       header = Buffer.from([0x82, data.length]);
@@ -428,7 +544,15 @@ class WebSocketTransport {
       header[1] = 127;
       header.writeBigUInt64BE(BigInt(data.length), 2);
     }
-    this.socket.write(Buffer.concat([header, data]));
+    return this.gate.write(Buffer.concat([header, data]));
+  }
+
+  isBackpressured() {
+    return this.gate.backpressured;
+  }
+
+  waitDrain() {
+    return this.gate.wait();
   }
 
   push(chunk) {
@@ -466,12 +590,12 @@ class WebSocketTransport {
       for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i % 4];
       this.buffer = this.buffer.subarray(offset + payloadLen);
       if (opcode === 8) {
-        this.socket.write(Buffer.from([0x88, 0]));
+        this.gate.write(Buffer.from([0x88, 0]));
         this.close();
         return;
       }
       if (opcode === 9) {
-        this.socket.write(Buffer.concat([Buffer.from([0x8a, payload.length]), payload]));
+        this.gate.write(Buffer.concat([Buffer.from([0x8a, payload.length]), payload]));
         continue;
       }
       if (opcode === 10) continue;
@@ -496,6 +620,7 @@ class WebSocketTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.gate.close();
     this.socket.destroy();
     if (this.onClose) this.onClose();
   }
@@ -510,6 +635,24 @@ class GRPCTransport {
     this.closed = false;
     this.onFrame = null;
     this.onClose = null;
+    this.gate = new DrainGate(res, () => this.close());
+    this._onReqData = (chunk) => this.push(chunk);
+    this._onReqEnd = () => this.end();
+    this._onReqAbort = () => this.close();
+    this._onReqClose = () => {
+      if (!this.req.complete) this.close();
+    };
+    this._reqAttached = false;
+  }
+
+  attachRequest() {
+    if (this._reqAttached || !this.req || typeof this.req.on !== 'function') return;
+    this._reqAttached = true;
+    this.req.on('data', this._onReqData);
+    this.req.on('end', this._onReqEnd);
+    this.req.on('error', this._onReqAbort);
+    this.req.on('aborted', this._onReqAbort);
+    this.req.on('close', this._onReqClose);
   }
 
   push(chunk) {
@@ -530,12 +673,23 @@ class GRPCTransport {
   }
 
   write(data) {
-    if (this.closed || this.res.destroyed || this.res.writableEnded) return;
+    if (this.closed || this.res.destroyed || this.res.writableEnded) return false;
     const prefix = Buffer.alloc(5);
     prefix.writeUInt32BE(data.length, 1);
-    this.res.write(Buffer.concat([prefix, data]));
-    if (typeof this.res.flush === 'function') this.res.flush();
-    else if (typeof this.res.flushHeaders === 'function') this.res.flushHeaders();
+    const ok = this.gate.write(Buffer.concat([prefix, data]));
+    if (!this.closed) {
+      if (typeof this.res.flush === 'function') this.res.flush();
+      else if (typeof this.res.flushHeaders === 'function') this.res.flushHeaders();
+    }
+    return ok;
+  }
+
+  isBackpressured() {
+    return this.gate.backpressured;
+  }
+
+  waitDrain() {
+    return this.gate.wait();
   }
 
   end() {
@@ -545,19 +699,31 @@ class GRPCTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
-    if (!this.res.writableEnded) {
-      if (this.grpcWeb) {
-        const trailer = Buffer.from('grpc-status: 0\r\n', 'ascii');
-        const prefix = Buffer.alloc(5);
-        prefix[0] = 128;
-        prefix.writeUInt32BE(trailer.length, 1);
-        this.res.end(Buffer.concat([prefix, trailer]));
-      } else {
-        if (typeof this.res.addTrailers === 'function') this.res.addTrailers({ 'grpc-status': '0' });
-        else this.res.setHeader('grpc-status', '0');
-        this.res.end();
-      }
+    if (this._reqAttached && this.req && typeof this.req.removeListener === 'function') {
+      this._reqAttached = false;
+      this.req.removeListener('data', this._onReqData);
+      this.req.removeListener('end', this._onReqEnd);
+      this.req.removeListener('error', this._onReqAbort);
+      this.req.removeListener('aborted', this._onReqAbort);
+      this.req.removeListener('close', this._onReqClose);
+      if (!this.req.destroyed && !this.req.complete) this.req.once('error', noop);
     }
+    if (!this.res.writableEnded && !this.res.destroyed) {
+      try {
+        if (this.grpcWeb) {
+          const trailer = Buffer.from('grpc-status: 0\r\n', 'ascii');
+          const prefix = Buffer.alloc(5);
+          prefix[0] = 128;
+          prefix.writeUInt32BE(trailer.length, 1);
+          this.res.end(Buffer.concat([prefix, trailer]));
+        } else {
+          if (typeof this.res.addTrailers === 'function') this.res.addTrailers({ 'grpc-status': '0' });
+          else this.res.setHeader('grpc-status', '0');
+          this.res.end();
+        }
+      } catch (_) {}
+    }
+    this.gate.close();
     if (this.onClose) this.onClose();
   }
 }
@@ -627,6 +793,7 @@ class SSEMuxTransport {
     this.format = format;
     this.closed = false;
     this.onClose = null;
+    this.gate = new DrainGate(res, () => this.close());
   }
 
   encode(wire) {
@@ -642,15 +809,29 @@ class SSEMuxTransport {
   }
 
   write(wire) {
-    if (this.closed || this.res.destroyed || this.res.writableEnded) return;
-    this.res.write('data: ' + this.encode(wire) + '\n\n');
-    if (typeof this.res.flush === 'function') this.res.flush();
+    if (this.closed || this.res.destroyed || this.res.writableEnded) return false;
+    const ok = this.gate.write('data: ' + this.encode(wire) + '\n\n');
+    if (!this.closed && typeof this.res.flush === 'function') this.res.flush();
+    return ok;
+  }
+
+  isBackpressured() {
+    return this.gate.backpressured;
+  }
+
+  waitDrain() {
+    return this.gate.wait();
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
-    if (!this.res.writableEnded) this.res.end();
+    if (!this.res.writableEnded && !this.res.destroyed) {
+      try {
+        this.res.end();
+      } catch (_) {}
+    }
+    this.gate.close();
     if (this.onClose) this.onClose();
   }
 }
@@ -659,8 +840,8 @@ function handleDuplexFrame(wire, req, res, format) {
   const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000));
   if (!hdr || hdr.mode !== MODE_UNARY || hdr.streamID !== 0 || hdr.flags !== FLAG_DUPLEX) return false;
   const reject = () => {
-    if (!res.headersSent) res.writeHead(403, { 'Content-Length': '0' });
-    if (!res.writableEnded) res.end();
+    if (!res.headersSent && !res.destroyed) res.writeHead(403, { 'Content-Length': '0' });
+    if (!res.writableEnded && !res.destroyed) res.end();
     return true;
   };
   if (!owner.chunkedStreaming) return reject();
@@ -669,6 +850,8 @@ function handleDuplexFrame(wire, req, res, format) {
   const channel = text(request.channel);
   if (!/^[a-f0-9]{32}$/.test(channel)) return reject();
   if (text(request.op) === 'duplex_down') {
+    if (res.headersSent || res.writableEnded || res.destroyed) return true;
+    if (req && typeof req.once === 'function') req.once('error', noop);
     const headers = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' };
     for (const name of Object.keys(format.headers || {})) {
       if (!['content-type', 'content-length', 'transfer-encoding', 'cache-control', 'connection'].includes(name.toLowerCase())) headers[name] = format.headers[name];
@@ -679,7 +862,6 @@ function handleDuplexFrame(wire, req, res, format) {
       transport.close();
       return reject();
     }
-    res.on('close', () => session.close());
     res.writeHead(format.status || 200, headers);
     res.flushHeaders();
     if (typeof res.flush === 'function') res.flush();
@@ -705,6 +887,7 @@ function handleGRPCStream(req, res) {
   }
   if (!authenticateUpgrade(req)) return false;
   if (grpcWeb && !owner.http2Trailers && !owner.chunkedStreaming) return false;
+  if (res.headersSent || res.writableEnded || res.destroyed) return true;
   res.writeHead(200, {
     'Content-Type': contentType,
     'Cache-Control': 'no-store, no-transform',
@@ -718,10 +901,7 @@ function handleGRPCStream(req, res) {
     transport.close();
     return false;
   }
-  transport.onFrame = (frame) => session.feed(frame, Math.floor(Date.now() / 1000));
-  req.on('data', (chunk) => transport.push(chunk));
-  req.on('end', () => transport.end());
-  res.on('close', () => session.close());
+  transport.attachRequest();
   return true;
 }
 
@@ -786,9 +966,33 @@ function mount() {
   server.removeAllListeners('upgrade');
   upgradeHandler = onUpgrade;
   server.prependListener('upgrade', upgradeHandler);
+  if (typeof server.once === 'function') {
+    closeHandler = () => {
+      if (typeof owner.transportUnstage === 'function') owner.transportUnstage();
+      else unmount();
+    };
+    server.once('close', closeHandler);
+  }
+  if (typeof server.close === 'function') {
+    origServerClose = server.close;
+    serverCloseWrapper = function close() {
+      const target = origServerClose;
+      const result = target.apply(this, arguments);
+      if (typeof owner.transportUnstage === 'function') owner.transportUnstage();
+      else unmount();
+      return result;
+    };
+    server.close = serverCloseWrapper;
+  }
 }
 
 function unmount(restoreInitial) {
+  if (mountedServer && serverCloseWrapper && mountedServer.close === serverCloseWrapper) {
+    mountedServer.close = origServerClose;
+  }
+  if (mountedServer && closeHandler) {
+    mountedServer.removeListener('close', closeHandler);
+  }
   if (mountedServer && upgradeHandler) {
     mountedServer.removeListener('upgrade', upgradeHandler);
     const dynamicEntries = mountedServer.rawListeners('upgrade').map(wrapRawListener);
@@ -801,6 +1005,9 @@ function unmount(restoreInitial) {
   }
   mountedServer = null;
   upgradeHandler = null;
+  closeHandler = null;
+  origServerClose = null;
+  serverCloseWrapper = null;
   capturedListeners = [];
   initialListeners = [];
   for (const session of Array.from(sessions.values())) session.close();

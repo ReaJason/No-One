@@ -278,7 +278,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                             : 'secondary'
                       }
                       className={cn(
-                        'ml-0.5 h-4 px-2 font-mono text-[10px] tabular-nums',
+                        'ml-1 h-4 px-2 font-mono text-[10px] tabular-nums',
                         activeTransferCount === 0 &&
                           failedTransferCount === 0 &&
                           pendingExportCount > 0 &&

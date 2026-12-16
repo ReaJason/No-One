@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,6 +34,8 @@ import (
 	"noone/internal/fsmanager"
 	"noone/internal/javaclass"
 	"noone/internal/javagen"
+	"noone/internal/portscan"
+	"noone/internal/procnet"
 	"noone/internal/scriptgen"
 	"noone/internal/secrets"
 	"noone/internal/store"
@@ -219,47 +222,141 @@ func (s *Service) deleteDraftPSK(draftID string) {
 	s.mu.Unlock()
 }
 
+type cachedJavaPluginPayload struct {
+	variantID string
+	payload   []byte
+}
+
 type cachedPluginClient struct {
 	keyHash      string
 	ep           string
-	javaPayloads map[string][]byte
+	javaPayloads map[string]cachedJavaPluginPayload
 }
 
-func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys envelope.DerivedKeys, pluginID string) (payload []byte, entry, pluginVer string, err error) {
+func builtinPluginVersion(pluginID string) (string, error) {
 	switch pluginID {
 	case diag.DiagPluginID:
-		payload, entry, err = assets.DiagPluginArtifact(site.Runtime)
-		pluginVer = diag.DiagPluginVersion
+		return diag.DiagPluginVersion, nil
 	case fsmanager.PluginID:
-		payload, entry, err = assets.FsManagerPluginArtifact(site.Runtime)
-		pluginVer = fsmanager.PluginVer
+		return fsmanager.PluginVer, nil
 	case cmdexec.PluginID:
-		payload, entry, err = assets.CmdExecPluginArtifact(site.Runtime)
-		pluginVer = cmdexec.PluginVer
+		return cmdexec.PluginVer, nil
+	case portscan.PluginID:
+		return portscan.PluginVer, nil
+	case procnet.PluginID:
+		return procnet.PluginVer, nil
 	default:
-		return nil, "", "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
+		return "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
 	}
+}
+
+func (s *Service) resolveSiteTargetProfile(ctx context.Context, site *store.Site, sess session.EndpointSession) (assets.TargetProfile, error) {
+	if site == nil {
+		return assets.TargetProfile{}, nil
+	}
+	caps := site.Capabilities
+	if sess != nil {
+		if liveCaps, err := sess.Capabilities(ctx); err == nil && liveCaps != nil {
+			caps = liveCaps
+			if site.Capabilities == nil && site.ID != "" {
+				_ = s.store.UpdateSiteCapabilities(context.Background(), site.ID, liveCaps)
+			}
+		}
+	}
+
+	var osName, pathSep, version, localCache string
+	if caps != nil {
+		osName = caps.Runtime.OS
+		pathSep = caps.Runtime.PathSep
+		version = caps.Runtime.Version
+		localCache = caps.Capabilities.LocalCacheStore
+	}
+
+	// Enrich with latest diagnostic snapshot when handshake OS is generic (e.g. .NET "Unix x.y") or version is missing.
+	if site.ID != "" && (needsOSFallback(osName) || version == "") {
+		var err error
+		osName, pathSep, version, err = s.enrichTargetFromLatestSnapshot(ctx, site.ID, osName, pathSep, version)
+		if err != nil {
+			return assets.TargetProfile{}, err
+		}
+	}
+
+	return assets.BuildTargetProfile(site.Runtime, osName, pathSep, version, localCache), nil
+}
+
+func needsOSFallback(osName string) bool {
+	trimmed := strings.TrimSpace(osName)
+	return trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "unix")
+}
+
+func (s *Service) enrichTargetFromLatestSnapshot(ctx context.Context, siteID, osName, pathSep, version string) (string, string, string, error) {
+	snapRecord, err := s.store.GetLatestSnapshot(ctx, siteID)
 	if err != nil {
-		return nil, "", "", err
+		if errors.Is(err, store.ErrNotFound) {
+			return osName, pathSep, version, nil
+		}
+		return osName, pathSep, version, fmt.Errorf("load latest diagnostic snapshot for site %s: %w", siteID, err)
 	}
+	if snapRecord == nil || snapRecord.BodyJSON == "" {
+		return osName, pathSep, version, nil
+	}
+	var snap diag.SysInfoSnapshot
+	if uerr := json.Unmarshal([]byte(snapRecord.BodyJSON), &snap); uerr != nil {
+		// Corrupted snapshot metadata remains observable without blocking site operations or re-collection.
+		log.Printf("resolveSiteTargetProfile: ignore corrupt diagnostic snapshot %s for site %s: %v", snapRecord.RunID, siteID, uerr)
+		return osName, pathSep, version, nil
+	}
+	if needsOSFallback(osName) {
+		if snap.Host.OSName != nil && strings.TrimSpace(*snap.Host.OSName) != "" {
+			osName = *snap.Host.OSName
+		} else if strings.TrimSpace(snap.Host.OSFamily) != "" {
+			osName = snap.Host.OSFamily
+		}
+	}
+	if pathSep == "" && snap.Filesystem != nil {
+		pathSep = snap.Filesystem.PathSeparator
+	}
+	if version == "" && snap.Runtime.LanguageVersion != "" {
+		version = snap.Runtime.LanguageVersion
+	}
+	return osName, pathSep, version, nil
+}
+
+func (s *Service) resolveBuiltinPluginArtifact(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, sess session.EndpointSession, pluginID string) (payload []byte, entry, pluginVer, variantID string, err error) {
+	pluginVer, err = builtinPluginVersion(pluginID)
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	target, err := s.resolveSiteTargetProfile(ctx, site, sess)
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	resolved, err := assets.ResolvePluginArtifact(pluginID, target)
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	payload = resolved.Payload
+	entry = resolved.Spec.Entry
+	variantID = resolved.Spec.VariantID
+
 	if !strings.EqualFold(site.Runtime, "java") {
-		return payload, entry, pluginVer, nil
+		return payload, entry, pluginVer, variantID, nil
 	}
 
 	kh := hex.EncodeToString(keys.Magic[:])
 	s.mu.Lock()
 	if cur := s.pluginClients[site.ID]; cur != nil && cur.keyHash == kh && cur.ep == site.Endpoint {
-		if cached, ok := cur.javaPayloads[pluginID]; ok && len(cached) > 0 {
-			out := append([]byte(nil), cached...)
+		if cached, ok := cur.javaPayloads[pluginID]; ok && cached.variantID == variantID && len(cached.payload) > 0 {
+			out := append([]byte(nil), cached.payload...)
 			s.mu.Unlock()
-			return out, entry, pluginVer, nil
+			return out, entry, pluginVer, variantID, nil
 		}
 	}
 	s.mu.Unlock()
 
 	renamed, _, err := javaclass.RandomizeClassName(payload, "Plugin")
 	if err != nil {
-		return nil, "", "", fmt.Errorf("randomize java plugin class for %s: %w", pluginID, err)
+		return nil, "", "", "", fmt.Errorf("randomize java plugin class for %s (%s): %w", pluginID, variantID, err)
 	}
 
 	s.mu.Lock()
@@ -268,21 +365,24 @@ func (s *Service) resolveBuiltinPluginArtifact(site *store.Site, keys envelope.D
 		cur = &cachedPluginClient{
 			keyHash:      kh,
 			ep:           site.Endpoint,
-			javaPayloads: make(map[string][]byte),
+			javaPayloads: make(map[string]cachedJavaPluginPayload),
 		}
 		s.pluginClients[site.ID] = cur
 	}
 	if cur.javaPayloads == nil {
-		cur.javaPayloads = make(map[string][]byte)
+		cur.javaPayloads = make(map[string]cachedJavaPluginPayload)
 	}
-	if existing, ok := cur.javaPayloads[pluginID]; ok && len(existing) > 0 {
-		out := append([]byte(nil), existing...)
+	if existing, ok := cur.javaPayloads[pluginID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
+		out := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
-		return out, entry, pluginVer, nil
+		return out, entry, pluginVer, variantID, nil
 	}
-	cur.javaPayloads[pluginID] = append([]byte(nil), renamed...)
+	cur.javaPayloads[pluginID] = cachedJavaPluginPayload{
+		variantID: variantID,
+		payload:   append([]byte(nil), renamed...),
+	}
 	s.mu.Unlock()
-	return renamed, entry, pluginVer, nil
+	return renamed, entry, pluginVer, variantID, nil
 }
 
 func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time.Duration) (session.EndpointSession, error) {
@@ -2253,7 +2353,7 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 		return nil, startedRun, err
 	}
 
-	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, resolved.Keys, diag.DiagPluginID)
+	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(cctx, site, resolved.Keys, sess, diag.DiagPluginID)
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)
 		return nil, startedRun, err
@@ -2436,12 +2536,16 @@ func (s *Service) newFSClient(ctx context.Context, siteID string) (*store.Site, 
 		return nil, nil, nil, err
 	}
 	site := resolved.Site
-	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, resolved.Keys, fsmanager.PluginID)
-	if err != nil {
+	if _, err := assets.ResolveBaselinePluginArtifact(fsmanager.PluginID, site.Runtime); err != nil {
 		return nil, nil, nil, err
 	}
+	keys := resolved.Keys
+	resolver := func(callCtx context.Context) ([]byte, string, error) {
+		payload, entry, _, _, rerr := s.resolveBuiltinPluginArtifact(callCtx, site, keys, sess, fsmanager.PluginID)
+		return payload, entry, rerr
+	}
 	cleanup := func() {}
-	return site, fsmanager.NewClientWithTimeout(sess, payload, entry, s.fileTimeout), cleanup, nil
+	return site, fsmanager.NewLazyClientWithTimeout(sess, resolver, s.fileTimeout), cleanup, nil
 }
 
 func decisionForFileErr(err error) string {
@@ -3145,11 +3249,33 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 	}
 	defer cleanup()
 
-	payload, entry, _, err := s.resolveBuiltinPluginArtifact(site, keys, cmdexec.PluginID)
-	if err != nil {
-		cErr := &cmdexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("cmd.exec plugin is not available for runtime %q", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "deny", cErr.Code, &store.ActivityDetails{
-			Summary:    "Command execution unsupported on site runtime",
+	if _, berr := assets.ResolveBaselinePluginArtifact(cmdexec.PluginID, site.Runtime); berr != nil {
+		if errors.Is(berr, assets.ErrUnsupportedRuntime) {
+			cErr := &cmdexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("cmd.exec plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "deny", cErr.Code, &store.ActivityDetails{
+				Summary:    "Command execution unsupported on site runtime",
+				Params:     params,
+				TargetPath: reqCwd,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cErr),
+				HighRisk:   true,
+			})
+			return nil, cErr
+		}
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "allow", errorCodeOf(berr), &store.ActivityDetails{
+			Summary:    "Command execution failed to resolve plugin artifact",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(berr),
+			HighRisk:   true,
+		})
+		return nil, berr
+	}
+	if strings.TrimSpace(req.Cmd) == "" {
+		cErr := &cmdexec.Error{Code: "invalid_command", Message: "command is required"}
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "allow", cErr.Code, &store.ActivityDetails{
+			Summary:    "Command execution failed",
 			Params:     params,
 			TargetPath: reqCwd,
 			AuthScope:  authScope,
@@ -3157,6 +3283,30 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 			HighRisk:   true,
 		})
 		return nil, cErr
+	}
+	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(ctx, site, keys, pc, cmdexec.PluginID)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			cErr := &cmdexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("cmd.exec plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "deny", cErr.Code, &store.ActivityDetails{
+				Summary:    "Command execution unsupported on site runtime",
+				Params:     params,
+				TargetPath: reqCwd,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cErr),
+				HighRisk:   true,
+			})
+			return nil, cErr
+		}
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Command execution failed to resolve plugin artifact",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
 	}
 	cli := cmdexec.NewClient(pc, payload, entry)
 	resp, err := cli.ExecContext(ctx, req)
@@ -3198,9 +3348,215 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 	return resp, nil
 }
 
+func (s *Service) ListRiskPortCatalog() []portscan.RiskPortSpec {
+	return portscan.CommonRiskPorts()
+}
+
+func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req portscan.ScanRequest) (*portscan.ScanResponse, error) {
+	if strings.TrimSpace(req.IP) == "" {
+		req.IP = portscan.DefaultIP
+	}
+	if len(req.Ports) == 0 && strings.TrimSpace(req.PortsExpr) == "" && !req.IncludeCommonRiskPorts {
+		req.IncludeCommonRiskPorts = true
+	}
+
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, "", nil)
+	params := map[string]any{
+		"ip":                        strings.TrimSpace(req.IP),
+		"include_common_risk_ports": req.IncludeCommonRiskPorts,
+		"timeout_ms":                req.TimeoutMS,
+		"concurrency":               req.Concurrency,
+	}
+
+	catalog, _, catalogErr := s.EffectiveRiskPortCatalog(ctx)
+	if catalogErr != nil {
+		s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, strings.TrimSpace(req.IP), "allow", errorCodeOf(catalogErr), &store.ActivityDetails{
+			Summary:    "Risk port scan failed to load risk port catalog",
+			Params:     params,
+			TargetPath: strings.TrimSpace(req.IP),
+			AuthScope:  authScope,
+			Result:     errorResultDetails(catalogErr),
+		})
+		return nil, catalogErr
+	}
+
+	norm, normErr := portscan.NormalizeRequestWithCatalog(req, catalog)
+	if normErr == nil {
+		params["ip"] = norm.IP
+		params["port_count"] = len(norm.Ports)
+		params["timeout_ms"] = norm.TimeoutMS
+		params["concurrency"] = norm.Concurrency
+	}
+	if normErr != nil {
+		s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, strings.TrimSpace(req.IP), "deny", errorCodeOf(normErr), &store.ActivityDetails{
+			Summary:    "Risk port scan rejected due to invalid input",
+			Params:     params,
+			TargetPath: strings.TrimSpace(req.IP),
+			AuthScope:  authScope,
+			Result:     errorResultDetails(normErr),
+		})
+		return nil, normErr
+	}
+
+	timeout := max(s.fileTimeout, time.Duration(norm.DeadlineMS)*time.Millisecond+6*time.Second)
+	site, keys, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, norm.IP, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Risk port scan denied or failed",
+			Params:     params,
+			TargetPath: norm.IP,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer cleanup()
+
+	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(ctx, site, keys, pc, portscan.PluginID)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			pErr := &portscan.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("net.port_scan plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "deny", pErr.Code, &store.ActivityDetails{
+				Summary:    "Risk port scan unsupported on site runtime",
+				Params:     params,
+				TargetPath: norm.IP,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+			})
+			return nil, pErr
+		}
+		s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Risk port scan failed to resolve plugin artifact",
+			Params:     params,
+			TargetPath: norm.IP,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	cli := portscan.NewClient(pc, payload, entry)
+	resp, err := cli.ScanWithCatalogContext(ctx, req, catalog)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Risk port scan failed",
+			Params:     params,
+			TargetPath: norm.IP,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, resp.IP, "allow", "ok", &store.ActivityDetails{
+		Summary:    fmt.Sprintf("Scanned %d ports on %s (%d open)", resp.Summary.CheckedCount, resp.IP, resp.Summary.OpenCount),
+		Params:     params,
+		TargetPath: resp.IP,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"open_count":     resp.Summary.OpenCount,
+			"critical_count": resp.Summary.CriticalCount,
+			"high_count":     resp.Summary.HighCount,
+			"medium_count":   resp.Summary.MediumCount,
+			"checked_count":  resp.Summary.CheckedCount,
+			"duration_ms":    resp.DurationMS,
+			"backend":        resp.Backend,
+			"truncated":      resp.Truncated,
+		},
+	})
+	return resp, nil
+}
+
+func (s *Service) CollectProcNet(ctx context.Context, actor Actor, siteID string, req procnet.SnapshotRequest) (*procnet.SnapshotResponse, error) {
+	mode, timeoutMS, normErr := procnet.NormalizeRequest(req)
+	params := map[string]any{
+		"mode":       strings.TrimSpace(req.Mode),
+		"timeout_ms": req.TimeoutMS,
+	}
+	if normErr == nil {
+		params["mode"] = mode
+		params["timeout_ms"] = timeoutMS
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, "", nil)
+	if normErr != nil {
+		s.logActivityWithDetails(ctx, actor, "sys.proc_net", siteID, mode, "deny", errorCodeOf(normErr), &store.ActivityDetails{
+			Summary:   "Process & port collection rejected due to invalid input",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(normErr),
+		})
+		return nil, normErr
+	}
+
+	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
+	site, keys, pc, cleanup, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "sys.proc_net", siteID, mode, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Process & port collection denied or failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer cleanup()
+
+	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(ctx, site, keys, pc, procnet.PluginID)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			pErr := &procnet.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("sys.proc_net plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "sys.proc_net", site.ID, mode, "deny", pErr.Code, &store.ActivityDetails{
+				Summary:   "Process & port collection unsupported on site runtime",
+				Params:    params,
+				AuthScope: authScope,
+				Result:    errorResultDetails(pErr),
+			})
+			return nil, pErr
+		}
+		s.logActivityWithDetails(ctx, actor, "sys.proc_net", site.ID, mode, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Process & port collection failed to resolve plugin artifact",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	cli := procnet.NewClient(pc, payload, entry)
+	resp, err := cli.CollectContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "sys.proc_net", site.ID, mode, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Process & port collection failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	s.logActivityWithDetails(ctx, actor, "sys.proc_net", site.ID, resp.Mode, "allow", "ok", &store.ActivityDetails{
+		Summary:   fmt.Sprintf("Collected %d processes and %d ports (%d correlated PIDs)", resp.Summary.ProcessCount, resp.Summary.PortCount, resp.Summary.CorrelatedPIDCount),
+		Params:    params,
+		AuthScope: authScope,
+		Result: map[string]any{
+			"os":                   resp.OS,
+			"process_count":        resp.Summary.ProcessCount,
+			"port_count":           resp.Summary.PortCount,
+			"listening_count":      resp.Summary.ListeningCount,
+			"established_count":    resp.Summary.EstablishedCount,
+			"correlated_pid_count": resp.Summary.CorrelatedPIDCount,
+			"duration_ms":          resp.DurationMS,
+			"backend":              resp.Backend,
+			"truncated":            resp.Truncated,
+		},
+	})
+	return resp, nil
+}
+
 type BuiltinPluginDescriptor struct {
 	PluginID    string `json:"plugin_id"`
 	PluginVer   string `json:"plugin_ver"`
+	Variant     string `json:"variant,omitempty"`
 	Description string `json:"description"`
 	Supported   bool   `json:"supported"`
 	SizeBytes   int    `json:"size_bytes"`
@@ -3264,26 +3620,43 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		loadedSet[p.PluginID] = true
 	}
 
+	target, err := s.resolveSiteTargetProfile(ctx, site, pc)
+	if err != nil {
+		s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(err))
+		return nil, err
+	}
 	builtins := []BuiltinPluginDescriptor{}
 	type bSpec struct {
 		id   string
 		ver  string
 		desc string
-		load func(string) ([]byte, string, error)
 	}
 	specs := []bSpec{
-		{diag.DiagPluginID, diag.DiagPluginVersion, "Cross-language host, runtime, memory, network, and environment telemetry", assets.DiagPluginArtifact},
-		{fsmanager.PluginID, fsmanager.PluginVer, "Remote directory listing, chunked upload/download, text/binary read & write", assets.FsManagerPluginArtifact},
-		{cmdexec.PluginID, cmdexec.PluginVer, "Remote command execution with working directory tracking and timeout enforcement", assets.CmdExecPluginArtifact},
+		{diag.DiagPluginID, diag.DiagPluginVersion, "Cross-language host, runtime, memory, network, and environment telemetry"},
+		{fsmanager.PluginID, fsmanager.PluginVer, "Remote directory listing, chunked upload/download, text/binary read & write"},
+		{cmdexec.PluginID, cmdexec.PluginVer, "Remote command execution with working directory tracking and timeout enforcement"},
+		{portscan.PluginID, portscan.PluginVer, "High-concurrency TCP risk port detection with compact binary wire encoding across all 5 runtimes"},
+		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 	}
 	for _, sp := range specs {
-		payload, _, aerr := sp.load(site.Runtime)
+		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
+		if aerr != nil && !errors.Is(aerr, assets.ErrUnsupportedRuntime) {
+			s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(aerr))
+			return nil, aerr
+		}
+		var variantID string
+		var sizeBytes int
+		if aerr == nil {
+			variantID = resolvedArt.Spec.VariantID
+			sizeBytes = len(resolvedArt.Payload)
+		}
 		builtins = append(builtins, BuiltinPluginDescriptor{
 			PluginID:    sp.id,
 			PluginVer:   sp.ver,
+			Variant:     variantID,
 			Description: sp.desc,
 			Supported:   aerr == nil,
-			SizeBytes:   len(payload),
+			SizeBytes:   sizeBytes,
 			Loaded:      loadedSet[sp.id],
 		})
 	}
@@ -3314,17 +3687,20 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	}
 	defer cleanup()
 
-	var pluginID, pluginVer, entry string
+	var pluginID, pluginVer, entry, variantID string
 	var payload []byte
 
 	if bid := strings.TrimSpace(in.BuiltinID); bid != "" {
 		pluginID = bid
-		payload, entry, pluginVer, err = s.resolveBuiltinPluginArtifact(site, keys, bid)
+		payload, entry, pluginVer, variantID, err = s.resolveBuiltinPluginArtifact(ctx, site, keys, pc, bid)
 		if err != nil {
 			if errors.Is(err, ErrInvalidInput) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
+			if errors.Is(err, assets.ErrUnsupportedRuntime) {
+				return nil, fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
+			}
+			return nil, err
 		}
 	} else {
 		pluginID = strings.TrimSpace(in.PluginID)
@@ -3354,6 +3730,9 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		"plugin_ver":    pluginVer,
 		"builtin_id":    strings.TrimSpace(in.BuiltinID),
 		"payload_bytes": len(payload),
+	}
+	if variantID != "" {
+		loadParams["variant"] = variantID
 	}
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.load", site.ID, pluginID, "allow", errorCodeOf(err), &store.ActivityDetails{
@@ -3970,6 +4349,12 @@ func errorCodeOf(err error) string {
 	}
 	if ce, ok := errors.AsType[*cmdexec.Error](err); ok {
 		return ce.Code
+	}
+	if pe, ok := errors.AsType[*portscan.Error](err); ok {
+		return pe.Code
+	}
+	if pne, ok := errors.AsType[*procnet.Error](err); ok {
+		return pne.Code
 	}
 	if pe, ok := errors.AsType[*session.PluginError](err); ok {
 		return pe.Code

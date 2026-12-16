@@ -602,7 +602,7 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 }
 
 func projectedToolsForSite(st store.Site, activeTransport string) []string {
-	tools := []string{"connect_site", "check_connection", "collect_snapshot", "list_snapshots", "get_snapshot"}
+	tools := []string{"connect_site", "check_connection", "collect_snapshot", "scan_risk_ports", "inspect_process_ports", "list_snapshots", "get_snapshot"}
 	if st.Runtime != "asp" {
 		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete")
 	}

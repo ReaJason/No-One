@@ -21,15 +21,11 @@ export const LocaleSwitcher: React.FC = () => {
       <SegmentedControlItem
         value="en"
         data-testid="locale-option-en"
-        className="px-1.5 font-mono text-[11px]"
+        className="px-2 font-mono text-[11px]"
       >
         EN
       </SegmentedControlItem>
-      <SegmentedControlItem
-        value="zh"
-        data-testid="locale-option-zh"
-        className="px-1.5 text-[11px]"
-      >
+      <SegmentedControlItem value="zh" data-testid="locale-option-zh" className="px-2 text-[11px]">
         中文
       </SegmentedControlItem>
     </SegmentedControl>

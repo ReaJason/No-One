@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>FsManagerPluginModern</AssemblyName>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Optimize>true</Optimize>
+    <DefineConstants Condition="'$(VariantOS)' == 'linux'">$(DefineConstants);OS_LINUX;OS_UNIX</DefineConstants>
+    <DefineConstants Condition="'$(VariantOS)' == 'unix'">$(DefineConstants);OS_UNIX</DefineConstants>
+    <DefineConstants Condition="'$(VariantOS)' == 'windows'">$(DefineConstants);OS_WINDOWS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="FsManagerPluginModern.cs" />
+  </ItemGroup>
+</Project>

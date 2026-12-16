@@ -1,7 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
-import { api, hasSessionToken } from '@/api';
+import { api, hasSessionToken, isDesktopSession } from '@/api';
+import {
+  APPEARANCE_STORAGE_KEY,
+  DEFAULT_APPEARANCE_SETTINGS,
+  applyAppearanceSettingsToDOM,
+  loadAppearanceSettings,
+  saveAppearanceSettings,
+  stepTextSize,
+  type AppearanceSettings,
+} from '@/lib/appearanceSettings';
+import {
+  PROCESS_TAG_RULES_STORAGE_KEY,
+  cloneDefaultProcessTagRules,
+  loadProcessTagRules,
+  saveProcessTagRules,
+  type ProcessTagRule,
+} from '@/lib/processTagRules';
 import type { FileManagerSubView, Site, SiteTab } from '@/types';
 
 const CHANNEL_NAME = 'noone-control-sync';
@@ -18,6 +34,10 @@ export type SyncMessage =
   | { type: 'site-deleted'; siteId: string }
   | { type: 'theme-mode-changed'; mode: ThemeMode }
   | { type: 'locale-changed'; locale: LocaleMode }
+  | { type: 'appearance-changed' }
+  | { type: 'portscan-presets-changed' }
+  | { type: 'process-tag-rules-changed' }
+  | { type: 'navigate-control-hub'; tab: 'settings'; settingsTab?: string }
   | { type: 'site-window-hello'; siteId: string }
   | { type: 'site-window-bye'; siteId: string }
   | { type: 'site-window-query' }
@@ -234,6 +254,139 @@ export function useSyncedTheme(): {
   return { themeMode, resolvedDark, setThemeMode };
 }
 
+export function useSyncedAppearance(resolvedDark: boolean): {
+  appearance: AppearanceSettings;
+  updateAppearance: (patch: Partial<AppearanceSettings>) => void;
+  resetAppearance: () => void;
+} {
+  const [appearance, setAppearance] = useState<AppearanceSettings>(loadAppearanceSettings);
+  const desktopMode = isDesktopSession();
+
+  useEffect(() => {
+    applyAppearanceSettingsToDOM(appearance, { desktopMode, resolvedDark });
+  }, [appearance, desktopMode, resolvedDark]);
+
+  useEffect(() => {
+    if (!desktopMode || !hasSessionToken()) return;
+    api.setTextSize(appearance.textSize).catch(() => {});
+  }, [appearance.textSize, desktopMode]);
+
+  useEffect(() => {
+    const unsub = subscribeSyncMessages((msg) => {
+      if (msg.type === 'appearance-changed') {
+        setAppearance(loadAppearanceSettings());
+      }
+    });
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === APPEARANCE_STORAGE_KEY) {
+        setAppearance(loadAppearanceSettings());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsub();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const updateAppearance = useCallback(
+    (patch: Partial<AppearanceSettings>) => {
+      setAppearance((prev) => {
+        const next = saveAppearanceSettings({ ...prev, ...patch });
+        applyAppearanceSettingsToDOM(next, { desktopMode, resolvedDark });
+        postSyncMessage({ type: 'appearance-changed' });
+        return next;
+      });
+    },
+    [desktopMode, resolvedDark]
+  );
+
+  const resetAppearance = useCallback(() => {
+    const next = saveAppearanceSettings(DEFAULT_APPEARANCE_SETTINGS);
+    applyAppearanceSettingsToDOM(next, { desktopMode, resolvedDark });
+    setAppearance(next);
+    postSyncMessage({ type: 'appearance-changed' });
+  }, [desktopMode, resolvedDark]);
+
+  // Step text size with Cmd/Ctrl + / - / 0 in native desktop windows; leave browser tabs to browser zoom.
+  useEffect(() => {
+    if (!desktopMode) return;
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.altKey) return;
+      let delta: -1 | 0 | 1 | null = null;
+      if (e.code === 'NumpadAdd' || e.key === '=' || e.key === '+') {
+        delta = 1;
+      } else if (e.code === 'NumpadSubtract' || e.key === '-' || e.key === '_') {
+        delta = -1;
+      } else if (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0') {
+        delta = 0;
+      }
+      if (delta === null) return;
+      e.preventDefault();
+      setAppearance((prev) => {
+        const nextSize = stepTextSize(prev.textSize, delta);
+        if (nextSize === prev.textSize) return prev;
+        const next = saveAppearanceSettings({ ...prev, textSize: nextSize });
+        applyAppearanceSettingsToDOM(next, { desktopMode: true, resolvedDark });
+        postSyncMessage({ type: 'appearance-changed' });
+        return next;
+      });
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [desktopMode, resolvedDark]);
+
+  return { appearance, updateAppearance, resetAppearance };
+}
+
+export function useSyncedProcessTagRules(): {
+  rules: ProcessTagRule[];
+  setRules: (updater: ProcessTagRule[] | ((prev: ProcessTagRule[]) => ProcessTagRule[])) => void;
+  resetRules: () => void;
+} {
+  const [rules, setRulesState] = useState<ProcessTagRule[]>(loadProcessTagRules);
+
+  useEffect(() => {
+    const unsub = subscribeSyncMessages((msg) => {
+      if (msg.type === 'process-tag-rules-changed') {
+        setRulesState(loadProcessTagRules());
+      }
+    });
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === PROCESS_TAG_RULES_STORAGE_KEY) {
+        setRulesState(loadProcessTagRules());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsub();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const setRules = useCallback(
+    (updater: ProcessTagRule[] | ((prev: ProcessTagRule[]) => ProcessTagRule[])) => {
+      setRulesState((prev) => {
+        const draft = typeof updater === 'function' ? updater(prev) : updater;
+        const saved = saveProcessTagRules(draft);
+        postSyncMessage({ type: 'process-tag-rules-changed' });
+        return saved;
+      });
+    },
+    []
+  );
+
+  const resetRules = useCallback(() => {
+    const saved = saveProcessTagRules(cloneDefaultProcessTagRules());
+    setRulesState(saved);
+    postSyncMessage({ type: 'process-tag-rules-changed' });
+  }, []);
+
+  return { rules, setRules, resetRules };
+}
+
 export function buildSiteWindowUrl(
   siteId: string,
   tab?: SiteTab,
@@ -269,7 +422,17 @@ export function openSiteInNewTab(siteId: string, tab?: SiteTab): void {
   window.open(buildSiteWindowUrl(siteId, tab), '_blank', 'noopener,noreferrer');
 }
 
-export async function focusControlHubWindow(desktopMode?: boolean): Promise<void> {
+export async function focusControlHubWindow(
+  desktopMode?: boolean,
+  target?: { tab: 'settings'; settingsTab?: string }
+): Promise<void> {
+  if (target) {
+    postSyncMessage({
+      type: 'navigate-control-hub',
+      tab: target.tab,
+      settingsTab: target.settingsTab,
+    });
+  }
   if (desktopMode) {
     try {
       await api.focusMainWindow();
@@ -278,7 +441,12 @@ export async function focusControlHubWindow(desktopMode?: boolean): Promise<void
       // fall through to direct navigation if native focus fails
     }
   }
-  if (window.location.pathname !== '/') {
-    window.location.assign('/');
+  const params = new URLSearchParams();
+  if (target?.tab) params.set('tab', target.tab);
+  if (target?.settingsTab) params.set('settingsTab', target.settingsTab);
+  const query = params.toString();
+  const nextUrl = query ? `/?${query}` : '/';
+  if (window.location.pathname !== '/' || (query && window.location.search !== `?${query}`)) {
+    window.location.assign(nextUrl);
   }
 }

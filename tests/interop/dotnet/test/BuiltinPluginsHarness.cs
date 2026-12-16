@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 
@@ -33,6 +35,45 @@ public static class BuiltinPluginsHarness
                     output = new Dictionary<string, object>();
                     if (!plugin.Equals(new object[] { "stream", "fs.download", argsMap, new Sink() })) { Console.Error.WriteLine("stream fs failed"); return 5; }
                 }
+                else if (path.IndexOf("PortScan", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    TcpListener openSrv = new TcpListener(IPAddress.Loopback, 0);
+                    openSrv.Start();
+                    int openPort = ((IPEndPoint)openSrv.LocalEndpoint).Port;
+                    TcpListener tmpSrv = new TcpListener(IPAddress.Loopback, 0);
+                    tmpSrv.Start();
+                    int closedPort = ((IPEndPoint)tmpSrv.LocalEndpoint).Port;
+                    tmpSrv.Stop();
+                    try
+                    {
+                        byte[] packed = new byte[] {
+                            (byte)((openPort >> 8) & 0xff), (byte)(openPort & 0xff),
+                            (byte)((closedPort >> 8) & 0xff), (byte)(closedPort & 0xff)
+                        };
+                        argsMap = new Dictionary<string, object> { { "ip", "127.0.0.1" }, { "p", packed }, { "t", 500 }, { "c", 8 } };
+                        output = new Dictionary<string, object>();
+                        if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 10;
+                        if (!Equals(output["ok"], "1") || !Equals(output["b"], "socket") || !Equals(output["n"], "2")) return 11;
+                        byte[] openBytes = output["o"] as byte[];
+                        if (openBytes == null || openBytes.Length != 2 || ((openBytes[0] << 8) | openBytes[1]) != openPort) return 12;
+                    }
+                    finally { openSrv.Stop(); }
+                }
+                else if (path.IndexOf("DiagSysInfo", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    argsMap = new Dictionary<string, object> { { "scope", "basic" }, { "include_env", false } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 13;
+                    string snap = output["data"] as string ?? (output["data"] is byte[] db ? Encoding.UTF8.GetString(db) : null);
+                    if (string.IsNullOrEmpty(snap) || snap.IndexOf("\"language\":\"dotnet\"", StringComparison.Ordinal) < 0) return 14;
+                }
+                else if (path.IndexOf("ProcNet", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    argsMap = new Dictionary<string, object> { { "m", "proc" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 15;
+                    if (!Equals(output["ok"], "1") || !output.ContainsKey("p")) return 16;
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };
@@ -48,7 +89,7 @@ public static class BuiltinPluginsHarness
                     }
                 }
             }
-            Console.WriteLine("Verified fs.manager and cmd.exec nested NTLV ABI and stream entry");
+            Console.WriteLine("Verified fs.manager, cmd.exec and net.port_scan nested NTLV ABI and stream entry");
             return 0;
         }
         finally { Directory.Delete(root, true); }

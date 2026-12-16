@@ -674,7 +674,7 @@ export const Toaster: React.FC = () => {
         ref={measureRef}
         className={cn(
           'relative flex h-10 w-max max-w-[min(calc(100vw-32px),560px)] items-center gap-2 pl-2',
-          hasControls || showClose ? 'pr-1.5' : 'pr-3.5'
+          hasControls || showClose ? 'pr-2' : 'pr-4'
         )}
       >
         <div className="relative size-6 shrink-0">
@@ -733,7 +733,7 @@ export const Toaster: React.FC = () => {
             </span>
 
             {(active.action || showClose) && (
-              <div className="ml-1 flex shrink-0 items-center gap-0.5">
+              <div className="ml-1 flex shrink-0 items-center gap-1">
                 {active.action && (
                   <button
                     type="button"
@@ -743,7 +743,7 @@ export const Toaster: React.FC = () => {
                       e.stopPropagation();
                       void handleActionClick(active);
                     }}
-                    className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--toast-inner-control-radius)] px-2.5 text-[13px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                    className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--toast-inner-control-radius)] px-3 text-[13px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                   >
                     {active.action.label}
                   </button>

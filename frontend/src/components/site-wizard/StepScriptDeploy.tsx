@@ -80,7 +80,7 @@ const ArtifactAndGuideSection: React.FC<{
         </Alert>
       )}
       <div
-        className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-3"
+        className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
         data-testid="create-site-script-panel"
       >
         {c.scriptLoading && (
@@ -401,7 +401,7 @@ export const StepScriptDeploy: React.FC<Props> = ({
       {trafficProfileCard}
 
       {builtinProfiles.length > 1 && (
-        <Field className="gap-2">
+        <Field>
           <FieldLabel id="builtin-script-profile-label" className="text-[11px]">
             {t('modal.script_profile_aria')}
           </FieldLabel>
@@ -421,7 +421,7 @@ export const StepScriptDeploy: React.FC<Props> = ({
                   label={title}
                   badge={
                     file ? (
-                      <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      <span className="rounded-sm bg-muted px-2 py-1 font-mono text-[10px] leading-none text-muted-foreground">
                         {file}
                       </span>
                     ) : undefined
@@ -433,9 +433,13 @@ export const StepScriptDeploy: React.FC<Props> = ({
         </Field>
       )}
 
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1">
         {c.isBuiltinDirty && hasGeneratedBuiltin && (
-          <span className="text-[11px] text-status-warn" data-testid="builtin-dirty-hint">
+          <span
+            id="builtin-dirty-hint"
+            className="text-[11px] text-status-warn"
+            data-testid="builtin-dirty-hint"
+          >
             {t('wizard.builtin_dirty_hint')}
           </span>
         )}
@@ -447,6 +451,9 @@ export const StepScriptDeploy: React.FC<Props> = ({
             className="ml-auto"
             data-testid="builtin-generate-btn"
             data-dirty={c.isBuiltinDirty ? 'true' : 'false'}
+            aria-describedby={
+              c.isBuiltinDirty && hasGeneratedBuiltin ? 'builtin-dirty-hint' : undefined
+            }
             disabled={c.scriptLoading || Boolean(c.trafficJsonError)}
             onClick={handleGenerateBuiltin}
           >
@@ -484,66 +491,70 @@ export const StepScriptDeploy: React.FC<Props> = ({
   const showJavaGenUnavailable = !c.javaGenStatusLoading && !c.javaGenAvailable;
 
   return (
-    <div className="flex flex-col gap-4" data-testid="wizard-panel-deploy">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h3
-            ref={headingRef}
-            tabIndex={-1}
-            className="font-heading text-sm font-semibold text-foreground outline-none"
-          >
-            <ZhHeadingText>{t('wizard.deploy_heading')}</ZhHeadingText>
-          </h3>
-          <p className="text-xs text-muted-foreground">{t('wizard.deploy_desc')}</p>
-        </div>
+    <div className="flex flex-col gap-6" data-testid="wizard-panel-deploy">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h3
+              ref={headingRef}
+              tabIndex={-1}
+              className="font-heading text-sm font-semibold text-foreground outline-none"
+            >
+              <ZhHeadingText>{t('wizard.deploy_heading')}</ZhHeadingText>
+            </h3>
+            <p className="text-xs text-muted-foreground">{t('wizard.deploy_desc')}</p>
+          </div>
 
-        {isJava && (
-          <div className="inline-flex w-fit shrink-0 items-center gap-1 rounded-md bg-muted/60 p-1">
-            <button
-              type="button"
-              data-testid="javagen-mode-builtin"
-              aria-pressed={c.javaGenMode === 'builtin'}
-              onClick={() => handleSelectJavaMode('builtin')}
-              className={cn(
-                'flex cursor-pointer items-center justify-center rounded-sm px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors',
-                c.javaGenMode === 'builtin'
-                  ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              {t('modal.javagen_builtin')}
-            </button>
-            <DisabledTooltipWrapper
-              reason={showJavaGenUnavailable ? t('modal.javagen_unavailable') : undefined}
-            >
+          {isJava && (
+            <div className="inline-flex w-fit shrink-0 items-center gap-1 rounded-md bg-muted/60 p-1">
               <button
                 type="button"
-                data-testid="javagen-mode-advanced"
-                aria-pressed={c.javaGenMode === 'advanced'}
-                disabled={c.javaGenStatusLoading || !c.javaGenAvailable}
-                onClick={() => handleSelectJavaMode('advanced')}
+                data-testid="javagen-mode-builtin"
+                aria-pressed={c.javaGenMode === 'builtin'}
+                onClick={() => handleSelectJavaMode('builtin')}
                 className={cn(
-                  'flex items-center justify-center rounded-sm px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45',
-                  c.javaGenMode === 'advanced'
+                  'flex cursor-pointer items-center justify-center rounded-sm px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors',
+                  c.javaGenMode === 'builtin'
                     ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
-                    : 'cursor-pointer text-muted-foreground hover:text-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
                 )}
               >
-                {t('modal.javagen_advanced')}
+                {t('modal.javagen_builtin')}
               </button>
-            </DisabledTooltipWrapper>
-          </div>
+              <DisabledTooltipWrapper
+                reason={showJavaGenUnavailable ? t('modal.javagen_unavailable') : undefined}
+              >
+                <button
+                  type="button"
+                  data-testid="javagen-mode-advanced"
+                  aria-pressed={c.javaGenMode === 'advanced'}
+                  aria-describedby={showJavaGenUnavailable ? 'javagen-unavailable-hint' : undefined}
+                  disabled={c.javaGenStatusLoading || !c.javaGenAvailable}
+                  onClick={() => handleSelectJavaMode('advanced')}
+                  className={cn(
+                    'flex items-center justify-center rounded-sm px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                    c.javaGenMode === 'advanced'
+                      ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
+                      : 'cursor-pointer text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {t('modal.javagen_advanced')}
+                </button>
+              </DisabledTooltipWrapper>
+            </div>
+          )}
+        </div>
+
+        {isJava && showJavaGenUnavailable && (
+          <p
+            id="javagen-unavailable-hint"
+            className="text-[11px] text-muted-foreground"
+            data-testid="javagen-unavailable-hint"
+          >
+            {t('modal.javagen_unavailable')}
+          </p>
         )}
       </div>
-
-      {isJava && showJavaGenUnavailable && (
-        <p
-          className="-mt-1.5 text-[11px] text-muted-foreground"
-          data-testid="javagen-unavailable-hint"
-        >
-          {t('modal.javagen_unavailable')}
-        </p>
-      )}
 
       <div className="flex flex-col gap-4" data-testid="wizard-script-options-content">
         {isJava && c.javaGenMode === 'advanced' ? (

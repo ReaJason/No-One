@@ -8,14 +8,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,11 +37,16 @@ import (
 )
 
 const (
-	springMatrixPort         = "8080/tcp"
-	springMatrixConcurrency  = "NOONE_SPRING_MATRIX_CONCURRENCY"
-	springMatrixFilterEnv    = "NOONE_SPRING_MATRIX_FILTER"
-	springMatrixBusinessPath = "/business"
-	springMatrixGateValue    = "spring-matrix-gate"
+	springMatrixPort               = "8080/tcp"
+	springMatrixConcurrency        = "NOONE_SPRING_MATRIX_CONCURRENCY"
+	springMatrixFilterEnv          = "NOONE_SPRING_MATRIX_FILTER"
+	springMatrixSelectionHelperEnv = "NOONE_SPRING_MATRIX_SELECTION_HELPER"
+	springMatrixSelectionSuiteEnv  = "NOONE_SPRING_MATRIX_SELECTION_SUITE"
+	springMatrixSelectionConcurEnv = "NOONE_SPRING_MATRIX_SELECTION_CONCURRENCY"
+	springMatrixBusinessPath       = "/business"
+	springMatrixGateValue          = "spring-matrix-gate"
+	springMatrixTargetBaseTimeout  = 20 * time.Minute
+	springMatrixPerComponentBuffer = 3 * time.Minute
 )
 
 type springMatrixTarget struct {
@@ -90,40 +100,181 @@ func TestSpringWebFluxMatrix(t *testing.T) {
 	runSpringMatrix(t, "spring_webflux", springWebFluxTargets)
 }
 
+type springMatrixTargetRun struct {
+	name       string
+	target     springMatrixTarget
+	components []string
+}
+
+func springMatrixTargetName(containerName string, target springMatrixTarget) string {
+	if target.runtimeVersion != "" && containerName == "spring_webflux" {
+		return fmt.Sprintf("spring-%s-jdk%d-boot-%s-reactor-netty-%s", target.frameworkVersion, target.jdk, target.runtimeVersion, target.reactorNetty)
+	}
+	return fmt.Sprintf("spring-%s-jdk%d-%s", target.frameworkVersion, target.jdk, strings.ReplaceAll(target.servletAPI, " ", "_"))
+}
+
+func buildSpringMatrixTargetRuns(containerName string, targets []springMatrixTarget, filter string) []springMatrixTargetRun {
+	normalizedFilter := strings.ReplaceAll(strings.TrimSpace(filter), " ", "_")
+	runs := make([]springMatrixTargetRun, 0, len(targets))
+	for _, target := range targets {
+		targetName := springMatrixTargetName(containerName, target)
+		matched := make([]string, 0, len(target.components))
+		for _, component := range target.components {
+			legacyName := targetName + "-" + component
+			nestedName := targetName + "/" + component
+			if normalizedFilter != "" && !strings.Contains(legacyName, normalizedFilter) && !strings.Contains(nestedName, normalizedFilter) {
+				continue
+			}
+			matched = append(matched, component)
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		runs = append(runs, springMatrixTargetRun{
+			name:       targetName,
+			target:     target,
+			components: matched,
+		})
+	}
+	return runs
+}
+
+func currentGoTestRunFlag() string {
+	f := flag.Lookup("test.run")
+	if f == nil {
+		return ""
+	}
+	return f.Value.String()
+}
+
+func springMatrixTargetTimeout(componentCount int) time.Duration {
+	if componentCount <= 1 {
+		return springMatrixTargetBaseTimeout
+	}
+	return springMatrixTargetBaseTimeout + time.Duration(componentCount-1)*springMatrixPerComponentBuffer
+}
+
+func springMatrixGateValueFor(component string) string {
+	return springMatrixGateValue + "-" + component
+}
+
+func springMatrixClassName(component string) string {
+	return "NoOneSpringMatrixAdapter_" + component
+}
+
+func springMatrixURLPattern(component string) string {
+	switch component {
+	case "spring_controller", "spring_jakarta_controller":
+		return "/noone-controller"
+	case "spring_webflux_handler_method":
+		return "/noone-handler-method"
+	case "spring_webflux_handler_function":
+		return "/noone-handler-function"
+	default:
+		return "/noone"
+	}
+}
+
+func springMatrixEndpointPath(component string) string {
+	if component == "spring_webflux_filter" || component == "spring_webflux_netty_handler" {
+		return springMatrixBusinessPath
+	}
+	return springMatrixURLPattern(component)
+}
+
+func executeSpringMatrixRuns(
+	t *testing.T,
+	runs []springMatrixTargetRun,
+	concurrency int,
+	filter string,
+	prepareTarget func(targetT *testing.T, ctx context.Context, run springMatrixTargetRun) (func(t *testing.T, component string), error),
+) {
+	t.Helper()
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	sem := make(chan struct{}, concurrency)
+	var executedComponents atomic.Int64
+	t.Cleanup(func() {
+		if t.Failed() || t.Skipped() {
+			return
+		}
+		if executedComponents.Load() == 0 {
+			t.Fatalf(
+				"no Spring matrix component subtests executed (filter=%q, -run=%q); subtests are grouped as <target>/<component>, migrate legacy -run '<Test>/<target>-<component>' to -run '<Test>/<target>/<component>' or use %s",
+				filter,
+				currentGoTestRunFlag(),
+				springMatrixFilterEnv,
+			)
+		}
+	})
+	for _, run := range runs {
+		t.Run(run.name, func(targetT *testing.T) {
+			if concurrency > 1 {
+				targetT.Parallel()
+			}
+			var (
+				initialized bool
+				runCase     func(t *testing.T, component string)
+				initErr     error
+			)
+			// Start the container only when at least one leaf component matches -run so
+			// mismatched component filters fail fast without building unused images.
+			ensureTarget := func() (func(t *testing.T, component string), error) {
+				if initialized {
+					return runCase, initErr
+				}
+				initialized = true
+				sem <- struct{}{}
+				targetT.Cleanup(func() { <-sem })
+				ctx, cancel := context.WithTimeout(context.Background(), springMatrixTargetTimeout(len(run.components)))
+				targetT.Cleanup(cancel)
+				runCase, initErr = prepareTarget(targetT, ctx, run)
+				return runCase, initErr
+			}
+			for _, component := range run.components {
+				targetT.Run(component, func(subT *testing.T) {
+					executedComponents.Add(1)
+					caseRunner, err := ensureTarget()
+					if err != nil {
+						subT.Fatalf("prepare Spring matrix target %s: %v", run.name, err)
+					}
+					caseRunner(subT, component)
+				})
+			}
+		})
+	}
+}
+
 func runSpringMatrix(t *testing.T, containerName string, targets []springMatrixTarget) {
 	t.Helper()
 	javaMatrixRequireDocker(t)
 	javaMatrixRequireJavaGen(t)
 	concurrency := javaMatrixConcurrency(t, springMatrixConcurrency)
-	sem := make(chan struct{}, concurrency)
 	filter := strings.TrimSpace(os.Getenv(springMatrixFilterEnv))
-	selected := 0
-	for _, target := range targets {
-		for _, component := range target.components {
-			name := fmt.Sprintf("spring-%s-jdk%d-%s-%s", target.frameworkVersion, target.jdk, target.servletAPI, component)
-			if target.runtimeVersion != "" && containerName == "spring_webflux" {
-				name = fmt.Sprintf("spring-%s-jdk%d-boot-%s-reactor-netty-%s-%s", target.frameworkVersion, target.jdk, target.runtimeVersion, target.reactorNetty, component)
-			}
-			if filter != "" && !strings.Contains(name, filter) {
-				continue
-			}
-			selected++
-			t.Run(name, func(t *testing.T) {
-				if concurrency > 1 {
-					t.Parallel()
-				}
-				sem <- struct{}{}
-				t.Cleanup(func() { <-sem })
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-				defer cancel()
-				target := springNormalizeTarget(containerName, target)
-				runSpringMatrixCase(t, ctx, target, component)
-			})
-		}
-	}
-	if selected == 0 {
+	runs := buildSpringMatrixTargetRuns(containerName, targets, filter)
+	if len(runs) == 0 {
 		t.Fatalf("no Spring matrix cases match %s=%q", springMatrixFilterEnv, filter)
 	}
+	var maxTargetTimeout time.Duration
+	for _, run := range runs {
+		maxTargetTimeout = max(maxTargetTimeout, springMatrixTargetTimeout(len(run.components)))
+	}
+	requireContainerMatrixTimeoutBudget(t, maxTargetTimeout)
+	executeSpringMatrixRuns(t, runs, concurrency, filter, func(targetT *testing.T, ctx context.Context, run springMatrixTargetRun) (func(t *testing.T, component string), error) {
+		target := springNormalizeTarget(containerName, run.target)
+		ctr, err := startSpringMatrixContainer(targetT, ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if err := assertSpringRuntimeVersions(targetT, ctx, ctr, target); err != nil {
+			return nil, err
+		}
+		targetT.Logf("container logs after startup: %s", readContainerLogs(ctr.DockerContainer))
+		return func(t *testing.T, component string) {
+			runSpringMatrixCase(t, ctx, ctr, target, component)
+		}, nil
+	})
 }
 
 func springNormalizeTarget(containerName string, target springMatrixTarget) springMatrixTarget {
@@ -153,16 +304,14 @@ func springNormalizeTarget(containerName string, target springMatrixTarget) spri
 	return target
 }
 
-func runSpringMatrixCase(t *testing.T, ctx context.Context, target springMatrixTarget, component string) {
+func runSpringMatrixCase(t *testing.T, ctx context.Context, ctr *springContainer, target springMatrixTarget, component string) {
 	t.Helper()
 	env := newTestEnv(t)
-	ctr := startSpringMatrixContainer(t, ctx, target)
-	assertSpringRuntimeVersions(t, ctx, ctr, target)
-	t.Logf("container logs after startup: %s", readContainerLogs(ctr.DockerContainer))
+	gateValue := springMatrixGateValueFor(component)
 	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:          "Spring " + target.frameworkVersion + " " + component,
 		Runtime:       "java",
-		CustomHeaders: map[string]string{javaMatrixGateHeader: springMatrixGateValue},
+		CustomHeaders: map[string]string{javaMatrixGateHeader: gateValue},
 	})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
@@ -171,10 +320,10 @@ func runSpringMatrixCase(t *testing.T, ctx context.Context, target springMatrixT
 		Container:    target.container,
 		Component:    component,
 		TargetJDK:    target.jdk,
-		ClassName:    "NoOneSpringMatrixAdapter",
+		ClassName:    springMatrixClassName(component),
 		Packer:       "class",
-		URLPattern:   "/noone",
-		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: springMatrixGateValue},
+		URLPattern:   springMatrixURLPattern(component),
+		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: gateValue},
 	}
 	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), site.ID, "", &opts, nil)
 	if err != nil {
@@ -190,20 +339,19 @@ func runSpringMatrixCase(t *testing.T, ctx context.Context, target springMatrixT
 	if err := ctr.CopyToContainer(ctx, injector, "/tmp/noone-spring-injector.class", 0o600); err != nil {
 		t.Fatalf("copy injector: %v", err)
 	}
-	t.Cleanup(func() {
+	removeInjector := func() {
 		c := &javaMatrixContainer{ctr: ctr.DockerContainer}
 		c.removeFile("/tmp/noone-spring-injector.class")
-	})
+	}
+	defer removeInjector()
 	assertSpringBusinessOK(t, ctr.baseURL+springMatrixBusinessPath)
-	assertSpringInjectorRegistered(t, ctr, component)
+	logOffset := len(readContainerLogs(ctr.DockerContainer))
+	assertSpringInjectorRegistered(t, ctr, component, logOffset)
 	assertSpringBusinessOK(t, ctr.baseURL+springMatrixBusinessPath)
 	if target.container == "spring_mvc" && (component == "spring_interceptor" || component == "spring_jakarta_interceptor") {
 		assertSpringPostBusinessOK(t, ctr.baseURL+"/business")
 	}
-	endpoint := ctr.baseURL + "/noone"
-	if component == "spring_webflux_filter" || component == "spring_webflux_netty_handler" {
-		endpoint = ctr.baseURL + springMatrixBusinessPath
-	}
+	endpoint := ctr.baseURL + springMatrixEndpointPath(component)
 	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
 		t.Fatalf("UpdateSite: %v", err)
 	}
@@ -215,57 +363,57 @@ func runSpringMatrixCase(t *testing.T, ctx context.Context, target springMatrixT
 	assertSpringStream(t, ctx, env, site.ID, target)
 }
 
-func assertSpringRuntimeVersions(t *testing.T, ctx context.Context, ctr *springContainer, target springMatrixTarget) {
+func assertSpringRuntimeVersions(t *testing.T, ctx context.Context, ctr *springContainer, target springMatrixTarget) error {
 	t.Helper()
 	exitCode, output, err := ctr.Exec(ctx, []string{"java", "-version"}, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatalf("inspect Java runtime: %v", err)
+		return fmt.Errorf("inspect Java runtime: %w", err)
 	}
 	var raw bytes.Buffer
 	if _, err := io.Copy(&raw, output); err != nil {
-		t.Fatalf("read Java runtime: %v", err)
+		return fmt.Errorf("read Java runtime: %w", err)
 	}
 	if exitCode != 0 || !strings.Contains(raw.String(), `"`+target.javaPrefix) {
-		t.Fatalf("actual Java runtime does not match JDK %d: exit=%d\n%s", target.jdk, exitCode, raw.String())
+		return fmt.Errorf("actual Java runtime does not match JDK %d: exit=%d\n%s", target.jdk, exitCode, raw.String())
 	}
 	exitCode, output, err = ctr.Exec(ctx, []string{"jar", "tf", "/opt/noone-spring/app.jar"}, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatalf("inspect application dependencies: %v", err)
+		return fmt.Errorf("inspect application dependencies: %w", err)
 	}
 	var entries bytes.Buffer
 	if _, err := io.Copy(&entries, output); err != nil {
-		t.Fatalf("read application dependencies: %v", err)
+		return fmt.Errorf("read application dependencies: %w", err)
 	}
 	dependencies := entries.String()
 	if target.container != "spring_webflux" {
 		manifestReader, err := ctr.CopyFileFromContainer(ctx, "/opt/noone-spring/app.jar")
 		if err != nil {
-			t.Fatalf("inspect Spring MVC application: %v", err)
+			return fmt.Errorf("inspect Spring MVC application: %w", err)
 		}
 		applicationBytes, err := io.ReadAll(manifestReader)
 		_ = manifestReader.Close()
 		if err != nil {
-			t.Fatalf("read Spring MVC application: %v", err)
+			return fmt.Errorf("read Spring MVC application: %w", err)
 		}
 		application, err := zip.NewReader(bytes.NewReader(applicationBytes), int64(len(applicationBytes)))
 		if err != nil {
-			t.Fatalf("open Spring MVC application: %v", err)
+			return fmt.Errorf("open Spring MVC application: %w", err)
 		}
 		manifestFile, err := application.Open("META-INF/MANIFEST.MF")
 		if err != nil {
-			t.Fatalf("open Spring MVC manifest: %v", err)
+			return fmt.Errorf("open Spring MVC manifest: %w", err)
 		}
 		manifest, err := io.ReadAll(manifestFile)
 		_ = manifestFile.Close()
 		if err != nil {
-			t.Fatalf("read Spring MVC manifest: %v", err)
+			return fmt.Errorf("read Spring MVC manifest: %w", err)
 		}
 		if !strings.Contains(string(manifest), "Spring-Version: "+target.frameworkVersion) ||
 			!strings.Contains(string(manifest), "Tomcat-Version: "+target.runtimeVersion) {
-			t.Fatalf("Spring MVC manifest versions do not match %s/%s:\n%s", target.frameworkVersion, target.runtimeVersion, manifest)
+			return fmt.Errorf("Spring MVC manifest versions do not match %s/%s:\n%s", target.frameworkVersion, target.runtimeVersion, manifest)
 		}
 		t.Logf("actual runtime: JDK %d, Spring %s, Tomcat %s", target.jdk, target.frameworkVersion, target.runtimeVersion)
-		return
+		return nil
 	}
 	for _, artifact := range []string{
 		"spring-core-" + target.frameworkVersion + ".jar",
@@ -273,7 +421,7 @@ func assertSpringRuntimeVersions(t *testing.T, ctx context.Context, ctr *springC
 		"spring-boot-" + target.runtimeVersion + ".jar",
 	} {
 		if !strings.Contains(dependencies, artifact) {
-			t.Fatalf("actual dependency %s is missing from Spring WebFlux %s/%s: exit=%d\n%s", artifact, target.frameworkVersion, target.runtimeVersion, exitCode, dependencies)
+			return fmt.Errorf("actual dependency %s is missing from Spring WebFlux %s/%s: exit=%d\n%s", artifact, target.frameworkVersion, target.runtimeVersion, exitCode, dependencies)
 		}
 	}
 	reactorNetty := "reactor-netty-" + target.reactorNetty + ".jar"
@@ -281,12 +429,13 @@ func assertSpringRuntimeVersions(t *testing.T, ctx context.Context, ctr *springC
 		reactorNetty = "reactor-netty-core-" + target.reactorNetty + ".jar"
 	}
 	if !strings.Contains(dependencies, reactorNetty) {
-		t.Fatalf("actual Reactor Netty %s is missing: exit=%d\n%s", target.reactorNetty, exitCode, dependencies)
+		return fmt.Errorf("actual Reactor Netty %s is missing: exit=%d\n%s", target.reactorNetty, exitCode, dependencies)
 	}
 	t.Logf("actual runtime: JDK %d, Spring %s, Boot %s, Reactor Netty %s", target.jdk, target.frameworkVersion, target.runtimeVersion, target.reactorNetty)
+	return nil
 }
 
-func assertSpringInjectorRegistered(t *testing.T, ctr *springContainer, component string) {
+func assertSpringInjectorRegistered(t *testing.T, ctr *springContainer, component string, logOffset int) {
 	t.Helper()
 	response, err := http.Get(ctr.baseURL + "/inject")
 	if err != nil {
@@ -299,11 +448,15 @@ func assertSpringInjectorRegistered(t *testing.T, ctr *springContainer, componen
 	}
 	t.Logf("injector response: %s", body)
 	logs := readContainerLogs(ctr.DockerContainer)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("%s injector returned HTTP %d: response=%s\n%s", component, response.StatusCode, body, logs)
+	delta := logs
+	if logOffset >= 0 && logOffset <= len(logs) {
+		delta = logs[logOffset:]
 	}
-	if strings.Contains(logs, "Exception") || strings.Contains(logs, "context not found") || strings.Contains(logs, "failed") {
-		t.Fatalf("injector registration failed:\n%s", logs)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("%s injector returned HTTP %d: response=%s\n%s", component, response.StatusCode, body, delta)
+	}
+	if strings.Contains(delta, "Exception") || strings.Contains(delta, "context not found") || strings.Contains(delta, "failed") {
+		t.Fatalf("injector registration failed:\n%s", delta)
 	}
 }
 
@@ -407,11 +560,11 @@ type springContainer struct {
 	baseURL string
 }
 
-func startSpringMatrixContainer(t *testing.T, ctx context.Context, target springMatrixTarget) *springContainer {
+func startSpringMatrixContainer(t *testing.T, ctx context.Context, target springMatrixTarget) (*springContainer, error) {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("testdata", "spring_matrix"))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	dockerfile := filepath.Join(root, "mvc.Dockerfile")
 	if target.container == "spring_webflux" {
@@ -419,7 +572,7 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	}
 	df, err := os.ReadFile(dockerfile)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	servletAPI := "javax.servlet"
 	if strings.HasPrefix(target.servletAPI, "jakarta.servlet") {
@@ -451,7 +604,7 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	for _, name := range []string{"SpringMvcFixture.java", "SpringMvcPom.xml", "SpringWebFluxFixture.java", "SpringWebFluxPom.xml", "maven-settings.xml"} {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		data = bytes.ReplaceAll(data, []byte("@SERVLET_API@"), []byte(servletAPI))
 		digestInput = append(digestInput, data...)
@@ -459,9 +612,13 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	digest := sha256.Sum256(digestInput)
 	repo := "noone-spring-matrix"
 	tag := fmt.Sprintf("%x", digest[:12])
+	buildCtx, err := springBuildContext(root, content, servletAPI)
+	if err != nil {
+		return nil, err
+	}
 	req := testcontainers.ContainerRequest{
 		FromDockerfile: testcontainers.FromDockerfile{
-			ContextArchive: springBuildContext(t, root, content, servletAPI),
+			ContextArchive: buildCtx,
 			Dockerfile:     "Dockerfile",
 			Repo:           repo,
 			Tag:            tag,
@@ -487,36 +644,35 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	ctr, err := testcontainers.Run(ctx, "", opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
-		t.Fatalf("start Spring %s: %v\n%s", target.frameworkVersion, err, readContainerLogs(ctr))
+		return nil, fmt.Errorf("start Spring %s: %w\n%s", target.frameworkVersion, err, readContainerLogs(ctr))
 	}
 	host, err := ctr.Host(ctx)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if host == "localhost" {
 		host = "127.0.0.1"
 	}
 	port, err := ctr.MappedPort(ctx, springMatrixPort)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(host, port.Port()))
-	return &springContainer{DockerContainer: ctr, baseURL: baseURL}
+	return &springContainer{DockerContainer: ctr, baseURL: baseURL}, nil
 }
 
-func springBuildContext(t *testing.T, root, dockerfile, servletAPI string) *bytes.Reader {
-	t.Helper()
+func springBuildContext(root, dockerfile, servletAPI string) (*bytes.Reader, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o600, Size: int64(len(dockerfile))}); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if _, err := tw.Write([]byte(dockerfile)); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	for _, entry := range entries {
 		if entry.IsDir() || (filepath.Ext(entry.Name()) != ".java" && !strings.HasSuffix(entry.Name(), "Pom.xml") && entry.Name() != "maven-settings.xml") {
@@ -524,20 +680,20 @@ func springBuildContext(t *testing.T, root, dockerfile, servletAPI string) *byte
 		}
 		content, err := os.ReadFile(filepath.Join(root, entry.Name()))
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		content = bytes.ReplaceAll(content, []byte("@SERVLET_API@"), []byte(servletAPI))
 		if err := tw.WriteHeader(&tar.Header{Name: entry.Name(), Mode: 0o600, Size: int64(len(content))}); err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		if _, err := tw.Write(content); err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 	}
 	if err := tw.Close(); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return bytes.NewReader(buf.Bytes())
+	return bytes.NewReader(buf.Bytes()), nil
 }
 
 func springBusinessResponse(r io.Reader) bool {
@@ -566,5 +722,253 @@ func assertSpringBusinessOK(t *testing.T, endpoint string) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !springBusinessResponse(resp.Body) {
 		t.Fatalf("business request failed: %s status=%d", endpoint, resp.StatusCode)
+	}
+}
+
+func TestSpringMatrixTargetGroupingAndIsolation(t *testing.T) {
+	mvcRuns := buildSpringMatrixTargetRuns("spring_mvc", springMVCTargets, "")
+	if len(mvcRuns) != len(springMVCTargets) {
+		t.Fatalf("len(mvcRuns) = %d, want %d", len(mvcRuns), len(springMVCTargets))
+	}
+	for _, run := range mvcRuns {
+		if len(run.components) != 2 {
+			t.Fatalf("MVC target %s has %d components, want 2", run.name, len(run.components))
+		}
+	}
+
+	filtered := buildSpringMatrixTargetRuns("spring_webflux", springWebFluxTargets, "spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19-spring_webflux_handler_function")
+	if len(filtered) != 1 || len(filtered[0].components) != 1 || filtered[0].components[0] != "spring_webflux_handler_function" {
+		t.Fatalf("legacy filter mismatch: %+v", filtered)
+	}
+
+	nestedFiltered := buildSpringMatrixTargetRuns("spring_webflux", springWebFluxTargets, "spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_handler_method")
+	if len(nestedFiltered) != 1 || len(nestedFiltered[0].components) != 1 || nestedFiltered[0].components[0] != "spring_webflux_handler_method" {
+		t.Fatalf("nested filter mismatch: %+v", nestedFiltered)
+	}
+
+	mvcNormalizedFiltered := buildSpringMatrixTargetRuns("spring_mvc", springMVCTargets, "spring-6.1.21-jdk17-jakarta.servlet_6.0/spring_jakarta_interceptor")
+	if len(mvcNormalizedFiltered) != 1 || mvcNormalizedFiltered[0].name != "spring-6.1.21-jdk17-jakarta.servlet_6.0" || len(mvcNormalizedFiltered[0].components) != 1 || mvcNormalizedFiltered[0].components[0] != "spring_jakarta_interceptor" {
+		t.Fatalf("MVC normalized nested filter mismatch: %+v", mvcNormalizedFiltered)
+	}
+
+	mvcSpaceLegacyFiltered := buildSpringMatrixTargetRuns("spring_mvc", springMVCTargets, "spring-6.1.21-jdk17-jakarta.servlet 6.0-spring_jakarta_controller")
+	if len(mvcSpaceLegacyFiltered) != 1 || len(mvcSpaceLegacyFiltered[0].components) != 1 || mvcSpaceLegacyFiltered[0].components[0] != "spring_jakarta_controller" {
+		t.Fatalf("MVC legacy space filter mismatch: %+v", mvcSpaceLegacyFiltered)
+	}
+
+	for _, group := range [][]string{
+		{"spring_interceptor", "spring_controller"},
+		{"spring_jakarta_interceptor", "spring_jakarta_controller"},
+		{"spring_webflux_filter", "spring_webflux_netty_handler", "spring_webflux_handler_method", "spring_webflux_handler_function"},
+	} {
+		gates := make(map[string]struct{})
+		classes := make(map[string]struct{})
+		standalonePaths := make(map[string]struct{})
+		for _, comp := range group {
+			gate := springMatrixGateValueFor(comp)
+			if _, dup := gates[gate]; dup {
+				t.Fatalf("duplicate spring gate %q", gate)
+			}
+			gates[gate] = struct{}{}
+
+			cls := springMatrixClassName(comp)
+			if _, dup := classes[cls]; dup {
+				t.Fatalf("duplicate spring class name %q", cls)
+			}
+			classes[cls] = struct{}{}
+
+			if ep := springMatrixEndpointPath(comp); ep != springMatrixBusinessPath {
+				if _, dup := standalonePaths[ep]; dup {
+					t.Fatalf("duplicate spring endpoint path %q for %s", ep, comp)
+				}
+				standalonePaths[ep] = struct{}{}
+			}
+		}
+	}
+
+	t.Run("go_test_run_selection", verifySpringMatrixSubtestSelection)
+}
+
+func TestSpringMatrixSubtestSelectionHelper(t *testing.T) {
+	if os.Getenv(springMatrixSelectionHelperEnv) != "1" {
+		return
+	}
+	suite := os.Getenv(springMatrixSelectionSuiteEnv)
+	targets := springMVCTargets
+	if suite == "spring_webflux" {
+		targets = springWebFluxTargets
+	}
+	concurrency := 1
+	if raw := strings.TrimSpace(os.Getenv(springMatrixSelectionConcurEnv)); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 {
+			t.Fatalf("invalid %s=%q", springMatrixSelectionConcurEnv, raw)
+		}
+		concurrency = parsed
+	}
+	filter := strings.TrimSpace(os.Getenv(springMatrixFilterEnv))
+	runs := buildSpringMatrixTargetRuns(suite, targets, filter)
+	if len(runs) == 0 {
+		t.Fatalf("no Spring matrix cases match %s=%q", springMatrixFilterEnv, filter)
+	}
+	executeSpringMatrixRuns(t, runs, concurrency, filter, func(targetT *testing.T, _ context.Context, run springMatrixTargetRun) (func(t *testing.T, component string), error) {
+		targetT.Logf("SELECTED_TARGET=%s", run.name)
+		return func(subT *testing.T, component string) {
+			subT.Logf("SELECTED_LEAF=%s/%s", run.name, component)
+		}, nil
+	})
+}
+
+func verifySpringMatrixSubtestSelection(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test binary: %v", err)
+	}
+
+	parseMarkers := func(output, prefix string) []string {
+		var values []string
+		for line := range strings.SplitSeq(output, "\n") {
+			if _, value, ok := strings.Cut(line, prefix); ok {
+				values = append(values, strings.TrimSpace(value))
+			}
+		}
+		slices.Sort(values)
+		return values
+	}
+
+	cases := []struct {
+		name        string
+		suite       string
+		runPattern  string
+		filter      string
+		concurrency int
+		wantErr     bool
+		wantErrText string
+		wantTargets []string
+		wantLeaves  []string
+	}{
+		{
+			name:        "legacy_single_level_webflux_run_fails_instead_of_passing_silently",
+			suite:       "spring_webflux",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19-spring_webflux_handler_function`,
+			wantErr:     true,
+			wantErrText: "no Spring matrix component subtests executed",
+		},
+		{
+			name:        "legacy_single_level_mvc_run_fails_instead_of_passing_silently",
+			suite:       "spring_mvc",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/spring-6.1.21-jdk17-jakarta\.servlet_6\.0-spring_jakarta_interceptor`,
+			wantErr:     true,
+			wantErrText: "no Spring matrix component subtests executed",
+		},
+		{
+			name:        "nested_webflux_leaf_run_selects_exact_leaf",
+			suite:       "spring_webflux",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/^spring-6\.1\.21-jdk17-boot-3\.1\.12-reactor-netty-1\.1\.19$/^spring_webflux_handler_function$`,
+			wantTargets: []string{"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19"},
+			wantLeaves:  []string{"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_handler_function"},
+		},
+		{
+			name:        "nested_mvc_leaf_run_selects_exact_leaf",
+			suite:       "spring_mvc",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/^spring-6\.1\.21-jdk17-jakarta\.servlet_6\.0$/^spring_jakarta_interceptor$`,
+			wantTargets: []string{"spring-6.1.21-jdk17-jakarta.servlet_6.0"},
+			wantLeaves:  []string{"spring-6.1.21-jdk17-jakarta.servlet_6.0/spring_jakarta_interceptor"},
+		},
+		{
+			name:        "target_level_run_reuses_container_across_all_components",
+			suite:       "spring_webflux",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/^spring-6\.1\.21-jdk17-boot-3\.1\.12-reactor-netty-1\.1\.19$`,
+			wantTargets: []string{"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19"},
+			wantLeaves: []string{
+				"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_filter",
+				"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_handler_function",
+				"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_handler_method",
+				"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_netty_handler",
+			},
+		},
+		{
+			name:        "cross_target_component_run_skips_unmatched_target_startup",
+			suite:       "spring_mvc",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/[^/]+/^spring_jakarta_interceptor$`,
+			concurrency: 2,
+			wantTargets: []string{
+				"spring-6.0.23-jdk17-jakarta.servlet_5.0",
+				"spring-6.1.21-jdk17-jakarta.servlet_6.0",
+				"spring-6.2.19-jdk17-jakarta.servlet_6.0",
+				"spring-7.0.11-jdk17-jakarta.servlet_6.1",
+				"spring-7.1.0-jdk17-jakarta.servlet_6.1",
+			},
+			wantLeaves: []string{
+				"spring-6.0.23-jdk17-jakarta.servlet_5.0/spring_jakarta_interceptor",
+				"spring-6.1.21-jdk17-jakarta.servlet_6.0/spring_jakarta_interceptor",
+				"spring-6.2.19-jdk17-jakarta.servlet_6.0/spring_jakarta_interceptor",
+				"spring-7.0.11-jdk17-jakarta.servlet_6.1/spring_jakarta_interceptor",
+				"spring-7.1.0-jdk17-jakarta.servlet_6.1/spring_jakarta_interceptor",
+			},
+		},
+		{
+			name:        "matched_target_with_unmatched_component_fails_without_starting_target",
+			suite:       "spring_webflux",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$/^spring-6\.1\.21-jdk17-boot-3\.1\.12-reactor-netty-1\.1\.19$/^nonexistent_component$`,
+			wantErr:     true,
+			wantErrText: "no Spring matrix component subtests executed",
+		},
+		{
+			name:        "env_filter_legacy_webflux_name_selects_exact_leaf",
+			suite:       "spring_webflux",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$`,
+			filter:      "spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19-spring_webflux_handler_function",
+			concurrency: 2,
+			wantTargets: []string{"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19"},
+			wantLeaves:  []string{"spring-6.1.21-jdk17-boot-3.1.12-reactor-netty-1.1.19/spring_webflux_handler_function"},
+		},
+		{
+			name:        "env_filter_nested_mvc_name_selects_exact_leaf",
+			suite:       "spring_mvc",
+			runPattern:  `^TestSpringMatrixSubtestSelectionHelper$`,
+			filter:      "spring-6.1.21-jdk17-jakarta.servlet_6.0/spring_jakarta_interceptor",
+			concurrency: 2,
+			wantTargets: []string{"spring-6.1.21-jdk17-jakarta.servlet_6.0"},
+			wantLeaves:  []string{"spring-6.1.21-jdk17-jakarta.servlet_6.0/spring_jakarta_interceptor"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run="+tc.runPattern)
+			env := append(os.Environ(),
+				springMatrixSelectionHelperEnv+"=1",
+				springMatrixSelectionSuiteEnv+"="+tc.suite,
+			)
+			if tc.concurrency > 0 {
+				env = append(env, fmt.Sprintf("%s=%d", springMatrixSelectionConcurEnv, tc.concurrency))
+			}
+			if tc.filter != "" {
+				env = append(env, springMatrixFilterEnv+"="+tc.filter)
+			}
+			cmd.Env = env
+			outBytes, runErr := cmd.CombinedOutput()
+			out := string(outBytes)
+			if tc.wantErr {
+				if runErr == nil {
+					t.Fatalf("expected failure, got pass:\n%s", out)
+				}
+				if tc.wantErrText != "" && !strings.Contains(out, tc.wantErrText) {
+					t.Fatalf("expected output containing %q, got:\n%s", tc.wantErrText, out)
+				}
+			} else if runErr != nil {
+				t.Fatalf("unexpected failure: %v\n%s", runErr, out)
+			}
+
+			gotTargets := parseMarkers(out, "SELECTED_TARGET=")
+			if !slices.Equal(gotTargets, tc.wantTargets) {
+				t.Fatalf("started targets = %v, want %v\n%s", gotTargets, tc.wantTargets, out)
+			}
+			gotLeaves := parseMarkers(out, "SELECTED_LEAF=")
+			if !slices.Equal(gotLeaves, tc.wantLeaves) {
+				t.Fatalf("executed leaves = %v, want %v\n%s", gotLeaves, tc.wantLeaves, out)
+			}
+		})
 	}
 }

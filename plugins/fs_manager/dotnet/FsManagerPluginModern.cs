@@ -1,0 +1,1289 @@
+#if !OS_UNIX && !OS_WINDOWS
+#define OS_UNIX
+#endif
+#if OS_UNIX
+#pragma warning disable CA1416
+#endif
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class NoOnePlugin
+{
+    private const int MaxReadBytes = 512 * 1024;
+    private const int MaxChunkBytes = 1024 * 1024;
+
+#if OS_UNIX
+    private const StringComparison PathCmp = StringComparison.Ordinal;
+    private const UnixFileMode Mode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode Mode0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+#elif OS_WINDOWS
+    private const StringComparison PathCmp = StringComparison.OrdinalIgnoreCase;
+#endif
+
+    private sealed class FsEntry
+    {
+        public string Name;
+        public string Path;
+        public string Type;
+        public long Size;
+        public long Mtime;
+        public bool Readable;
+        public bool Writable;
+        public string SymlinkTarget;
+    }
+
+    public override bool Equals(object obj)
+    {
+        if (object.ReferenceEquals(this, obj)) return true;
+        if (obj is not object[] ctx || ctx.Length < 1) return false;
+        string action = ctx[0] as string;
+        if (action == "close") return true;
+        if (action != "exec" && action != "stream") return false;
+        if (ctx.Length < 3) return false;
+        if (action == "stream")
+        {
+            if (ctx.Length < 4) return false;
+            string target = ctx[1] as string;
+            if (ctx[2] is not Dictionary<string, object> streamArgs || ctx[3] == null) return false;
+            string actionArg = target == "fs.download" ? "download" : (target == "fs.upload" ? "upload" : "");
+            if (actionArg.Length == 0) return false;
+            streamArgs["action"] = actionArg;
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            if (!Equals(new object[] { "exec", streamArgs, result })) return false;
+            return ctx[3].Equals(new object[] { "data", result });
+        }
+        if (ctx[1] is Dictionary<string, object> nestedArgs && ctx[2] is Dictionary<string, object> nestedOutput)
+        {
+            Dictionary<string, byte[]> convertedOutput = new Dictionary<string, byte[]>();
+            RunExec(ToLegacy(nestedArgs), convertedOutput);
+            foreach (KeyValuePair<string, byte[]> pair in convertedOutput)
+            {
+                string key = pair.Key;
+                byte[] value = pair.Value;
+                if (key == "content" || key == "chunk") nestedOutput[key] = value;
+                else if (key == "size" || key == "file_size" || key == "total" || key == "page" || key == "page_size" || key == "offset" || key == "next_offset" || key == "mtime") nestedOutput[key] = ToLong(value);
+                else if (key == "has_more") nestedOutput[key] = Encoding.UTF8.GetString(value) == "1";
+                else nestedOutput[key] = Encoding.UTF8.GetString(value);
+            }
+            return true;
+        }
+        if (ctx[1] is Dictionary<string, byte[]> args && ctx[2] is Dictionary<string, byte[]> output)
+        {
+            RunExec(args, output);
+            return true;
+        }
+        return false;
+    }
+
+    public override int GetHashCode() => 0x46534D47;
+
+    private static void RunExec(Dictionary<string, byte[]> args, Dictionary<string, byte[]> output)
+    {
+        string op = ArgStr(args, "action", "");
+        string allowedRoots = ArgStr(args, "allowed_roots", "");
+        if (op == "list") HandleList(args, allowedRoots, output);
+        else if (op == "read") HandleRead(args, allowedRoots, output);
+        else if (op == "write") HandleWrite(args, allowedRoots, output);
+        else if (op == "upload") HandleUpload(args, allowedRoots, output);
+        else if (op == "download") HandleDownload(args, allowedRoots, output);
+        else if (op == "hash") HandleHash(args, allowedRoots, output);
+        else if (op == "delete") HandleDelete(args, allowedRoots, output);
+        else if (op == "mkdir") HandleMkdir(args, allowedRoots, output);
+        else if (op == "rename") HandleRename(args, allowedRoots, output);
+        else PutErr(output, "invalid_argument", "unknown action: " + op);
+    }
+
+    private static bool TryResolveExistingFile(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output, out string resolved)
+    {
+        resolved = null;
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return false;
+        }
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing unresolved symlink");
+            return false;
+        }
+        resolved = ResolveRealOrParent(rawPath);
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return false;
+        }
+        if (Directory.Exists(resolved))
+        {
+            PutErr(output, "not_a_file", "path is a directory");
+            return false;
+        }
+        if (!File.Exists(resolved))
+        {
+            PutErr(output, "path_not_found", "path not found");
+            return false;
+        }
+        return true;
+    }
+
+    private static bool TryResolveNonRootTarget(string rawPath, string rootErrMsg, Dictionary<string, byte[]> output, out string parentReal, out string target)
+    {
+        parentReal = null;
+        target = null;
+        string abs = Path.GetFullPath(rawPath);
+        string parentRaw = IsRootPath(abs) ? null : Path.GetDirectoryName(abs);
+        if (string.IsNullOrEmpty(parentRaw))
+        {
+            PutErr(output, "permission_denied", rootErrMsg);
+            return false;
+        }
+        parentReal = ResolveRealOrParent(parentRaw);
+        target = Path.Combine(parentReal, Path.GetFileName(abs));
+        if (IsRootPath(target))
+        {
+            PutErr(output, "permission_denied", rootErrMsg);
+            return false;
+        }
+        return true;
+    }
+
+    private static void HandleList(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath)) rawPath = Environment.CurrentDirectory;
+        int page = Math.Max(1, ArgInt(args, "page", 1));
+        int pageSize = Math.Clamp(ArgInt(args, "page_size", 100), 1, 500);
+        string sortBy = ArgStr(args, "sort", "name");
+        bool desc = ArgStr(args, "order", "asc") == "desc";
+
+        string resolved = ResolveRealOrParent(rawPath);
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (!Directory.Exists(resolved))
+        {
+            bool isFile = File.Exists(resolved);
+            PutErr(output, isFile ? "not_a_directory" : "path_not_found", isFile ? "path is not a directory" : "path not found");
+            return;
+        }
+
+        FileSystemInfo[] items;
+        try
+        {
+            items = new DirectoryInfo(resolved).GetFileSystemInfos();
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+            return;
+        }
+
+        if (items.Length > 50000)
+        {
+            PutErr(output, "payload_too_large", "directory exceeds 50000 entry listing cap");
+            return;
+        }
+
+        List<FsEntry> entries = new List<FsEntry>(items.Length);
+        for (int i = 0; i < items.Length; i++)
+        {
+            FileSystemInfo item = items[i];
+            try
+            {
+                string symTarget = item.LinkTarget;
+                bool isLink = symTarget != null || ((item.Attributes & FileAttributes.ReparsePoint) != 0);
+                bool isDir = Directory.Exists(item.FullName);
+                bool isFile = !isDir && File.Exists(item.FullName);
+                string type = (isLink && !isDir && !isFile) ? "symlink" : (isDir ? "dir" : (isFile ? "file" : "other"));
+
+                long sz = 0;
+                long mt = 0;
+                try
+                {
+                    if (isFile)
+                    {
+                        FileInfo fi = item as FileInfo ?? new FileInfo(item.FullName);
+                        sz = fi.Length;
+                        mt = ToUnixSec(fi.LastWriteTimeUtc);
+                    }
+                    else
+                    {
+                        mt = ToUnixSec(item.LastWriteTimeUtc);
+                    }
+                }
+                catch { }
+
+                bool writable = true;
+                try { writable = (item.Attributes & FileAttributes.ReadOnly) == 0; }
+                catch { writable = false; }
+
+                entries.Add(new FsEntry
+                {
+                    Name = item.Name,
+                    Path = item.FullName,
+                    Type = type,
+                    Size = sz,
+                    Mtime = mt,
+                    Readable = true,
+                    Writable = writable,
+                    SymlinkTarget = symTarget ?? ""
+                });
+            }
+            catch { }
+        }
+
+        entries.Sort((a, b) =>
+        {
+            bool aDir = a.Type == "dir";
+            bool bDir = b.Type == "dir";
+            if (aDir != bDir) return aDir ? -1 : 1;
+            int cmp = sortBy == "size" ? a.Size.CompareTo(b.Size)
+                : (sortBy == "mtime" ? a.Mtime.CompareTo(b.Mtime) : string.CompareOrdinal(a.Name, b.Name));
+            return cmp != 0 ? (desc ? -cmp : cmp) : string.CompareOrdinal(a.Name, b.Name);
+        });
+
+        int total = entries.Count;
+        int start = (page - 1) * pageSize;
+        int end = Math.Min(total, start + pageSize);
+
+        using MemoryStream ms = new MemoryStream(Math.Max(64, end > start ? (end - start) * 96 : 16));
+        using (Utf8JsonWriter w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartArray();
+            if (start < total)
+            {
+                for (int i = start; i < end; i++)
+                {
+                    FsEntry e = entries[i];
+                    w.WriteStartObject();
+                    w.WriteString("name", e.Name);
+                    w.WriteString("path", e.Path);
+                    w.WriteString("type", e.Type);
+                    w.WriteNumber("size", e.Size);
+                    w.WriteNumber("mtime", e.Mtime);
+                    w.WriteBoolean("readable", e.Readable);
+                    w.WriteBoolean("writable", e.Writable);
+                    w.WriteString("symlink_target", e.SymlinkTarget);
+                    w.WriteEndObject();
+                }
+            }
+            w.WriteEndArray();
+        }
+
+        string parentPath = !IsRootPath(resolved) ? (Directory.GetParent(resolved)?.FullName ?? "") : "";
+        PutStr(output, "ok", "1");
+        PutStr(output, "resolved_path", resolved);
+        PutStr(output, "parent_path", parentPath);
+        PutNum(output, "total", total);
+        PutNum(output, "page", page);
+        PutNum(output, "page_size", pageSize);
+        PutStr(output, "has_more", end < total ? "1" : "0");
+        output["entries"] = ms.ToArray();
+    }
+
+    private static void HandleRead(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        if (!TryResolveExistingFile(args, allowedRoots, output, out string resolved)) return;
+        string mode = ArgStr(args, "mode", "bytes");
+
+        try
+        {
+            using SafeFileHandle sfh = File.OpenHandle(resolved, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            long fileSize = RandomAccess.GetLength(sfh);
+
+            if (mode == "lines")
+            {
+                int startLine = Math.Max(1, ArgInt(args, "start_line", 1));
+                int maxLines = Math.Clamp(ArgInt(args, "limit", 200), 1, 1000);
+
+                byte[] probe = ReadSliceAt(sfh, 0, (int)Math.Min(8192L, fileSize));
+                if (DetectBinary(probe))
+                {
+                    PutReadResult(output, resolved, fileSize, 0, probe.Length, probe.Length >= fileSize, true, probe);
+                    return;
+                }
+
+                using MemoryStream result = new MemoryStream();
+                using MemoryStream lineBuf = new MemoryStream();
+                byte[] ioBuf = new byte[65536];
+                long pos = 0;
+                int curLine = 1;
+                int linesRead = 0;
+                bool hitCap = false;
+                bool streamEof = false;
+                int n;
+                while (!hitCap && linesRead < maxLines && (n = RandomAccess.Read(sfh, ioBuf, pos)) > 0)
+                {
+                    pos += n;
+                    for (int i = 0; i < n; i++)
+                    {
+                        byte b = ioBuf[i];
+                        if (curLine >= startLine)
+                        {
+                            lineBuf.WriteByte(b);
+                            if (lineBuf.Length > MaxReadBytes)
+                            {
+                                if (linesRead == 0)
+                                {
+                                    PutErr(output, "payload_too_large", "single line exceeds 512 KiB; use bytes mode");
+                                    return;
+                                }
+                                hitCap = true;
+                                lineBuf.SetLength(0);
+                                break;
+                            }
+                        }
+                        if (b == (byte)'\n')
+                        {
+                            if (curLine >= startLine)
+                            {
+                                byte[] lb = lineBuf.ToArray();
+                                if (result.Length + lb.Length > MaxReadBytes)
+                                {
+                                    if (linesRead == 0)
+                                    {
+                                        PutErr(output, "payload_too_large", "single line exceeds 512 KiB; use bytes mode");
+                                        return;
+                                    }
+                                    hitCap = true;
+                                    lineBuf.SetLength(0);
+                                    break;
+                                }
+                                result.Write(lb, 0, lb.Length);
+                                linesRead++;
+                                if (linesRead >= maxLines)
+                                {
+                                    lineBuf.SetLength(0);
+                                    if (i == n - 1 && pos >= fileSize) streamEof = true;
+                                    break;
+                                }
+                            }
+                            curLine++;
+                            lineBuf.SetLength(0);
+                        }
+                    }
+                }
+                if (!hitCap && linesRead < maxLines)
+                {
+                    streamEof = true;
+                    if (lineBuf.Length > 0 && curLine >= startLine)
+                    {
+                        byte[] lb = lineBuf.ToArray();
+                        if (result.Length + lb.Length <= MaxReadBytes)
+                        {
+                            result.Write(lb, 0, lb.Length);
+                            linesRead++;
+                        }
+                        else
+                        {
+                            streamEof = false;
+                        }
+                    }
+                }
+
+                PutReadResult(output, resolved, fileSize, startLine, startLine + linesRead, !hitCap && streamEof, false, result.ToArray());
+                return;
+            }
+
+            long offset = ArgLong(args, "offset", 0);
+            int limit = Math.Clamp(ArgInt(args, "limit", 64 * 1024), 1, MaxReadBytes);
+            if (offset < 0 || offset > fileSize)
+            {
+                PutErr(output, "invalid_range", "offset out of range");
+                return;
+            }
+            byte[] content = ReadSliceAt(sfh, offset, (int)Math.Min((long)limit, fileSize - offset));
+            bool isBin = DetectBinary(content) || (offset > 0 && fileSize > 0 && DetectBinary(ReadSliceAt(sfh, 0, (int)Math.Min(8192L, fileSize))));
+            long nextOffset = offset + content.Length;
+            PutReadResult(output, resolved, fileSize, offset, nextOffset, nextOffset >= fileSize, isBin, content);
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void PutReadResult(Dictionary<string, byte[]> output, string resolved, long fileSize, long offset, long nextOffset, bool eof, bool isBin, byte[] content)
+    {
+        PutStr(output, "ok", "1");
+        PutStr(output, "resolved_path", resolved);
+        PutNum(output, "file_size", fileSize);
+        PutNum(output, "offset", offset);
+        PutNum(output, "next_offset", nextOffset);
+        PutStr(output, "eof", eof ? "1" : "0");
+        PutStr(output, "is_binary", isBin ? "1" : "0");
+        PutStr(output, "encoding", isBin ? "binary" : "utf-8");
+        output["content"] = content;
+    }
+
+    private static void HandleWrite(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing to write through unresolved symlink");
+            return;
+        }
+        if (!args.TryGetValue("content", out byte[] content) || content == null) content = Array.Empty<byte>();
+        if (content.Length > MaxReadBytes)
+        {
+            PutErr(output, "payload_too_large", "content exceeds 512 KiB");
+            return;
+        }
+        bool createParents = ArgStr(args, "create_parents", "0") == "1";
+        bool overwrite = ArgStr(args, "overwrite", "1") != "0";
+
+        string resolved = ResolveRealOrParent(rawPath);
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (Directory.Exists(resolved))
+        {
+            PutErr(output, "not_a_file", "target is a directory");
+            return;
+        }
+        bool existed = File.Exists(resolved);
+        if (existed && !overwrite)
+        {
+            PutErr(output, "already_exists", "file already exists");
+            return;
+        }
+
+        string parent = Path.GetDirectoryName(resolved);
+        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+        {
+            if (!createParents)
+            {
+                PutErr(output, "path_not_found", "parent directory does not exist");
+                return;
+            }
+            try { Directory.CreateDirectory(parent); }
+            catch (Exception ex)
+            {
+                PutErr(output, MapErrorCode(ex), ex.Message);
+                return;
+            }
+        }
+
+        try
+        {
+#if OS_UNIX
+            UnixFileMode targetMode = GetTargetUnixMode(resolved, existed);
+            string tmpWrite = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".noone-w-" + Guid.NewGuid().ToString("N") + ".tmp");
+            bool committed = false;
+            try
+            {
+                WritePrivateFile(tmpWrite, content, FileMode.CreateNew);
+                File.Move(tmpWrite, resolved, overwrite);
+                TrySetUnixMode(resolved, targetMode);
+                committed = true;
+            }
+            catch
+            {
+                TryDelete(tmpWrite);
+                if (!existed) throw;
+            }
+            if (!committed)
+            {
+                File.WriteAllBytes(resolved, content);
+                TrySetUnixMode(resolved, targetMode);
+            }
+#else
+            File.WriteAllBytes(resolved, content);
+#endif
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", ResolveRealOrParent(resolved));
+            PutNum(output, "bytes_written", content.Length);
+            PutNum(output, "mtime", ToUnixSec(File.GetLastWriteTimeUtc(resolved)));
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleUpload(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        string uploadId = ArgStr(args, "upload_id", "");
+        if (!IsValidUploadId(uploadId))
+        {
+            PutErr(output, "invalid_argument", "invalid upload_id");
+            return;
+        }
+        string tmpPath = Path.Combine(Path.GetTempPath(), "noone-upload-" + uploadId + ".part");
+        if (ArgStr(args, "abort", "0") == "1")
+        {
+            if (!IsSymlinkPath(tmpPath)) TryDelete(tmpPath);
+            PutStr(output, "ok", "1");
+            PutStr(output, "aborted", "1");
+            return;
+        }
+
+        long offset = ArgLong(args, "offset", -1);
+        bool isLast = ArgStr(args, "is_last", "0") == "1";
+        string expectedSha = ArgStr(args, "expected_sha256", "").ToLowerInvariant();
+        string expectedMd5 = ArgStr(args, "expected_md5", "").ToLowerInvariant();
+        string checksumAlgoReq = ArgStr(args, "checksum_algo", "").ToLowerInvariant();
+        bool createParents = ArgStr(args, "create_parents", "0") == "1";
+        bool overwrite = ArgStr(args, "overwrite", "1") != "0";
+        if (!args.TryGetValue("chunk", out byte[] chunk) || chunk == null) chunk = Array.Empty<byte>();
+
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing to upload through unresolved symlink");
+            return;
+        }
+        if (offset < 0)
+        {
+            PutErr(output, "invalid_range", "offset must be >= 0");
+            return;
+        }
+        if (chunk.Length > MaxChunkBytes)
+        {
+            PutErr(output, "payload_too_large", "chunk exceeds 1 MiB");
+            return;
+        }
+
+        string resolved = ResolveRealOrParent(rawPath);
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (IsSymlinkPath(tmpPath))
+        {
+            PutErr(output, "permission_denied", "refusing symlink temp file");
+            return;
+        }
+
+        string parent = Path.GetDirectoryName(resolved);
+        if (offset == 0)
+        {
+            if (Directory.Exists(resolved))
+            {
+                PutErr(output, "not_a_file", "target is a directory");
+                return;
+            }
+            if (!overwrite && File.Exists(resolved))
+            {
+                PutErr(output, "already_exists", "file already exists");
+                return;
+            }
+            if (!createParents && !string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+            {
+                PutErr(output, "path_not_found", "parent directory does not exist");
+                return;
+            }
+        }
+
+        try
+        {
+            if (offset == 0)
+            {
+#if OS_UNIX
+                WritePrivateFile(tmpPath, chunk, FileMode.Create);
+#else
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    if (chunk.Length > 0) fs.Write(chunk, 0, chunk.Length);
+                }
+#endif
+            }
+            else
+            {
+                if (!File.Exists(tmpPath))
+                {
+                    PutErr(output, "invalid_range", "upload session not found");
+                    return;
+                }
+                long curLen = new FileInfo(tmpPath).Length;
+                if (curLen != offset)
+                {
+                    PutErr(output, "invalid_range", "expected offset " + curLen + ", got " + offset);
+                    return;
+                }
+#if OS_UNIX
+                TrySetUnixMode(tmpPath, Mode0600);
+#endif
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Append, FileAccess.Write, FileShare.None))
+                {
+                    if (chunk.Length > 0) fs.Write(chunk, 0, chunk.Length);
+                }
+            }
+
+            long received = offset + chunk.Length;
+            if (!isLast)
+            {
+                PutStr(output, "ok", "1");
+                PutStr(output, "resolved_path", resolved);
+                PutNum(output, "received_bytes", received);
+                PutStr(output, "finished", "0");
+                return;
+            }
+
+            string algo = checksumAlgoReq;
+            if (string.IsNullOrEmpty(algo) || (algo == "none" && (!string.IsNullOrEmpty(expectedSha) || !string.IsNullOrEmpty(expectedMd5))))
+            {
+                algo = (!string.IsNullOrEmpty(expectedMd5) && string.IsNullOrEmpty(expectedSha)) ? "md5" : "sha256";
+            }
+            else if (algo != "none" && algo != "md5" && algo != "sha256")
+            {
+                TryDelete(tmpPath);
+                PutErr(output, "invalid_argument", "unsupported checksum_algo: " + algo);
+                return;
+            }
+
+            string actualDigest = "";
+            if (algo == "sha256" || algo == "md5")
+            {
+                actualDigest = HashFile(tmpPath, algo);
+                string expected = algo == "sha256" ? expectedSha : expectedMd5;
+                if (!string.IsNullOrEmpty(expected) && actualDigest != expected)
+                {
+                    TryDelete(tmpPath);
+                    PutErr(output, "checksum_mismatch", "expected " + expected + ", got " + actualDigest);
+                    return;
+                }
+            }
+
+            if (Directory.Exists(resolved))
+            {
+                TryDelete(tmpPath);
+                PutErr(output, "not_a_file", "target is a directory");
+                return;
+            }
+            bool existed = File.Exists(resolved);
+            if (!overwrite && existed)
+            {
+                TryDelete(tmpPath);
+                PutErr(output, "already_exists", "file already exists");
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+            {
+                if (!createParents)
+                {
+                    TryDelete(tmpPath);
+                    PutErr(output, "path_not_found", "parent directory does not exist");
+                    return;
+                }
+                Directory.CreateDirectory(parent);
+            }
+
+#if OS_UNIX
+            UnixFileMode targetMode = GetTargetUnixMode(resolved, existed);
+#endif
+            try
+            {
+                File.Move(tmpPath, resolved, overwrite);
+            }
+            catch
+            {
+                if (!overwrite && File.Exists(resolved))
+                {
+                    TryDelete(tmpPath);
+                    PutErr(output, "already_exists", "file already exists");
+                    return;
+                }
+                string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".noone-tmp-" + uploadId);
+                try
+                {
+                    File.Copy(tmpPath, localTmp, true);
+#if OS_UNIX
+                    TrySetUnixMode(localTmp, Mode0600);
+#endif
+                    File.Move(localTmp, resolved, overwrite);
+                    TryDelete(tmpPath);
+                }
+                catch (Exception moveEx)
+                {
+                    TryDelete(localTmp);
+                    TryDelete(tmpPath);
+                    PutErr(output, MapErrorCode(moveEx), moveEx.Message);
+                    return;
+                }
+            }
+
+#if OS_UNIX
+            TrySetUnixMode(resolved, targetMode);
+#endif
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", ResolveRealOrParent(resolved));
+            PutNum(output, "received_bytes", received);
+            PutStr(output, "finished", "1");
+            PutStr(output, "checksum_algo", algo);
+            if (!string.IsNullOrEmpty(actualDigest))
+            {
+                PutStr(output, algo, actualDigest);
+                PutStr(output, "checksum", actualDigest);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (isLast) TryDelete(tmpPath);
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleDownload(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        if (!TryResolveExistingFile(args, allowedRoots, output, out string resolved)) return;
+        long offset = ArgLong(args, "offset", 0);
+        int chunkSize = Math.Clamp(ArgInt(args, "chunk_size", 256 * 1024), 1, MaxChunkBytes);
+        bool withSha = ArgStr(args, "with_sha256", "0") == "1";
+        bool withMd5 = ArgStr(args, "with_md5", "0") == "1";
+
+        try
+        {
+            using SafeFileHandle sfh = File.OpenHandle(resolved, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            long fileSize = RandomAccess.GetLength(sfh);
+            long mtime = ToUnixSec(File.GetLastWriteTimeUtc(resolved));
+            if (offset < 0 || offset > fileSize)
+            {
+                PutErr(output, "invalid_range", "offset out of range");
+                return;
+            }
+            byte[] chunk = ReadSliceAt(sfh, offset, (int)Math.Min((long)chunkSize, fileSize - offset));
+            long nextOffset = offset + chunk.Length;
+            bool eof = nextOffset >= fileSize;
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", resolved);
+            PutNum(output, "file_size", fileSize);
+            PutNum(output, "mtime", mtime);
+            PutNum(output, "offset", offset);
+            PutNum(output, "next_offset", nextOffset);
+            PutStr(output, "eof", eof ? "1" : "0");
+            output["chunk"] = chunk;
+            if (eof)
+            {
+                if (withSha) PutStr(output, "sha256", HashFile(resolved, "sha256"));
+                if (withMd5) PutStr(output, "md5", HashFile(resolved, "md5"));
+            }
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleHash(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string algo = ArgStr(args, "algo", "sha256").ToLowerInvariant();
+        if (string.IsNullOrEmpty(ArgStr(args, "path", "")))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+        if (IsDanglingSymlink(ArgStr(args, "path", "")))
+        {
+            PutErr(output, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        if (algo != "sha256" && algo != "md5")
+        {
+            PutErr(output, "invalid_argument", "unsupported checksum algo: " + algo);
+            return;
+        }
+        if (!TryResolveExistingFile(args, allowedRoots, output, out string resolved)) return;
+        try
+        {
+            FileInfo fi = new FileInfo(resolved);
+            string digest = HashFile(resolved, algo);
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", resolved);
+            PutNum(output, "file_size", fi.Length);
+            PutNum(output, "mtime", ToUnixSec(fi.LastWriteTimeUtc));
+            PutStr(output, "checksum_algo", algo);
+            PutStr(output, "checksum", digest);
+            PutStr(output, algo, digest);
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleMkdir(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        bool createParents = ArgStr(args, "create_parents", "1") != "0";
+
+        string resolved = ResolveRealOrParent(rawPath);
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (Directory.Exists(resolved) || File.Exists(resolved))
+        {
+            PutErr(output, "already_exists", "path already exists");
+            return;
+        }
+        string parent = Path.GetDirectoryName(resolved);
+        if (!createParents && !string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+        {
+            PutErr(output, "path_not_found", "parent directory does not exist");
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(resolved);
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", ResolveRealOrParent(resolved));
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleRename(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawSrc = ArgStr(args, "path", "");
+        string rawDst = ArgStr(args, "new_path", "");
+        if (string.IsNullOrEmpty(rawSrc) || string.IsNullOrEmpty(rawDst))
+        {
+            PutErr(output, "invalid_argument", "path and new_path are required");
+            return;
+        }
+        bool overwrite = ArgStr(args, "overwrite", "0") == "1";
+
+        if (!TryResolveNonRootTarget(rawSrc, "refusing to rename root directory", output, out string srcParentReal, out string srcTarget) ||
+            !TryResolveNonRootTarget(rawDst, "refusing to rename root directory", output, out string dstParentReal, out string dstTarget))
+        {
+            return;
+        }
+        if (!IsWithinAllowedRoots(srcParentReal, allowedRoots) ||
+            !IsWithinAllowedRoots(srcTarget, allowedRoots) ||
+            !IsWithinAllowedRoots(dstParentReal, allowedRoots) ||
+            !IsWithinAllowedRoots(dstTarget, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+
+        bool srcIsDir = Directory.Exists(srcTarget);
+        if (!srcIsDir && !File.Exists(srcTarget) && !IsSymlinkPath(srcTarget))
+        {
+            PutErr(output, "path_not_found", "source path not found");
+            return;
+        }
+        if (srcTarget == dstTarget)
+        {
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", dstTarget);
+            return;
+        }
+        if (!Directory.Exists(dstParentReal))
+        {
+            PutErr(output, "path_not_found", "destination parent directory does not exist");
+            return;
+        }
+        string sep = Path.DirectorySeparatorChar.ToString();
+        string srcPrefix = srcTarget.EndsWith(sep, StringComparison.Ordinal) ? srcTarget : (srcTarget + sep);
+        if (srcIsDir && dstTarget.StartsWith(srcPrefix, PathCmp))
+        {
+            PutErr(output, "invalid_argument", "cannot move directory into itself");
+            return;
+        }
+        if (!overwrite && (Directory.Exists(dstTarget) || File.Exists(dstTarget) || IsSymlinkPath(dstTarget)))
+        {
+            PutErr(output, "already_exists", "destination already exists");
+            return;
+        }
+
+        try
+        {
+            if (srcIsDir) Directory.Move(srcTarget, dstTarget);
+            else File.Move(srcTarget, dstTarget, overwrite);
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", dstTarget);
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static void HandleDelete(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+        bool recursive = ArgStr(args, "recursive", "0") == "1";
+
+        if (!TryResolveNonRootTarget(rawPath, "refusing to delete root directory", output, out string parentReal, out string target))
+        {
+            return;
+        }
+        if (!IsWithinAllowedRoots(parentReal, allowedRoots) || !IsWithinAllowedRoots(target, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+
+        bool isLink = IsSymlinkPath(target);
+        bool isDir = Directory.Exists(target);
+        bool isFile = File.Exists(target);
+        if (!isDir && !isFile && !isLink)
+        {
+            PutErr(output, "path_not_found", "path not found");
+            return;
+        }
+
+        try
+        {
+            if (isLink || isFile)
+            {
+                if (isLink && isDir) Directory.Delete(target, false);
+                else File.Delete(target);
+                PutStr(output, "ok", "1");
+                PutStr(output, "resolved_path", target);
+                PutStr(output, "deleted_count", "1");
+                return;
+            }
+            if (!recursive && Directory.GetFileSystemEntries(target).Length > 0)
+            {
+                PutErr(output, "dir_not_empty", "directory is not empty");
+                return;
+            }
+            int cnt = CountTree(target);
+            Directory.Delete(target, recursive);
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", target);
+            PutNum(output, "deleted_count", cnt);
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static int CountTree(string path)
+    {
+        if (!Directory.Exists(path)) return 1;
+        int total = 1;
+        try
+        {
+            foreach (string child in Directory.GetFileSystemEntries(path))
+            {
+                total += Directory.Exists(child) ? CountTree(child) : 1;
+            }
+        }
+        catch { }
+        return total;
+    }
+
+#if OS_UNIX
+    private static void WritePrivateFile(string path, byte[] data, FileMode mode)
+    {
+        FileStreamOptions opts = new FileStreamOptions
+        {
+            Mode = mode,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = Mode0600
+        };
+        using (FileStream fs = new FileStream(path, opts))
+        {
+            if (data.Length > 0) fs.Write(data, 0, data.Length);
+        }
+        File.SetUnixFileMode(path, Mode0600);
+    }
+
+    private static UnixFileMode GetTargetUnixMode(string path, bool existed)
+    {
+        if (existed)
+        {
+            try { return File.GetUnixFileMode(path); } catch { }
+        }
+        return Mode0644;
+    }
+
+    private static void TrySetUnixMode(string path, UnixFileMode mode)
+    {
+        try { File.SetUnixFileMode(path, mode); } catch { }
+    }
+#endif
+
+    private static byte[] ReadSliceAt(SafeFileHandle sfh, long offset, int count)
+    {
+        if (count <= 0) return Array.Empty<byte>();
+        byte[] buf = new byte[count];
+        int total = 0;
+        while (total < count)
+        {
+            int n = RandomAccess.Read(sfh, buf.AsSpan(total, count - total), offset + total);
+            if (n <= 0) break;
+            total += n;
+        }
+        if (total == count) return buf;
+        byte[] trimmed = new byte[total];
+        Buffer.BlockCopy(buf, 0, trimmed, 0, total);
+        return trimmed;
+    }
+
+    private static bool IsSymlinkPath(string fullPath)
+    {
+        try
+        {
+            if (new FileInfo(fullPath).LinkTarget != null || new DirectoryInfo(fullPath).LinkTarget != null) return true;
+            if (File.Exists(fullPath) || Directory.Exists(fullPath))
+            {
+                return (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsDanglingSymlink(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return false;
+        try
+        {
+            string abs = Path.GetFullPath(raw);
+            if (new FileInfo(abs).LinkTarget != null || new DirectoryInfo(abs).LinkTarget != null)
+            {
+                return !File.Exists(abs) && !Directory.Exists(abs);
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static string TryResolveLink(string fullPath)
+    {
+        try
+        {
+            FileSystemInfo info = Directory.Exists(fullPath)
+                ? new DirectoryInfo(fullPath)
+                : new FileInfo(fullPath);
+            FileSystemInfo tfi = info.ResolveLinkTarget(true);
+            if (tfi != null) return Path.GetFullPath(tfi.FullName);
+        }
+        catch { }
+        return null;
+    }
+
+    private static string ResolveRealOrParent(string raw)
+    {
+        string abs = Path.GetFullPath(string.IsNullOrEmpty(raw) ? Environment.CurrentDirectory : raw);
+        string direct = TryResolveLink(abs);
+        if (!string.IsNullOrEmpty(direct)) return direct;
+
+        List<string> tail = new List<string>();
+        string cur = abs;
+        while (true)
+        {
+            string parent = Path.GetDirectoryName(cur);
+            if (string.IsNullOrEmpty(parent) || parent == cur) break;
+            tail.Insert(0, Path.GetFileName(cur));
+            cur = parent;
+            if (Directory.Exists(cur) || File.Exists(cur))
+            {
+                string anc = TryResolveLink(cur);
+                if (!string.IsNullOrEmpty(anc))
+                {
+                    string rebuilt = anc;
+                    for (int i = 0; i < tail.Count; i++) rebuilt = Path.Combine(rebuilt, tail[i]);
+                    return Path.GetFullPath(rebuilt);
+                }
+            }
+        }
+        return abs;
+    }
+
+    private static bool IsWithinAllowedRoots(string resolved, string allowedRootsRaw)
+    {
+        if (string.IsNullOrEmpty(allowedRootsRaw)) return true;
+        string[] lines = allowedRootsRaw.Split('\n');
+        bool hasAny = false;
+        string normTarget = TrimTrailingSep(resolved);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string t = lines[i].Trim();
+            if (t.Length == 0) continue;
+            hasAny = true;
+            string normRoot = TrimTrailingSep(ResolveRealOrParent(t));
+            if (string.Equals(normTarget, normRoot, PathCmp)) return true;
+            string prefix = normRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? normRoot : (normRoot + Path.DirectorySeparatorChar);
+            if (normTarget.StartsWith(prefix, PathCmp)) return true;
+        }
+        return !hasAny;
+    }
+
+#if OS_UNIX
+    private static string TrimTrailingSep(string p)
+    {
+        if (string.IsNullOrEmpty(p)) return "/";
+        while (p.Length > 1 && p[p.Length - 1] == '/') p = p.Substring(0, p.Length - 1);
+        return p;
+    }
+
+    private static bool IsRootPath(string p) => !string.IsNullOrEmpty(p) && TrimTrailingSep(p) == "/";
+#elif OS_WINDOWS
+    private static string TrimTrailingSep(string p)
+    {
+        if (string.IsNullOrEmpty(p)) return "\\";
+        while (p.Length > 1 && (p[p.Length - 1] == '\\' || p[p.Length - 1] == '/'))
+        {
+            if (p.Length == 3 && char.IsLetter(p[0]) && p[1] == ':') break;
+            p = p.Substring(0, p.Length - 1);
+        }
+        return p;
+    }
+
+    private static bool IsRootPath(string p)
+    {
+        if (string.IsNullOrEmpty(p)) return false;
+        if (p == "/" || p == "\\") return true;
+        if (p.Length == 2 && char.IsLetter(p[0]) && p[1] == ':') return true;
+        if (p.Length == 3 && char.IsLetter(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) return true;
+        string root = Path.GetPathRoot(p);
+        return !string.IsNullOrEmpty(root) && string.Equals(TrimTrailingSep(p), TrimTrailingSep(root), StringComparison.OrdinalIgnoreCase);
+    }
+#endif
+
+    private static bool IsValidUploadId(string s)
+    {
+        if (string.IsNullOrEmpty(s) || s.Length > 64) return false;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool DetectBinary(byte[] buf)
+    {
+        int n = Math.Min(buf.Length, 8192);
+        if (n == 0) return false;
+        int ctrl = 0;
+        for (int i = 0; i < n; i++)
+        {
+            byte b = buf[i];
+            if (b == 0) return true;
+            if (b < 7 || (b > 13 && b < 32 && b != 27)) ctrl++;
+        }
+        return ((double)ctrl / n) > 0.1;
+    }
+
+    private static string HashFile(string path, string algo)
+    {
+        using FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        byte[] hash = algo == "md5" ? MD5.HashData(fs) : SHA256.HashData(fs);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private static long ToUnixSec(DateTime utc)
+    {
+        try { return DateTimeOffset.FromFileTime(utc.ToFileTimeUtc()).ToUnixTimeSeconds(); }
+        catch { return new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds(); }
+    }
+
+    private static string MapErrorCode(Exception ex)
+    {
+        if (ex is FileNotFoundException || ex is DirectoryNotFoundException) return "path_not_found";
+        if (ex is UnauthorizedAccessException) return "permission_denied";
+        string msg = (ex.Message ?? "").ToLowerInvariant();
+        if (msg.Contains("permission") || msg.Contains("denied") || msg.Contains("read-only")) return "permission_denied";
+        if (msg.Contains("not empty")) return "dir_not_empty";
+        return "io_error";
+    }
+
+    private static long ToLong(byte[] value) =>
+        long.TryParse(Encoding.UTF8.GetString(value ?? Array.Empty<byte>()), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed) ? parsed : 0;
+
+    private static Dictionary<string, byte[]> ToLegacy(Dictionary<string, object> input)
+    {
+        Dictionary<string, byte[]> result = new Dictionary<string, byte[]>(input.Count);
+        foreach (KeyValuePair<string, object> pair in input)
+        {
+            if (pair.Value is byte[] bytes) result[pair.Key] = bytes;
+            else if (pair.Value is bool flag) result[pair.Key] = flag ? new byte[] { (byte)'1' } : new byte[] { (byte)'0' };
+            else if (pair.Value is List<object> list) result[pair.Key] = Encoding.UTF8.GetBytes(JoinList(list, pair.Key == "allowed_roots" ? "\n" : ","));
+            else if (pair.Value != null) result[pair.Key] = Encoding.UTF8.GetBytes(Convert.ToString(pair.Value, CultureInfo.InvariantCulture));
+        }
+        return result;
+    }
+
+    private static string JoinList(List<object> list, string sep)
+    {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (i > 0) sb.Append(sep);
+            object item = list[i];
+            if (item is byte[] bytes) sb.Append(Encoding.UTF8.GetString(bytes));
+            else if (item != null) sb.Append(Convert.ToString(item, CultureInfo.InvariantCulture));
+        }
+        return sb.ToString();
+    }
+
+    private static string ArgStr(Dictionary<string, byte[]> a, string k, string def) =>
+        a.TryGetValue(k, out byte[] b) && b != null && b.Length > 0 ? Encoding.UTF8.GetString(b) : def;
+
+    private static int ArgInt(Dictionary<string, byte[]> a, string k, int def) =>
+        int.TryParse(ArgStr(a, k, "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : def;
+
+    private static long ArgLong(Dictionary<string, byte[]> a, string k, long def) =>
+        long.TryParse(ArgStr(a, k, "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) ? v : def;
+
+    private static void PutStr(Dictionary<string, byte[]> output, string k, string v) =>
+        output[k] = Encoding.UTF8.GetBytes(v ?? "");
+
+    private static void PutNum(Dictionary<string, byte[]> output, string k, long v) =>
+        output[k] = Encoding.UTF8.GetBytes(v.ToString(CultureInfo.InvariantCulture));
+
+    private static void PutErr(Dictionary<string, byte[]> output, string code, string msg)
+    {
+        PutStr(output, "ok", "0");
+        PutStr(output, "error_code", code);
+        PutStr(output, "error_message", msg ?? code);
+    }
+}

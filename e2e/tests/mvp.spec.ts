@@ -703,7 +703,9 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
 
   await page.goto(BASE_URL);
 
-  // Verify 3-way theme segmented control switches cleanly between dark, light, and system
+  // Verify 3-way theme segmented control inside Settings -> Appearance switches cleanly
+  await page.getByTestId('header-settings-btn').click();
+  await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
   const themeSwitch = page.getByTestId('theme-switcher');
   await expect(themeSwitch).toBeVisible();
   await page.getByTestId('theme-option-dark').click();
@@ -714,6 +716,8 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'light');
   await page.getByTestId('theme-option-system').click();
   await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'system');
+  await page.getByTestId('nav-home').click();
+  await expect(page.getByTestId('home-view')).toBeVisible();
 
   // 1. New Site opens progressive 4-step wizard with auto-previewed inline-PSK script
   await page.getByTestId('open-create-site-btn').click();

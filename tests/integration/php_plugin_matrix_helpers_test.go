@@ -1,0 +1,968 @@
+package integration_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"noone/internal/app"
+	"noone/internal/assets"
+	"noone/internal/cmdexec"
+	"noone/internal/diag"
+	"noone/internal/fsmanager"
+	"noone/internal/portscan"
+	"noone/internal/procnet"
+)
+
+func runPHPMatrixFullPluginsSuite(
+	t *testing.T,
+	ctx context.Context,
+	cfg phpMatrixSuiteConfig,
+	ctr *phpMatrixContainer,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+	env := newTestEnv(t)
+	actor := app.AdminActor()
+
+	gateValue := phpMatrixGateValue(cfg.gateValue, "plugins")
+	tp := phpMatrixTrafficProfile("php-matrix-plugins", gateValue)
+	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:           cfg.sitePrefix + " " + target.version + " full-plugins",
+		Runtime:        "php",
+		TrafficProfile: tp,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(plugins): %v", err)
+	}
+	gen := generatePHPMatrixScript(t, ctx, env.svc, site.ID, "standalone")
+	scriptName := phpMatrixScriptFilename("plugins")
+	remote := ctr.writeFile(t, ctx, scriptName, gen.Content)
+	defer ctr.removeFile(remote)
+
+	endpoint := ctr.baseURL + "/" + scriptName
+	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+		t.Fatalf("UpdateSite(plugins): %v", err)
+	}
+	connRes, err := env.svc.ConnectSite(ctx, actor, site.ID)
+	if err != nil {
+		t.Fatalf("ConnectSite(plugins) %s: %v\n%s", endpoint, err, ctr.diagnostics())
+	}
+
+	assertPHPMatrixPluginDiag(t, ctx, env, actor, site.ID, target, connRes)
+	assertPHPMatrixPluginDispatch(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
+
+	t.Run("fs_manager", func(t *testing.T) {
+		assertPHPMatrixFSManagerAllActions(t, ctx, env, actor, site.ID, target)
+	})
+	t.Run("cmd_exec", func(t *testing.T) {
+		assertPHPMatrixCmdExecAllActions(t, ctx, env, actor, site.ID, target)
+	})
+	t.Run("net_port_scan", func(t *testing.T) {
+		assertPHPMatrixPortScanAllActions(t, ctx, env, actor, site.ID, target.portScanTargetPort)
+	})
+	t.Run("sys_proc_net", func(t *testing.T) {
+		assertPHPMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target)
+	})
+	t.Run("plugin_lifecycle", func(t *testing.T) {
+		assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
+	})
+}
+
+func assertPHPMatrixPluginDiag(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+	connRes *app.ConnectResult,
+) {
+	t.Helper()
+	if !connRes.AutoCollected || connRes.InitialSnapshot == nil {
+		t.Fatalf("initial connect did not collect diag.sys_info snapshot: auto=%v err=%q", connRes.AutoCollected, connRes.AutoCollectErr)
+	}
+	snap, _, err := env.svc.CollectSnapshot(ctx, actor, siteID, "full-plugins-diag-"+target.version)
+	if err != nil {
+		t.Fatalf("CollectSnapshot: %v", err)
+	}
+	stored, err := env.svc.GetSnapshot(ctx, siteID, snap.RunID)
+	if err != nil {
+		t.Fatalf("GetSnapshot(%s): %v", snap.RunID, err)
+	}
+	var sysInfo diag.SysInfoSnapshot
+	if err := json.Unmarshal([]byte(stored.BodyJSON), &sysInfo); err != nil {
+		t.Fatalf("unmarshal diag.sys_info snapshot: %v", err)
+	}
+	assertPHPMatrixDiagnostics(t, &sysInfo, target)
+	if !sysInfo.Capabilities.FSRead || !sysInfo.Capabilities.ExecSubprocess || !sysInfo.Capabilities.OutboundTCP {
+		t.Fatalf("expected fs_read, exec_subprocess, outbound_tcp capabilities enabled: %+v", sysInfo.Capabilities)
+	}
+}
+
+func assertPHPMatrixPluginDispatch(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	expectedVariants map[string]string,
+) {
+	t.Helper()
+	resp, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins: %v", err)
+	}
+	byID := make(map[string]app.BuiltinPluginDescriptor, len(resp.Builtins))
+	for _, b := range resp.Builtins {
+		byID[b.PluginID] = b
+	}
+	for pluginID, wantVariant := range expectedVariants {
+		desc, ok := byID[pluginID]
+		if !ok {
+			t.Fatalf("builtin plugin %q missing from ListSitePlugins", pluginID)
+		}
+		if !desc.Supported || desc.SizeBytes <= 0 {
+			t.Fatalf("builtin plugin %q unsupported or empty: %+v", pluginID, desc)
+		}
+		if desc.Variant != wantVariant {
+			t.Fatalf("plugin %s scheduled variant = %q, want %q", pluginID, desc.Variant, wantVariant)
+		}
+	}
+}
+
+func assertPHPMatrixFSManagerAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+	safeVer := strings.NewReplacer(".", "-", "/", "-").Replace(target.version)
+	workDir := fmt.Sprintf("/tmp/noone-php-plugins-%s-%d", safeVer, time.Now().UnixNano())
+	roots := []string{workDir}
+
+	fsArt, err := assets.ResolvePluginArtifact(assets.PluginIDFsManager, assets.BuildTargetProfile("php", "linux", "/", target.phpPrefix+"0", ""))
+	if err != nil {
+		t.Fatalf("ResolvePluginArtifact(fs.manager): %v", err)
+	}
+	fsPayloadB64 := base64.StdEncoding.EncodeToString(fsArt.Payload)
+	cacheDirectPlugin := target.expectCacheMode == "apcu"
+
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{
+			Path:         workDir,
+			Recursive:    true,
+			AllowedRoots: []string{"/tmp"},
+		})
+	})
+
+	// 1. mkdir (create_parents + allowed_roots denial)
+	nestedDir := workDir + "/nested/sub"
+	mkResp, err := env.svc.FileMkdir(ctx, actor, siteID, fsmanager.MkdirRequest{
+		Path:          nestedDir,
+		CreateParents: true,
+		AllowedRoots:  roots,
+	})
+	if err != nil {
+		t.Fatalf("FileMkdir(%s): %v", nestedDir, err)
+	}
+	if mkResp.ResolvedPath != nestedDir {
+		t.Fatalf("FileMkdir resolved_path = %q, want %q", mkResp.ResolvedPath, nestedDir)
+	}
+	if _, err := env.svc.FileMkdir(ctx, actor, siteID, fsmanager.MkdirRequest{
+		Path:         "/etc/noone-denied-dir",
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "permission_denied") {
+		t.Fatalf("FileMkdir outside allowed_roots: got %v, want permission_denied", err)
+	}
+
+	// 2. write (create_parents, overwrite=false conflict, overwrite=true, binary payload)
+	samplePath := workDir + "/nested/sample.txt"
+	sampleV1 := "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\n"
+	writeResp, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{
+		Path:          samplePath,
+		Content:       []byte(sampleV1),
+		CreateParents: true,
+		Overwrite:     false,
+		AllowedRoots:  roots,
+	})
+	if err != nil {
+		t.Fatalf("FileWrite(sample v1): %v", err)
+	}
+	if writeResp.BytesWritten != int64(len(sampleV1)) || writeResp.Mtime <= 0 {
+		t.Fatalf("unexpected FileWrite response: %+v", writeResp)
+	}
+	if _, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{
+		Path:         samplePath,
+		Content:      []byte("should-fail"),
+		Overwrite:    false,
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "already_exists") {
+		t.Fatalf("FileWrite(overwrite=false) on existing file: got %v, want already_exists", err)
+	}
+	sampleV2 := "alpha-1\nbeta-2\ngamma-3\ndelta-4\nepsilon-5\nzeta-6\n"
+	if _, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{
+		Path:         samplePath,
+		Content:      []byte(sampleV2),
+		Overwrite:    true,
+		AllowedRoots: roots,
+	}); err != nil {
+		t.Fatalf("FileWrite(sample v2 overwrite=true): %v", err)
+	}
+
+	binPath := workDir + "/nested/bin.dat"
+	binBytes := []byte{0x00, 0x01, 0x02, 0x7f, 0x80, 0xfe, 0xff, 'N', 'O', 'O', 'N', 'E'}
+	if _, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{
+		Path:         binPath,
+		Content:      binBytes,
+		Overwrite:    true,
+		AllowedRoots: roots,
+	}); err != nil {
+		t.Fatalf("FileWrite(bin.dat): %v", err)
+	}
+	largeTextPath := workDir + "/nested/large.txt"
+	largeText := strings.Repeat("0123456789abcdef", 64)
+	if _, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{
+		Path:         largeTextPath,
+		Content:      []byte(largeText),
+		Overwrite:    true,
+		AllowedRoots: roots,
+	}); err != nil {
+		t.Fatalf("FileWrite(large.txt): %v", err)
+	}
+
+	// 3. list (default, sort=size desc via plugin, sort=mtime asc, pagination page=1/2, allowed_roots check)
+	nestedRoot := workDir + "/nested"
+	listDefault, err := env.svc.FileList(ctx, actor, siteID, fsmanager.ListRequest{
+		Path:         nestedRoot,
+		Page:         1,
+		PageSize:     50,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileList(default): %v", err)
+	}
+	if listDefault.Total != 4 || len(listDefault.Entries) != 4 {
+		t.Fatalf("FileList(default) total=%d entries=%d, want 4", listDefault.Total, len(listDefault.Entries))
+	}
+	if listDefault.Entries[0].Name != "sub" || listDefault.Entries[0].Type != "dir" {
+		t.Fatalf("FileList(default) expected directory 'sub' first, got %+v", listDefault.Entries[0])
+	}
+
+	listSizeDesc, err := env.svc.FileList(ctx, actor, siteID, fsmanager.ListRequest{
+		Path:         nestedRoot,
+		Page:         1,
+		PageSize:     50,
+		Sort:         "size",
+		Order:        "desc",
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileList(size desc): %v", err)
+	}
+	if listSizeDesc.Entries[0].Type != "dir" || listSizeDesc.Entries[1].Name != "large.txt" {
+		t.Fatalf("FileList(size desc) unexpected order: %+v", listSizeDesc.Entries)
+	}
+	if _, err := env.svc.FileList(ctx, actor, siteID, fsmanager.ListRequest{
+		Path:         nestedRoot,
+		Page:         1,
+		PageSize:     50,
+		Sort:         "mtime",
+		Order:        "asc",
+		AllowedRoots: roots,
+	}); err != nil {
+		t.Fatalf("FileList(mtime asc): %v", err)
+	}
+
+	page1, err := env.svc.FileList(ctx, actor, siteID, fsmanager.ListRequest{
+		Path:         nestedRoot,
+		Page:         1,
+		PageSize:     2,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileList(page 1): %v", err)
+	}
+	if !page1.HasMore || len(page1.Entries) != 2 {
+		t.Fatalf("FileList(page 1) expected has_more=true len=2, got has_more=%v len=%d", page1.HasMore, len(page1.Entries))
+	}
+	page2, err := env.svc.FileList(ctx, actor, siteID, fsmanager.ListRequest{
+		Path:         nestedRoot,
+		Page:         2,
+		PageSize:     2,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileList(page 2): %v", err)
+	}
+	if page2.HasMore || len(page2.Entries) != 2 {
+		t.Fatalf("FileList(page 2) expected has_more=false len=2, got has_more=%v len=%d", page2.HasMore, len(page2.Entries))
+	}
+	if _, err := env.svc.FileList(ctx, actor, siteID, fsmanager.ListRequest{
+		Path:         "/",
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "permission_denied") {
+		t.Fatalf("FileList outside allowed_roots: got %v, want permission_denied", err)
+	}
+
+	// 4. read (bytes with offset/limit, lines mode via plugin, binary detection, invalid_range & path_not_found)
+	readBytesResp, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
+		Path:         samplePath,
+		Mode:         "bytes",
+		Offset:       8,
+		Limit:        14,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileRead(bytes): %v", err)
+	}
+	if readBytesResp.IsBinary || readBytesResp.ContentText != sampleV2[8:22] || readBytesResp.NextOffset != 22 || readBytesResp.EOF {
+		t.Fatalf("FileRead(bytes) unexpected result: %+v", readBytesResp)
+	}
+
+	readLinesResp, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
+		Path:         samplePath,
+		Mode:         "lines",
+		StartLine:    2,
+		Limit:        3,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileRead(lines 2..4): %v", err)
+	}
+	wantLines := "beta-2\ngamma-3\ndelta-4\n"
+	if readLinesResp.ContentText != wantLines || readLinesResp.EOF {
+		t.Fatalf("FileRead(lines 2..4) got content=%q eof=%v, want %q eof=false", readLinesResp.ContentText, readLinesResp.EOF, wantLines)
+	}
+	readTailLines, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
+		Path:         samplePath,
+		Mode:         "lines",
+		StartLine:    5,
+		Limit:        10,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileRead(lines tail): %v", err)
+	}
+	if readTailLines.ContentText != "epsilon-5\nzeta-6\n" || !readTailLines.EOF {
+		t.Fatalf("FileRead(lines tail) unexpected result: %+v", readTailLines)
+	}
+
+	readBinResp, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
+		Path:         binPath,
+		Mode:         "bytes",
+		Offset:       0,
+		Limit:        64,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FileRead(binary): %v", err)
+	}
+	if !readBinResp.IsBinary || readBinResp.Encoding != "binary" || !bytes.Equal(readBinResp.Content, binBytes) || readBinResp.ContentHex == "" {
+		t.Fatalf("FileRead(binary) unexpected result: is_binary=%v enc=%q len=%d hex=%q", readBinResp.IsBinary, readBinResp.Encoding, len(readBinResp.Content), readBinResp.ContentHex)
+	}
+	if _, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
+		Path:         samplePath,
+		Mode:         "bytes",
+		Offset:       99999,
+		Limit:        16,
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "invalid_range") {
+		t.Fatalf("FileRead(invalid_range): got %v, want invalid_range", err)
+	}
+	if _, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
+		Path:         workDir + "/missing.txt",
+		Mode:         "bytes",
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "path_not_found") {
+		t.Fatalf("FileRead(missing): got %v, want path_not_found", err)
+	}
+
+	// 5. upload (multi-chunk SHA-256, multi-chunk MD5, overwrite=false conflict, explicit abort=1)
+	uploadData := bytes.Repeat([]byte("NOONE-PHP-CHUNK-0123456789ABCDEF"), 330) // 10,560 bytes -> 3 chunks at 4096
+	shaSum := sha256.Sum256(uploadData)
+	wantSHA := hex.EncodeToString(shaSum[:])
+	md5Sum := md5.Sum(uploadData)
+	wantMD5 := hex.EncodeToString(md5Sum[:])
+
+	uploadSHAPath := workDir + "/uploaded-sha.bin"
+	upSHAResp, err := env.svc.FileUploadReaderWithOptions(ctx, actor, siteID, uploadSHAPath, bytes.NewReader(uploadData), int64(len(uploadData)), true, fsmanager.TransferOptions{
+		ChunkSize:         4096,
+		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+	}, roots)
+	if err != nil {
+		t.Fatalf("FileUpload(sha256): %v", err)
+	}
+	if upSHAResp.ReceivedBytes != int64(len(uploadData)) || upSHAResp.Chunks != 3 || !upSHAResp.ChecksumVerified || upSHAResp.SHA256 != wantSHA {
+		t.Fatalf("FileUpload(sha256) unexpected response: %+v (want sha=%s)", upSHAResp, wantSHA)
+	}
+
+	uploadMD5Path := workDir + "/uploaded-md5.bin"
+	upMD5Resp, err := env.svc.FileUploadReaderWithOptions(ctx, actor, siteID, uploadMD5Path, bytes.NewReader(uploadData), int64(len(uploadData)), true, fsmanager.TransferOptions{
+		ChunkSize:         4096,
+		ChecksumAlgorithm: fsmanager.ChecksumMD5,
+	}, roots)
+	if err != nil {
+		t.Fatalf("FileUpload(md5): %v", err)
+	}
+	if upMD5Resp.ReceivedBytes != int64(len(uploadData)) || upMD5Resp.Chunks != 3 || !upMD5Resp.ChecksumVerified || upMD5Resp.MD5 != wantMD5 {
+		t.Fatalf("FileUpload(md5) unexpected response: %+v (want md5=%s)", upMD5Resp, wantMD5)
+	}
+
+	noOverwrite := false
+	if _, err := env.svc.FileUploadReaderWithOptions(ctx, actor, siteID, uploadSHAPath, bytes.NewReader([]byte("dup")), 3, false, fsmanager.TransferOptions{
+		ChunkSize:         4096,
+		ChecksumAlgorithm: fsmanager.ChecksumNone,
+		Overwrite:         &noOverwrite,
+	}, roots); !isFSErrorCode(err, "already_exists") {
+		t.Fatalf("FileUpload(overwrite=false) on existing target: got %v, want already_exists", err)
+	}
+
+	abortedPath := workDir + "/aborted-upload.bin"
+	uploadID := fmt.Sprintf("abort%d", time.Now().UnixNano()%1000000)
+	stageResp, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		PluginID:      fsmanager.PluginID,
+		PluginVer:     fsmanager.PluginVer,
+		PayloadBase64: fsPayloadB64,
+		Cache:         cacheDirectPlugin,
+		Args: map[string]string{
+			"action":        "upload",
+			"upload_id":     uploadID,
+			"path":          abortedPath,
+			"offset":        "0",
+			"chunk":         "partial-chunk-before-abort",
+			"final":         "0",
+			"allowed_roots": workDir,
+		},
+	})
+	if err != nil || stageResp.Result["ok"] != "1" {
+		t.Fatalf("fs.manager upload stage before abort failed: resp=%+v err=%v", stageResp, err)
+	}
+	abortResp, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		PluginID:      fsmanager.PluginID,
+		PluginVer:     fsmanager.PluginVer,
+		PayloadBase64: fsPayloadB64,
+		Cache:         cacheDirectPlugin,
+		Args: map[string]string{
+			"action":        "upload",
+			"upload_id":     uploadID,
+			"abort":         "1",
+			"allowed_roots": workDir,
+		},
+	})
+	if err != nil || abortResp.Result["ok"] != "1" || abortResp.Result["aborted"] != "1" {
+		t.Fatalf("fs.manager upload abort failed: resp=%+v err=%v", abortResp, err)
+	}
+	if exists, err := env.svc.FilePathExistsWithRoots(ctx, siteID, abortedPath, roots); err != nil || exists {
+		t.Fatalf("aborted upload target should not exist: exists=%v err=%v", exists, err)
+	}
+
+	// 6. download (multi-chunk SHA-256 & MD5 + byte-for-byte integrity)
+	localDir := t.TempDir()
+	dlSHADest := filepath.Join(localDir, "dl-sha.bin")
+	dlSHAResp, err := env.svc.FileDownloadToFileWithOptions(ctx, actor, siteID, uploadSHAPath, dlSHADest, fsmanager.TransferOptions{
+		ChunkSize:         4096,
+		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+	}, roots, false)
+	if err != nil {
+		t.Fatalf("FileDownload(sha256): %v", err)
+	}
+	if dlSHAResp.FileSize != int64(len(uploadData)) || dlSHAResp.Chunks != 3 || !dlSHAResp.ChecksumVerified || dlSHAResp.SHA256 != wantSHA {
+		t.Fatalf("FileDownload(sha256) unexpected response: %+v", dlSHAResp)
+	}
+	gotBytes, err := os.ReadFile(dlSHADest)
+	if err != nil || !bytes.Equal(gotBytes, uploadData) {
+		t.Fatalf("downloaded SHA-256 file mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+
+	dlMD5Dest := filepath.Join(localDir, "dl-md5.bin")
+	dlMD5Resp, err := env.svc.FileDownloadToFileWithOptions(ctx, actor, siteID, uploadMD5Path, dlMD5Dest, fsmanager.TransferOptions{
+		ChunkSize:         4096,
+		ChecksumAlgorithm: fsmanager.ChecksumMD5,
+	}, roots, false)
+	if err != nil {
+		t.Fatalf("FileDownload(md5): %v", err)
+	}
+	if dlMD5Resp.FileSize != int64(len(uploadData)) || dlMD5Resp.Chunks != 3 || !dlMD5Resp.ChecksumVerified || dlMD5Resp.MD5 != wantMD5 {
+		t.Fatalf("FileDownload(md5) unexpected response: %+v", dlMD5Resp)
+	}
+
+	// 7. hash (direct fs.manager plugin action=hash for both sha256 and md5)
+	for _, tc := range []struct {
+		algo string
+		want string
+	}{
+		{algo: "sha256", want: wantSHA},
+		{algo: "md5", want: wantMD5},
+	} {
+		hResp, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+			PluginID:      fsmanager.PluginID,
+			PluginVer:     fsmanager.PluginVer,
+			PayloadBase64: fsPayloadB64,
+			Cache:         cacheDirectPlugin,
+			Args: map[string]string{
+				"action":        "hash",
+				"path":          uploadSHAPath,
+				"algo":          tc.algo,
+				"allowed_roots": workDir,
+			},
+		})
+		if err != nil || hResp.Result["ok"] != "1" {
+			t.Fatalf("fs.manager hash(%s) failed: resp=%+v err=%v", tc.algo, hResp, err)
+		}
+		if got := hResp.Result["checksum"]; got != tc.want {
+			t.Fatalf("fs.manager hash(%s) checksum = %q, want %q", tc.algo, got, tc.want)
+		}
+		if got := hResp.Result[tc.algo]; got != tc.want {
+			t.Fatalf("fs.manager hash(%s) %s = %q, want %q", tc.algo, tc.algo, got, tc.want)
+		}
+	}
+
+	// 8. rename (normal, overwrite=false conflict, overwrite=true)
+	renamedPath := workDir + "/nested/sample-renamed.txt"
+	renResp, err := env.svc.FileRename(ctx, actor, siteID, fsmanager.RenameRequest{
+		Path:         samplePath,
+		NewPath:      renamedPath,
+		Overwrite:    false,
+		AllowedRoots: roots,
+	})
+	if err != nil || renResp.ResolvedPath != renamedPath {
+		t.Fatalf("FileRename(normal): resp=%+v err=%v", renResp, err)
+	}
+	if _, err := env.svc.FileRename(ctx, actor, siteID, fsmanager.RenameRequest{
+		Path:         largeTextPath,
+		NewPath:      renamedPath,
+		Overwrite:    false,
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "already_exists") {
+		t.Fatalf("FileRename(overwrite=false) onto existing file: got %v, want already_exists", err)
+	}
+	if _, err := env.svc.FileRename(ctx, actor, siteID, fsmanager.RenameRequest{
+		Path:         largeTextPath,
+		NewPath:      renamedPath,
+		Overwrite:    true,
+		AllowedRoots: roots,
+	}); err != nil {
+		t.Fatalf("FileRename(overwrite=true): %v", err)
+	}
+
+	// 9. delete (single file, non-empty dir without recursive -> dir_not_empty, recursive delete)
+	delFileResp, err := env.svc.FileDelete(ctx, actor, siteID, fsmanager.DeleteRequest{
+		Path:         binPath,
+		Recursive:    false,
+		AllowedRoots: roots,
+	})
+	if err != nil || delFileResp.DeletedCount != 1 {
+		t.Fatalf("FileDelete(single file): resp=%+v err=%v", delFileResp, err)
+	}
+	if _, err := env.svc.FileDelete(ctx, actor, siteID, fsmanager.DeleteRequest{
+		Path:         nestedRoot,
+		Recursive:    false,
+		AllowedRoots: roots,
+	}); !isFSErrorCode(err, "dir_not_empty") {
+		t.Fatalf("FileDelete(non-empty dir recursive=false): got %v, want dir_not_empty", err)
+	}
+	delDirResp, err := env.svc.FileDelete(ctx, actor, siteID, fsmanager.DeleteRequest{
+		Path:         nestedRoot,
+		Recursive:    true,
+		AllowedRoots: roots,
+	})
+	if err != nil || delDirResp.DeletedCount < 2 {
+		t.Fatalf("FileDelete(recursive=true): resp=%+v err=%v", delDirResp, err)
+	}
+
+	// 10. unknown action error handling
+	badActionResp, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		PluginID:      fsmanager.PluginID,
+		PluginVer:     fsmanager.PluginVer,
+		PayloadBase64: fsPayloadB64,
+		Cache:         cacheDirectPlugin,
+		Args: map[string]string{
+			"action": "unknown_action_probe",
+		},
+	})
+	if err != nil || badActionResp.Result["ok"] != "0" || badActionResp.Result["error_code"] != "invalid_argument" {
+		t.Fatalf("fs.manager unknown action expected invalid_argument, got resp=%+v err=%v", badActionResp, err)
+	}
+}
+
+func assertPHPMatrixCmdExecAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+
+	// 1. Standard stdout + stderr + cwd tracking (shell=sh)
+	res, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd:   "echo NOONE_STDOUT_OK && echo NOONE_STDERR_OK >&2",
+		Cwd:   "/tmp",
+		Shell: "sh",
+	})
+	if err != nil {
+		t.Fatalf("ExecCommand(sh): %v", err)
+	}
+	if res.ExitCode != 0 || res.TimedOut || res.Backend != "proc_open" || res.Cwd != "/tmp" {
+		t.Fatalf("ExecCommand(sh) unexpected metadata: %+v", res)
+	}
+	if !strings.Contains(res.Stdout, "NOONE_STDOUT_OK") || !strings.Contains(res.Stderr, "NOONE_STDERR_OK") {
+		t.Fatalf("ExecCommand(sh) stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	}
+
+	// 2. Explicit shell=bash when bash is present in the container
+	if target.expectBash {
+		bashRes, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+			Cmd:   `echo "NOONE_BASH_${BASH_VERSION}"`,
+			Cwd:   "/tmp",
+			Shell: "bash",
+		})
+		if err != nil {
+			t.Fatalf("ExecCommand(bash): %v", err)
+		}
+		if bashRes.ExitCode != 0 || !strings.Contains(bashRes.Stdout, "NOONE_BASH_") {
+			t.Fatalf("ExecCommand(bash) unexpected result: %+v", bashRes)
+		}
+		// PHP 8 specialized cmd_exec_php8_unix.php invokes /bin/bash -c explicitly so BASH_VERSION must be populated.
+		if target.expectedPluginVariants[assets.PluginIDCmdExec] == "php80-unix" && strings.TrimSpace(bashRes.Stdout) == "NOONE_BASH_" {
+			t.Fatalf("ExecCommand(bash) on php80-unix expected non-empty BASH_VERSION, got %q", bashRes.Stdout)
+		}
+	}
+
+	// 3. Non-zero exit code
+	exitRes, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd:   "exit 7",
+		Shell: "auto",
+	})
+	if err != nil {
+		t.Fatalf("ExecCommand(exit 7): %v", err)
+	}
+	if exitRes.ExitCode != 7 || exitRes.TimedOut {
+		t.Fatalf("ExecCommand(exit 7) got exit=%d timed_out=%v, want 7/false", exitRes.ExitCode, exitRes.TimedOut)
+	}
+
+	// 4. Builtin cd (absolute, relative, and nonexistent directory)
+	cdAbs, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd: "cd /tmp",
+	})
+	if err != nil {
+		t.Fatalf("ExecCommand(cd /tmp): %v", err)
+	}
+	if cdAbs.ExitCode != 0 || cdAbs.Backend != "builtin-cd" || cdAbs.Cwd != "/tmp" {
+		t.Fatalf("ExecCommand(cd /tmp) unexpected result: %+v", cdAbs)
+	}
+	cdRel, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd: "cd ..",
+		Cwd: "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("ExecCommand(cd ..): %v", err)
+	}
+	if cdRel.ExitCode != 0 || cdRel.Backend != "builtin-cd" || cdRel.Cwd != "/" {
+		t.Fatalf("ExecCommand(cd ..) unexpected result: %+v", cdRel)
+	}
+	cdBad, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd: "cd /noone-nonexistent-dir-xyz",
+		Cwd: "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("ExecCommand(cd nonexistent): %v", err)
+	}
+	if cdBad.ExitCode != 1 || cdBad.Backend != "builtin-cd" || !strings.Contains(strings.ToLower(cdBad.Stderr), "no such directory") {
+		t.Fatalf("ExecCommand(cd nonexistent) unexpected result: %+v", cdBad)
+	}
+
+	// 5. Timeout enforcement
+	toRes, err := env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd:       "sleep 5",
+		TimeoutMS: 600,
+	})
+	if err != nil {
+		t.Fatalf("ExecCommand(timeout): %v", err)
+	}
+	if !toRes.TimedOut || toRes.ExitCode != 124 {
+		t.Fatalf("ExecCommand(timeout) got timed_out=%v exit=%d, want true/124", toRes.TimedOut, toRes.ExitCode)
+	}
+
+	// 6. Invalid cwd error
+	_, err = env.svc.ExecCommand(ctx, actor, siteID, cmdexec.ExecRequest{
+		Cmd: "echo hi",
+		Cwd: "/noone-invalid-cwd-xyz",
+	})
+	var cmdErr *cmdexec.Error
+	if !errors.As(err, &cmdErr) || cmdErr.Code != "invalid_cwd" {
+		t.Fatalf("ExecCommand(invalid_cwd) got %v, want invalid_cwd", err)
+	}
+}
+
+func assertPHPMatrixPortScanAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	targetPort int,
+) {
+	t.Helper()
+	if targetPort <= 0 {
+		targetPort = 80
+	}
+
+	// 1. Explicit Ports + PortsExpr covering the live container port and closed ports
+	scanRes, err := env.svc.ScanPorts(ctx, actor, siteID, portscan.ScanRequest{
+		IP:          "127.0.0.1",
+		Ports:       []int{targetPort},
+		PortsExpr:   "1,65534-65535",
+		TimeoutMS:   500,
+		Concurrency: 16,
+	})
+	if err != nil {
+		t.Fatalf("ScanPorts(explicit+expr): %v", err)
+	}
+	if scanRes.Backend != "stream" {
+		t.Fatalf("ScanPorts backend = %q, want stream", scanRes.Backend)
+	}
+	if scanRes.Summary.TotalRequested != 4 || scanRes.Summary.CheckedCount != 4 {
+		t.Fatalf("ScanPorts summary counts unexpected: %+v", scanRes.Summary)
+	}
+	if !slices.Contains(scanRes.OpenPorts, targetPort) {
+		t.Fatalf("ScanPorts did not detect open port %d: open=%v", targetPort, scanRes.OpenPorts)
+	}
+	for _, closed := range []int{1, 65534, 65535} {
+		if slices.Contains(scanRes.OpenPorts, closed) {
+			t.Fatalf("ScanPorts unexpectedly reported closed port %d as open: %v", closed, scanRes.OpenPorts)
+		}
+	}
+	_, isRiskPort := portscan.LookupRiskPort(targetPort)
+	if isRiskPort {
+		foundRisk := false
+		for _, f := range scanRes.Findings {
+			if f.Port == targetPort && f.CommonRisk && f.Service != "" {
+				foundRisk = true
+			}
+		}
+		if !foundRisk {
+			t.Fatalf("ScanPorts findings missing risk catalog entry for %d: %+v", targetPort, scanRes.Findings)
+		}
+	}
+
+	// 2. IncludeCommonRiskPorts catalog mode
+	riskRes, err := env.svc.ScanPorts(ctx, actor, siteID, portscan.ScanRequest{
+		IP:                     "127.0.0.1",
+		IncludeCommonRiskPorts: true,
+		TimeoutMS:              300,
+		Concurrency:            64,
+	})
+	if err != nil {
+		t.Fatalf("ScanPorts(common risk ports): %v", err)
+	}
+	if riskRes.Summary.TotalRequested < 20 || riskRes.Summary.CheckedCount != riskRes.Summary.TotalRequested {
+		t.Fatalf("ScanPorts(common risk ports) unexpected summary: %+v", riskRes.Summary)
+	}
+	if isRiskPort && !slices.Contains(riskRes.OpenPorts, targetPort) {
+		t.Fatalf("ScanPorts(common risk ports) missing %d: open=%v", targetPort, riskRes.OpenPorts)
+	}
+}
+
+func assertPHPMatrixProcNetAllModes(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+	targetPort := target.portScanTargetPort
+	if targetPort <= 0 {
+		targetPort = 80
+	}
+
+	// 1. mode=all
+	allRes, err := env.svc.CollectProcNet(ctx, actor, siteID, procnet.SnapshotRequest{
+		Mode:      procnet.ModeAll,
+		TimeoutMS: 8000,
+	})
+	if err != nil {
+		t.Fatalf("CollectProcNet(all): %v", err)
+	}
+	if allRes.OS != "linux" || allRes.Mode != procnet.ModeAll || allRes.Backend != "procfs" {
+		t.Fatalf("CollectProcNet(all) unexpected header: os=%q mode=%q backend=%q", allRes.OS, allRes.Mode, allRes.Backend)
+	}
+	if allRes.Summary.ProcessCount == 0 || allRes.Summary.PortCount == 0 || allRes.Summary.ListeningCount == 0 {
+		t.Fatalf("CollectProcNet(all) empty summary: %+v", allRes.Summary)
+	}
+	if len(target.procNameHints) > 0 {
+		matchedProc := false
+		for _, p := range allRes.Processes {
+			name := strings.ToLower(p.Name)
+			cmd := strings.ToLower(p.Command)
+			for _, hint := range target.procNameHints {
+				h := strings.ToLower(hint)
+				if strings.Contains(name, h) || strings.Contains(cmd, h) {
+					matchedProc = true
+					break
+				}
+			}
+			if matchedProc {
+				break
+			}
+		}
+		if !matchedProc {
+			t.Fatalf("CollectProcNet(all) did not list expected process (%v): %+v", target.procNameHints, allRes.Processes)
+		}
+	}
+	hasTargetListen := false
+	hasTargetCorrelated := false
+	for _, port := range allRes.Ports {
+		if port.LocalPort == targetPort && port.State == "LISTEN" {
+			hasTargetListen = true
+			if port.PID > 0 {
+				hasTargetCorrelated = true
+			}
+		}
+	}
+	if !hasTargetListen {
+		t.Fatalf("CollectProcNet(all) did not list listening port %d: %+v", targetPort, allRes.Ports)
+	}
+	if target.requirePIDCorrelation && (allRes.Summary.CorrelatedPIDCount == 0 || !hasTargetCorrelated) {
+		t.Fatalf("CollectProcNet(all) did not correlate listening port %d to a PID: summary=%+v ports=%+v", targetPort, allRes.Summary, allRes.Ports)
+	}
+
+	// 2. mode=proc
+	procRes, err := env.svc.CollectProcNet(ctx, actor, siteID, procnet.SnapshotRequest{
+		Mode: procnet.ModeProc,
+	})
+	if err != nil {
+		t.Fatalf("CollectProcNet(proc): %v", err)
+	}
+	if procRes.Mode != procnet.ModeProc || procRes.Summary.ProcessCount == 0 || len(procRes.Ports) != 0 {
+		t.Fatalf("CollectProcNet(proc) unexpected result: mode=%q procs=%d ports=%d", procRes.Mode, procRes.Summary.ProcessCount, len(procRes.Ports))
+	}
+
+	// 3. mode=net
+	netRes, err := env.svc.CollectProcNet(ctx, actor, siteID, procnet.SnapshotRequest{
+		Mode: procnet.ModeNet,
+	})
+	if err != nil {
+		t.Fatalf("CollectProcNet(net): %v", err)
+	}
+	if netRes.Mode != procnet.ModeNet || len(netRes.Processes) != 0 || netRes.Summary.PortCount == 0 || netRes.Summary.ListeningCount == 0 {
+		t.Fatalf("CollectProcNet(net) unexpected result: mode=%q procs=%d ports=%d listening=%d", netRes.Mode, len(netRes.Processes), netRes.Summary.PortCount, netRes.Summary.ListeningCount)
+	}
+}
+
+func assertPHPMatrixPluginLifecycle(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+	wantCacheMode := target.expectCacheMode
+	if wantCacheMode == "" {
+		wantCacheMode = "none"
+	}
+	targetPort := target.portScanTargetPort
+	if targetPort <= 0 {
+		targetPort = 80
+	}
+
+	listResp, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins(after suite): %v", err)
+	}
+	if listResp.CacheMode != wantCacheMode {
+		t.Fatalf("ListSitePlugins cache_mode = %q, want %q", listResp.CacheMode, wantCacheMode)
+	}
+
+	if wantCacheMode == "none" {
+		if listResp.CacheCount != 0 {
+			t.Fatalf("ephemeral PHP expected cache_count=0, got %d", listResp.CacheCount)
+		}
+		unloadResp, err := env.svc.UnloadSitePlugin(ctx, actor, siteID, assets.PluginIDPortScan)
+		if err != nil || unloadResp.Unloaded != 0 {
+			t.Fatalf("UnloadSitePlugin on ephemeral PHP: resp=%+v err=%v", unloadResp, err)
+		}
+		if _, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{
+			BuiltinID: assets.PluginIDPortScan,
+		}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "cache_unsupported") {
+			t.Fatalf("LoadSitePlugin on ephemeral PHP expected cache_unsupported, got %v", err)
+		}
+		res, err := env.svc.ScanPorts(ctx, actor, siteID, portscan.ScanRequest{
+			IP:    "127.0.0.1",
+			Ports: []int{targetPort},
+		})
+		if err != nil || !slices.Contains(res.OpenPorts, targetPort) {
+			t.Fatalf("ephemeral ScanPorts re-exec failed: res=%+v err=%v", res, err)
+		}
+		return
+	}
+
+	// Shared-memory (APCu) lifecycle: all 5 builtin plugins cached -> unload -> verify eviction -> reload -> execute.
+	loadedByID := make(map[string]bool, len(listResp.Builtins))
+	for _, b := range listResp.Builtins {
+		loadedByID[b.PluginID] = b.Loaded
+	}
+	for _, id := range []string{
+		assets.PluginIDDiagSysInfo,
+		assets.PluginIDFsManager,
+		assets.PluginIDCmdExec,
+		assets.PluginIDPortScan,
+		assets.PluginIDProcNet,
+	} {
+		if !loadedByID[id] {
+			t.Fatalf("expected plugin %q to be loaded in %s cache after suite: %+v", id, wantCacheMode, listResp.Builtins)
+		}
+	}
+
+	unloadResp, err := env.svc.UnloadSitePlugin(ctx, actor, siteID, assets.PluginIDPortScan)
+	if err != nil || unloadResp.Unloaded < 1 {
+		t.Fatalf("UnloadSitePlugin(%s): resp=%+v err=%v", assets.PluginIDPortScan, unloadResp, err)
+	}
+	afterUnload, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins(after unload): %v", err)
+	}
+	for _, b := range afterUnload.Builtins {
+		if b.PluginID == assets.PluginIDPortScan && b.Loaded {
+			t.Fatalf("plugin %s still marked loaded after unload", assets.PluginIDPortScan)
+		}
+	}
+
+	loadResp, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{
+		BuiltinID: assets.PluginIDPortScan,
+	})
+	if err != nil || loadResp.PluginID != portscan.PluginID || loadResp.PluginVer != portscan.PluginVer {
+		t.Fatalf("LoadSitePlugin(%s): resp=%+v err=%v", assets.PluginIDPortScan, loadResp, err)
+	}
+	assertPHPMatrixPluginDispatch(t, ctx, env, actor, siteID, target.expectedPluginVariants)
+	res, err := env.svc.ScanPorts(ctx, actor, siteID, portscan.ScanRequest{
+		IP:    "127.0.0.1",
+		Ports: []int{targetPort},
+	})
+	if err != nil || !slices.Contains(res.OpenPorts, targetPort) {
+		t.Fatalf("ScanPorts after unload+reload failed: res=%+v err=%v", res, err)
+	}
+}

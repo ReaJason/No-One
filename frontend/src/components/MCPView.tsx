@@ -1095,33 +1095,39 @@ export const MCPView: React.FC<Props> = ({
               <FieldSet>
                 <FieldLegend variant="label">{t('mcp.col_scopes')}</FieldLegend>
                 <FieldGroup className="gap-3">
-                  {PLUGIN_SCOPES.map((sc) => (
-                    <div key={sc.id} className="flex items-start gap-2.5">
-                      <Checkbox
-                        id={`mcp-scope-check-${sc.id}`}
-                        data-testid={`mcp-scope-${sc.id}`}
-                        className="mt-0.5"
-                        checked={selectedScopes.includes(sc.id)}
-                        onCheckedChange={(checked) => setScopeChecked(sc.id, checked)}
-                      />
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <FieldLabel
-                          htmlFor={`mcp-scope-check-${sc.id}`}
-                          className={cn(
-                            'font-mono font-normal',
-                            sc.highRisk && 'font-medium text-destructive'
-                          )}
-                        >
-                          {sc.label}
-                        </FieldLabel>
-                        <span className="text-[11px] leading-relaxed text-muted-foreground">
-                          {sc.id === 'file:write'
-                            ? t('mcp.scope_file_write_desc')
-                            : t('mcp.scope_file_read_desc')}
-                        </span>
+                  {PLUGIN_SCOPES.map((sc) => {
+                    const scopeDescId = `mcp-scope-desc-${sc.id}`;
+                    return (
+                      <div key={sc.id} className="flex items-start gap-2">
+                        <Checkbox
+                          id={`mcp-scope-check-${sc.id}`}
+                          data-testid={`mcp-scope-${sc.id}`}
+                          aria-describedby={scopeDescId}
+                          checked={selectedScopes.includes(sc.id)}
+                          onCheckedChange={(checked) => setScopeChecked(sc.id, checked)}
+                        />
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <FieldLabel
+                            htmlFor={`mcp-scope-check-${sc.id}`}
+                            className={cn(
+                              'font-mono font-normal',
+                              sc.highRisk && 'font-medium text-destructive'
+                            )}
+                          >
+                            {sc.label}
+                          </FieldLabel>
+                          <span
+                            id={scopeDescId}
+                            className="text-[11px] leading-relaxed text-muted-foreground"
+                          >
+                            {sc.id === 'file:write'
+                              ? t('mcp.scope_file_write_desc')
+                              : t('mcp.scope_file_read_desc')}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </FieldGroup>
                 {selectedScopes.includes('file:write') && (
                   <Alert variant="destructive" data-testid="file-write-risk-warning">
@@ -1148,7 +1154,11 @@ export const MCPView: React.FC<Props> = ({
                 />
                 {needsFileRoots && parsedAllowedRoots.length === 0 && (
                   <div className="mt-2 flex flex-col gap-2">
-                    <Alert variant="destructive" data-testid="mcp-unrestricted-roots-warning">
+                    <Alert
+                      id="mcp-unrestricted-roots-warning"
+                      variant="destructive"
+                      data-testid="mcp-unrestricted-roots-warning"
+                    >
                       <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
                       <AlertDescription>{t('mcp.unrestricted_roots_warning')}</AlertDescription>
                     </Alert>
@@ -1156,6 +1166,7 @@ export const MCPView: React.FC<Props> = ({
                       <Checkbox
                         id="mcp-allow-all-roots-check"
                         data-testid="mcp-allow-all-roots"
+                        aria-describedby="mcp-unrestricted-roots-warning"
                         checked={allowUnrestrictedRoots}
                         onCheckedChange={(checked) => setAllowUnrestrictedRoots(checked)}
                       />

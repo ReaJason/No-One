@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Add01Icon,
@@ -9,6 +9,7 @@ import {
 
 import { EmptyState } from '@/components/empty/EmptyState';
 import { Button } from '@/components/ui/button';
+import { mergeAriaDescribedBy } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
 
@@ -144,6 +145,10 @@ export const KeyValueListEditor: React.FC<Props> = ({
   caseInsensitiveKeys = false,
 }) => {
   const { t } = useI18n();
+  const baseId = useId();
+  const helperId = `${baseId}-helper`;
+  const emptyErrId = `${baseId}-empty-err`;
+  const dupWarnId = `${baseId}-dup-warn`;
   const activeCount = rows.filter((r) => r.name.trim()).length;
   const validation = validateKeyValueRows(rows, caseInsensitiveKeys);
   const resolvedEmptyTitle = emptyTitle || emptyHint || '';
@@ -191,7 +196,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
       </div>
 
       {expanded && (
-        <div id={editorId} className="flex flex-col gap-2 pt-1" data-testid={editorTestId}>
+        <div id={editorId} className="flex flex-col gap-3 pt-1" data-testid={editorTestId}>
           {presets && presets.length > 0 && onAddPreset && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-muted-foreground">{t('modal.presets')}</span>
@@ -208,7 +213,11 @@ export const KeyValueListEditor: React.FC<Props> = ({
             </div>
           )}
 
-          {helperNote && <p className="text-[11px] text-muted-foreground">{helperNote}</p>}
+          {helperNote && (
+            <p id={helperId} className="text-[11px] text-muted-foreground">
+              {helperNote}
+            </p>
+          )}
 
           {rows.length === 0 ? (
             <EmptyState size="row" className="px-0" title={resolvedEmptyTitle} />
@@ -224,6 +233,11 @@ export const KeyValueListEditor: React.FC<Props> = ({
                       data-testid={`${rowNameTestIdPrefix}-${idx}`}
                       aria-label={nameAriaLabel}
                       aria-invalid={isEmptyKey || isDupKey || undefined}
+                      aria-describedby={mergeAriaDescribedBy(
+                        helperNote ? helperId : undefined,
+                        isEmptyKey ? emptyErrId : undefined,
+                        isDupKey ? dupWarnId : undefined
+                      )}
                       placeholder={namePlaceholder}
                       value={row.name}
                       onChange={(e) => onUpdateRow(row.id, 'name', e.target.value)}
@@ -232,6 +246,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
                       className="h-7 min-w-0 flex-1 font-mono text-[11px]"
                       data-testid={`${rowValueTestIdPrefix}-${idx}`}
                       aria-label={valueAriaLabel}
+                      aria-describedby={helperNote ? helperId : undefined}
                       placeholder={valuePlaceholder}
                       value={row.value}
                       onChange={(e) => onUpdateRow(row.id, 'value', e.target.value)}
@@ -258,6 +273,8 @@ export const KeyValueListEditor: React.FC<Props> = ({
 
           {validation.hasEmptyKey && (
             <p
+              id={emptyErrId}
+              role="alert"
               className="text-[11px] text-destructive"
               data-testid={`${editorTestId}-empty-key-error`}
             >
@@ -266,6 +283,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
           )}
           {validation.hasDuplicateKey && (
             <p
+              id={dupWarnId}
               className="text-[11px] text-status-warn"
               data-testid={`${editorTestId}-dup-key-warn`}
             >

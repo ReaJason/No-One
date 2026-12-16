@@ -200,6 +200,29 @@ async function main() {
   const asyncResult = await request({ op: 'plugin_exec', plugin_id: 'async.fixture', plugin_ver: '1', payload: asyncPayload, args: { value: 'async-ok' } });
   assert.strictEqual(asyncResult.data.value, 'async-ok');
 
+  // Verify async plugin_exec also resolves cleanly over MuxSession.feed (streamID=0).
+  const muxAsyncNonce = Buffer.alloc(12);
+  muxAsyncNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+  crypto.randomBytes(8).copy(muxAsyncNonce, 4);
+  const muxAsyncTrace = crypto.randomBytes(16);
+  assert(session.feed(packFrame(keys, endpointID, 0, 0, muxAsyncNonce, muxAsyncTrace, 0, encodeNTLV({
+    op: 'plugin_exec', plugin_id: 'async.mux.fixture', plugin_ver: '1', payload: asyncPayload, args: { value: 'mux-async-ok' },
+  })), Math.floor(Date.now() / 1000)));
+  const muxAsyncDeadline = Date.now() + 3000;
+  let muxAsyncFrame = null;
+  while (!muxAsyncFrame && Date.now() < muxAsyncDeadline) {
+    const idx = peer.incoming.findIndex((f) => f.id === 0 && f.mode === 0);
+    if (idx >= 0) {
+      muxAsyncFrame = peer.incoming.splice(idx, 1)[0];
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert(muxAsyncFrame, 'mux async plugin_exec returned a response frame');
+  const muxAsyncDecoded = decodeNTLV(muxAsyncFrame.plain, true);
+  assert.strictEqual(muxAsyncDecoded.status, 'ok', 'mux async plugin_exec should succeed: ' + JSON.stringify(muxAsyncDecoded));
+  assert.strictEqual(muxAsyncDecoded.data.value, 'mux-async-ok');
+
   connector.streamEngine.muxClose(session.id);
   connector.dispatch = unaryDispatch;
   const unstage = await request({ op: 'transport_unstage' });

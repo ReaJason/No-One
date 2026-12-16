@@ -47,7 +47,7 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({ error, className }) =>
         <span>{t('err.technical_details')}</span>
       </button>
       {open && (
-        <div className="mt-1.5 flex flex-col gap-1.5 rounded-md bg-background/70 p-2 text-left font-mono text-[11px] break-all text-muted-foreground">
+        <div className="mt-1 flex flex-col gap-2 rounded-md bg-background/70 p-3 text-left font-mono text-[11px] break-all text-muted-foreground">
           <div className="flex items-center justify-between gap-2">
             <span>
               {t('err.error_code_label')}: <strong className="text-foreground">{error.code}</strong>
@@ -56,7 +56,7 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({ error, className }) =>
               type="button"
               size="xs"
               variant="ghost"
-              className="h-5 px-1.5 text-[10px]"
+              className="h-5 px-2 text-[10px]"
               onClick={handleCopy}
             >
               <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />

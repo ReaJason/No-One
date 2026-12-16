@@ -3,11 +3,19 @@ import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import { cn } from 'cn';
 
-function RadioGroup<Value = string>({ className, ...props }: RadioGroupPrimitive.Props<Value>) {
+import { mergeAriaDescribedBy, useFieldDescribedBy } from '@/components/ui/field';
+
+function RadioGroup<Value = string>({
+  className,
+  'aria-describedby': ariaDescribedBy,
+  ...props
+}: RadioGroupPrimitive.Props<Value>) {
+  const describedBy = useFieldDescribedBy(ariaDescribedBy);
   return (
     <RadioGroupPrimitive
       data-slot="radio-group"
-      className={cn('grid gap-2', className)}
+      aria-describedby={describedBy}
+      className={cn('grid gap-3', className)}
       {...props}
     />
   );
@@ -53,8 +61,15 @@ function RadioOption<Value = string>({
   disabled,
   className,
   testId,
+  'aria-describedby': ariaDescribedBy,
   ...props
 }: RadioOptionProps<Value>) {
+  const descId = React.useId();
+  const resolvedDescribedBy = mergeAriaDescribedBy(
+    ariaDescribedBy,
+    description ? descId : undefined
+  );
+
   if (variant === 'card') {
     return (
       <RadioPrimitive.Root
@@ -62,8 +77,9 @@ function RadioOption<Value = string>({
         data-testid={testId}
         value={value}
         disabled={disabled}
+        aria-describedby={resolvedDescribedBy}
         className={cn(
-          'group/radio-card flex cursor-pointer flex-col gap-1.5 rounded-md border border-border bg-card p-3 text-left transition-colors outline-none data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/5 data-checked:ring-1 data-checked:ring-primary/30',
+          'group/radio-card flex cursor-pointer flex-col gap-1 rounded-md border border-border bg-card p-4 text-left transition-colors outline-none data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/5 data-checked:ring-1 data-checked:ring-primary/30',
           className
         )}
         {...props}
@@ -72,7 +88,7 @@ function RadioOption<Value = string>({
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
-              className="flex size-3.5 shrink-0 items-center justify-center rounded-full border border-input transition-colors group-data-checked/radio-card:border-primary group-data-checked/radio-card:bg-primary group-data-checked/radio-card:text-primary-foreground"
+              className="flex size-4 shrink-0 items-center justify-center rounded-full border border-input transition-colors group-data-checked/radio-card:border-primary group-data-checked/radio-card:bg-primary group-data-checked/radio-card:text-primary-foreground"
             >
               <span className="hidden size-1.5 rounded-full bg-current group-data-checked/radio-card:block" />
             </span>
@@ -83,7 +99,9 @@ function RadioOption<Value = string>({
           {badge}
         </div>
         {description && (
-          <p className="pl-5.5 text-[11px] leading-relaxed text-muted-foreground">{description}</p>
+          <p id={descId} className="pl-6 text-[11px] leading-relaxed text-muted-foreground">
+            {description}
+          </p>
         )}
       </RadioPrimitive.Root>
     );
@@ -94,7 +112,7 @@ function RadioOption<Value = string>({
       data-slot="radio-option"
       data-disabled={disabled ? '' : undefined}
       className={cn(
-        'group/radio-option flex cursor-pointer items-start gap-2.5 rounded-md border border-border/80 bg-background px-3 py-2 text-left transition-colors has-data-unchecked:hover:border-foreground/25 has-data-unchecked:hover:bg-muted/20 has-data-checked:border-primary/60 has-data-checked:bg-primary/5 data-disabled:cursor-not-allowed data-disabled:opacity-50',
+        'group/radio-option flex cursor-pointer items-start gap-2 rounded-md border border-border/80 bg-background px-3 py-2 text-left transition-colors has-data-unchecked:hover:border-foreground/25 has-data-unchecked:hover:bg-muted/20 has-data-checked:border-primary/60 has-data-checked:bg-primary/5 data-disabled:cursor-not-allowed data-disabled:opacity-50',
         className
       )}
     >
@@ -102,16 +120,18 @@ function RadioOption<Value = string>({
         value={value}
         disabled={disabled}
         data-testid={testId}
-        className="mt-0.5"
+        aria-describedby={resolvedDescribedBy}
         {...props}
       />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-foreground">{label}</span>
+          <span className="text-xs leading-4 font-medium text-foreground">{label}</span>
           {badge}
         </div>
         {description && (
-          <span className="text-[11px] leading-relaxed text-muted-foreground">{description}</span>
+          <span id={descId} className="text-[11px] leading-relaxed text-muted-foreground">
+            {description}
+          </span>
         )}
       </div>
     </label>

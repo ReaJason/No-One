@@ -7,7 +7,7 @@ import { ConnectionTestFeedback } from '@/components/site-config/ConnectionTestB
 import { keyValueRowsToRecord } from '@/components/site-config/KeyValueListEditor';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import { Button } from '@/components/ui/button';
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { isTlsEndpointUrl } from '@/lib/endpointUrl';
@@ -56,8 +56,11 @@ export const StepConnectionTest: React.FC<Props> = ({ controller: c, endpointInp
     testFeedbackRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [c.testState.status]);
 
+  const showHttpsUnverifiedHint =
+    !c.endpointError && isTlsEndpointUrl(c.endpoint) && !c.tlsVerify && !c.caCertPem.trim();
+
   return (
-    <div className="flex flex-col gap-4" data-testid="wizard-panel-connect">
+    <div className="flex flex-col gap-6" data-testid="wizard-panel-connect">
       <div className="flex flex-col gap-1">
         <h3 className="font-heading text-sm font-semibold text-foreground">
           <ZhHeadingText>{t('wizard.connect_heading')}</ZhHeadingText>
@@ -89,39 +92,36 @@ export const StepConnectionTest: React.FC<Props> = ({ controller: c, endpointInp
             data-testid="create-site-endpoint"
             autoFocus
             aria-invalid={Boolean(c.endpointError) || undefined}
+            aria-describedby={showHttpsUnverifiedHint ? 'wizard-https-unverified-hint' : undefined}
             value={c.endpoint}
             onChange={(e) => c.setEndpoint(e.target.value)}
             placeholder={runtimeMeta.endpointPlaceholder}
           />
           {c.endpointError ? (
-            <p className="text-[11px] text-destructive" data-testid="create-site-endpoint-error">
-              {c.endpointError}
-            </p>
+            <FieldError data-testid="create-site-endpoint-error">{c.endpointError}</FieldError>
           ) : c.endpoint.trim() && c.testState.status === 'idle' ? (
             <FieldDescription>{t('wizard.endpoint_enter_hint')}</FieldDescription>
           ) : null}
-          {!c.endpointError &&
-            isTlsEndpointUrl(c.endpoint) &&
-            !c.tlsVerify &&
-            !c.caCertPem.trim() && (
-              <div
-                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-[11px] text-status-warn"
-                data-testid="wizard-https-unverified-hint"
+          {showHttpsUnverifiedHint && (
+            <div
+              id="wizard-https-unverified-hint"
+              className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-[11px] text-status-warn"
+              data-testid="wizard-https-unverified-hint"
+            >
+              <span className="flex items-center gap-2">
+                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
+                <span>{t('wizard.https_tls_unverified_hint')}</span>
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => c.setTlsVerify(true)}
               >
-                <span className="flex items-center gap-2">
-                  <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
-                  <span>{t('wizard.https_tls_unverified_hint')}</span>
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => c.setTlsVerify(true)}
-                >
-                  {t('wizard.https_enable_tls_verify')}
-                </Button>
-              </div>
-            )}
+                {t('wizard.https_enable_tls_verify')}
+              </Button>
+            </div>
+          )}
         </Field>
 
         <AdvancedOptionsFields controller={c} />
@@ -132,9 +132,9 @@ export const StepConnectionTest: React.FC<Props> = ({ controller: c, endpointInp
           ref={testFeedbackRef}
           className={
             c.testState.status === 'ok'
-              ? 'rounded-xl border border-status-ok/30 bg-status-ok/5 p-3'
+              ? 'rounded-xl border border-status-ok/30 bg-status-ok/5 p-4'
               : c.testState.status === 'testing'
-                ? 'rounded-xl border border-border bg-card p-3'
+                ? 'rounded-xl border border-border bg-card p-4'
                 : undefined
           }
         >

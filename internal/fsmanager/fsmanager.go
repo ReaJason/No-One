@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -267,9 +268,14 @@ type RenameResponse struct {
 	ResolvedPath string `json:"resolved_path"`
 }
 
+// ArtifactResolver resolves the target-optimal fs.manager plugin artifact lazily once local boundary checks pass.
+type ArtifactResolver func(ctx context.Context) (payload []byte, entry string, err error)
+
 // Client invokes fs.manager v1.1.0 over an NNEP/2.0 endpoint session.
 type Client struct {
 	pc           session.EndpointSession
+	mu           sync.Mutex
+	resolver     ArtifactResolver
 	payload      []byte
 	sha256       []byte
 	entry        string
@@ -289,6 +295,47 @@ func NewClientWithTimeout(pc session.EndpointSession, payload []byte, entry stri
 		entry:        entry,
 		chunkTimeout: chunkTimeout,
 	}
+}
+
+func NewLazyClientWithTimeout(pc session.EndpointSession, resolver ArtifactResolver, chunkTimeout time.Duration) *Client {
+	return &Client{
+		pc:           pc,
+		resolver:     resolver,
+		chunkTimeout: chunkTimeout,
+	}
+}
+
+func (c *Client) hasPluginArtifact() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.payload) > 0 || c.resolver != nil
+}
+
+func (c *Client) resolveArtifact(ctx context.Context) ([]byte, []byte, string, error) {
+	c.mu.Lock()
+	if len(c.payload) > 0 || c.resolver == nil {
+		p, s, e := c.payload, c.sha256, c.entry
+		c.mu.Unlock()
+		return p, s, e, nil
+	}
+	resolver := c.resolver
+	c.mu.Unlock()
+
+	payload, entry, err := resolver(ctx)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	sum := session.ComputePluginSHA256(payload)
+
+	c.mu.Lock()
+	if len(c.payload) == 0 {
+		c.payload = payload
+		c.sha256 = sum
+		c.entry = entry
+	}
+	p, s, e := c.payload, c.sha256, c.entry
+	c.mu.Unlock()
+	return p, s, e, nil
 }
 
 func (c *Client) execContext(ctx context.Context, args map[string]any, allowedRoots []string) (map[string]any, error) {
@@ -327,12 +374,16 @@ func (c *Client) execContextWithOptions(ctx context.Context, args map[string]any
 		}
 		args["allowed_roots"] = roots
 	}
+	payload, sha256Sum, entry, err := c.resolveArtifact(callCtx)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := c.pc.InvokePlugin(callCtx, session.PluginExecRequest{
 		PluginID:   PluginID,
 		PluginVer:  PluginVer,
-		Payload:    c.payload,
-		SHA256:     c.sha256,
-		Entry:      c.entry,
+		Payload:    payload,
+		SHA256:     sha256Sum,
+		Entry:      entry,
 		Args:       args,
 		TimeoutMS:  pluginTimeoutMS,
 		ForceUnary: forceUnary,
@@ -816,6 +867,9 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 	}
 	overwriteFlag := boolFlag(opts.overwriteEnabled())
 	hasher := newTransferHasher(opts.ChecksumAlgorithm)
+	if _, _, _, err := c.resolveArtifact(ctx); err != nil {
+		return nil, err
+	}
 	effectiveChunkSize := c.effectiveUploadChunkSize(opts.ChunkSize)
 	buf := make([]byte, effectiveChunkSize)
 	totalChunks := 0
@@ -1504,26 +1558,28 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 			return nil, true, false, ctx.Err()
 		}
 		var resetErr *mux.StreamResetError
-		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged") && len(c.payload) > 0 {
-			if _, loadErr := c.pc.PluginLoad(ctx, session.PluginLoadRequest{
-				PluginID:  PluginID,
-				PluginVer: PluginVer,
-				Payload:   c.payload,
-				SHA256:    c.sha256,
-				Entry:     c.entry,
-			}); loadErr == nil {
-				st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
-				if err != nil {
-					if ctx.Err() != nil {
-						return nil, true, false, ctx.Err()
+		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged") && c.hasPluginArtifact() {
+			if payload, sha256Sum, entry, rerr := c.resolveArtifact(ctx); rerr == nil && len(payload) > 0 {
+				if _, loadErr := c.pc.PluginLoad(ctx, session.PluginLoadRequest{
+					PluginID:  PluginID,
+					PluginVer: PluginVer,
+					Payload:   payload,
+					SHA256:    sha256Sum,
+					Entry:     entry,
+				}); loadErr == nil {
+					st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+					if err != nil {
+						if ctx.Err() != nil {
+							return nil, true, false, ctx.Err()
+						}
+						return nil, false, true, nil
 					}
-					return nil, false, true, nil
+					stopCancel = context.AfterFunc(ctx, func() {
+						_ = st.Reset("canceled", "context canceled")
+					})
+					firstStart = time.Now()
+					n, rErr = readChunk(st, buf, firstTimeout)
 				}
-				stopCancel = context.AfterFunc(ctx, func() {
-					_ = st.Reset("canceled", "context canceled")
-				})
-				firstStart = time.Now()
-				n, rErr = readChunk(st, buf, firstTimeout)
 			}
 		}
 		if n == 0 && rErr != nil && !errors.Is(rErr, io.EOF) {
@@ -1847,7 +1903,7 @@ func (c *Client) listViaDeclarativeAPI(ctx context.Context, req ListRequest, pag
 		entries = []Entry{}
 	}
 	hasMore := boolValue(res, "has_more")
-	if hasMore && len(c.payload) > 0 {
+	if hasMore && c.hasPluginArtifact() {
 		return nil, false, nil
 	}
 	if !hasMore && page == 1 && len(entries) > 1 {
@@ -2028,7 +2084,7 @@ func parseDeclarativeInt64(raw string) (int64, bool) {
 }
 
 func (c *Client) ensurePluginLoadedForStream(ctx context.Context) {
-	if len(c.payload) == 0 {
+	if !c.hasPluginArtifact() {
 		return
 	}
 	caps, err := c.pc.Capabilities(ctx)
@@ -2040,12 +2096,16 @@ func (c *Client) ensurePluginLoadedForStream(ctx context.Context) {
 			return
 		}
 	}
+	payload, sha256Sum, entry, err := c.resolveArtifact(ctx)
+	if err != nil || len(payload) == 0 {
+		return
+	}
 	_, _ = c.pc.PluginLoad(ctx, session.PluginLoadRequest{
 		PluginID:  PluginID,
 		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
+		Payload:   payload,
+		SHA256:    sha256Sum,
+		Entry:     entry,
 	})
 }
 
@@ -2363,7 +2423,10 @@ func randomHex(nBytes int) string {
 }
 
 func (c *Client) effectiveUploadChunkSize(requested int) int {
-	maxChunk := max(envelope.MaxFramePayloadBytes-maxUnaryUploadHeadroomBytes-len(c.payload), MinChunkSize)
+	c.mu.Lock()
+	payloadLen := len(c.payload)
+	c.mu.Unlock()
+	maxChunk := max(envelope.MaxFramePayloadBytes-maxUnaryUploadHeadroomBytes-payloadLen, MinChunkSize)
 	if requested > maxChunk {
 		return maxChunk
 	}

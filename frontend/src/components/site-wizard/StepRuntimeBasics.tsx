@@ -1,7 +1,7 @@
 import React from 'react';
 
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
@@ -35,39 +35,41 @@ export const StepRuntimeBasics: React.FC<Props> = ({
   const nameInvalid = showNameError && !c.name.trim();
 
   return (
-    <div className="flex flex-col gap-5" data-testid="wizard-panel-runtime">
-      <h3
-        id="wizard-runtime-heading"
-        className="font-heading text-sm font-semibold text-foreground"
-      >
-        {t('wizard.runtime_heading')}
-      </h3>
+    <div className="flex flex-col gap-6" data-testid="wizard-panel-runtime">
+      <div className="flex flex-col gap-3">
+        <h3
+          id="wizard-runtime-heading"
+          className="font-heading text-sm font-semibold text-foreground"
+        >
+          {t('wizard.runtime_heading')}
+        </h3>
 
-      <RadioGroup
-        aria-labelledby="wizard-runtime-heading"
-        value={c.runtime}
-        onValueChange={(next) => c.selectRuntimeForCreate(next)}
-        className="grid-cols-1 gap-2.5 sm:grid-cols-2"
-      >
-        {RUNTIME_ORDER.map((rt) => {
-          const meta = getRuntimeMeta(rt, t);
-          return (
-            <RadioOption
-              key={rt}
-              variant="card"
-              value={rt}
-              testId={`wizard-runtime-card-${rt}`}
-              label={meta.optionLabel}
-              description={t(RUNTIME_DESC_KEYS[rt])}
-              badge={
-                <span className="shrink-0 whitespace-nowrap rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  {meta.scriptFilename}
-                </span>
-              }
-            />
-          );
-        })}
-      </RadioGroup>
+        <RadioGroup
+          aria-labelledby="wizard-runtime-heading"
+          value={c.runtime}
+          onValueChange={(next) => c.selectRuntimeForCreate(next)}
+          className="grid-cols-1 gap-3 sm:grid-cols-2"
+        >
+          {RUNTIME_ORDER.map((rt) => {
+            const meta = getRuntimeMeta(rt, t);
+            return (
+              <RadioOption
+                key={rt}
+                variant="card"
+                value={rt}
+                testId={`wizard-runtime-card-${rt}`}
+                label={meta.optionLabel}
+                description={t(RUNTIME_DESC_KEYS[rt])}
+                badge={
+                  <span className="shrink-0 whitespace-nowrap rounded-sm bg-muted px-2 py-1 font-mono text-[10px] leading-none text-muted-foreground">
+                    {meta.scriptFilename}
+                  </span>
+                }
+              />
+            );
+          })}
+        </RadioGroup>
+      </div>
 
       <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field>
@@ -92,9 +94,7 @@ export const StepRuntimeBasics: React.FC<Props> = ({
             required
           />
           {nameInvalid && (
-            <p className="text-[11px] text-destructive" data-testid="create-site-name-error">
-              {t('modal.name_required')}
-            </p>
+            <FieldError data-testid="create-site-name-error">{t('modal.name_required')}</FieldError>
           )}
         </Field>
 

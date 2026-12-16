@@ -363,7 +363,7 @@ const CheckboxRow: React.FC<{
   children?: React.ReactNode;
 }> = ({ id, testId, icon, label, checked, expanded = false, onCheckedChange, children }) => (
   <div className="flex flex-col gap-3">
-    <div className="flex items-center gap-2.5">
+    <div className="flex items-center gap-2">
       <Checkbox
         id={id}
         data-testid={testId}
@@ -403,7 +403,7 @@ const CheckboxOption: React.FC<{
 );
 
 const RequiredMark: React.FC = () => (
-  <span aria-hidden="true" className="ml-0.5 text-destructive">
+  <span aria-hidden="true" className="ml-1 text-destructive">
     *
   </span>
 );
@@ -487,16 +487,19 @@ const JavaGenTrafficGateSection: React.FC<{
 
       {open && (
         <div
-          className="flex flex-col gap-3 border-t border-border/70 px-4 py-3"
+          className="flex flex-col gap-3 border-t border-border/70 p-4"
           data-testid="javagen-traffic-gate-content"
         >
-          <FieldDescription>{t('modal.javagen_traffic_gate_desc')}</FieldDescription>
+          <FieldDescription id="javagen-traffic-gate-desc">
+            {t('modal.javagen_traffic_gate_desc')}
+          </FieldDescription>
 
-          <Field className="gap-2">
+          <Field>
             <FieldLabel id="javagen-traffic-mode-label">{t('modal.javagen_gate_mode')}</FieldLabel>
             <SegmentedControl
               size="sm"
               aria-labelledby="javagen-traffic-mode-label"
+              aria-describedby="javagen-traffic-gate-desc"
               data-testid="javagen-traffic-mode"
               value={gateMode}
               onValueChange={(next) => {
@@ -537,7 +540,7 @@ const JavaGenTrafficGateSection: React.FC<{
 
           {gateMode !== 'none' && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field className="gap-2">
+              <Field>
                 <FieldLabel htmlFor="javagen-traffic-name-input">
                   {t('modal.javagen_gate_name')}
                 </FieldLabel>
@@ -549,7 +552,7 @@ const JavaGenTrafficGateSection: React.FC<{
                   onChange={(e) => updateTrafficField('name', e.target.value)}
                 />
               </Field>
-              <Field className="gap-2">
+              <Field>
                 <FieldLabel htmlFor="javagen-traffic-value-input">
                   {t('modal.javagen_gate_value')}
                 </FieldLabel>
@@ -728,7 +731,7 @@ const JavaGenBuildOptionsSection: React.FC<{
             }
           >
             <div className="pl-6">
-              <Field className="gap-2">
+              <Field>
                 <FieldLabel id="javagen-obfuscation-scope-label">
                   {t('modal.javagen_obfuscation_scope')}
                 </FieldLabel>
@@ -774,7 +777,7 @@ const JavaGenBuildOptionsSection: React.FC<{
 
           <Separator />
 
-          <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-2.5">
+          <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-3">
             <CheckboxOption
               id="javagen-debug"
               checked={Boolean(javaOpts.debug)}
@@ -881,9 +884,9 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     : t('modal.javagen_url_pattern_global');
 
   const formBody = javaGenAvailable && javaGenMode === 'advanced' && (
-    <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
+    <div className="flex flex-col gap-4" data-testid="javagen-advanced-form">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field className="gap-2">
+        <Field>
           <FieldLabel htmlFor="javagen-container-select">
             <span>
               {t('modal.javagen_container')}
@@ -914,7 +917,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </NativeSelect>
         </Field>
 
-        <Field className="gap-2">
+        <Field>
           <FieldLabel htmlFor="javagen-server-version-input">
             {t('modal.javagen_server_version')}
           </FieldLabel>
@@ -933,7 +936,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           />
         </Field>
 
-        <Field className="gap-2">
+        <Field>
           <FieldLabel htmlFor="javagen-component-select">
             <span>
               {t('modal.javagen_component')}
@@ -959,7 +962,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </NativeSelect>
         </Field>
 
-        <Field className="gap-2">
+        <Field>
           <FieldLabel htmlFor="javagen-target-jdk-select">
             {t('modal.javagen_target_jdk')}
           </FieldLabel>
@@ -980,7 +983,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
         </Field>
 
         {hasUrlPattern ? (
-          <Field className="gap-2 sm:col-span-2">
+          <Field className="sm:col-span-2">
             <FieldLabel htmlFor="javagen-url-pattern-input">
               {t('modal.javagen_url_pattern')}
             </FieldLabel>
@@ -996,7 +999,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             />
           </Field>
         ) : (
-          <Field className="gap-2 sm:col-span-2">
+          <Field className="sm:col-span-2">
             <FieldLabel className="text-muted-foreground">
               {t('modal.javagen_url_pattern')}
             </FieldLabel>

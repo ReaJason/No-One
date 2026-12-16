@@ -253,11 +253,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               data-testid="edit-script-two-step-guide"
             >
               <span className="flex min-w-0 flex-1 items-start gap-2">
-                <HugeiconsIcon
-                  icon={Alert02Icon}
-                  strokeWidth={2}
-                  className="mt-0.5 size-3.5 shrink-0"
-                />
+                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4 shrink-0" />
                 <span>{t('tp.two_step_guide')}</span>
               </span>
               {onApplyEditedProfileToSite && (
@@ -386,7 +382,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               ) : (
                 <>
                   <pre
-                    className="max-h-72 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-[11px] leading-relaxed text-foreground"
+                    className="noone-log-text max-h-72 overflow-auto rounded-md bg-muted/35 p-3 font-mono leading-relaxed text-foreground"
                     data-testid="script-content-box"
                     tabIndex={0}
                     role="region"

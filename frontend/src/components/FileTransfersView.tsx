@@ -396,7 +396,7 @@ export const FileTransfersView: React.FC<Props> = ({
               type="button"
               size="sm"
               variant="outline"
-              className="mt-0.5 shrink-0"
+              className="shrink-0"
               data-testid="xfer-back-to-files-btn"
               onClick={onBackToFiles}
             >
@@ -471,37 +471,37 @@ export const FileTransfersView: React.FC<Props> = ({
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border bg-card p-3">
+        <div className="rounded-xl border bg-card p-4">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_active')}</div>
           <div
-            className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-primary"
+            className="mt-1 font-mono text-lg font-semibold tabular-nums text-primary"
             data-testid="xfer-stat-active"
           >
             {transfers.summary.active}
           </div>
         </div>
-        <div className="rounded-xl border bg-card p-3">
+        <div className="rounded-xl border bg-card p-4">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_completed')}</div>
           <div
-            className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-status-ok"
+            className="mt-1 font-mono text-lg font-semibold tabular-nums text-status-ok"
             data-testid="xfer-stat-completed"
           >
             {transfers.summary.completed}
           </div>
         </div>
-        <div className="rounded-xl border bg-card p-3">
+        <div className="rounded-xl border bg-card p-4">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_failed')}</div>
           <div
-            className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-destructive"
+            className="mt-1 font-mono text-lg font-semibold tabular-nums text-destructive"
             data-testid="xfer-stat-failed"
           >
             {transfers.summary.failed + transfers.summary.canceled}
           </div>
         </div>
-        <div className="rounded-xl border bg-card p-3">
+        <div className="rounded-xl border bg-card p-4">
           <div className="text-[11px] text-muted-foreground">{t('xfer.stat_total')}</div>
           <div
-            className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground"
+            className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground"
             data-testid="xfer-stat-total"
           >
             {transfers.summary.total}
@@ -635,7 +635,7 @@ export const FileTransfersView: React.FC<Props> = ({
                       <div className="flex items-start gap-2">
                         <span
                           className={cn(
-                            'mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-sm border',
+                            'inline-flex size-6 shrink-0 items-center justify-center rounded-sm border',
                             task.direction === 'upload'
                               ? 'border-primary/30 bg-primary/10 text-primary'
                               : 'border-sidebar-primary/30 bg-sidebar-primary/10 text-sidebar-primary'
@@ -879,8 +879,8 @@ export const FileTransfersView: React.FC<Props> = ({
                   <TableRow key={`xfer-skel-${idx}`} className="hover:bg-transparent">
                     <TableCell>
                       <div className="flex items-start gap-2">
-                        <Skeleton className="mt-0.5 size-6 shrink-0 rounded-sm" />
-                        <div className="flex flex-1 flex-col gap-1.5">
+                        <Skeleton className="size-6 shrink-0 rounded-sm" />
+                        <div className="flex flex-1 flex-col gap-1">
                           <Skeleton className="h-4 w-36" />
                           <Skeleton className="h-3 w-48" />
                         </div>
@@ -893,7 +893,7 @@ export const FileTransfersView: React.FC<Props> = ({
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-col gap-1.5">
+                      <div className="flex flex-col gap-1">
                         <Skeleton className="h-3 w-28" />
                         <Skeleton className="h-2 w-full" />
                       </div>

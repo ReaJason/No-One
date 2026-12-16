@@ -636,7 +636,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               <TruncatedTooltip
                 as="p"
                 focusable={false}
-                className="mt-0.5 text-[11px] text-muted-foreground"
+                className="mt-1 text-[11px] text-muted-foreground"
                 content={profile.description}
               >
                 {profile.description}
@@ -766,7 +766,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               <Skeleton key={idx} className="h-24 w-full rounded-xl" />
             ))}
           </div>
-          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-4 lg:col-span-7">
+          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-6 lg:col-span-7">
             <div className="flex items-center justify-between gap-3 border-b border-border/60 pb-3">
               <Skeleton className="h-6 w-48" />
               <Skeleton className="h-6 w-36" />
@@ -787,7 +787,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left Library List */}
-          <div className="flex flex-col gap-5 lg:col-span-5">
+          <div className="flex flex-col gap-6 lg:col-span-5">
             {visibleCategories.map((category) => {
               const categoryProfiles = profiles.filter(
                 (profile) => getTrafficTaskCategory(profile) === category
@@ -802,7 +802,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                   <h3 className="text-xs font-semibold text-foreground">
                     <ZhHeadingText>{t(categoryLabelKey(category))}</ZhHeadingText>
                   </h3>
-                  <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-3">
                     {categoryProfiles.map(renderProfileCard)}
                   </div>
                 </section>
@@ -831,7 +831,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
           </div>
 
           {/* Right Detail / Editor Panel */}
-          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-4 lg:col-span-7">
+          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-6 lg:col-span-7">
             {!selectedProfile ? (
               <EmptyState
                 size="page"
@@ -1094,7 +1094,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                         <div className="mb-1 text-[10px] font-semibold text-foreground">
                           {t('tp.task_check_label')}
                         </div>
-                        <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-2 text-[11px] text-muted-foreground">
+                        <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-muted/20 p-3 text-[11px] text-muted-foreground">
                           <span
                             className={cn(
                               'flex items-center gap-2',

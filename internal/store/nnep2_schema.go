@@ -173,6 +173,9 @@ func (s *Store) migrateNNEP2Tables() error {
 			return fmt.Errorf("migrate nnep2 site constraint failed: %w", err)
 		}
 	}
+	if err := s.migratePortScanPresets(); err != nil {
+		return err
+	}
 	return s.seedBuiltinCapabilities()
 }
 
@@ -213,6 +216,18 @@ func (s *Store) seedBuiltinCapabilities() error {
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
+		},
+		{
+			PluginID: "net.port_scan", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"ip":{"type":"string"},"ports":{"type":"array","items":{"type":"integer"}},"timeout_ms":{"type":"integer"}}}`,
+		},
+		{
+			PluginID: "sys.proc_net", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"mode":{"type":"string","enum":["all","proc","net"]},"timeout_ms":{"type":"integer"}}}`,
 		},
 	}
 	for _, entry := range builtins {

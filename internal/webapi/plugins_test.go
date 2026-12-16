@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"noone/internal/app"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/comm/sessiontest"
@@ -323,8 +326,8 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 		t.Fatalf("reload = %d body=%s", reloadRec.Code, reloadRec.Body.String())
 	}
 
-	// 3. Load diag.sys_info and cmd.exec -> also randomized *Plugin FQCNs
-	for _, bid := range []string{"diag.sys_info", "cmd.exec"} {
+	// 3. Load diag.sys_info, cmd.exec, net.port_scan, and sys.proc_net -> also randomized *Plugin FQCNs
+	for _, bid := range []string{"diag.sys_info", "cmd.exec", "net.port_scan", "sys.proc_net"} {
 		rec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/load", map[string]any{"builtin_id": bid})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("load %s = %d body=%s", bid, rec.Code, rec.Body.String())
@@ -333,14 +336,14 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(receivedClasses) != 5 {
-		t.Fatalf("received %d plugin loads, want 5", len(receivedClasses))
+	if len(receivedClasses) != 7 {
+		t.Fatalf("received %d plugin loads, want 7", len(receivedClasses))
 	}
 	for i, cls := range receivedClasses {
 		if !strings.HasSuffix(cls, "Plugin") || !strings.Contains(cls, ".") {
 			t.Fatalf("load[%d] class = %q, want randomized *Plugin FQCN", i, cls)
 		}
-		if cls == "FsManagerPlugin" || cls == "DiagSysInfoPlugin" || cls == "CmdExecPlugin" {
+		if cls == "FsManagerPlugin" || cls == "DiagSysInfoPlugin" || cls == "CmdExecPlugin" || cls == "PortScanPlugin" || cls == "ProcNetPlugin" {
 			t.Fatalf("load[%d] retained fixed class name %q", i, cls)
 		}
 	}
@@ -349,5 +352,301 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 	}
 	if receivedClasses[2] == receivedClasses[0] {
 		t.Fatalf("expected fresh random plugin class after unload, got duplicate %q", receivedClasses[2])
+	}
+}
+
+func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, rdr)
+		req.Header.Set("X-NoOne-Token", token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	type variantExpectation struct {
+		pluginID      string
+		wantVariant   string
+		wantJavaMajor uint16
+	}
+	cases := []struct {
+		name         string
+		siteRuntime  string
+		caps         handshake.EndpointCapabilities
+		expectations []variantExpectation
+	}{
+		{
+			name:        "java17_linux_selects_jdk11_variants",
+			siteRuntime: "java",
+			caps: handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "java17-linux",
+				Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.10", OS: "Linux", PathSep: "/"},
+				Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: "classloader_lru"},
+			},
+			expectations: []variantExpectation{
+				{pluginID: "diag.sys_info", wantVariant: "java5-universal", wantJavaMajor: 49},
+				{pluginID: "fs.manager", wantVariant: "java11-unix", wantJavaMajor: 55},
+				{pluginID: "cmd.exec", wantVariant: "java11-unix", wantJavaMajor: 55},
+				{pluginID: "net.port_scan", wantVariant: "java11-universal", wantJavaMajor: 55},
+				{pluginID: "sys.proc_net", wantVariant: "java11-linux", wantJavaMajor: 55},
+			},
+		},
+		{
+			name:        "java6_windows_falls_back_to_java5_universal",
+			siteRuntime: "java",
+			caps: handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "java6-win",
+				Runtime:        handshake.RuntimeInfo{Language: "java", Version: "1.6.0_45", OS: "Windows Server 2008", PathSep: `\`},
+				Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: "classloader_lru"},
+			},
+			expectations: []variantExpectation{
+				{pluginID: "fs.manager", wantVariant: "java5-universal", wantJavaMajor: 49},
+				{pluginID: "cmd.exec", wantVariant: "java5-universal", wantJavaMajor: 49},
+			},
+		},
+		{
+			name:        "dotnet8_windows_selects_net8_variants",
+			siteRuntime: "dotnet",
+			caps: handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "net8-win",
+				Runtime:        handshake.RuntimeInfo{Language: "dotnet", Version: "8.0.11", OS: "Microsoft Windows NT 10.0.20348.0", PathSep: `\`},
+				Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: "collectible_alc"},
+			},
+			expectations: []variantExpectation{
+				{pluginID: "diag.sys_info", wantVariant: "net35-universal"},
+				{pluginID: "fs.manager", wantVariant: "net8-windows"},
+				{pluginID: "cmd.exec", wantVariant: "net8-windows"},
+				{pluginID: "net.port_scan", wantVariant: "net8-universal"},
+				{pluginID: "sys.proc_net", wantVariant: "net8-windows"},
+			},
+		},
+		{
+			name:        "php82_linux_selects_php80_variants",
+			siteRuntime: "php",
+			caps: handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "php82-linux",
+				Runtime:        handshake.RuntimeInfo{Language: "php", Version: "8.2.18", OS: "Linux", PathSep: "/"},
+				Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: "process_mem"},
+			},
+			expectations: []variantExpectation{
+				{pluginID: "diag.sys_info", wantVariant: "php53-universal"},
+				{pluginID: "fs.manager", wantVariant: "php80-unix"},
+				{pluginID: "cmd.exec", wantVariant: "php80-unix"},
+				{pluginID: "net.port_scan", wantVariant: "php80-universal"},
+				{pluginID: "sys.proc_net", wantVariant: "php80-linux"},
+			},
+		},
+		{
+			name:        "node20_linux_selects_node20_variants",
+			siteRuntime: "nodejs",
+			caps: handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "node20-linux",
+				Runtime:        handshake.RuntimeInfo{Language: "nodejs", Version: "v20.12.2", OS: "linux", PathSep: "/"},
+				Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: handshake.CacheVMContext},
+			},
+			expectations: []variantExpectation{
+				{pluginID: "diag.sys_info", wantVariant: "node16-universal"},
+				{pluginID: "fs.manager", wantVariant: "node20-unix"},
+				{pluginID: "cmd.exec", wantVariant: "node20-unix"},
+				{pluginID: "net.port_scan", wantVariant: "node20-universal"},
+				{pluginID: "sys.proc_net", wantVariant: "node20-linux"},
+			},
+		},
+		{
+			name:        "asp_jscript58_selects_jscript58_windows_variants",
+			siteRuntime: "asp",
+			caps: handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "asp-iis10",
+				Runtime:        handshake.RuntimeInfo{Language: "asp", Version: "5.8.16384", OS: "Windows_NT", PathSep: `\`},
+				Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: "process_mem"},
+			},
+			expectations: []variantExpectation{
+				{pluginID: "diag.sys_info", wantVariant: "asp-universal"},
+				{pluginID: "net.port_scan", wantVariant: "jscript58-windows"},
+				{pluginID: "sys.proc_net", wantVariant: "jscript58-windows"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			psk, err := secrets.GeneratePSK()
+			if err != nil {
+				t.Fatalf("GeneratePSK: %v", err)
+			}
+			baseID, err := envelope.DefaultSiteBaseID(psk)
+			if err != nil {
+				t.Fatalf("DefaultSiteBaseID: %v", err)
+			}
+			keys, err := envelope.DeriveKeys(psk, baseID)
+			if err != nil {
+				t.Fatalf("DeriveKeys: %v", err)
+			}
+			endpointID := envelope.MakeEndpointID(baseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+			replay := envelope.NewReplayCache()
+
+			var mu sync.Mutex
+			loadedPayloads := make(map[string][]byte)
+
+			capsCopy := tc.caps
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, rerr := io.ReadAll(r.Body)
+				if rerr != nil {
+					http.Error(w, rerr.Error(), http.StatusBadRequest)
+					return
+				}
+				header, plain, uerr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+					NowUnix:     uint32(time.Now().Unix()),
+					ReplayCache: replay,
+				})
+				if uerr != nil {
+					http.Error(w, uerr.Error(), http.StatusBadRequest)
+					return
+				}
+				var respPlain []byte
+				if header.Mode == envelope.ModeHandshake {
+					respPlain, err = handshake.EncodeResponse(&capsCopy)
+				} else {
+					var reqMap map[string]any
+					reqMap, err = ntlv.DecodeMap(plain)
+					if err == nil {
+						switch ntlv.ScalarString(reqMap["op"]) {
+						case session.OpPluginList:
+							respPlain, err = ntlv.EncodeMap(map[string]any{
+								"status":            "ok",
+								"runtime":           capsCopy.Runtime.Language,
+								"cache_mode":        capsCopy.Capabilities.LocalCacheStore,
+								"cache_count":       int64(0),
+								"cache_cap":         int64(16),
+								"cache_bytes":       int64(0),
+								"cache_max_bytes":   int64(1048576),
+								"max_payload_bytes": int64(262144),
+								"plugins":           "",
+							})
+						case session.OpPluginLoad:
+							pid := ntlv.ScalarString(reqMap["plugin_id"])
+							pver := ntlv.ScalarString(reqMap["plugin_ver"])
+							payload, _ := reqMap["payload"].([]byte)
+							mu.Lock()
+							loadedPayloads[pid] = append([]byte(nil), payload...)
+							mu.Unlock()
+							respPlain, err = ntlv.EncodeMap(map[string]any{
+								"status":         "ok",
+								"runtime":        capsCopy.Runtime.Language,
+								"plugin_id":      pid,
+								"plugin_ver":     pver,
+								"already_loaded": false,
+							})
+						default:
+							respPlain, err = ntlv.EncodeMap(map[string]any{"status": "error", "error": "unknown_op"})
+						}
+					}
+				}
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				nonce, nerr := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				if nerr != nil {
+					http.Error(w, nerr.Error(), http.StatusInternalServerError)
+					return
+				}
+				wire, perr := envelope.PackFrame(keys, envelope.Header{
+					Mode:       header.Mode,
+					Flags:      envelope.FlagResponse,
+					EndpointID: endpointID,
+					Nonce:      nonce,
+					TraceID:    header.TraceID,
+				}, respPlain)
+				if perr != nil {
+					http.Error(w, perr.Error(), http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(wire)
+			}))
+			t.Cleanup(ts.Close)
+
+			site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+				Name:     "Variant-" + tc.name,
+				Runtime:  tc.siteRuntime,
+				Endpoint: ts.URL,
+				PSKHex:   hex.EncodeToString(psk),
+			})
+			if err != nil {
+				t.Fatalf("CreateSite: %v", err)
+			}
+
+			listRec := doReq(http.MethodGet, "/api/sites/"+site.ID+"/plugins", nil)
+			if listRec.Code != http.StatusOK {
+				t.Fatalf("GET /plugins = %d body=%s", listRec.Code, listRec.Body.String())
+			}
+			var listResp app.SitePluginsResponse
+			if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+				t.Fatalf("decode SitePluginsResponse: %v", err)
+			}
+			builtinByID := make(map[string]app.BuiltinPluginDescriptor, len(listResp.Builtins))
+			for _, b := range listResp.Builtins {
+				builtinByID[b.PluginID] = b
+			}
+
+			for _, exp := range tc.expectations {
+				desc, ok := builtinByID[exp.pluginID]
+				if !ok || !desc.Supported {
+					t.Fatalf("plugin %s missing or unsupported in builtins: %+v", exp.pluginID, desc)
+				}
+				if desc.Variant != exp.wantVariant {
+					t.Fatalf("plugin %s variant = %q, want %q", exp.pluginID, desc.Variant, exp.wantVariant)
+				}
+				if desc.SizeBytes <= 0 {
+					t.Fatalf("plugin %s reported non-positive size %d", exp.pluginID, desc.SizeBytes)
+				}
+
+				loadRec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/load", map[string]any{"builtin_id": exp.pluginID})
+				if loadRec.Code != http.StatusOK {
+					t.Fatalf("load %s = %d body=%s", exp.pluginID, loadRec.Code, loadRec.Body.String())
+				}
+
+				mu.Lock()
+				raw := loadedPayloads[exp.pluginID]
+				mu.Unlock()
+				if len(raw) == 0 {
+					t.Fatalf("plugin %s load delivered empty payload", exp.pluginID)
+				}
+				if exp.wantJavaMajor > 0 {
+					if len(raw) < 8 || binary.BigEndian.Uint32(raw[:4]) != 0xCAFEBABE {
+						t.Fatalf("plugin %s payload is not a valid Java ClassFile", exp.pluginID)
+					}
+					gotMajor := binary.BigEndian.Uint16(raw[6:8])
+					if gotMajor != exp.wantJavaMajor {
+						t.Fatalf("plugin %s Java bytecode major = %d, want %d", exp.pluginID, gotMajor, exp.wantJavaMajor)
+					}
+					clsName, cerr := javaclass.ReadClassName(raw)
+					if cerr != nil || !strings.HasSuffix(clsName, "Plugin") || !strings.Contains(clsName, ".") {
+						t.Fatalf("plugin %s randomized class name = %q (err=%v)", exp.pluginID, clsName, cerr)
+					}
+				} else if len(raw) != desc.SizeBytes {
+					t.Fatalf("plugin %s loaded size %d != listed size %d", exp.pluginID, len(raw), desc.SizeBytes)
+				}
+			}
+		})
 	}
 }

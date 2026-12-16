@@ -320,6 +320,8 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"upgrade_site_transport":   {args: map[string]any{"site_id": siteID}, wantError: true},
 		"downgrade_site_transport": {args: map[string]any{"site_id": siteID}, wantError: true},
 		"collect_snapshot":         {args: map[string]any{"site_id": siteID}, wantError: true},
+		"scan_risk_ports":          {args: map[string]any{"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22, 80}}, wantError: true},
+		"inspect_process_ports":    {args: map[string]any{"site_id": siteID, "mode": "all"}, wantError: true},
 		"list_snapshots":           {args: map[string]any{"site_id": siteID}},
 		"get_snapshot":             {args: map[string]any{"site_id": siteID}, wantError: true},
 	}

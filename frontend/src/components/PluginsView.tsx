@@ -309,6 +309,13 @@ export const PluginsView: React.FC<Props> = ({
       setInvokeArgs([{ id: 1, key: 'cmd', value: 'id' }]);
     } else if (id === 'fs.manager') {
       setInvokeArgs([{ id: 1, key: 'action', value: 'list' }]);
+    } else if (id === 'net.port_scan') {
+      setInvokeArgs([
+        { id: 1, key: 'ip', value: '127.0.0.1' },
+        { id: 2, key: 'ports', value: '22,80,443,3306,6379' },
+      ]);
+    } else if (id === 'sys.proc_net') {
+      setInvokeArgs([{ id: 1, key: 'm', value: 'all' }]);
     } else {
       setInvokeArgs([{ id: 1, key: '', value: '' }]);
     }
@@ -480,7 +487,7 @@ export const PluginsView: React.FC<Props> = ({
                 <div
                   key={b.plugin_id}
                   data-testid={`builtin-plugin-${b.plugin_id}`}
-                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-3"
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4"
                 >
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -511,6 +518,7 @@ export const PluginsView: React.FC<Props> = ({
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <span className="font-mono text-[11px] text-muted-foreground">
                       v{b.plugin_ver}
+                      {b.supported && b.variant ? ` · ${b.variant}` : ''}
                       {b.supported && b.size_bytes > 0 ? ` · ${formatBytes(b.size_bytes)}` : ''}
                     </span>
                     <div className="flex items-center gap-2">

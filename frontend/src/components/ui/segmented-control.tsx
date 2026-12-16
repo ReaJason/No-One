@@ -6,8 +6,10 @@ import { ToggleGroup as ToggleGroupPrimitive } from '@base-ui/react/toggle-group
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
+import { useFieldDescribedBy } from '@/components/ui/field';
+
 const segmentedControlVariants = cva(
-  'inline-flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-md bg-muted/70 p-0.5 text-muted-foreground ring-1 ring-border/60 dark:bg-muted/50',
+  'inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-md bg-muted/70 p-1 text-muted-foreground ring-1 ring-border/60 dark:bg-muted/50',
   {
     variants: {
       size: {
@@ -22,12 +24,12 @@ const segmentedControlVariants = cva(
 );
 
 const segmentedItemVariants = cva(
-  "relative inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-sm font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none select-none after:absolute after:-inset-y-2 after:inset-x-0 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 data-disabled:cursor-not-allowed data-disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+  "relative inline-flex cursor-pointer items-center justify-center gap-1 rounded-sm font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none select-none after:absolute after:-inset-y-2 after:inset-x-0 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 data-disabled:cursor-not-allowed data-disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
   {
     variants: {
       size: {
         xs: 'h-6 px-2 text-[11px]',
-        sm: 'h-7 px-2.5 text-xs',
+        sm: 'h-7 px-3 text-xs',
       },
     },
     defaultVariants: {
@@ -42,14 +44,17 @@ function SegmentedControl<Value extends string = string>({
   className,
   size = 'sm',
   children,
+  'aria-describedby': ariaDescribedBy,
   ...props
 }: RadioGroupPrimitive.Props<Value> & VariantProps<typeof segmentedControlVariants>) {
   const resolvedSize = size ?? 'sm';
+  const describedBy = useFieldDescribedBy(ariaDescribedBy);
   return (
     <SegmentedSizeContext.Provider value={resolvedSize}>
       <RadioGroupPrimitive
         data-slot="segmented-control"
         data-size={resolvedSize}
+        aria-describedby={describedBy}
         className={cn(segmentedControlVariants({ size: resolvedSize }), className)}
         {...props}
       >

@@ -1438,9 +1438,23 @@ public sealed class NoOnePlugin
         {
             if (pair.Value is byte[]) result[pair.Key] = (byte[])pair.Value;
             else if (pair.Value is bool) result[pair.Key] = Encoding.ASCII.GetBytes((bool)pair.Value ? "1" : "0");
+            else if (pair.Value is List<object>) result[pair.Key] = Encoding.UTF8.GetBytes(JoinList((List<object>)pair.Value, pair.Key == "allowed_roots" ? "\n" : ","));
             else if (pair.Value != null) result[pair.Key] = Encoding.UTF8.GetBytes(Convert.ToString(pair.Value, System.Globalization.CultureInfo.InvariantCulture));
         }
         return result;
+    }
+
+    private static string JoinList(List<object> list, string sep)
+    {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (i > 0) sb.Append(sep);
+            object item = list[i];
+            if (item is byte[]) sb.Append(Encoding.UTF8.GetString((byte[])item));
+            else if (item != null) sb.Append(Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return sb.ToString();
     }
 
     private static string ArgStr(Dictionary<string, byte[]> a, string k, string def)

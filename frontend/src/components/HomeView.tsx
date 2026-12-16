@@ -430,7 +430,7 @@ export const HomeView: React.FC<Props> = ({
           {/* Attention Section (shown only when sites need action) */}
           {metrics.attentionSites.length > 0 && (
             <section
-              className="flex flex-col gap-2 rounded-2xl border border-status-warn/35 bg-card p-3"
+              className="flex flex-col gap-3 rounded-2xl border border-status-warn/35 bg-card p-4"
               data-testid="home-attention-section"
             >
               <div className="flex items-center justify-between gap-2">

@@ -68,6 +68,15 @@ public sealed class NoOnePlugin
             || (fwDesc.StartsWith(".NET ") && fwDesc.IndexOf("Framework", StringComparison.OrdinalIgnoreCase) < 0));
         bool alc = HasCollectibleAlc();
         bool isLinux = osDesc.IndexOf("Linux", StringComparison.OrdinalIgnoreCase) >= 0;
+        if (!isLinux && Path.DirectorySeparatorChar == '/')
+        {
+            string osType = ReadSmall("/proc/sys/kernel/ostype", 64);
+            if (osType != null && osType.IndexOf("Linux", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                isLinux = true;
+                osDesc = "Linux " + Environment.OSVersion.Version.ToString();
+            }
+        }
 
         Assembly[] asms = new Assembly[0];
         try { asms = AppDomain.CurrentDomain.GetAssemblies(); } catch { }

@@ -103,7 +103,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
   }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="wizard-panel-review">
+    <div className="flex flex-col gap-6" data-testid="wizard-panel-review">
       <h3
         ref={headingRef}
         tabIndex={-1}
@@ -113,7 +113,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
       </h3>
 
       {/* Section 1: Runtime & Identity */}
-      <section className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
+      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('wizard.review_basics')}</span>
           <Button
@@ -138,7 +138,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
       </section>
 
       {/* Section 2: Connector & Traffic Profile */}
-      <section className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
+      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('wizard.review_script')}</span>
           <Button
@@ -184,7 +184,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
       </section>
 
       {/* Section 3: Connection & Transport */}
-      <section className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
+      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">
             {t('wizard.review_connection')}

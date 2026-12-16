@@ -70,9 +70,9 @@ build-macos *args:
 build-release *args:
     ./scripts/build-cross-platform.sh "$@"
 
-# 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 前端单测 + go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check frontend-fmt-check test frontend-test vet lint frontend-lint check-i18n frontend-build
+check: fmt-check frontend-fmt-check test check-integration-matrix frontend-test vet lint frontend-lint check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -102,6 +102,11 @@ frontend-lint:
 [group('check')]
 vet *args:
     if [ $# -eq 0 ]; then go vet ./cmd/... ./internal/...; else go vet "$@"; fi
+
+# 编译集成测试并运行无 Docker 依赖的矩阵分组、门禁与超时预算测试
+[group('check')]
+check-integration-matrix:
+    CGO_ENABLED=0 go test -count=1 -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$' ./tests/integration/...
 
 # 运行 Go 综合代码检查（golangci-lint，默认 ./...，可传入自定义参数）
 [group('check')]
@@ -154,10 +159,35 @@ test *args:
 test-race *args:
     CGO_ENABLED=1 go test -race "$@" ./cmd/... ./internal/...
 
-# 运行 Go 集成测试（需先启动四语言靶场）
+# 运行四语言共享靶场常规集成回归（持有共享靶场锁，跳过独立容器矩阵，默认 20m 超时）
 [group('test')]
 test-integration *args:
-    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- go test -v "$@" ./tests/integration/...
+    NOONE_LAB_LOCK_HELD=1 NOONE_CONTAINER_MATRIX=0 python3 -I scripts/with_lab_lock.py -- go test -v -timeout 20m "$@" ./tests/integration/...
+
+# 运行独立 Java 容器与 Spring Testcontainers 矩阵（不持有共享靶场锁，默认 120m 超时，可传 -run 指定单个套件）
+[group('test')]
+test-matrix-java *args:
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 120m -run '^(TestTomcatMatrixScriptToDiagnostics|TestJettyMatrixScriptToDiagnostics|TestGlassFishMatrixScriptToDiagnostics|TestWildFlyMatrixScriptToDiagnostics|TestResinMatrixScriptToDiagnostics|TestGeronimoMatrixScriptToDiagnostics|TestLibertyMatrixScriptToDiagnostics|TestSpringMVCMatrix|TestSpringWebFluxMatrix|TestTomcatRawWebSocketRealContainerWSAndWSS)$' "$@" ./tests/integration
+
+# 运行独立 Node.js Testcontainers 版本矩阵（不持有共享靶场锁，默认 35m 超时）
+[group('test')]
+test-matrix-node *args:
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 35m -run '^TestNodeMatrixScriptToDiagnostics$' "$@" ./tests/integration
+
+# 运行独立 Next.js RSC CVE-2025-55182/CVE-2025-66478 全量插件验证（不持有共享靶场锁，默认 15m 超时）
+[group('test')]
+test-matrix-nextjs-cve *args:
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 15m -run '^TestNextJSRSCDeserializationCVE202555182FullPlugins$' "$@" ./tests/integration
+
+# 运行独立 .NET (ASP.NET Core 与 Mono ASHX) Testcontainers 矩阵（不持有共享靶场锁，默认 90m 超时）
+[group('test')]
+test-matrix-dotnet *args:
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 90m -run '^(TestDotNetAspNetCoreMatrix|TestDotNetMonoAshxMatrix)$' "$@" ./tests/integration
+
+# 运行独立 PHP (Apache/FPM/CLI/FrankenPHP 与边界场景) Testcontainers 矩阵（不持有共享靶场锁，默认 90m 超时）
+[group('test')]
+test-matrix-php *args:
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 90m -run '^(TestPHPApacheMatrixScriptToDiagnostics|TestPHPFPMMatrixScriptToDiagnostics|TestPHPCLIServerMatrixScriptToDiagnostics|TestFrankenPHPMatrixScriptToDiagnostics|TestPHPRuntimeEdgeScenarios)$' "$@" ./tests/integration
 
 # 运行五语言互通测试（支持 --skip-build）
 [group('test')]

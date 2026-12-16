@@ -69,7 +69,17 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
   "${jdk_bin}java" -cp "$work_dir/java-harness:internal/assets/dist:internal/assets/dist/plugins" PluginHarness \
     internal/assets/dist/NoOneConnector.class "$work_dir/test-plugins/KvEchoV1.class" \
     internal/assets/dist/plugins/FsManagerPlugin.class internal/assets/dist/plugins/CmdExecPlugin.class \
-    internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map.bin"
+    internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map.bin" \
+    internal/assets/dist/plugins/PortScanPlugin.class internal/assets/dist/plugins/ProcNetPlugin.class
+  java_os_suffix="unix"
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    java_os_suffix="linux"
+  fi
+  "${jdk_bin}java" -cp "$work_dir/java-harness:internal/assets/dist" PluginHarness \
+    internal/assets/dist/NoOneConnector.class "$work_dir/test-plugins/KvEchoV1.class" \
+    internal/assets/dist/plugins/FsManagerPlugin_j8_unix.class internal/assets/dist/plugins/CmdExecPlugin_j8_unix.class \
+    internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j8.bin" \
+    internal/assets/dist/plugins/PortScanPlugin_j8.class "internal/assets/dist/plugins/ProcNetPlugin_j8_${java_os_suffix}.class"
   "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
@@ -78,6 +88,11 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     "$modern_java" -cp "$work_dir/java-harness" SingleClassHarness \
       internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_java27.json"
     go_interop_test -run '^TestVerifyJava27Interop$'
+    "$modern_java" -cp "$work_dir/java-harness:internal/assets/dist" PluginHarness \
+      internal/assets/dist/NoOneConnector.class "$work_dir/test-plugins/KvEchoV1.class" \
+      internal/assets/dist/plugins/FsManagerPlugin_j11_unix.class internal/assets/dist/plugins/CmdExecPlugin_j11_unix.class \
+      internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j11.bin" \
+      internal/assets/dist/plugins/PortScanPlugin_j11.class "internal/assets/dist/plugins/ProcNetPlugin_j11_${java_os_suffix}.class"
   fi
 else
   echo 'JDK 8 unavailable; skipped Java harness execution.' >&2
@@ -116,8 +131,15 @@ if command -v dotnet >/dev/null; then
   dotnet build tests/interop/dotnet/test/MiddlewareHarness.csproj -c Release -nologo -v quiet \
     -p:BaseOutputPath="$work_dir/dotnet-harness/bin/MiddlewareHarness/" \
     -p:BaseIntermediateOutputPath="$work_dir/dotnet-harness/obj/MiddlewareHarness/"
+  dotnet_os_suffix="unix"
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    dotnet_os_suffix="linux"
+  fi
   dotnet_harness tests/interop/dotnet/test/BuiltinPluginsHarness.csproj \
-    internal/assets/dist/plugins/FsManagerPlugin.dll internal/assets/dist/plugins/CmdExecPlugin.dll
+    internal/assets/dist/plugins/FsManagerPlugin.dll internal/assets/dist/plugins/CmdExecPlugin.dll internal/assets/dist/plugins/PortScanPlugin.dll \
+    internal/assets/dist/plugins/DiagSysInfoPlugin.dll internal/assets/dist/plugins/ProcNetPlugin.dll \
+    internal/assets/dist/plugins/FsManagerPlugin_net8_unix.dll internal/assets/dist/plugins/CmdExecPlugin_net8_unix.dll internal/assets/dist/plugins/PortScanPlugin_net8.dll \
+    "internal/assets/dist/plugins/ProcNetPlugin_net8_${dotnet_os_suffix}.dll"
   dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
   dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \

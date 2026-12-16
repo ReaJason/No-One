@@ -44,7 +44,7 @@ const payload=stage.payload,length=payload.readUInt32BE(0);
 if(length!==stage.totalLength||payload.length<4+length+72)return nnInvalid(request);
 const raw=nnHash(payload.subarray(4,4+length),stage.compressed,stage.digest);
 if(!raw)return nnError(request,'digest_mismatch');
-return nnCore(raw,true).handleInboundFrame(payload.subarray(4+length),now());
+return nnCore(raw,true).handleInboundFrameAsync(payload.subarray(4+length),now());
 }
 function nnChunk(request,stage){
 if(connector)return nnSeal(request,33,done);

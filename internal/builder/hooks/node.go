@@ -163,7 +163,7 @@ return null;
 	}
 
 	// nnReply
-	helpers.WriteString("function nnReply(res,wire){\n")
+	helpers.WriteString("function nnReply(res,wire){\nif(res.headersSent||res.writableEnded||res.destroyed)return;\n")
 	switch tp.Response.Encoding {
 	case traffic.EncodingRaw:
 		helpers.WriteString("const encoded=wire;\n")
@@ -209,18 +209,18 @@ return new Promise((resolve)=>{
 const chunks=[],expected=Number(req.headers['content-length']);let size=0,settled=false;
 const finish=(valid)=>{
 if(settled)return;settled=true;
-req.off('readable',readable).off('end',done).off('aborted',aborted).off('error',aborted);
+req.off('readable',readable).off('end',done).off('aborted',aborted).off('error',aborted).off('close',closed);
 const body=Buffer.concat(chunks);
 if(!valid&&body.length&&!req.readableEnded&&!req.destroyed)req.unshift(body);
 resolve(valid?body:null);
 };
 const readable=()=>{
-while(req.readableLength>0){const part=req.read();if(part===null)break;chunks.push(part);size+=part.length;if(size>%d){finish(false);return;}}
+while(req.readableLength>0){const raw=req.read();if(raw===null)break;const part=Buffer.isBuffer(raw)?raw:Buffer.from(raw);chunks.push(part);size+=part.length;if(size>%d){finish(false);return;}}
 if(expected===size||req.complete&&!Number.isFinite(expected))finish(true);
 };
-const done=()=>finish(expected===size||req.complete&&!Number.isFinite(expected)),aborted=()=>finish(false);
-if(req.readableEnded){resolve(null);return;}
-req.on('readable',readable);req.once('end',done);req.once('aborted',aborted);req.once('error',aborted);readable();
+const done=()=>finish(expected===size||req.complete&&!Number.isFinite(expected)),aborted=()=>finish(false),closed=()=>{if(!req.complete)finish(false);};
+if(req.readableEnded||req.destroyed&&!req.readableLength){resolve(null);return;}
+req.on('readable',readable);req.once('end',done);req.once('aborted',aborted);req.once('error',aborted);req.once('close',closed);readable();
 });
 }
 async function nnCarrier(req){
@@ -271,12 +271,22 @@ try{body=await nnBody(req);}catch(_){}
 		tp.Response.StatusCode)
 
 	content := preamble + fmt.Sprintf(`
-const maxWire=%d,NOONE_PSK_HEX=%s,baseID=%s,installed=new WeakSet(),now=()=>Date.now()/1000|0;
+const maxWire=%d,NOONE_PSK_HEX=%s,baseID=%s,installed=new WeakSet(),bound=new WeakSet(),now=()=>Date.now()/1000|0;
 const method=%s,fbStatus=%d,fbType=%s,fbBody=%s;
+function nnBind(server){
+if(!server||typeof server.once!=='function'||bound.has(server))return;
+bound.add(server);
+server.once('close',()=>{
+bound.delete(server);transfers.clear();
+if(connector&&typeof connector.transportUnstage==='function')try{connector.transportUnstage();}catch(_){}
+if(hostServer===server)hostServer=null;
+});
+}
 %s`+exportFn+`
-if(req.socket.server)hostServer=req.socket.server;
+if(req.socket&&req.socket.server){hostServer=req.socket.server;nnBind(hostServer);}
 if(connector&&hostServer)connector.attachServer(hostServer);
 const miss=()=>{
+if(res.headersSent||res.writableEnded||res.destroyed){if(!res.writableEnded&&!res.destroyed)res.end();return;}
 if(next){next();return;}
 res.writeHead(fbStatus,{'Content-Type':fbType});res.end(fbBody);
 };
@@ -314,6 +324,7 @@ return nnSeal(request,49,plain);
 function nnWrap(next,previous,server){
 return (req,res)=>{
 const downstream=()=>{
+if(res.headersSent||res.writableEnded||res.destroyed){if(!res.writableEnded&&!res.destroyed)res.end();return;}
 if(next){next(req,res);return;}
 for(const listener of previous)listener.call(server,req,res);
 if(!previous.length){res.writeHead(fbStatus,{'Content-Type':fbType});res.end(fbBody);}
@@ -324,7 +335,7 @@ nooneMiddleware(req,res,next?undefined:downstream).catch(downstream);
 nooneMiddleware.install=function install(server,next){
 if(!server||typeof server.on!=='function')throw new TypeError('server is required');
 if(installed.has(server))return server;
-installed.add(server);hostServer=server;
+installed.add(server);hostServer=server;nnBind(server);
 if(connector)connector.attachServer(server);
 const previous=server.listeners('request');
 for(const listener of previous)server.removeListener('request',listener);

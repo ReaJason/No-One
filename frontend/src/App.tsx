@@ -4,11 +4,11 @@ import {
   AppWindowIcon,
   ArrowRight01Icon,
   Database01Icon,
-  GithubIcon,
   Key01Icon,
   McpServerIcon,
   RefreshIcon,
   Search01Icon,
+  Settings01Icon,
   SlidersHorizontalIcon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -35,6 +35,7 @@ import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { LocalDataView } from '@/components/LocalDataView';
 import { MCPView } from '@/components/MCPView';
 import { QuickSwitcher } from '@/components/QuickSwitcher';
+import { SettingsView, type SettingsTab } from '@/components/SettingsView';
 import { SiteGroupTree } from '@/components/SiteGroupTree';
 import { SiteWorkspaceWindow } from '@/components/SiteWorkspaceWindow';
 import { SitesView } from '@/components/SitesView';
@@ -95,6 +96,7 @@ import {
   openSiteManagementWindow,
   postSyncMessage,
   subscribeSyncMessages,
+  useSyncedAppearance,
   useSyncedTheme,
 } from '@/lib/windowSync';
 import {
@@ -129,7 +131,7 @@ function saveExpandedGroups(ids: Set<string>) {
   }
 }
 
-export type HubTab = 'home' | 'sites' | 'traffic-profiles' | 'mcp' | 'local';
+export type HubTab = 'home' | 'sites' | 'traffic-profiles' | 'mcp' | 'local' | 'settings';
 
 function parseSiteRoute(pathname: string): string | null {
   const match = pathname.match(/^\/sites\/([^/]+)\/?$/);
@@ -227,12 +229,12 @@ function DevSessionFooterControl({
       {open && (
         <div
           data-testid="dev-session-popover"
-          className="absolute bottom-full left-0 z-30 mb-1.5 flex w-72 flex-col gap-3 rounded-2xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+          className="absolute bottom-full left-0 z-30 mb-2 flex w-72 flex-col gap-3 rounded-2xl border border-border bg-popover p-4 text-xs text-popover-foreground shadow-md"
         >
           <div className="font-heading text-[11px] font-semibold text-foreground">
             {t('auth.dev_popover_title')}
           </div>
-          <dl className="flex flex-col gap-2 text-[11px]">
+          <dl className="flex flex-col gap-3 text-[11px]">
             <div className="flex flex-col gap-1">
               <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
               <TruncatedTooltip
@@ -288,6 +290,25 @@ function DevSessionFooterControl({
   );
 }
 
+function parseInitialHubRoute(): { tab: HubTab; settingsTab?: SettingsTab } {
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get('tab');
+  const rawSettingsTab = params.get('settingsTab');
+  const validSettingsTab: SettingsTab | undefined =
+    rawSettingsTab === 'appearance' ||
+    rawSettingsTab === 'transfers' ||
+    rawSettingsTab === 'process_tags' ||
+    rawSettingsTab === 'portscan' ||
+    rawSettingsTab === 'workspace' ||
+    rawSettingsTab === 'about'
+      ? rawSettingsTab
+      : undefined;
+  if (rawTab === 'settings') {
+    return { tab: 'settings', settingsTab: validSettingsTab };
+  }
+  return { tab: 'home' };
+}
+
 function MainControlWindow({
   onUnauthorized,
   onLeaveDevSession,
@@ -295,7 +316,11 @@ function MainControlWindow({
   onUnauthorized?: () => void;
   onLeaveDevSession?: () => void;
 }) {
-  const [tab, setTab] = useState<HubTab>('home');
+  const initialHubRoute = useRef(parseInitialHubRoute());
+  const [tab, setTab] = useState<HubTab>(initialHubRoute.current.tab);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(
+    initialHubRoute.current.settingsTab
+  );
   const [sites, setSites] = useState<Site[]>([]);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -322,6 +347,7 @@ function MainControlWindow({
   const lastFocusRefreshAtRef = useRef(0);
 
   const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
+  const { appearance, updateAppearance, resetAppearance } = useSyncedAppearance(resolvedDark);
   const { t, locale } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
   const sessionSource = getSessionSource();
@@ -367,15 +393,22 @@ function MainControlWindow({
   }, []);
 
   useEffect(() => {
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setQuickOpen((v) => !v);
+        return;
+      }
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key === ',') {
+        e.preventDefault();
+        switchHubTab('settings');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [switchHubTab]);
 
   const refreshAll = useCallback(async (broadcastSiteId?: string) => {
     const [sRes, gRes, wRes] = await Promise.all([
@@ -482,6 +515,19 @@ function MainControlWindow({
           next.add(msg.siteId);
           return next;
         });
+      } else if (msg.type === 'navigate-control-hub') {
+        setWindowsMenuOpen(false);
+        setTab(msg.tab);
+        if (
+          msg.settingsTab === 'appearance' ||
+          msg.settingsTab === 'transfers' ||
+          msg.settingsTab === 'process_tags' ||
+          msg.settingsTab === 'portscan' ||
+          msg.settingsTab === 'workspace' ||
+          msg.settingsTab === 'about'
+        ) {
+          setSettingsTab(msg.settingsTab);
+        }
       } else if (msg.type === 'site-window-bye' || msg.type === 'site-deleted') {
         setOpenSiteIds((prev) => {
           if (!prev.has(msg.siteId)) return prev;
@@ -695,7 +741,10 @@ function MainControlWindow({
     'traffic-profiles': t('nav.traffic_profiles'),
     mcp: t('nav.mcp'),
     local: t('nav.local_data'),
+    settings: t('nav.settings'),
   };
+
+  const isSettingsView = tab === 'settings' && !initialLoading && !initialError;
 
   const openWindowCount = openSiteIds.size;
 
@@ -783,6 +832,21 @@ function MainControlWindow({
 
         <SidebarFooter className="gap-1 border-t border-sidebar-border/70">
           <TooltipGroup tight side="right" sideOffset={6} className="flex flex-col gap-1">
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  isActive={tab === 'settings'}
+                  navSelectable={false}
+                  aria-current={tab === 'settings' ? 'page' : undefined}
+                  tooltip={t('nav.settings')}
+                  data-testid="nav-settings"
+                  onClick={() => switchHubTab('settings')}
+                >
+                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} />
+                  <span>{t('nav.settings')}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
             <TooltipLabel
               content={
                 mcpStatus?.running
@@ -836,7 +900,12 @@ function MainControlWindow({
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset className="min-w-0 overflow-x-clip">
+      <SidebarInset
+        className={cn(
+          'min-w-0 overflow-x-clip',
+          isSettingsView && 'h-[calc(100svh/var(--noone-css-zoom,1))] overflow-hidden'
+        )}
+      >
         <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
           <div className="flex min-w-0 items-center gap-3">
             <SidebarTrigger />
@@ -915,31 +984,35 @@ function MainControlWindow({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-1.5">
+            <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-2">
               <NotificationBell />
-              <LocaleSwitcher />
-              <ThemeSwitcher
-                themeMode={themeMode}
-                resolvedDark={resolvedDark}
-                onChange={setThemeMode}
-              />
-              <TooltipLabel content="GitHub" side="bottom">
-                <a
-                  href="https://github.com/ReaJason/No-One"
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="GitHub"
-                  data-testid="github-link"
-                  className="window-no-drag inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              <TooltipLabel content={t('nav.settings')} side="bottom">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('nav.settings')}
+                  aria-pressed={tab === 'settings'}
+                  data-testid="header-settings-btn"
+                  className={cn(
+                    'window-no-drag text-muted-foreground hover:text-foreground',
+                    tab === 'settings' && 'bg-muted text-foreground'
+                  )}
+                  onClick={() => switchHubTab('settings')}
                 >
-                  <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-4" />
-                </a>
+                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} className="size-4" />
+                </Button>
               </TooltipLabel>
             </TooltipGroup>
           </div>
         </header>
 
-        <div className="mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6">
+        <div
+          className={cn(
+            'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
+            isSettingsView && 'min-h-0 overflow-hidden pb-0'
+          )}
+        >
           {initialLoading ? (
             <div className="flex flex-1 flex-col gap-6" data-testid="hub-initial-loading">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -957,7 +1030,7 @@ function MainControlWindow({
                   <Skeleton className="h-8 w-24 rounded-md" />
                 </div>
                 <div className="flex flex-col divide-y divide-border/70">
-                  <div className="flex items-center gap-4 py-2.5">
+                  <div className="flex items-center gap-4 py-3">
                     <Skeleton className="h-3.5 w-32" />
                     <Skeleton className="h-3.5 w-20" />
                     <Skeleton className="h-3.5 w-44" />
@@ -986,7 +1059,13 @@ function MainControlWindow({
               retryTestId="hub-initial-retry-btn"
             />
           ) : (
-            <div key={tab} className="noone-view-enter flex flex-1 flex-col gap-6">
+            <div
+              key={tab}
+              className={cn(
+                'noone-view-enter flex flex-1 flex-col gap-6',
+                isSettingsView && 'min-h-0 overflow-hidden'
+              )}
+            >
               {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
                 <HomeView
                   sites={sites}
@@ -1053,6 +1132,23 @@ function MainControlWindow({
                 />
               )}
               {tab === 'local' && <LocalDataView sites={sites} />}
+              {tab === 'settings' && (
+                <SettingsView
+                  themeMode={themeMode}
+                  resolvedDark={resolvedDark}
+                  onChangeTheme={setThemeMode}
+                  appearance={appearance}
+                  onUpdateAppearance={updateAppearance}
+                  onResetAppearance={resetAppearance}
+                  workspace={workspace}
+                  sessionSource={sessionSource}
+                  mcpHost={mcpHost}
+                  onOpenMcpAccess={() => switchHubTab('mcp')}
+                  onOpenLocalData={() => switchHubTab('local')}
+                  onRefreshWorkspace={() => refreshAll()}
+                  initialTab={settingsTab}
+                />
+              )}
             </div>
           )}
         </div>
@@ -1162,6 +1258,7 @@ function SessionTokenGuide({
 }) {
   const { t } = useI18n();
   const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
+  useSyncedAppearance(resolvedDark);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [probing, setProbing] = useState(true);
   const [enteringDev, setEnteringDev] = useState(false);
@@ -1241,7 +1338,7 @@ function SessionTokenGuide({
 
   return (
     <div
-      className="flex min-h-screen flex-col items-center justify-center bg-background px-6 py-12 text-foreground"
+      className="flex min-h-screen flex-col items-center justify-center bg-background px-6 py-8 text-foreground"
       data-testid="session-token-guide"
     >
       <div className="absolute top-4 right-4 flex items-center gap-1">
@@ -1249,7 +1346,7 @@ function SessionTokenGuide({
         <ThemeSwitcher themeMode={themeMode} resolvedDark={resolvedDark} onChange={setThemeMode} />
       </div>
 
-      <div className="flex w-full max-w-xl flex-col gap-5 rounded-4xl border border-border bg-card p-6 shadow-sm">
+      <div className="flex w-full max-w-xl flex-col gap-4 rounded-4xl border border-border bg-card p-6 shadow-sm">
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-primary">
             <HugeiconsIcon icon={Key01Icon} strokeWidth={2} className="size-4" />
