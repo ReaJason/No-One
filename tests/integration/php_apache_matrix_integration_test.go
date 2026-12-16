@@ -17,7 +17,8 @@ const (
 
 // Representative targets per PHP plugin variant tier (5.3 & 7.4 -> php53-universal,
 // 8.0 & 8.4 -> php80-*) run the full 5-plugin action suite.
-// vulhub/php:5.3-apache and php:5.5-apache are linux/amd64-only images.
+// vulhub/php:5.3-apache and vulhub/php:5.5-apache are linux/amd64-only images
+// (official php:5.5-apache uses a legacy application/octet-stream config mediaType that fails to extract under Docker 29 containerd image store).
 var phpApacheTargets = []phpMatrixTarget{
 	{
 		version:                "5.3",
@@ -34,7 +35,7 @@ var phpApacheTargets = []phpMatrixTarget{
 	},
 	{
 		version:              "5.5",
-		image:                "php:5.5-apache",
+		image:                "vulhub/php:5.5-apache",
 		platform:             "linux/amd64",
 		phpPrefix:            "5.5.",
 		expectedSAPI:         "apache2handler",
