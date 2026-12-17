@@ -188,7 +188,7 @@ export const ProcNetView: React.FC<Props> = ({
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
 
   const [procQuery, setProcQuery] = useState('');
-  const [onlyWithPorts, setOnlyWithPorts] = useState(true);
+  const [onlyWithPorts, setOnlyWithPorts] = useState(false);
   const [onlyAnomalous, setOnlyAnomalous] = useState(false);
   const [profileExpanded, setProfileExpanded] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
@@ -246,32 +246,16 @@ export const ProcNetView: React.FC<Props> = ({
     [hostAnalysis.keyFindings]
   );
 
-  const { tagsByPid, tagHitCounts } = useMemo(() => {
+  const tagsByPid = useMemo(() => {
     const byPid = new Map<number, ProcessTagRule[]>();
-    const counts = new Map<string, { rule: ProcessTagRule; count: number }>();
     for (const proc of processes) {
       const matched = matchProcessTags(proc, compiledTagRules);
-      if (matched.length === 0) continue;
-      byPid.set(proc.pid, matched);
-      for (const rule of matched) {
-        const prev = counts.get(rule.id);
-        if (prev) prev.count++;
-        else counts.set(rule.id, { rule, count: 1 });
+      if (matched.length > 0) {
+        byPid.set(proc.pid, matched);
       }
     }
-    const hitList = compiledTagRules
-      .map((entry) => counts.get(entry.rule.id))
-      .filter((item): item is { rule: ProcessTagRule; count: number } => Boolean(item));
-    return { tagsByPid: byPid, tagHitCounts: hitList };
+    return byPid;
   }, [compiledTagRules, processes]);
-
-  const activeSelectedTagId = useMemo(
-    () =>
-      selectedTagId && tagHitCounts.some((item) => item.rule.id === selectedTagId)
-        ? selectedTagId
-        : null,
-    [selectedTagId, tagHitCounts]
-  );
 
   const runCollect = useCallback(
     async (mode: ProcNetMode, silentToast = false) => {
@@ -345,16 +329,15 @@ export const ProcNetView: React.FC<Props> = ({
     };
   }, [isArchived, offlineCachedMode, runCollect]);
 
-  const filteredProcesses = useMemo(() => {
+  const baseFilteredProcesses = useMemo(() => {
     const q = procQuery.trim().toLowerCase();
     return processes.filter((p) => {
       if (filterProcByLinked && selectedPid !== null && p.pid !== selectedPid) return false;
       if (onlyWithPorts && p.port_count <= 0) return false;
       const ident = identByPid.get(p.pid);
       if (onlyAnomalous && (!ident || ident.heuristics.length === 0)) return false;
-      const tags = tagsByPid.get(p.pid) ?? [];
-      if (activeSelectedTagId && !tags.some((tag) => tag.id === activeSelectedTagId)) return false;
       if (!q) return true;
+      const tags = tagsByPid.get(p.pid) ?? [];
       const sig = ident?.signature;
       const sigMatchesQuery = sig
         ? sig.name.toLowerCase().includes(q) ||
@@ -388,7 +371,6 @@ export const ProcNetView: React.FC<Props> = ({
       );
     });
   }, [
-    activeSelectedTagId,
     filterProcByLinked,
     identByPid,
     locale,
@@ -400,6 +382,38 @@ export const ProcNetView: React.FC<Props> = ({
     t,
     tagsByPid,
   ]);
+
+  const tagHitCounts = useMemo(() => {
+    const counts = new Map<string, { rule: ProcessTagRule; count: number }>();
+    for (const proc of baseFilteredProcesses) {
+      const matched = tagsByPid.get(proc.pid);
+      if (!matched) continue;
+      for (const rule of matched) {
+        const prev = counts.get(rule.id);
+        if (prev) prev.count++;
+        else counts.set(rule.id, { rule, count: 1 });
+      }
+    }
+    return compiledTagRules
+      .map((entry) => counts.get(entry.rule.id))
+      .filter((item): item is { rule: ProcessTagRule; count: number } => Boolean(item));
+  }, [baseFilteredProcesses, compiledTagRules, tagsByPid]);
+
+  const activeSelectedTagId = useMemo(
+    () =>
+      selectedTagId && tagHitCounts.some((item) => item.rule.id === selectedTagId)
+        ? selectedTagId
+        : null,
+    [selectedTagId, tagHitCounts]
+  );
+
+  const filteredProcesses = useMemo(() => {
+    if (!activeSelectedTagId) return baseFilteredProcesses;
+    return baseFilteredProcesses.filter((p) => {
+      const tags = tagsByPid.get(p.pid);
+      return Boolean(tags && tags.some((tag) => tag.id === activeSelectedTagId));
+    });
+  }, [activeSelectedTagId, baseFilteredProcesses, tagsByPid]);
 
   const siteEndpointPort = useMemo(() => {
     const raw = site.endpoint?.trim();
@@ -873,7 +887,10 @@ export const ProcNetView: React.FC<Props> = ({
                                 <button
                                   key={`${item.name}-${item.processName}`}
                                   type="button"
-                                  onClick={() => setProcQuery(item.processName)}
+                                  onClick={() => {
+                                    setOnlyWithPorts(false);
+                                    setProcQuery(item.processName);
+                                  }}
                                   title={`${label} (${pickLocalizedText(locale, item.vendor, item.vendorEn)})`}
                                   className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-2 py-0 text-[10px] text-foreground transition-colors hover:border-primary/40 hover:text-primary"
                                 >
