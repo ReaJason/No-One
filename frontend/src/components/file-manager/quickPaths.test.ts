@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   buildQuickPathBookmarks,
+  extractFileRoots,
   isQuickPathActive,
   resolveDefaultWorkingDir,
 } from './quickPaths.ts';
@@ -91,4 +92,47 @@ test('matches active quick path across dot segments, Windows casing, and symlink
     }),
     false
   );
+});
+
+test('extractFileRoots merges Windows file_roots, mounts, and path hints while collapsing Linux mounts to /', () => {
+  assert.deepEqual(
+    extractFileRoots(
+      {
+        path_separator: '\\',
+        working_dir: 'C:\\Windows\\System32\\inetsrv',
+        app_root: 'D:\\Flowportal',
+        file_roots: ['e:/', 'c:\\'],
+        mounts: [{ path: 'C:\\' }, { path: 'D:\\' }],
+      },
+      null
+    ),
+    ['C:\\', 'D:\\', 'E:\\']
+  );
+
+  assert.deepEqual(
+    extractFileRoots(
+      {
+        path_separator: '\\',
+        working_dir: 'C:\\Windows\\System32\\inetsrv',
+        app_root: 'D:\\Flowportal',
+      },
+      null
+    ),
+    ['C:\\', 'D:\\']
+  );
+
+  assert.deepEqual(
+    extractFileRoots(
+      {
+        path_separator: '/',
+        working_dir: '/var/www/html',
+        mounts: [{ path: '/' }, { path: '/app' }, { path: '/data' }],
+      },
+      null
+    ),
+    ['/']
+  );
+
+  assert.deepEqual(extractFileRoots(null, 'D:/apps/portal'), ['D:\\']);
+  assert.deepEqual(extractFileRoots(null, null), []);
 });

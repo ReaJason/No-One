@@ -31,6 +31,7 @@ import {
 } from '@/components/file-manager/pathUtils';
 import { TransferSettingsFields } from '@/components/file-manager/TransferSettingsFields';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -600,9 +601,13 @@ export const FileTransfersView: React.FC<Props> = ({
       </div>
 
       {/* Transfers Table */}
-      <div className="min-h-[220px] flex-1 overflow-auto rounded-xl border bg-background">
+      <ScrollArea
+        orientation="both"
+        className="min-h-[220px] flex-1 rounded-xl border bg-background"
+        viewportClassName="pr-4 pb-4"
+      >
         <TooltipGroup side="top" sideOffset={4}>
-          <Table data-testid="xfer-table">
+          <Table data-testid="xfer-table" containerClassName="overflow-visible">
             <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
               <TableRow className="hover:bg-transparent">
                 <TableHead className="min-w-60">{t('xfer.col_file')}</TableHead>
@@ -1020,7 +1025,7 @@ export const FileTransfersView: React.FC<Props> = ({
             </TableBody>
           </Table>
         </TooltipGroup>
-      </div>
+      </ScrollArea>
 
       {/* Queue Async Upload Dialog */}
       <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>

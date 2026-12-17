@@ -192,6 +192,7 @@ export interface SysInfoSnapshotData {
     temp_writable?: boolean;
     open_basedir?: string;
     known_log_dirs?: string[];
+    file_roots?: string[];
     mounts?: Array<{
       path: string;
       total_bytes?: number;

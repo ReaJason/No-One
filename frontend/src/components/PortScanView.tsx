@@ -4,6 +4,7 @@ import {
   Alert02Icon,
   Cancel01Icon,
   Copy01Icon,
+  Delete02Icon,
   PlayIcon,
   Radar01Icon,
   RefreshIcon,
@@ -12,7 +13,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, type AppError } from '@/api';
+import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
@@ -22,6 +23,8 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -38,8 +41,16 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { formatPresetDisplayName } from '@/lib/portScanPresets';
+import { formatLocalDateTime } from '@/lib/time';
 import { subscribeSyncMessages } from '@/lib/windowSync';
-import type { PortScanResponse, RiskPortLevel, RiskPortPreset, RiskPortSpec, Site } from '@/types';
+import type {
+  PortScanHistoryEntry,
+  PortScanResponse,
+  RiskPortLevel,
+  RiskPortPreset,
+  RiskPortSpec,
+  Site,
+} from '@/types';
 
 interface Props {
   site: Site;
@@ -117,12 +128,58 @@ export const PortScanView: React.FC<Props> = ({
   const showScanSpinner = useDelayedLoading(scanning);
   const [result, setResult] = useState<PortScanResponse | null>(null);
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
+  const [history, setHistory] = useState<PortScanHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string>('');
   const abortRef = useRef<AbortController | null>(null);
 
   const error: AppError | null = useMemo(
     () => (errorRaw ? classifyError(errorRaw, locale) : null),
     [errorRaw, locale]
   );
+
+  const applyHistoryEntry = useCallback((entry: PortScanHistoryEntry) => {
+    setSelectedHistoryId(entry.id);
+    setTargetIp(entry.target_ip || '127.0.0.1');
+    setPortsExpr(entry.ports_expr || '');
+    setIncludeCommon(entry.include_common);
+    if (entry.timeout_ms) setTimeoutMs(String(entry.timeout_ms));
+    if (entry.concurrency) setConcurrency(String(entry.concurrency));
+    if (entry.response) {
+      setResult(entry.response);
+      setErrorRaw(null);
+    } else {
+      setResult(null);
+      setErrorRaw(entry.error_message || 'port_scan_failed');
+    }
+  }, []);
+
+  const loadHistory = useCallback(
+    async (autoSelectLatest = false) => {
+      try {
+        const res = await api.listSitePortScanHistory(site.id);
+        const list = res.entries ?? [];
+        setHistory(list);
+        if (autoSelectLatest && list.length > 0) {
+          applyHistoryEntry(list[0]);
+        }
+      } catch {
+        // non-blocking history fetch
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [applyHistoryEntry, site.id]
+  );
+
+  useEffect(() => {
+    setHistory([]);
+    setSelectedHistoryId('');
+    setResult(null);
+    setErrorRaw(null);
+    setHistoryLoading(true);
+    void loadHistory(true);
+  }, [loadHistory]);
 
   const loadCatalog = useCallback(async (showLoading = false) => {
     if (showLoading) setCatalogLoading(true);
@@ -193,7 +250,7 @@ export const PortScanView: React.FC<Props> = ({
   const handleScan = useCallback(
     async (e?: React.FormEvent) => {
       e?.preventDefault();
-      if (scanning) return;
+      if (scanning || offlineCachedMode) return;
       const trimmedExpr = portsExpr.trim();
       if (!includeCommon && !trimmedExpr) {
         pushToast(t('portscan.need_ports'), 'error');
@@ -223,6 +280,7 @@ export const PortScanView: React.FC<Props> = ({
           ctrl.signal
         );
         setResult(resp);
+        void loadHistory(true);
         pushToast(
           t('portscan.toast_done', {
             ip: resp.ip,
@@ -238,6 +296,7 @@ export const PortScanView: React.FC<Props> = ({
           return;
         }
         setErrorRaw(err);
+        void loadHistory(false);
       } finally {
         if (abortRef.current === ctrl) {
           abortRef.current = null;
@@ -245,8 +304,55 @@ export const PortScanView: React.FC<Props> = ({
         setScanning(false);
       }
     },
-    [concurrency, includeCommon, portsExpr, scanning, site.id, t, targetIp, timeoutMs]
+    [
+      concurrency,
+      includeCommon,
+      loadHistory,
+      offlineCachedMode,
+      portsExpr,
+      scanning,
+      site.id,
+      t,
+      targetIp,
+      timeoutMs,
+    ]
   );
+
+  const handleDeleteHistoryEntry = useCallback(
+    async (entryId: string) => {
+      if (offlineCachedMode || !entryId) return;
+      try {
+        await api.deleteSitePortScanHistory(site.id, entryId);
+        const next = history.filter((item) => item.id !== entryId);
+        setHistory(next);
+        if (selectedHistoryId === entryId) {
+          if (next.length > 0) {
+            applyHistoryEntry(next[0]);
+          } else {
+            setSelectedHistoryId('');
+            setResult(null);
+            setErrorRaw(null);
+          }
+        }
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error');
+      }
+    },
+    [applyHistoryEntry, history, offlineCachedMode, selectedHistoryId, site.id]
+  );
+
+  const handleClearHistory = useCallback(async () => {
+    if (offlineCachedMode || history.length === 0) return;
+    try {
+      await api.clearSitePortScanHistory(site.id);
+      setHistory([]);
+      setSelectedHistoryId('');
+      setResult(null);
+      setErrorRaw(null);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
+  }, [history.length, offlineCachedMode, site.id]);
 
   const handleCancel = useCallback(() => {
     abortRef.current?.abort();
@@ -262,7 +368,7 @@ export const PortScanView: React.FC<Props> = ({
     pushToast(t('portscan.toast_copied', { count: result.open_ports.length }), 'success');
   }, [result, t]);
 
-  if (site.archived_at) {
+  if (site.archived_at && !offlineCachedMode) {
     return (
       <EmptyState
         size="page"
@@ -285,13 +391,14 @@ export const PortScanView: React.FC<Props> = ({
     );
   }
 
-  if (offlineCachedMode) {
+  if (offlineCachedMode && !historyLoading && history.length === 0) {
     return (
       <EmptyState
         size="page"
+        data-testid="portscan-cached-empty"
         icon={{ name: 'offline', tone: 'accent' }}
-        title={t('empty.offline_tool', { tool: t('nav.portscan') })}
-        description={t('empty.offline_tool_desc')}
+        title={t('portscan.cached_empty_title')}
+        description={t('portscan.cached_empty_desc')}
         actions={
           onReconnect
             ? [
@@ -309,6 +416,9 @@ export const PortScanView: React.FC<Props> = ({
     );
   }
 
+  const activeHistoryEntry = history.find((item) => item.id === selectedHistoryId) ?? null;
+  const inputsDisabled = scanning || offlineCachedMode;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" data-testid="portscan-view">
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
@@ -317,20 +427,75 @@ export const PortScanView: React.FC<Props> = ({
             <HugeiconsIcon icon={Radar01Icon} size={18} strokeWidth={2} className="text-primary" />
             <ZhHeadingText>{t('portscan.title')}</ZhHeadingText>
           </h2>
-          <p className="mt-1 text-xs text-muted-foreground">{t('portscan.subtitle')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {activeHistoryEntry
+              ? t('portscan.history_viewing', {
+                  time: formatLocalDateTime(activeHistoryEntry.created_at),
+                })
+              : t('portscan.subtitle')}
+          </p>
         </div>
-        {result && result.open_ports.length > 0 && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void handleCopyOpen()}
-            data-testid="portscan-copy-open-btn"
-          >
-            <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={2} />
-            <span>{t('portscan.copy_open')}</span>
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {history.length > 0 && (
+            <div className="flex items-center gap-2" data-testid="portscan-history-bar">
+              <NativeSelect
+                size="sm"
+                aria-label={t('portscan.history_title')}
+                data-testid="portscan-history-select"
+                value={selectedHistoryId}
+                onChange={(e) => {
+                  const found = history.find((item) => item.id === e.target.value);
+                  if (found) applyHistoryEntry(found);
+                }}
+              >
+                {history.map((item) => (
+                  <NativeSelectOption key={item.id} value={item.id}>
+                    {`${formatLocalDateTime(item.created_at)} · ${item.target_ip} · ${
+                      item.error_message
+                        ? t('portscan.history_error_badge')
+                        : t('portscan.history_open_badge', { open: item.open_count })
+                    }`}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {!offlineCachedMode && selectedHistoryId && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('portscan.history_delete')}
+                  data-testid="portscan-history-delete-btn"
+                  onClick={() => void handleDeleteHistoryEntry(selectedHistoryId)}
+                >
+                  <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={2} />
+                </Button>
+              )}
+              {!offlineCachedMode && history.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="portscan-history-clear-btn"
+                  onClick={() => void handleClearHistory()}
+                >
+                  {t('portscan.history_clear')}
+                </Button>
+              )}
+            </div>
+          )}
+          {result && result.open_ports.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void handleCopyOpen()}
+              data-testid="portscan-copy-open-btn"
+            >
+              <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={2} />
+              <span>{t('portscan.copy_open')}</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       <form
@@ -346,7 +511,7 @@ export const PortScanView: React.FC<Props> = ({
               value={targetIp}
               onChange={(e) => setTargetIp(e.target.value)}
               placeholder={t('portscan.target_ip_placeholder')}
-              disabled={scanning}
+              disabled={inputsDisabled}
               className="font-mono text-xs"
               data-testid="portscan-ip-input"
             />
@@ -359,7 +524,7 @@ export const PortScanView: React.FC<Props> = ({
               value={portsExpr}
               onChange={(e) => setPortsExpr(e.target.value)}
               placeholder={t('portscan.custom_ports_placeholder')}
-              disabled={scanning}
+              disabled={inputsDisabled}
               className="font-mono text-xs"
               data-testid="portscan-ports-input"
             />
@@ -374,7 +539,7 @@ export const PortScanView: React.FC<Props> = ({
               max={5000}
               value={timeoutMs}
               onChange={(e) => setTimeoutMs(e.target.value)}
-              disabled={scanning}
+              disabled={inputsDisabled}
               className="font-mono text-xs"
             />
           </Field>
@@ -388,7 +553,7 @@ export const PortScanView: React.FC<Props> = ({
               max={128}
               value={concurrency}
               onChange={(e) => setConcurrency(e.target.value)}
-              disabled={scanning}
+              disabled={inputsDisabled}
               className="font-mono text-xs"
             />
           </Field>
@@ -400,7 +565,7 @@ export const PortScanView: React.FC<Props> = ({
               <Checkbox
                 checked={includeCommon}
                 onCheckedChange={(checked) => setIncludeCommon(checked)}
-                disabled={scanning}
+                disabled={inputsDisabled}
                 data-testid="portscan-include-common"
               />
               <span>{t('portscan.include_common', { count: catalog.length || 38 })}</span>
@@ -414,10 +579,10 @@ export const PortScanView: React.FC<Props> = ({
                 <button
                   key={ip}
                   type="button"
-                  disabled={scanning}
+                  disabled={inputsDisabled}
                   onClick={() => setTargetIp(ip)}
                   className={cn(
-                    'rounded-md border px-2 py-1 font-mono text-[11px] leading-none transition-colors',
+                    'rounded-md border px-2 py-1 font-mono text-[11px] leading-none transition-colors disabled:opacity-50',
                     targetIp.trim() === ip
                       ? 'border-primary/40 bg-primary/10 text-primary'
                       : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
@@ -442,7 +607,12 @@ export const PortScanView: React.FC<Props> = ({
                 <span>{t('portscan.cancel')}</span>
               </Button>
             )}
-            <Button type="submit" size="sm" disabled={scanning} data-testid="portscan-start-btn">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={inputsDisabled}
+              data-testid="portscan-start-btn"
+            >
               {showScanSpinner ? (
                 <Spinner className="size-3.5" />
               ) : (
@@ -453,10 +623,11 @@ export const PortScanView: React.FC<Props> = ({
           </div>
         </div>
 
-        {!catalogLoading && (catalog.length > 0 || presets.length > 0) && (
-          <div
-            className="flex max-h-20 flex-wrap items-center gap-2 overflow-y-auto"
-            data-testid="portscan-presets-bar"
+        {!offlineCachedMode && !catalogLoading && (catalog.length > 0 || presets.length > 0) && (
+          <ScrollArea
+            className="max-h-20"
+            viewportClassName="flex flex-wrap items-center gap-2 pr-4"
+            viewportProps={{ 'data-testid': 'portscan-presets-bar' }}
           >
             {catalog.length > 0 && (
               <Button
@@ -510,7 +681,7 @@ export const PortScanView: React.FC<Props> = ({
                 <span>{t('portscan.manage_presets')}</span>
               </Button>
             )}
-          </div>
+          </ScrollArea>
         )}
       </form>
 
@@ -533,14 +704,14 @@ export const PortScanView: React.FC<Props> = ({
       )}
 
       {!scanning && !result && !error && (
-        <div className="min-h-0 flex-1 overflow-auto">
+        <ScrollArea orientation="both" className="min-h-0 flex-1" padContent={false}>
           <EmptyState
             size="card"
             picture={<DiagnosticsWireframe accent locked={false} />}
             title={t('portscan.empty_title')}
             description={t('portscan.empty_desc')}
           />
-        </div>
+        </ScrollArea>
       )}
 
       {result && (
@@ -615,7 +786,12 @@ export const PortScanView: React.FC<Props> = ({
           )}
 
           {result.findings.length === 0 ? (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto rounded-xl border border-border bg-card py-8 text-center">
+            <ScrollArea
+              orientation="both"
+              className="min-h-0 flex-1 rounded-xl border border-border bg-card"
+              viewportClassName="flex flex-col items-center justify-center gap-2 py-8 text-center"
+              padContent={false}
+            >
               <HugeiconsIcon
                 icon={ShieldCheckIcon}
                 size={28}
@@ -631,10 +807,15 @@ export const PortScanView: React.FC<Props> = ({
                   checked: result.summary.checked_count,
                 })}
               </div>
-            </div>
+            </ScrollArea>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
-              <div className="min-h-0 flex-1 overflow-auto" data-testid="portscan-results-scroll">
+              <ScrollArea
+                orientation="both"
+                className="min-h-0 flex-1"
+                viewportClassName="pr-4 pb-4"
+                viewportProps={{ 'data-testid': 'portscan-results-scroll' }}
+              >
                 <Table containerClassName="overflow-visible">
                   <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow>
@@ -678,7 +859,7 @@ export const PortScanView: React.FC<Props> = ({
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+              </ScrollArea>
             </div>
           )}
         </div>

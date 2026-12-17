@@ -32,9 +32,9 @@ import {
 } from '@/components/file-manager/viewerPagination';
 import { pushToast } from '@/components/ui/toast';
 import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTransfers';
-import { getDirCache, listCachedDirs, saveDirCache } from '@/lib/fsCache';
+import { getDirCache, listCachedDirs, saveDirCache, type CachedDirListing } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
-import type { FsEntry, FsListResponse, FsReadResponse, Site } from '@/types';
+import type { CachedFSFileEntry, FsEntry, FsListResponse, FsReadResponse, Site } from '@/types';
 
 const DEFAULT_TREE_WIDTH = 216;
 const MIN_TREE_WIDTH = 160;
@@ -69,6 +69,12 @@ export function useFileManagerController(
   const [pathInput, setPathInput] = useState('');
   const [listing, setListing] = useState<FsListResponse | null>(null);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
+  const [serverCachedDirs, setServerCachedDirs] = useState<CachedDirListing[]>([]);
+  const [cachedFiles, setCachedFiles] = useState<CachedFSFileEntry[]>([]);
+  const [cacheLoading, setCacheLoading] = useState(offlineCachedMode);
+  const [cachedFileChunks, setCachedFileChunks] = useState<CachedFSFileEntry[]>([]);
+  const [activeCachedChunkId, setActiveCachedChunkId] = useState('');
+  const [activeFileCachedAt, setActiveFileCachedAt] = useState<string | null>(null);
   const [resolvedPathAliases, setResolvedPathAliases] = useState<Record<string, string>>({});
   const [autoInitResolvedPath, setAutoInitResolvedPath] = useState('');
   const [page, setPage] = useState(1);
@@ -149,19 +155,42 @@ export function useFileManagerController(
   const [deleteError, setDeleteError] = useState('');
 
   const archived = Boolean(site.archived_at);
-  const readyForFiles =
-    !archived &&
-    Boolean(site.endpoint) &&
-    site.credential_bound &&
-    site.status !== 'pending_deploy';
+  const readyForFiles = offlineCachedMode
+    ? site.runtime !== 'asp'
+    : !archived &&
+      Boolean(site.endpoint) &&
+      site.credential_bound &&
+      site.status !== 'pending_deploy';
 
   const isEditorDirty =
     editing && activeFile !== null && editorText !== (activeFile.content_text || '');
 
-  const cachedDirs = useMemo(
-    () => (offlineCachedMode ? listCachedDirs(site.id) : []),
-    [offlineCachedMode, site.id]
-  );
+  const cachedDirs = useMemo(() => {
+    if (!offlineCachedMode) return [];
+    const byKey = new Map<string, CachedDirListing>();
+    for (const item of serverCachedDirs) {
+      byKey.set(remotePathKey(item.path), item);
+    }
+    for (const localItem of listCachedDirs(site.id)) {
+      const k = remotePathKey(localItem.path);
+      const existing = byKey.get(k);
+      if (!existing || localItem.cachedAt > existing.cachedAt) {
+        byKey.set(k, localItem);
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => b.cachedAt.localeCompare(a.cachedAt));
+  }, [offlineCachedMode, serverCachedDirs, site.id]);
+
+  const cachedDirsRef = useRef<CachedDirListing[]>(cachedDirs);
+  cachedDirsRef.current = cachedDirs;
+
+  const cachedFilePathKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of cachedFiles) {
+      set.add(remotePathKey(f.resolved_path));
+    }
+    return set;
+  }, [cachedFiles]);
 
   useEffect(() => {
     onEditorDirtyChangeRef.current?.(isEditorDirty, activeFile?.resolved_path || '');
@@ -234,6 +263,50 @@ export function useFileManagerController(
     }
   }
 
+  function findCachedDir(targetPath?: string): CachedDirListing | null {
+    const dirs = cachedDirsRef.current;
+    if (targetPath) {
+      const key = remotePathKey(targetPath);
+      const exact = dirs.find((d) => remotePathKey(d.path) === key);
+      if (exact) return exact;
+      const localHit = getDirCache(site.id, targetPath);
+      if (localHit) return localHit;
+      return null;
+    }
+    if (dirs.length > 0) return dirs[0];
+    return getDirCache(site.id, undefined);
+  }
+
+  function applyCachedListing(
+    hit: CachedDirListing,
+    targetSort: 'name' | 'size' | 'mtime',
+    targetOrder: 'asc' | 'desc'
+  ) {
+    const sortedEntries = [...(hit.listing.entries || [])].sort((a, b) => {
+      let cmp = 0;
+      if (targetSort === 'size') {
+        cmp = a.size - b.size;
+      } else if (targetSort === 'mtime') {
+        cmp = a.mtime - b.mtime;
+      } else {
+        cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      }
+      return targetOrder === 'desc' ? -cmp : cmp;
+    });
+    const nextListing: FsListResponse = { ...hit.listing, entries: sortedEntries };
+    setListing(nextListing);
+    setPathInput(nextListing.resolved_path);
+    onPathChangeRef.current?.(nextListing.resolved_path);
+    setCachedAt(hit.cachedAt);
+    setPage(nextListing.page);
+    setSelectedPaths(new Set());
+    setDirError(null);
+    setListErrorRaw(null);
+    setListErrorPath(null);
+    setIsCacheMiss(false);
+    setTreeErrorRaw(null);
+  }
+
   async function loadDir(
     targetPath = pathInput,
     targetPage = page,
@@ -245,20 +318,10 @@ export function useFileManagerController(
   ) {
     if (!readyForFiles) return;
     if (offlineCachedMode) {
-      const primaryHit = getDirCache(site.id, targetPath || undefined);
-      const hit = primaryHit || (isAutoInit && targetPath ? getDirCache(site.id, undefined) : null);
+      const primaryHit = findCachedDir(targetPath || undefined);
+      const hit = primaryHit || (isAutoInit && targetPath ? findCachedDir(undefined) : null);
       if (hit) {
-        setListing(hit.listing);
-        setPathInput(hit.listing.resolved_path);
-        onPathChangeRef.current?.(hit.listing.resolved_path);
-        setCachedAt(hit.cachedAt);
-        setPage(hit.listing.page);
-        setSelectedPaths(new Set());
-        setDirError(null);
-        setListErrorRaw(null);
-        setListErrorPath(null);
-        setIsCacheMiss(false);
-        setTreeErrorRaw(null);
+        applyCachedListing(hit, targetSort, targetOrder);
       } else {
         setIsCacheMiss(true);
         setListErrorRaw(null);
@@ -366,7 +429,7 @@ export function useFileManagerController(
   }
 
   function toggleHeaderSort(field: 'name' | 'size' | 'mtime') {
-    if (offlineCachedMode || busy) return;
+    if (busy) return;
     const nextOrder: 'asc' | 'desc' = sortBy === field ? (order === 'asc' ? 'desc' : 'asc') : 'asc';
     setSortBy(field);
     setOrder(nextOrder);
@@ -415,6 +478,9 @@ export function useFileManagerController(
     setIsCacheMiss(false);
     setTreeErrorRaw(null);
     setActiveFile(null);
+    setCachedFileChunks([]);
+    setActiveCachedChunkId('');
+    setActiveFileCachedAt(null);
     setPrevChunkAnchors([]);
     setLoadingFile(false);
     setViewerMaximized(false);
@@ -424,18 +490,62 @@ export function useFileManagerController(
     setSelectedPaths(new Set());
     dirtyPathRef.current = false;
     setPage(1);
-    if (readyForFiles) {
-      const cur = latestRef.current;
-      const explicitTarget = cur.initialPathTarget?.path?.trim() || '';
-      const rememberedPath = cur.optionsInitialPath?.trim() || '';
-      const defaultWorkDir = cur.offlineCachedMode ? '' : cur.optionsDefaultPath?.trim() || '';
-      const startPath = explicitTarget || rememberedPath || defaultWorkDir;
-      const isAutoInit = !explicitTarget && !rememberedPath;
-      if (startPath) {
-        setPathInput(startPath);
-      }
-      void cur.loadDir(startPath, 1, cur.pageSize, cur.sortBy, cur.order, isAutoInit);
+    if (!readyForFiles) {
+      setCacheLoading(false);
+      return;
     }
+
+    const cur = latestRef.current;
+    const explicitTarget = cur.initialPathTarget?.path?.trim() || '';
+    const rememberedPath = cur.optionsInitialPath?.trim() || '';
+    const defaultWorkDir = cur.offlineCachedMode ? '' : cur.optionsDefaultPath?.trim() || '';
+    const startPath = explicitTarget || rememberedPath || defaultWorkDir;
+    const isAutoInit = !explicitTarget && !rememberedPath;
+    if (startPath) {
+      setPathInput(startPath);
+    }
+
+    if (offlineCachedMode) {
+      let cancelled = false;
+      setCacheLoading(true);
+      void Promise.all([
+        api.listCachedFileDirs(site.id).catch(() => ({ dirs: [] })),
+        api.listCachedFiles(site.id).catch(() => ({ files: [] })),
+      ]).then(([dirsRes, filesRes]) => {
+        if (cancelled) return;
+        const mappedDirs: CachedDirListing[] = (dirsRes.dirs || []).map((d) => ({
+          path: d.resolved_path,
+          cachedAt: d.cached_at,
+          listing: d.listing,
+        }));
+        setServerCachedDirs(mappedDirs);
+        setCachedFiles(filesRes.files || []);
+        // Build merged lookup immediately before invoking loadDir so the initial load sees server data.
+        const mergedMap = new Map<string, CachedDirListing>();
+        for (const item of mappedDirs) {
+          mergedMap.set(remotePathKey(item.path), item);
+        }
+        for (const localItem of listCachedDirs(site.id)) {
+          const k = remotePathKey(localItem.path);
+          const existing = mergedMap.get(k);
+          if (!existing || localItem.cachedAt > existing.cachedAt) {
+            mergedMap.set(k, localItem);
+          }
+        }
+        cachedDirsRef.current = Array.from(mergedMap.values()).sort((a, b) =>
+          b.cachedAt.localeCompare(a.cachedAt)
+        );
+        setCacheLoading(false);
+        const latest = latestRef.current;
+        void latest.loadDir(startPath, 1, latest.pageSize, latest.sortBy, latest.order, isAutoInit);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setCacheLoading(false);
+    void cur.loadDir(startPath, 1, cur.pageSize, cur.sortBy, cur.order, isAutoInit);
   }, [site.id, readyForFiles, offlineCachedMode]);
 
   useEffect(() => {
@@ -485,8 +595,53 @@ export function useFileManagerController(
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editing]);
 
+  function selectCachedFileChunk(chunkId: string) {
+    const found = cachedFileChunks.find((item) => item.id === chunkId);
+    if (!found || !found.response) return;
+    setActiveCachedChunkId(found.id);
+    setActiveFile(found.response);
+    setActiveFileCachedAt(found.cached_at);
+    setReadMode(found.mode === 'lines' && !found.response.is_binary ? 'lines' : 'bytes');
+    setEditorText(found.response.content_text || '');
+    setEditing(false);
+  }
+
   async function readFileChunk(filePath: string, cursor: ReadCursor, nextAnchors: number[]) {
-    if (offlineCachedMode) return;
+    if (offlineCachedMode) {
+      const seq = ++fileReadSeqRef.current;
+      setBusy(true);
+      setLoadingFile(true);
+      try {
+        const res = await api.getCachedFileReads(site.id, filePath);
+        if (seq !== fileReadSeqRef.current) return;
+        const entries = (res.entries || []).filter((item) => Boolean(item.response));
+        if (entries.length === 0) {
+          pushToast(t('fm.cached_file_not_cached'), 'info');
+          return;
+        }
+        const latestChunk = entries[0];
+        setCachedFileChunks(entries);
+        setActiveCachedChunkId(latestChunk.id);
+        setActiveFile(latestChunk.response!);
+        setActiveFileCachedAt(latestChunk.cached_at);
+        setReadMode(
+          latestChunk.mode === 'lines' && !latestChunk.response!.is_binary ? 'lines' : 'bytes'
+        );
+        setPrevChunkAnchors([]);
+        setEditorText(latestChunk.response!.content_text || '');
+        setEditing(false);
+        setViewerError('');
+      } catch (err) {
+        if (seq !== fileReadSeqRef.current) return;
+        setInlineNoticeError(formatErrorHint(err));
+      } finally {
+        if (seq === fileReadSeqRef.current) {
+          setBusy(false);
+          setLoadingFile(false);
+        }
+      }
+      return;
+    }
     const seq = ++fileReadSeqRef.current;
     setBusy(true);
     setLoadingFile(true);
@@ -529,6 +684,9 @@ export function useFileManagerController(
   function closeViewer() {
     fileReadSeqRef.current++;
     setActiveFile(null);
+    setCachedFileChunks([]);
+    setActiveCachedChunkId('');
+    setActiveFileCachedAt(null);
     setPrevChunkAnchors([]);
     setLoadingFile(false);
     setEditing(false);
@@ -1131,6 +1289,13 @@ export function useFileManagerController(
     setTransferSettingsOpen,
     cachedAt,
     cachedDirs,
+    cachedFiles,
+    cachedFilePathKeys,
+    cacheLoading,
+    cachedFileChunks,
+    activeCachedChunkId,
+    activeFileCachedAt,
+    selectCachedFileChunk,
     treeOpen,
     setTreeOpen,
     treeWidth,

@@ -4,6 +4,7 @@ import type {
   HttpRepeaterFormDataItem,
   HttpRepeaterKeyValue,
   HttpRepeaterMethod,
+  HttpRepeaterSendResponse,
 } from '@/types';
 
 export const HTTP_REPEATER_METHODS: readonly HttpRepeaterMethod[] = [
@@ -80,7 +81,9 @@ export interface RepeaterHistoryEntry {
   durationMs?: number;
   bodySize?: number;
   errorCode?: string;
+  errorMessage?: string;
   draft: RepeaterDraft;
+  response?: HttpRepeaterSendResponse;
   memoryOnly?: boolean;
 }
 

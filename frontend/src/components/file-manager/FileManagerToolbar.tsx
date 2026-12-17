@@ -19,6 +19,7 @@ import { cn } from 'cn';
 import { FolderIcon } from '@/components/file-manager/FileIcons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
@@ -315,39 +316,46 @@ export const FileManagerToolbar: React.FC<Props> = ({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pb-3 text-xs">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {compactBreadcrumbs.length > 0 ? (
-            <TooltipGroupStrip className="flex min-w-0 items-center overflow-x-auto">
-              <nav aria-label={t('fm.breadcrumb_aria')} className="flex min-w-0 items-center gap-1">
-                {compactBreadcrumbs.map((crumb, idx) => {
-                  const isLast = idx === compactBreadcrumbs.length - 1;
-                  return (
-                    <React.Fragment key={`${crumb.path}-${idx}`}>
-                      {idx > 0 && (
-                        <HugeiconsIcon
-                          icon={ArrowRight01Icon}
-                          strokeWidth={2}
-                          className="size-3 shrink-0 text-muted-foreground/50"
-                        />
-                      )}
-                      <TooltipLabel content={crumb.path}>
-                        <button
-                          type="button"
-                          onClick={() => onNavigate(crumb.path)}
-                          className={cn(
-                            'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors hover:bg-muted',
-                            isLast
-                              ? 'font-semibold text-foreground'
-                              : 'text-muted-foreground hover:text-foreground'
-                          )}
-                        >
-                          {idx === 0 && <FolderIcon className="size-3 shrink-0" />}
-                          <span className="truncate">{crumb.label}</span>
-                        </button>
-                      </TooltipLabel>
-                    </React.Fragment>
-                  );
-                })}
-              </nav>
-            </TooltipGroupStrip>
+            <ScrollArea
+              orientation="horizontal"
+              variant="compact"
+              className="min-w-0 flex-1"
+              viewportClassName="flex items-center"
+            >
+              <TooltipGroupStrip className="flex items-center">
+                <nav aria-label={t('fm.breadcrumb_aria')} className="flex items-center gap-1">
+                  {compactBreadcrumbs.map((crumb, idx) => {
+                    const isLast = idx === compactBreadcrumbs.length - 1;
+                    return (
+                      <React.Fragment key={`${crumb.path}-${idx}`}>
+                        {idx > 0 && (
+                          <HugeiconsIcon
+                            icon={ArrowRight01Icon}
+                            strokeWidth={2}
+                            className="size-3 shrink-0 text-muted-foreground/50"
+                          />
+                        )}
+                        <TooltipLabel content={crumb.path}>
+                          <button
+                            type="button"
+                            onClick={() => onNavigate(crumb.path)}
+                            className={cn(
+                              'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors hover:bg-muted',
+                              isLast
+                                ? 'font-semibold text-foreground'
+                                : 'text-muted-foreground hover:text-foreground'
+                            )}
+                          >
+                            {idx === 0 && <FolderIcon className="size-3 shrink-0" />}
+                            <span className="truncate">{crumb.label}</span>
+                          </button>
+                        </TooltipLabel>
+                      </React.Fragment>
+                    );
+                  })}
+                </nav>
+              </TooltipGroupStrip>
+            </ScrollArea>
           ) : (
             <span className="font-mono text-[11px] text-muted-foreground">-</span>
           )}

@@ -21,6 +21,8 @@ import type {
   ActivityFilterParams,
   ActivityListParams,
   ActivityListResponse,
+  CachedFSDirEntry,
+  CachedFSFileEntry,
   CheckConnectionResult,
   ChecksumAlgorithm,
   CmdExecHistoryEntry,
@@ -58,15 +60,19 @@ import type {
   PluginLoadResponse,
   PluginUnloadResponse,
   PortScanCatalogResponse,
+  PortScanHistoryEntry,
   PortScanPresetInput,
   PortScanRequest,
   PortScanResponse,
   RiskPortPreset,
+  ProcNetHistoryEntry,
   ProcNetRequest,
   ProcNetResponse,
   RuntimeType,
   Site,
+  SiteCacheSummary,
   SiteGroup,
+  SitePluginsCacheResponse,
   SitePluginsResponse,
   SiteTab,
   Snapshot,
@@ -322,10 +328,13 @@ export const api = {
       headers: { 'X-NoOne-Dev-Entry': '1' },
     }),
   listWindows: () => req<WindowsStatus>('/api/windows'),
-  openSiteWindow: (siteId: string, tab?: SiteTab) =>
+  openSiteWindow: (siteId: string, tab?: SiteTab, mode?: 'cached') =>
     req<OpenWindowResult>(`/api/windows/site/${encodeURIComponent(siteId)}`, {
       method: 'POST',
-      body: JSON.stringify(tab ? { tab } : {}),
+      body: JSON.stringify({
+        ...(tab ? { tab } : {}),
+        ...(mode ? { mode } : {}),
+      }),
     }),
   focusMainWindow: () =>
     req<{ ok: boolean; mode: 'desktop' | 'browser' }>('/api/windows/main', { method: 'POST' }),
@@ -838,12 +847,39 @@ export const api = {
     req<{ presets: RiskPortPreset[] }>('/api/portscan/presets/reset', {
       method: 'POST',
     }),
+  getSiteCacheSummary: (siteId: string) =>
+    req<{ summary: SiteCacheSummary }>(sitePath(siteId, '/cache/summary')),
+  listCachedFileDirs: (siteId: string, limit?: number) =>
+    req<{ dirs: CachedFSDirEntry[] }>(
+      sitePath(siteId, `/files/cache/dirs${limit ? `?limit=${limit}` : ''}`)
+    ),
+  listCachedFiles: (siteId: string, limit?: number) =>
+    req<{ files: CachedFSFileEntry[] }>(
+      sitePath(siteId, `/files/cache/files${limit ? `?limit=${limit}` : ''}`)
+    ),
+  getCachedFileReads: (siteId: string, remotePath: string) =>
+    req<{ entries: CachedFSFileEntry[] }>(
+      sitePath(siteId, `/files/cache/files?path=${encodeURIComponent(remotePath)}`)
+    ),
+  clearSiteFilesCache: (siteId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, '/files/cache'), { method: 'DELETE' }),
+
   scanSitePorts: (siteId: string, body: PortScanRequest, signal?: AbortSignal) =>
     req<PortScanResponse>(sitePath(siteId, '/portscan'), {
       method: 'POST',
       body: JSON.stringify(body),
       signal,
     }),
+  listSitePortScanHistory: (siteId: string, limit?: number) =>
+    req<{ entries: PortScanHistoryEntry[] }>(
+      sitePath(siteId, `/portscan/history${limit ? `?limit=${limit}` : ''}`)
+    ),
+  deleteSitePortScanHistory: (siteId: string, entryId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, `/portscan/history/${encodeURIComponent(entryId)}`), {
+      method: 'DELETE',
+    }),
+  clearSitePortScanHistory: (siteId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, '/portscan/history'), { method: 'DELETE' }),
 
   collectSiteProcNet: (
     siteId: string,
@@ -855,6 +891,16 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
+  listSiteProcNetHistory: (siteId: string, limit?: number) =>
+    req<{ entries: ProcNetHistoryEntry[] }>(
+      sitePath(siteId, `/procnet/history${limit ? `?limit=${limit}` : ''}`)
+    ),
+  deleteSiteProcNetHistory: (siteId: string, entryId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, `/procnet/history/${encodeURIComponent(entryId)}`), {
+      method: 'DELETE',
+    }),
+  clearSiteProcNetHistory: (siteId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, '/procnet/history'), { method: 'DELETE' }),
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
     req<HttpRepeaterSendResponse>(sitePath(siteId, '/http-repeater'), {
@@ -889,6 +935,12 @@ export const api = {
     req<{ ok: boolean }>(sitePath(siteId, '/http-repeater/history'), { method: 'DELETE' }),
 
   listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
+  getSitePluginsCache: (siteId: string, limit?: number) =>
+    req<SitePluginsCacheResponse>(
+      sitePath(siteId, `/plugins/cache${limit ? `?limit=${limit}` : ''}`)
+    ),
+  clearSitePluginsCache: (siteId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, '/plugins/cache'), { method: 'DELETE' }),
   loadSitePlugin: (
     siteId: string,
     body: {

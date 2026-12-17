@@ -32,6 +32,7 @@ interface Props {
   lastPath?: string;
   onPathChange?: (resolvedPath: string) => void;
   onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
+  fileRoots?: string[];
   quickPaths?: QuickPathBookmark[];
   onReconnect?: () => void;
   reconnecting?: boolean;
@@ -62,6 +63,7 @@ export const FileManagerView: React.FC<Props> = ({
   lastPath,
   onPathChange,
   onEditorDirtyChange,
+  fileRoots = [],
   quickPaths = [],
   onReconnect,
   reconnecting = false,
@@ -118,7 +120,7 @@ export const FileManagerView: React.FC<Props> = ({
       ? t('ws.transfers_disabled_cached')
       : undefined;
 
-  if (c.archived) {
+  if (c.archived && !offlineCachedMode) {
     return (
       <EmptyState
         size="page"
@@ -195,6 +197,39 @@ export const FileManagerView: React.FC<Props> = ({
               }
             : null
         )}
+      />
+    );
+  }
+
+  if (
+    offlineCachedMode &&
+    !showingTransfers &&
+    !c.cacheLoading &&
+    c.cachedDirs.length === 0 &&
+    c.cachedFiles.length === 0 &&
+    !c.listing &&
+    (transfers?.summary.total ?? 0) === 0
+  ) {
+    return (
+      <EmptyState
+        size="page"
+        data-testid="files-cached-empty"
+        icon={{ name: 'offline', tone: 'accent' }}
+        title={t('fm.cached_empty_title')}
+        description={t('fm.cached_empty_desc')}
+        actions={
+          onReconnect
+            ? [
+                {
+                  label: t('ws.reconnect'),
+                  onClick: onReconnect,
+                  variant: 'secondary',
+                  icon: RefreshIcon,
+                  busy: reconnecting,
+                },
+              ]
+            : undefined
+        }
       />
     );
   }
@@ -317,16 +352,20 @@ export const FileManagerView: React.FC<Props> = ({
             <>
               <RemoteFileTree
                 siteId={site.id}
-                currentPath={c.listing?.resolved_path || c.pathInput}
+                currentPath={c.listing?.resolved_path || ''}
                 listing={c.listing}
                 busy={c.busy}
                 offlineCachedMode={offlineCachedMode}
+                fileRoots={fileRoots}
                 quickPaths={effectiveQuickPaths}
                 resolvedPathAliases={c.resolvedPathAliases}
                 cachedDirs={c.cachedDirs}
+                cachedFiles={c.cachedFiles}
+                activeFilePath={c.activeFile?.resolved_path || null}
                 treeError={c.treeError}
                 onRetryTree={() => void c.handleRetryList()}
                 onNavigate={(target) => c.navigateDirGuarded(target, 1)}
+                onOpenCachedFile={(target) => c.openFileGuarded(target, 'bytes', 0, 1)}
                 onReload={() => c.loadDir(c.listing?.resolved_path || c.pathInput, 1)}
               />
               <TooltipLabel content={t('fm.resize_tree_title')} side="right" touchBehavior="none">
@@ -414,6 +453,7 @@ export const FileManagerView: React.FC<Props> = ({
                   order={c.order}
                   busy={c.busy}
                   offlineCachedMode={offlineCachedMode}
+                  cachedFilePathKeys={c.cachedFilePathKeys}
                   listError={c.listError}
                   listErrorPath={c.listErrorPath}
                   isCacheMiss={c.isCacheMiss}
@@ -451,6 +491,11 @@ export const FileManagerView: React.FC<Props> = ({
               {c.activeFile && (
                 <FileViewerPanel
                   activeFile={c.activeFile}
+                  offlineCachedMode={offlineCachedMode}
+                  cachedAt={c.activeFileCachedAt}
+                  cachedChunks={c.cachedFileChunks}
+                  activeCachedChunkId={c.activeCachedChunkId}
+                  onSelectCachedChunk={c.selectCachedFileChunk}
                   readMode={c.readMode}
                   bytesChunkLimit={c.bytesChunkLimit}
                   linesChunkLimit={c.linesChunkLimit}

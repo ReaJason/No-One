@@ -19,9 +19,10 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { FilesWireframe } from '@/components/empty/EmptyWireframes';
 import { FailedState } from '@/components/empty/FailedState';
 import { FileTypeIcon, FolderIcon, inferFileTypeLabel } from '@/components/file-manager/FileIcons';
-import { fmtSize } from '@/components/file-manager/pathUtils';
+import { fmtSize, remotePathKey } from '@/components/file-manager/pathUtils';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -58,6 +59,7 @@ interface Props {
   order: 'asc' | 'desc';
   busy: boolean;
   offlineCachedMode: boolean;
+  cachedFilePathKeys?: ReadonlySet<string>;
   listError?: AppError | null;
   listErrorPath?: string | null;
   isCacheMiss?: boolean;
@@ -95,6 +97,7 @@ export const FileEntriesTable: React.FC<Props> = ({
   order,
   busy,
   offlineCachedMode,
+  cachedFilePathKeys,
   listError = null,
   listErrorPath = null,
   isCacheMiss = false,
@@ -145,10 +148,11 @@ export const FileEntriesTable: React.FC<Props> = ({
         hasActiveFile && 'border-r'
       )}
     >
-      <div className="min-h-0 flex-1 overflow-auto">
+      <ScrollArea orientation="both" className="min-h-0 flex-1" viewportClassName="pr-4 pb-4">
         <TooltipGroup side="top" sideOffset={4}>
           <Table
             data-testid="fs-entries-table"
+            containerClassName="overflow-visible"
             className={cn(hasActiveFile && 'w-full table-fixed')}
           >
             <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
@@ -180,7 +184,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                   <button
                     type="button"
                     data-testid="fs-sort-header-name"
-                    disabled={offlineCachedMode || busy}
+                    disabled={busy}
                     onClick={() => onToggleHeaderSort('name')}
                     className="inline-flex items-center font-medium hover:text-foreground disabled:cursor-default"
                   >
@@ -196,7 +200,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                   <button
                     type="button"
                     data-testid="fs-sort-header-size"
-                    disabled={offlineCachedMode || busy}
+                    disabled={busy}
                     onClick={() => onToggleHeaderSort('size')}
                     className="inline-flex items-center font-medium hover:text-foreground disabled:cursor-default"
                   >
@@ -209,7 +213,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                     <button
                       type="button"
                       data-testid="fs-sort-header-mtime"
-                      disabled={offlineCachedMode || busy}
+                      disabled={busy}
                       onClick={() => onToggleHeaderSort('mtime')}
                       className="inline-flex items-center font-medium hover:text-foreground disabled:cursor-default"
                     >
@@ -228,6 +232,10 @@ export const FileEntriesTable: React.FC<Props> = ({
               {entries.map((entry) => {
                 const isSelected = selectedPaths.has(entry.path);
                 const isActive = activeFilePath === entry.path;
+                const isFileCached =
+                  entry.type !== 'dir' &&
+                  Boolean(cachedFilePathKeys?.has(remotePathKey(entry.path)));
+                const canOpenFile = !busy && (!offlineCachedMode || isFileCached);
                 const typeLabel = inferFileTypeLabel(entry.name, entry.type, t);
 
                 return (
@@ -243,7 +251,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                     onDoubleClick={() => {
                       if (entry.type === 'dir') {
                         onOpenDir(entry.path);
-                      } else if (!busy && !offlineCachedMode) {
+                      } else if (canOpenFile) {
                         onOpenFile(entry.path);
                       }
                     }}
@@ -286,7 +294,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                         <button
                           type="button"
                           data-testid={`fs-name-btn-${entry.name}`}
-                          disabled={busy || offlineCachedMode}
+                          disabled={!canOpenFile}
                           onClick={() => onOpenFile(entry.path)}
                           className="inline-flex max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary disabled:opacity-60"
                         >
@@ -358,14 +366,21 @@ export const FileEntriesTable: React.FC<Props> = ({
                       <TooltipGroupStrip className="flex items-center justify-end gap-1">
                         {entry.type !== 'dir' && (
                           <>
-                            <TooltipLabel content={t('fm.view')} disabled={!hasActiveFile}>
+                            <TooltipLabel
+                              content={
+                                offlineCachedMode && !isFileCached
+                                  ? t('fm.cached_file_not_cached')
+                                  : t('fm.view')
+                              }
+                              disabled={!hasActiveFile && !(offlineCachedMode && !isFileCached)}
+                            >
                               <Button
                                 size={hasActiveFile ? 'icon-xs' : 'xs'}
                                 variant={isActive ? 'default' : 'outline'}
                                 aria-label={t('fm.view_item_aria', { name: entry.name })}
                                 data-testid={`fs-view-${entry.name}`}
                                 onClick={() => onOpenFile(entry.path)}
-                                disabled={busy || offlineCachedMode}
+                                disabled={!canOpenFile}
                                 className={hasActiveFile ? undefined : 'h-6 px-2'}
                               >
                                 <HugeiconsIcon
@@ -373,7 +388,10 @@ export const FileEntriesTable: React.FC<Props> = ({
                                   strokeWidth={2}
                                   data-icon={hasActiveFile ? undefined : 'inline-start'}
                                 />
-                                {!hasActiveFile && t('fm.view')}
+                                {!hasActiveFile &&
+                                  (offlineCachedMode && isFileCached
+                                    ? t('fm.cached_badge')
+                                    : t('fm.view'))}
                               </Button>
                             </TooltipLabel>
                             <TooltipLabel content={t('fm.save_workspace_title')}>
@@ -582,7 +600,7 @@ export const FileEntriesTable: React.FC<Props> = ({
             </TableBody>
           </Table>
         </TooltipGroup>
-      </div>
+      </ScrollArea>
 
       {/* Fixed Footer Pagination */}
       {listing && (

@@ -18,6 +18,13 @@ import { TerminalWireframe } from '@/components/empty/EmptyWireframes';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import {
+  ScrollArea,
+  collectDomSearchMatches,
+  scrollElementIntoViewport,
+  type ScrollLandmark,
+  type ScrollSearchMatch,
+} from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
@@ -26,6 +33,7 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { saveFileWithPicker } from '@/lib/saveFile';
+import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
 import type {
   CmdExecEncoding,
   CmdExecHistoryEntry,
@@ -257,9 +265,8 @@ export const TerminalView: React.FC<Props> = ({
   const [loadedSiteId, setLoadedSiteId] = useState<string | undefined>(() => session?.loadedSiteId);
   const [historyLoading, setHistoryLoading] = useState(
     () =>
-      !site.archived_at &&
+      (!site.archived_at || offlineCachedMode) &&
       site.runtime !== 'asp' &&
-      !offlineCachedMode &&
       session?.loadedSiteId !== site.id
   );
   const [clearingHistory, setClearingHistory] = useState(false);
@@ -296,7 +303,7 @@ export const TerminalView: React.FC<Props> = ({
   }, [site.id, defaultCwd]);
 
   useEffect(() => {
-    if (site.archived_at || site.runtime === 'asp' || offlineCachedMode) {
+    if ((site.archived_at && !offlineCachedMode) || site.runtime === 'asp') {
       setHistoryLoading(false);
       return;
     }
@@ -460,6 +467,79 @@ export const TerminalView: React.FC<Props> = ({
     });
   }, [entries, outputFilter]);
 
+  const hasFilter = outputFilter.trim().length > 0;
+  const effectiveClearAnchor =
+    !hasFilter && clearAnchorIndex > 0 && clearAnchorIndex <= entries.length ? clearAnchorIndex : 0;
+  const entriesBeforeClear = effectiveClearAnchor > 0 ? entries.slice(0, effectiveClearAnchor) : [];
+  const entriesAfterClear = effectiveClearAnchor > 0 ? entries.slice(effectiveClearAnchor) : [];
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const [landmarks, setLandmarks] = useState<ScrollLandmark[]>([]);
+  const [searchMatches, setSearchMatches] = useState<ScrollSearchMatch[]>([]);
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+  }, [outputFilter, displayedEntries.length]);
+
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+
+    const collect = () => {
+      const cards = Array.from(viewport.querySelectorAll<HTMLElement>('[data-terminal-entry-id]'));
+      const totalHeight = Math.max(1, viewport.scrollHeight);
+      const vRect = viewport.getBoundingClientRect();
+      const zoom = getEffectiveCssZoom();
+
+      const nextLandmarks: ScrollLandmark[] = cards.map((cardEl) => {
+        const id = cardEl.getAttribute('data-terminal-entry-id') ?? '';
+        const title = cardEl.getAttribute('data-terminal-entry-cmd') ?? '';
+        const preview = cardEl.getAttribute('data-terminal-entry-preview') ?? '';
+        const tag = cardEl.getAttribute('data-terminal-entry-tag') ?? undefined;
+        const cRect = cardEl.getBoundingClientRect();
+        const absTop = (cRect.top - vRect.top) / zoom + viewport.scrollTop;
+        return {
+          id: `term-${id}`,
+          ratio: absTop / totalHeight,
+          topPx: absTop,
+          title,
+          preview,
+          tag: tag || undefined,
+          onSelect: () => {
+            scrollElementIntoViewport(viewport, cardEl, { topOffsetPx: 24, durationMs: 320 });
+          },
+        };
+      });
+      setLandmarks(nextLandmarks);
+
+      if (hasFilter) {
+        const nextMatches = collectDomSearchMatches(
+          viewport,
+          'mark[data-scroll-match="true"]',
+          activeMatchIdx,
+          (idx) => setActiveMatchIdx(idx),
+          (el) =>
+            el.closest('[data-terminal-match-tag]')?.getAttribute('data-terminal-match-tag') ??
+            undefined
+        );
+        setSearchMatches(nextMatches);
+      } else {
+        setSearchMatches([]);
+      }
+    };
+
+    const rafId = requestAnimationFrame(collect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(collect);
+      ro.observe(viewport);
+      if (viewport.firstElementChild) ro.observe(viewport.firstElementChild);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [displayedEntries, entries, effectiveClearAnchor, hasFilter, activeMatchIdx]);
+
   function handleAbortCommand() {
     execAbortRef.current?.abort();
   }
@@ -491,7 +571,7 @@ export const TerminalView: React.FC<Props> = ({
     }
   }
 
-  if (site.archived_at) {
+  if (site.archived_at && !offlineCachedMode) {
     return (
       <EmptyState
         size="page"
@@ -538,31 +618,6 @@ export const TerminalView: React.FC<Props> = ({
     );
   }
 
-  if (offlineCachedMode) {
-    return (
-      <EmptyState
-        size="page"
-        data-testid="terminal-offline-notice"
-        icon={{ name: 'offline', tone: 'accent' }}
-        title={t('empty.offline_tool', { tool: t('nav.terminal') })}
-        description={t('empty.offline_tool_desc')}
-        actions={
-          onReconnect
-            ? [
-                {
-                  label: t('ws.reconnect'),
-                  onClick: onReconnect,
-                  variant: 'secondary',
-                  icon: RefreshIcon,
-                  busy: reconnecting,
-                },
-              ]
-            : undefined
-        }
-      />
-    );
-  }
-
   // Prevent WKWebView mousedown blur from interfering while the prompt input is focused.
   function preservePromptFocusOnMouseDown(e: React.MouseEvent<HTMLButtonElement>) {
     if (e.button === 0) {
@@ -590,7 +645,7 @@ export const TerminalView: React.FC<Props> = ({
   }
 
   async function handleClearHistory() {
-    if (clearingHistory || entries.length === 0) return;
+    if (offlineCachedMode || clearingHistory || entries.length === 0) return;
     setClearingHistory(true);
     try {
       await api.clearCmdExecHistory(site.id);
@@ -609,6 +664,7 @@ export const TerminalView: React.FC<Props> = ({
   }
 
   async function runCommand(rawCmd?: string) {
+    if (offlineCachedMode) return;
     const cmd = (rawCmd !== undefined ? rawCmd : cmdInput).trim();
     if (!cmd || runningRef.current) return;
 
@@ -699,20 +755,57 @@ export const TerminalView: React.FC<Props> = ({
     }
   }
 
-  const hasFilter = outputFilter.trim().length > 0;
-  const effectiveClearAnchor =
-    !hasFilter && clearAnchorIndex > 0 && clearAnchorIndex <= entries.length ? clearAnchorIndex : 0;
-  const entriesBeforeClear = effectiveClearAnchor > 0 ? entries.slice(0, effectiveClearAnchor) : [];
-  const entriesAfterClear = effectiveClearAnchor > 0 ? entries.slice(effectiveClearAnchor) : [];
+  function highlightTerminalText(text: string, query: string): React.ReactNode {
+    const trimmed = query.trim();
+    if (!trimmed) return text;
+    const lower = text.toLowerCase();
+    const q = trimmed.toLowerCase();
+    if (!lower.includes(q)) return text;
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+    let idx = lower.indexOf(q, cursor);
+    let keyIdx = 0;
+    while (idx >= 0) {
+      if (idx > cursor) parts.push(text.slice(cursor, idx));
+      parts.push(
+        <mark
+          key={keyIdx++}
+          data-scroll-match="true"
+          className="rounded bg-status-warn/30 px-0 text-foreground"
+        >
+          {text.slice(idx, idx + trimmed.length)}
+        </mark>
+      );
+      cursor = idx + trimmed.length;
+      idx = lower.indexOf(q, cursor);
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor));
+    return parts;
+  }
 
   function renderEntryCard(entry: TerminalTranscriptEntry) {
     const resp = entry.response;
     const okExit = resp && !resp.timed_out && resp.exit_code === 0;
     const combinedOutput = [resp?.stdout || '', resp?.stderr || ''].filter(Boolean).join('\n');
+    const outputLines = combinedOutput ? combinedOutput.split('\n').length : 0;
+    const entryPreview = extractSentencePreview(entry.error || combinedOutput, 40, 140);
+    const entryTag = entry.error
+      ? t('term.exit_code', { code: resp?.exit_code ?? 1 })
+      : resp && !okExit
+        ? resp.timed_out
+          ? t('term.timeout_badge')
+          : t('term.exit_code', { code: resp.exit_code })
+        : outputLines > 1
+          ? `${outputLines} lines`
+          : '';
 
     return (
       <div
         key={entry.id}
+        data-terminal-entry-id={entry.id}
+        data-terminal-entry-cmd={`$ ${entry.cmd}`}
+        data-terminal-entry-preview={entryPreview}
+        data-terminal-entry-tag={entryTag}
         className="flex shrink-0 flex-col gap-2 rounded-md border border-border/60 bg-background/80 p-3"
         data-testid="terminal-entry"
       >
@@ -720,7 +813,9 @@ export const TerminalView: React.FC<Props> = ({
           <div className="flex min-w-0 flex-wrap items-center gap-2 select-text">
             <span className="text-primary">{entry.cwdBefore || '~'}</span>
             <span className="text-muted-foreground">$</span>
-            <span className="font-semibold text-foreground wrap-anywhere">{entry.cmd}</span>
+            <span className="font-semibold text-foreground wrap-anywhere">
+              {hasFilter ? highlightTerminalText(entry.cmd, outputFilter) : entry.cmd}
+            </span>
           </div>
           <div className="flex shrink-0 items-center gap-2 text-[10px]">
             {resp && (
@@ -797,14 +892,28 @@ export const TerminalView: React.FC<Props> = ({
         ) : (
           <>
             {resp?.stdout && (
-              <pre className="noone-log-text max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere leading-relaxed text-foreground">
-                {resp.stdout}
-              </pre>
+              <ScrollArea
+                as="pre"
+                orientation="both"
+                className="max-h-80"
+                viewportClassName="noone-log-text pr-4 pb-4 whitespace-pre-wrap wrap-anywhere leading-relaxed text-foreground"
+                viewportProps={{ 'data-terminal-match-tag': 'stdout' }}
+                padContent={false}
+              >
+                {hasFilter ? highlightTerminalText(resp.stdout, outputFilter) : resp.stdout}
+              </ScrollArea>
             )}
             {resp?.stderr && (
-              <pre className="noone-log-text max-h-60 overflow-auto rounded-sm bg-destructive/8 p-2 whitespace-pre-wrap wrap-anywhere leading-relaxed text-destructive">
-                {resp.stderr}
-              </pre>
+              <ScrollArea
+                as="pre"
+                orientation="both"
+                className="max-h-60 rounded-sm bg-destructive/8"
+                viewportClassName="noone-log-text p-2 pr-4 pb-4 whitespace-pre-wrap wrap-anywhere leading-relaxed text-destructive"
+                viewportProps={{ 'data-terminal-match-tag': 'stderr' }}
+                padContent={false}
+              >
+                {hasFilter ? highlightTerminalText(resp.stderr, outputFilter) : resp.stderr}
+              </ScrollArea>
             )}
             {resp && !resp.stdout && !resp.stderr && (
               <div className="font-sans text-[11px] italic text-muted-foreground">
@@ -920,6 +1029,7 @@ export const TerminalView: React.FC<Props> = ({
               aria-label={t('term.interpreter')}
               data-testid="terminal-interpreter-select"
               value={shell}
+              disabled={offlineCachedMode}
               onChange={(e) => setShell(e.target.value as typeof shell)}
             >
               <NativeSelectOption value="auto">
@@ -942,6 +1052,7 @@ export const TerminalView: React.FC<Props> = ({
               aria-label={t('term.encoding')}
               data-testid="terminal-encoding-select"
               value={encoding}
+              disabled={offlineCachedMode}
               onChange={(e) => setEncoding(e.target.value as TerminalEncoding)}
             >
               <NativeSelectOption value="auto">{t('term.encoding_auto_short')}</NativeSelectOption>
@@ -999,7 +1110,7 @@ export const TerminalView: React.FC<Props> = ({
             variant="ghost"
             data-testid="terminal-clear-btn"
             data-local-click-recovery="true"
-            disabled={entries.length === 0 || clearingHistory}
+            disabled={offlineCachedMode || entries.length === 0 || clearingHistory}
             onMouseDown={preservePromptFocusOnMouseDown}
             onMouseUp={(e) => handleButtonMouseUp(e, () => void handleClearHistory())}
             onClick={() => handleButtonClick(() => void handleClearHistory())}
@@ -1011,37 +1122,51 @@ export const TerminalView: React.FC<Props> = ({
       </div>
 
       {/* Quick Presets */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <span className="text-[11px] text-muted-foreground">{t('term.presets')}:</span>
-        {presets.map((p) => (
-          <button
-            key={p.cmd}
-            type="button"
-            disabled={running}
-            data-local-click-recovery="true"
-            onMouseDown={preservePromptFocusOnMouseDown}
-            onMouseUp={(e) =>
-              handleButtonMouseUp(e, () => {
-                void runCommand(p.cmd);
-              })
-            }
-            onClick={() =>
-              handleButtonClick(() => {
-                void runCommand(p.cmd);
-              })
-            }
-            className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/25 px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50"
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
+      {!offlineCachedMode && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <span className="text-[11px] text-muted-foreground">{t('term.presets')}:</span>
+          {presets.map((p) => (
+            <button
+              key={p.cmd}
+              type="button"
+              disabled={running}
+              data-local-click-recovery="true"
+              onMouseDown={preservePromptFocusOnMouseDown}
+              onMouseUp={(e) =>
+                handleButtonMouseUp(e, () => {
+                  void runCommand(p.cmd);
+                })
+              }
+              onClick={() =>
+                handleButtonClick(() => {
+                  void runCommand(p.cmd);
+                })
+              }
+              className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/25 px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50"
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {offlineCachedMode && entries.length > 0 && (
+        <div
+          data-testid="terminal-cached-notice"
+          className="shrink-0 rounded-lg border border-status-warn/30 bg-status-warn/5 px-3 py-2 text-xs text-status-warn"
+        >
+          {t('term.cached_banner', { count: entries.length })}
+        </div>
+      )}
 
       {/* Transcript Pane */}
-      <div
-        ref={scrollRef}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-2xl border border-border/70 bg-muted/20 p-4 font-mono text-xs"
-        data-testid="terminal-transcript"
+      <ScrollArea
+        className="min-h-0 flex-1 rounded-2xl border border-border/70 bg-muted/20"
+        viewportRef={scrollRef}
+        viewportClassName="flex flex-col gap-3 p-4 font-mono text-xs"
+        viewportProps={{ 'data-testid': 'terminal-transcript' }}
+        landmarks={landmarks}
+        searchMatches={searchMatches}
       >
         {historyLoading && entries.length === 0 ? (
           <div className="flex flex-1 items-center justify-center">
@@ -1051,9 +1176,22 @@ export const TerminalView: React.FC<Props> = ({
           <EmptyState
             size="page"
             className="font-sans"
-            icon={{ name: 'terminal', tone: 'accent' }}
-            title={t('term.empty_title')}
-            description={t('empty.term_desc')}
+            icon={{ name: offlineCachedMode ? 'offline' : 'terminal', tone: 'accent' }}
+            title={offlineCachedMode ? t('term.cached_empty_title') : t('term.empty_title')}
+            description={offlineCachedMode ? t('term.cached_empty_desc') : t('empty.term_desc')}
+            actions={
+              offlineCachedMode && onReconnect
+                ? [
+                    {
+                      label: t('ws.reconnect'),
+                      onClick: onReconnect,
+                      variant: 'secondary',
+                      icon: RefreshIcon,
+                      busy: reconnecting,
+                    },
+                  ]
+                : undefined
+            }
           />
         ) : displayedEntries.length === 0 ? (
           <EmptyState
@@ -1106,7 +1244,7 @@ export const TerminalView: React.FC<Props> = ({
             <span>{t('term.running')}</span>
           </div>
         )}
-      </div>
+      </ScrollArea>
 
       {/* Prompt Bar */}
       <form
@@ -1132,9 +1270,11 @@ export const TerminalView: React.FC<Props> = ({
             value={cmdInput}
             onChange={(e) => setCmdInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={running}
-            placeholder={t('term.placeholder')}
-            autoFocus
+            disabled={running || offlineCachedMode}
+            placeholder={
+              offlineCachedMode ? t('term.cached_input_placeholder') : t('term.placeholder')
+            }
+            autoFocus={!offlineCachedMode}
           />
         </InputGroup>
         {running && (
@@ -1153,7 +1293,7 @@ export const TerminalView: React.FC<Props> = ({
           size="sm"
           data-testid="terminal-run-btn"
           data-local-click-recovery="true"
-          disabled={running || !cmdInput.trim()}
+          disabled={offlineCachedMode || running || !cmdInput.trim()}
           onMouseDown={preservePromptFocusOnMouseDown}
           onMouseUp={(e) =>
             handleButtonMouseUp(e, () => {

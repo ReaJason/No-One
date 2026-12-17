@@ -53,6 +53,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
+import { PageScrollBar, ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipGroup, TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import {
@@ -631,11 +632,12 @@ function MainControlWindow({
   }, [refreshAll, refreshDesktopWindows, probeBrowserSiteWindows]);
 
   const handleEnterSite = useCallback(
-    async (site: Site, targetTab?: SiteTab) => {
+    async (site: Site, targetTab?: SiteTab, mode?: 'cached') => {
       try {
         const res = await openSiteManagementWindow(site, {
           desktopMode: isDesktopWindow,
           tab: targetTab,
+          mode,
         });
         if (res.blocked) {
           pushToast(
@@ -860,7 +862,7 @@ function MainControlWindow({
             onDropSiteToGroup={handleDropSiteToGroup}
           />
 
-          <SidebarGroup>
+          <SidebarGroup data-scroll-group={t('nav.access_data')}>
             <SidebarGroupLabel>{t('nav.access_data')}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
@@ -981,6 +983,7 @@ function MainControlWindow({
           isSettingsView && 'h-[calc(100svh/var(--noone-css-zoom,1))] overflow-hidden'
         )}
       >
+        <PageScrollBar enabled={!isSettingsView} topOffset={48} />
         <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
           <div className="flex min-w-0 items-center gap-3">
             <SidebarTrigger />
@@ -1508,9 +1511,15 @@ function SessionTokenGuide({
 
           <div className="flex flex-col gap-2">
             <span className="font-medium text-foreground">{t('auth.option2_title')}</span>
-            <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] text-foreground">
+            <ScrollArea
+              as="pre"
+              orientation="horizontal"
+              className="rounded-md border border-border bg-muted/40"
+              viewportClassName="p-3 pb-4 font-mono text-[11px] text-foreground"
+              padContent={false}
+            >
               ./bin/noone-desktop -headless -workspace /tmp/noone-ws -static-dir frontend/dist
-            </pre>
+            </ScrollArea>
             <p className="text-muted-foreground">{t('auth.option2_desc')}</p>
           </div>
         </div>

@@ -595,24 +595,31 @@ export function useSyncedProxyPresets() {
 export function buildSiteWindowUrl(
   siteId: string,
   tab?: SiteTab,
-  filesView?: FileManagerSubView
+  filesView?: FileManagerSubView,
+  mode?: 'cached'
 ): string {
   const base = `/sites/${encodeURIComponent(siteId)}`;
-  if (!tab) return base;
-  const params = new URLSearchParams({ tab });
-  if (tab === 'files' && filesView === 'transfers') {
-    params.set('view', 'transfers');
+  const params = new URLSearchParams();
+  if (tab) {
+    params.set('tab', tab);
+    if (tab === 'files' && filesView === 'transfers') {
+      params.set('view', 'transfers');
+    }
   }
-  return `${base}?${params.toString()}`;
+  if (mode === 'cached') {
+    params.set('mode', 'cached');
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 export async function openSiteManagementWindow(
   site: Pick<Site, 'id'>,
-  options: { desktopMode?: boolean; tab?: SiteTab } = {}
+  options: { desktopMode?: boolean; tab?: SiteTab; mode?: 'cached' } = {}
 ): Promise<{ url: string; blocked: boolean }> {
-  const url = buildSiteWindowUrl(site.id, options.tab);
+  const url = buildSiteWindowUrl(site.id, options.tab, undefined, options.mode);
   if (options.desktopMode) {
-    await api.openSiteWindow(site.id, options.tab);
+    await api.openSiteWindow(site.id, options.tab, options.mode);
     return { url, blocked: false };
   }
   const win = window.open(url, `noone-site-${site.id}`);

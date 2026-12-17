@@ -4,6 +4,7 @@ import {
   ArchiveIcon,
   ArrowUpRight01Icon,
   Copy01Icon,
+  Database01Icon,
   Delete02Icon,
   Folder01Icon,
   InboxIcon,
@@ -94,6 +95,7 @@ interface Props {
   onToggleSiteSelection: (siteId: string, checked: boolean) => void;
   onInspectSite: (site: Site) => void;
   onEnterSite: (site: Site) => void;
+  onEnterSiteCached: (site: Site) => void;
   onSelectGroup: (groupId: string) => void;
   onCopyEndpoint: (endpoint: string) => void;
   onPingSite: (site: Site) => void;
@@ -120,6 +122,7 @@ export const SitesTable: React.FC<Props> = ({
   onToggleSiteSelection,
   onInspectSite,
   onEnterSite,
+  onEnterSiteCached,
   onSelectGroup,
   onCopyEndpoint,
   onPingSite,
@@ -470,7 +473,14 @@ export const SitesTable: React.FC<Props> = ({
                           </DropdownMenuTrigger>
                         </TooltipLabel>
                       )}
-                      <DropdownMenuContent align="end" className="w-40">
+                      <DropdownMenuContent align="end" className="w-44">
+                        <DropdownMenuItem
+                          data-testid={`open-cached-site-${st.id}`}
+                          onClick={() => onEnterSiteCached(st)}
+                        >
+                          <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
+                          {t('sites.open_cached_mode')}
+                        </DropdownMenuItem>
                         {canPing && (
                           <DropdownMenuItem
                             data-testid={`ping-site-${st.id}`}

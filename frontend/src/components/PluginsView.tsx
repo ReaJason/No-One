@@ -42,6 +42,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
@@ -55,8 +56,14 @@ import {
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
+import { formatLocalDateTime } from '@/lib/time';
 import { isSiteNonBodyCarrier } from '@/lib/trafficProfile';
-import type { PluginExecResponse, Site, SitePluginsResponse } from '@/types';
+import type {
+  PluginActionHistoryEntry,
+  PluginExecResponse,
+  Site,
+  SitePluginsResponse,
+} from '@/types';
 
 interface Props {
   site: Site;
@@ -103,6 +110,8 @@ export const PluginsView: React.FC<Props> = ({
 }) => {
   const { t, locale } = useI18n();
   const [data, setData] = useState<SitePluginsResponse | null>(null);
+  const [cachedSnapshotAt, setCachedSnapshotAt] = useState<string>('');
+  const [actionHistory, setActionHistory] = useState<PluginActionHistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState('');
   const showRefreshSpin = useDelayedLoading(loading);
@@ -133,16 +142,42 @@ export const PluginsView: React.FC<Props> = ({
   const [invoking, setInvoking] = useState(false);
   const showInvokeSpinner = useDelayedLoading(invoking);
 
+  const loadPluginsCache = useCallback(async () => {
+    try {
+      const cache = await api.getSitePluginsCache(site.id);
+      setActionHistory(cache.history ?? []);
+      if (cache.snapshot) {
+        setCachedSnapshotAt(cache.snapshot.cached_at);
+        if (offlineCachedMode) {
+          setData(cache.snapshot.snapshot);
+        }
+      } else if (offlineCachedMode) {
+        setData(null);
+        setCachedSnapshotAt('');
+      }
+    } catch {
+      // non-blocking cache fetch
+    }
+  }, [offlineCachedMode, site.id]);
+
   const loadPlugins = useCallback(
     async (showSpinner = false) => {
-      if (site.archived_at || offlineCachedMode) {
+      if (site.archived_at && !offlineCachedMode) {
+        setLoading(false);
+        return;
+      }
+      if (offlineCachedMode) {
+        if (showSpinner) setLoading(true);
+        await loadPluginsCache();
+        setErrorRaw(null);
         setLoading(false);
         return;
       }
       if (showSpinner) setLoading(true);
       try {
-        const res = await api.listSitePlugins(site.id);
+        const [res] = await Promise.all([api.listSitePlugins(site.id), loadPluginsCache()]);
         setData(res);
+        setCachedSnapshotAt('');
         setErrorRaw(null);
       } catch (err) {
         setErrorRaw(err);
@@ -150,16 +185,18 @@ export const PluginsView: React.FC<Props> = ({
         setLoading(false);
       }
     },
-    [offlineCachedMode, site.archived_at, site.id]
+    [loadPluginsCache, offlineCachedMode, site.archived_at, site.id]
   );
 
   useEffect(() => {
     setData(null);
+    setCachedSnapshotAt('');
+    setActionHistory([]);
     setErrorRaw(null);
     void loadPlugins(true);
   }, [loadPlugins]);
 
-  if (site.archived_at) {
+  if (site.archived_at && !offlineCachedMode) {
     return (
       <EmptyState
         size="page"
@@ -182,13 +219,14 @@ export const PluginsView: React.FC<Props> = ({
     );
   }
 
-  if (offlineCachedMode) {
+  if (offlineCachedMode && !loading && !data && actionHistory.length === 0) {
     return (
       <EmptyState
         size="page"
+        data-testid="plugins-cached-empty"
         icon={{ name: 'offline', tone: 'accent' }}
-        title={t('empty.offline_tool', { tool: t('nav.plugins') })}
-        description={t('empty.offline_tool_desc')}
+        title={t('plugins.cached_empty_title')}
+        description={t('plugins.cached_empty_desc')}
         actions={
           onReconnect
             ? [
@@ -346,9 +384,27 @@ export const PluginsView: React.FC<Props> = ({
       await loadPlugins(false);
     } catch (err) {
       setInvokeError(formatErrorHint(err));
+      void loadPluginsCache();
     } finally {
       setInvoking(false);
     }
+  }
+
+  async function handleClearPluginsCache() {
+    if (offlineCachedMode) return;
+    try {
+      await api.clearSitePluginsCache(site.id);
+      setActionHistory([]);
+      setCachedSnapshotAt('');
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
+  }
+
+  function actionLabel(action: string): string {
+    if (action === 'load') return t('plugins.history_action_load');
+    if (action === 'unload') return t('plugins.history_action_unload');
+    return t('plugins.history_action_exec');
   }
 
   return (
@@ -366,6 +422,18 @@ export const PluginsView: React.FC<Props> = ({
       )}
 
       {error && data && <ErrorFeedbackPanel error={error} compact />}
+
+      {offlineCachedMode && cachedSnapshotAt && (
+        <Alert
+          className="border-status-warn/40 bg-status-warn/5"
+          data-testid="plugins-cached-notice"
+        >
+          <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-status-warn" />
+          <AlertDescription className="text-xs text-status-warn">
+            {t('plugins.cached_snapshot_at', { time: formatLocalDateTime(cachedSnapshotAt) })}
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Top Capacity Strip & Actions */}
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -433,7 +501,7 @@ export const PluginsView: React.FC<Props> = ({
             size="sm"
             variant="outline"
             data-testid="plugins-refresh-btn"
-            disabled={loading || Boolean(busyKey)}
+            disabled={offlineCachedMode || loading || Boolean(busyKey)}
             onClick={() => loadPlugins(true)}
           >
             <HugeiconsIcon
@@ -444,7 +512,7 @@ export const PluginsView: React.FC<Props> = ({
             />
             {t('plugins.refresh')}
           </Button>
-          {!isEphemeral && (
+          {!offlineCachedMode && !isEphemeral && (
             <Button
               size="sm"
               variant="outline"
@@ -456,7 +524,7 @@ export const PluginsView: React.FC<Props> = ({
               {t('plugins.load_custom')}
             </Button>
           )}
-          {!isEphemeral && (data?.cache_count ?? 0) > 0 && (
+          {!offlineCachedMode && !isEphemeral && (data?.cache_count ?? 0) > 0 && (
             <Button
               size="sm"
               variant="destructive"
@@ -527,7 +595,7 @@ export const PluginsView: React.FC<Props> = ({
                       {b.supported && b.size_bytes > 0 ? ` · ${formatBytes(b.size_bytes)}` : ''}
                     </span>
                     <div className="flex items-center gap-2">
-                      {b.supported && !isEphemeral && !b.loaded && (
+                      {!offlineCachedMode && b.supported && !isEphemeral && !b.loaded && (
                         <Button
                           size="xs"
                           variant="outline"
@@ -539,7 +607,7 @@ export const PluginsView: React.FC<Props> = ({
                           {t('plugins.stage')}
                         </Button>
                       )}
-                      {b.supported && !isEphemeral && b.loaded && (
+                      {!offlineCachedMode && b.supported && !isEphemeral && b.loaded && (
                         <Button
                           size="xs"
                           variant="ghost"
@@ -587,7 +655,7 @@ export const PluginsView: React.FC<Props> = ({
             icon={{ name: 'puzzle', tone: isEphemeral ? 'neutral' : 'accent' }}
             title={t('plugins.empty_cached')}
             actions={
-              !isEphemeral
+              !offlineCachedMode && !isEphemeral
                 ? [
                     {
                       label: t('plugins.load_custom'),
@@ -641,7 +709,7 @@ export const PluginsView: React.FC<Props> = ({
                         size="xs"
                         variant="outline"
                         data-testid={`invoke-plugin-${p.PluginID}`}
-                        disabled={Boolean(busyKey)}
+                        disabled={offlineCachedMode || Boolean(busyKey)}
                         onClick={() => openInvokeModal(p.PluginID, p.PluginVer)}
                       >
                         <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
@@ -651,7 +719,7 @@ export const PluginsView: React.FC<Props> = ({
                         size="xs"
                         variant="destructive-ghost"
                         data-testid={`unload-plugin-${p.PluginID}`}
-                        disabled={Boolean(busyKey)}
+                        disabled={offlineCachedMode || Boolean(busyKey)}
                         onClick={() => setUnloadTarget(p.PluginID)}
                       >
                         {t('plugins.unload')}
@@ -662,6 +730,133 @@ export const PluginsView: React.FC<Props> = ({
               ))}
             </TableBody>
           </Table>
+        )}
+      </section>
+
+      {/* Plugin Action & Invocation History */}
+      <section className="flex flex-col gap-3" data-testid="plugins-action-history">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="font-heading text-sm font-semibold text-foreground">
+              <ZhHeadingText>{t('plugins.history_title')}</ZhHeadingText>
+            </h2>
+            {actionHistory.length > 0 && (
+              <span className="font-mono text-xs text-muted-foreground">
+                {t('plugins.history_count', { count: actionHistory.length })}
+              </span>
+            )}
+          </div>
+          {!offlineCachedMode && actionHistory.length > 0 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="plugins-clear-cache-btn"
+              onClick={() => void handleClearPluginsCache()}
+            >
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('plugins.history_clear')}
+            </Button>
+          )}
+        </div>
+
+        {actionHistory.length === 0 ? (
+          <div className="rounded-xl border border-border/70 bg-muted/20 px-4 py-4 text-xs text-muted-foreground">
+            {t('plugins.history_empty')}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {actionHistory.map((item) => (
+              <div
+                key={item.id}
+                data-testid="plugins-history-entry"
+                className="flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/20 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={cn(
+                        'rounded-sm px-2 py-1 font-mono text-[10px] font-medium',
+                        item.error_message
+                          ? 'bg-destructive/15 text-destructive'
+                          : item.action === 'exec'
+                            ? 'bg-primary/15 text-primary'
+                            : item.action === 'load'
+                              ? 'bg-status-ok/15 text-status-ok'
+                              : 'bg-status-warn/15 text-status-warn'
+                      )}
+                    >
+                      {actionLabel(item.action)}
+                    </span>
+                    <code className="font-mono text-xs font-semibold text-foreground select-text">
+                      {item.plugin_id}
+                    </code>
+                    {item.plugin_ver && (
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        v{item.plugin_ver}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                    <span className="tabular-nums">{item.duration_ms} ms</span>
+                    <span>{formatLocalDateTime(item.created_at)}</span>
+                  </div>
+                </div>
+
+                {item.request && Object.keys(item.request).length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {t('plugins.history_request')}
+                    </span>
+                    <ScrollArea
+                      as="pre"
+                      orientation="both"
+                      className="max-h-40 rounded-md bg-background/80"
+                      viewportClassName="noone-log-text p-2 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
+                      padContent={false}
+                    >
+                      {JSON.stringify(item.request, null, 2)}
+                    </ScrollArea>
+                  </div>
+                )}
+
+                {item.error_message ? (
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] font-medium text-destructive">
+                      {t('plugins.history_error')}
+                    </span>
+                    <ScrollArea
+                      as="pre"
+                      orientation="both"
+                      className="max-h-40 rounded-md bg-destructive/10"
+                      viewportClassName="noone-log-text p-2 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-destructive"
+                      padContent={false}
+                    >
+                      {item.error_message}
+                    </ScrollArea>
+                  </div>
+                ) : (
+                  item.response &&
+                  Object.keys(item.response).length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        {t('plugins.history_response')}
+                      </span>
+                      <ScrollArea
+                        as="pre"
+                        orientation="both"
+                        className="max-h-60 rounded-md bg-background/80"
+                        viewportClassName="noone-log-text p-2 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
+                        padContent={false}
+                      >
+                        {JSON.stringify(item.response, null, 2)}
+                      </ScrollArea>
+                    </div>
+                  )
+                )}
+              </div>
+            ))}
+          </div>
         )}
       </section>
 
@@ -779,10 +974,7 @@ export const PluginsView: React.FC<Props> = ({
           if (!open) setInvokeTarget(null);
         }}
       >
-        <DialogContent
-          className="max-h-[88vh] overflow-y-auto sm:max-w-lg"
-          data-testid="invoke-plugin-modal"
-        >
+        <DialogContent className="max-h-[88vh] sm:max-w-lg" data-testid="invoke-plugin-modal">
           <DialogHeader>
             <DialogTitle className="font-mono text-sm">
               {t('plugins.invoke_modal_title')} · {invokeTarget?.id}@{invokeTarget?.ver}
@@ -858,9 +1050,15 @@ export const PluginsView: React.FC<Props> = ({
                     {t('plugins.result_keys', { count: Object.keys(invokeResult.result).length })}
                   </span>
                 </div>
-                <pre className="max-h-60 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                <ScrollArea
+                  as="pre"
+                  orientation="both"
+                  className="max-h-60 rounded-md bg-muted/40"
+                  viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
+                  padContent={false}
+                >
                   {JSON.stringify(invokeResult.result, null, 2)}
-                </pre>
+                </ScrollArea>
               </div>
             )}
 

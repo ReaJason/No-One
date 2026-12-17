@@ -30,9 +30,16 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { usePageScrollRegistry } from '@/components/ui/page-scroll-context';
+import {
+  ScrollArea,
+  scrollDocumentToElement,
+  type ScrollLandmark,
+} from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
 import {
   Table,
   TableBody,
@@ -840,9 +847,9 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="max-h-60 overflow-auto">
+        <ScrollArea orientation="both" className="max-h-60" viewportClassName="pr-4 pb-4">
           {rows.length > 0 ? (
-            <Table>
+            <Table containerClassName="overflow-visible">
               <TableBody>
                 {rows.map((ni) => (
                   <TableRow key={ni.name}>
@@ -887,7 +894,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
           ) : (
             <EmptyState size="row" className="px-0" title={t('diag.no_interfaces')} />
           )}
-        </div>
+        </ScrollArea>
 
         {hasHttpMeta && (
           <div className="flex flex-col gap-1 pt-1 font-mono text-[11px] text-muted-foreground">
@@ -927,7 +934,22 @@ const FileSystemWidget = memo(function FileSystemWidget({
 
   const processed = useMemo(() => {
     const fsMounts = data.filesystem?.mounts ?? [];
-    return fsMounts
+    const merged: Array<{
+      path: string;
+      total_bytes?: number;
+      free_bytes?: number;
+      writable?: boolean;
+    }> = [...fsMounts];
+    const seen = new Set(fsMounts.map((m) => m.path.trim().replace(/\//g, '\\').toLowerCase()));
+    for (const root of data.filesystem?.file_roots ?? []) {
+      const clean = root.trim();
+      if (!clean) continue;
+      const key = clean.replace(/\//g, '\\').toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({ path: clean });
+    }
+    return merged
       .map((m) => {
         const total = m.total_bytes ?? 0;
         const free = m.free_bytes ?? 0;
@@ -939,7 +961,8 @@ const FileSystemWidget = memo(function FileSystemWidget({
         const aHas = a.total > 0 ? 1 : 0;
         const bHas = b.total > 0 ? 1 : 0;
         if (aHas !== bHas) return bHas - aHas;
-        return b.total - a.total;
+        if (a.total !== b.total) return b.total - a.total;
+        return a.path.localeCompare(b.path, undefined, { sensitivity: 'base' });
       });
   }, [data.filesystem]);
 
@@ -955,7 +978,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
       </div>
 
       <div className="flex flex-col gap-3">
-        <div className="flex max-h-56 flex-col gap-3 overflow-y-auto pr-1">
+        <ScrollArea className="max-h-56" viewportClassName="flex flex-col gap-3 pr-4">
           {processed.length > 0 ? (
             processed.map((m) => {
               const barColorClass =
@@ -1001,7 +1024,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
           ) : (
             <EmptyState size="row" className="px-0" title={t('diag.no_mounts')} />
           )}
-        </div>
+        </ScrollArea>
 
         {fs.known_log_dirs && fs.known_log_dirs.length > 0 && (
           <div className="flex flex-wrap gap-3 pt-1">
@@ -1177,11 +1200,14 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
       {ext?.modules &&
         ext.modules.length > 0 &&
         (filteredModules.length > 0 ? (
-          <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-1 overflow-y-auto pt-1 font-mono text-xs text-muted-foreground">
+          <ScrollArea
+            className="max-h-48"
+            viewportClassName="flex flex-wrap gap-x-4 gap-y-1 pt-1 pr-4 font-mono text-xs text-muted-foreground"
+          >
             {filteredModules.map((m) => (
               <span key={m}>{m}</span>
             ))}
-          </div>
+          </ScrollArea>
         ) : (
           <EmptyState
             size="row"
@@ -1581,8 +1607,70 @@ export const DiagnosticsView: React.FC<Props> = ({
     pushToast(t('diag.toast_exported', { filename }), 'success');
   }
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pageScrollRegistry = usePageScrollRegistry();
+
+  useEffect(() => {
+    if (!pageScrollRegistry) return;
+    const root = rootRef.current;
+    if (!root) {
+      pageScrollRegistry.setLandmarks([]);
+      return;
+    }
+
+    const collect = () => {
+      const headings = Array.from(root.querySelectorAll<HTMLElement>('h2'));
+      if (headings.length === 0) {
+        pageScrollRegistry.setLandmarks([]);
+        return;
+      }
+      const docEl = document.scrollingElement ?? document.documentElement;
+      const totalHeight = Math.max(1, docEl.scrollHeight);
+      const zoom = getEffectiveCssZoom();
+      const items: ScrollLandmark[] = headings.map((heading, idx) => {
+        const rect = heading.getBoundingClientRect();
+        const absTop = rect.top / zoom + docEl.scrollTop;
+        const section = heading.closest('section') ?? heading.parentElement;
+        const title = (heading.textContent ?? '').trim();
+        let preview = '';
+        if (section) {
+          const rawSectionText = (section.textContent ?? '').replace(/\s+/g, ' ').trim();
+          const bodyText = rawSectionText.startsWith(title)
+            ? rawSectionText.slice(title.length).trim()
+            : rawSectionText;
+          preview = extractSentencePreview(bodyText, 40, 140);
+        }
+        return {
+          id: `diag-section-${idx}`,
+          ratio: absTop / totalHeight,
+          topPx: absTop,
+          title,
+          preview,
+          onSelect: () => {
+            scrollDocumentToElement(heading, 72);
+          },
+        };
+      });
+      pageScrollRegistry.setLandmarks(items);
+    };
+
+    const rafId = requestAnimationFrame(collect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(collect);
+      ro.observe(root);
+    }
+    window.addEventListener('resize', collect, { passive: true });
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', collect);
+      pageScrollRegistry.setLandmarks([]);
+    };
+  }, [pageScrollRegistry, activeSnap?.run_id, activeTab, compareMode, parsedBody]);
+
   return (
-    <div className="flex flex-col gap-6" data-testid="diagnostics-view">
+    <div ref={rootRef} className="flex flex-col gap-6" data-testid="diagnostics-view">
       {archived && (
         <Alert>
           <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} />
@@ -1936,8 +2024,8 @@ export const DiagnosticsView: React.FC<Props> = ({
                 ) : snapshotDiffRows.length === 0 ? (
                   <EmptyState size="row" title={t('diag.diff_none')} />
                 ) : (
-                  <div className="max-h-64 overflow-auto">
-                    <Table>
+                  <ScrollArea orientation="both" className="max-h-64" viewportClassName="pr-4 pb-4">
+                    <Table containerClassName="overflow-visible">
                       <TableHeader>
                         <TableRow className="hover:bg-transparent">
                           <TableHead className="pl-2">{t('diag.diff_col_field')}</TableHead>
@@ -1961,7 +2049,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                         ))}
                       </TableBody>
                     </Table>
-                  </div>
+                  </ScrollArea>
                 )}
               </section>
             )}
@@ -2039,9 +2127,15 @@ export const DiagnosticsView: React.FC<Props> = ({
                       {t('diag.copy_json')}
                     </Button>
                   </div>
-                  <pre className="max-h-96 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed text-foreground">
+                  <ScrollArea
+                    as="pre"
+                    orientation="both"
+                    className="max-h-96 rounded-md bg-muted/35"
+                    viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
+                    padContent={false}
+                  >
                     {prettyRawJson}
-                  </pre>
+                  </ScrollArea>
                 </div>
               </TabsContent>
             </Tabs>
@@ -2072,12 +2166,16 @@ export const DiagnosticsView: React.FC<Props> = ({
                 </Button>
               </div>
               {activeSnap.summary_text?.trim() ? (
-                <pre
-                  className="max-h-56 overflow-auto rounded-md bg-muted/35 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
-                  data-testid="ai-summary-box"
+                <ScrollArea
+                  as="pre"
+                  orientation="both"
+                  className="max-h-56 rounded-md bg-muted/35"
+                  viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
+                  viewportProps={{ 'data-testid': 'ai-summary-box' }}
+                  padContent={false}
                 >
                   {activeSnap.summary_text}
-                </pre>
+                </ScrollArea>
               ) : (
                 <div className="rounded-md bg-muted/35" data-testid="ai-summary-box">
                   <EmptyState size="row" title={t('empty.diag_no_summary')} />

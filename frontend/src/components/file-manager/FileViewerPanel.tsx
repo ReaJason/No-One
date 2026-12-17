@@ -33,6 +33,12 @@ import {
 } from '@/components/file-manager/viewerUtils';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import {
+  ScrollArea,
+  collectDomSearchMatches,
+  scrollElementIntoViewport,
+  type ScrollSearchMatch,
+} from '@/components/ui/scroll-area';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
@@ -44,10 +50,16 @@ import { DisabledTooltipWrapper, TooltipGroup, TooltipLabel } from '@/components
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import type { FsReadResponse } from '@/types';
+import { formatLocalDateTime } from '@/lib/time';
+import type { CachedFSFileEntry, FsReadResponse } from '@/types';
 
 interface Props {
   activeFile: FsReadResponse;
+  offlineCachedMode?: boolean;
+  cachedAt?: string | null;
+  cachedChunks?: CachedFSFileEntry[];
+  activeCachedChunkId?: string;
+  onSelectCachedChunk?: (chunkId: string) => void;
   readMode: FileReadMode;
   bytesChunkLimit: number;
   linesChunkLimit: number;
@@ -76,6 +88,11 @@ interface Props {
 
 export const FileViewerPanel: React.FC<Props> = ({
   activeFile,
+  offlineCachedMode = false,
+  cachedAt = null,
+  cachedChunks = [],
+  activeCachedChunkId = '',
+  onSelectCachedChunk,
   readMode,
   bytesChunkLimit,
   linesChunkLimit,
@@ -194,6 +211,94 @@ export const FileViewerPanel: React.FC<Props> = ({
     [activeFile.content_text, pagination.effectiveMode, activeFile.offset, previewSearch]
   );
 
+  const [activePreviewMatchIdx, setActivePreviewMatchIdx] = useState(0);
+  const [previewScrollMatches, setPreviewScrollMatches] = useState<ScrollSearchMatch[]>([]);
+  const trimmedPreviewSearch = previewSearch.trim();
+
+  useEffect(() => {
+    setActivePreviewMatchIdx(0);
+  }, [trimmedPreviewSearch, activeFile.resolved_path, activeFile.offset]);
+
+  useEffect(() => {
+    const vp = textScrollRef.current;
+    if (!vp || !trimmedPreviewSearch || previewLines.length === 0) {
+      setPreviewScrollMatches([]);
+      return;
+    }
+
+    const collect = () => {
+      const next = collectDomSearchMatches(
+        vp,
+        'mark[data-scroll-match="true"]',
+        activePreviewMatchIdx,
+        (idx) => setActivePreviewMatchIdx(idx),
+        (el) => el.closest('[data-preview-line]')?.getAttribute('data-preview-line') ?? undefined
+      );
+      setPreviewScrollMatches(next);
+    };
+
+    const rafId = requestAnimationFrame(collect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(collect);
+      ro.observe(vp);
+      if (vp.firstElementChild) ro.observe(vp.firstElementChild);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [trimmedPreviewSearch, previewLines, activePreviewMatchIdx]);
+
+  useEffect(() => {
+    const vp = textScrollRef.current;
+    if (!vp || !trimmedPreviewSearch || previewScrollMatches.length === 0) return;
+    const clampedIdx = Math.max(
+      0,
+      Math.min(activePreviewMatchIdx, previewScrollMatches.length - 1)
+    );
+    const el = vp.querySelector<HTMLElement>(`mark[data-scroll-match-index="${clampedIdx}"]`);
+    if (el) {
+      scrollElementIntoViewport(vp, el, { targetFraction: 0.35, durationMs: 420 });
+    }
+  }, [activePreviewMatchIdx, trimmedPreviewSearch, previewScrollMatches.length]);
+
+  const previewMatchCounter = { current: 0 };
+
+  function renderPreviewLineText(text: string): React.ReactNode {
+    if (!trimmedPreviewSearch || !text) return text || ' ';
+    const lower = text.toLowerCase();
+    const q = trimmedPreviewSearch.toLowerCase();
+    if (!lower.includes(q)) return text;
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+    let idx = lower.indexOf(q, cursor);
+    let keyIdx = 0;
+    while (idx >= 0) {
+      if (idx > cursor) parts.push(text.slice(cursor, idx));
+      const matchIdx = previewMatchCounter.current++;
+      const isCurrent = matchIdx === activePreviewMatchIdx;
+      parts.push(
+        <mark
+          key={keyIdx++}
+          data-scroll-match="true"
+          data-scroll-match-index={matchIdx}
+          data-current={isCurrent ? 'true' : undefined}
+          className={cn(
+            'rounded px-0 text-foreground',
+            isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
+          )}
+        >
+          {text.slice(idx, idx + trimmedPreviewSearch.length)}
+        </mark>
+      );
+      cursor = idx + trimmedPreviewSearch.length;
+      idx = lower.indexOf(q, cursor);
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor));
+    return parts;
+  }
+
   const formattedHexDump = useMemo(() => {
     if (!activeFile.is_binary) return '';
     return formatHexAsciiDump(
@@ -309,12 +414,55 @@ export const FileViewerPanel: React.FC<Props> = ({
           </TooltipGroup>
         </div>
 
+        {offlineCachedMode && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/30 bg-status-warn/5 px-2 py-1 text-[11px] text-status-warn"
+            data-testid="fs-viewer-cached-banner"
+          >
+            <span>
+              {t('fm.cached_file_replay_banner', {
+                time: cachedAt ? formatLocalDateTime(cachedAt) : '-',
+              })}
+            </span>
+            {cachedChunks.length > 1 && onSelectCachedChunk && (
+              <NativeSelect
+                size="sm"
+                aria-label={t('fm.cached_chunk_selector')}
+                data-testid="fs-viewer-cached-chunk-select"
+                value={activeCachedChunkId}
+                onChange={(e) => onSelectCachedChunk(e.target.value)}
+                className="w-56 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-6 [&_select]:pl-2 [&_select]:font-mono [&_select]:text-[11px]"
+              >
+                {cachedChunks.map((chunk) => {
+                  const endOffset = chunk.offset + (chunk.response?.bytes_read ?? 0);
+                  const label =
+                    chunk.mode === 'lines'
+                      ? t('fm.cached_chunk_lines', {
+                          start: chunk.start_line,
+                          time: formatLocalDateTime(chunk.cached_at),
+                        })
+                      : t('fm.cached_chunk_bytes', {
+                          offset: fmtSize(chunk.offset, false),
+                          end: fmtSize(endOffset, false),
+                          time: formatLocalDateTime(chunk.cached_at),
+                        });
+                  return (
+                    <NativeSelectOption key={chunk.id} value={chunk.id}>
+                      {label}
+                    </NativeSelectOption>
+                  );
+                })}
+              </NativeSelect>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl
             size="xs"
             aria-label={t('fm.read_mode_aria')}
             value={pagination.effectiveMode}
-            disabled={busy}
+            disabled={busy || offlineCachedMode}
             onValueChange={(v) => onSwitchReadMode(v)}
           >
             <SegmentedControlItem value="bytes" data-testid="fs-mode-bytes">
@@ -327,30 +475,32 @@ export const FileViewerPanel: React.FC<Props> = ({
               <SegmentedControlItem
                 value="lines"
                 data-testid="fs-mode-lines"
-                disabled={busy || activeFile.is_binary}
+                disabled={busy || offlineCachedMode || activeFile.is_binary}
               >
                 {t('fm.lines')}
               </SegmentedControlItem>
             </DisabledTooltipWrapper>
           </SegmentedControl>
           {!activeFile.is_binary && <span aria-hidden="true" className="h-4 w-px bg-border" />}
-          {!activeFile.is_binary && activeFile.file_size > BYTES_CHUNK_LIMIT_DEFAULT && (
-            <TooltipLabel
-              content={t('fm.tail_chunk_title', { size: fmtSize(bytesChunkLimit, false) })}
-              side="bottom"
-            >
-              <Button
-                size="xs"
-                variant="ghost"
-                data-testid="fs-tail-btn"
-                onClick={onTailFile}
-                disabled={busy}
+          {!offlineCachedMode &&
+            !activeFile.is_binary &&
+            activeFile.file_size > BYTES_CHUNK_LIMIT_DEFAULT && (
+              <TooltipLabel
+                content={t('fm.tail_chunk_title', { size: fmtSize(bytesChunkLimit, false) })}
+                side="bottom"
               >
-                {t('fm.tail_chunk')}
-              </Button>
-            </TooltipLabel>
-          )}
-          {!activeFile.is_binary && !editing && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="fs-tail-btn"
+                  onClick={onTailFile}
+                  disabled={busy}
+                >
+                  {t('fm.tail_chunk')}
+                </Button>
+              </TooltipLabel>
+            )}
+          {!offlineCachedMode && !activeFile.is_binary && !editing && (
             <TooltipLabel
               content={t('fm.toast_edit_too_large')}
               side="bottom"
@@ -444,9 +594,12 @@ export const FileViewerPanel: React.FC<Props> = ({
               </AlertDescription>
             </Alert>
             {imagePreviewUrl && binaryViewMode === 'image' ? (
-              <div
-                className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto rounded-3xl border border-border/60 bg-muted/25 p-4"
-                data-testid="fs-image-preview"
+              <ScrollArea
+                orientation="both"
+                className="min-h-0 flex-1 rounded-3xl border border-border/60 bg-muted/25"
+                viewportClassName="flex flex-col items-center justify-center gap-3 p-4"
+                viewportProps={{ 'data-testid': 'fs-image-preview' }}
+                padContent={false}
               >
                 <div className="rounded-md border border-border/70 bg-[repeating-conic-gradient(var(--muted)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] p-3">
                   <img
@@ -467,18 +620,22 @@ export const FileViewerPanel: React.FC<Props> = ({
                     {imageDims.w} × {imageDims.h} px · {fmtSize(activeFile.file_size, false)}
                   </span>
                 )}
-              </div>
+              </ScrollArea>
             ) : (
-              <pre
-                ref={hexScrollRef}
-                className={cn(
-                  'noone-log-text min-h-0 flex-1 overflow-auto rounded-md bg-muted/35 p-3 font-mono leading-relaxed text-foreground transition-opacity',
+              <ScrollArea
+                as="pre"
+                orientation="both"
+                className="min-h-0 flex-1 rounded-md bg-muted/35"
+                viewportRef={hexScrollRef}
+                viewportClassName={cn(
+                  'noone-log-text p-3 pr-4 pb-4 font-mono leading-relaxed text-foreground transition-opacity',
                   loadingFile && !editing && 'opacity-70'
                 )}
-                data-testid="fs-hex-dump"
+                viewportProps={{ 'data-testid': 'fs-hex-dump' }}
+                padContent={false}
               >
                 {formattedHexDump}
-              </pre>
+              </ScrollArea>
             )}
           </div>
         ) : editing ? (
@@ -506,15 +663,28 @@ export const FileViewerPanel: React.FC<Props> = ({
                 placeholder={t('fm.filter_lines')}
                 value={previewSearch}
                 onChange={(e) => setPreviewSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && previewScrollMatches.length > 0) {
+                    e.preventDefault();
+                    setActivePreviewMatchIdx((prev) =>
+                      e.shiftKey
+                        ? (prev - 1 + previewScrollMatches.length) % previewScrollMatches.length
+                        : (prev + 1) % previewScrollMatches.length
+                    );
+                  }
+                }}
               />
             </InputGroup>
-            <div
-              ref={textScrollRef}
-              className={cn(
-                'noone-log-text min-h-0 flex-1 overflow-auto rounded-md bg-muted/30 font-mono leading-relaxed text-foreground select-text transition-opacity',
+            <ScrollArea
+              orientation="both"
+              className="min-h-0 flex-1 rounded-md bg-muted/30"
+              viewportRef={textScrollRef}
+              viewportClassName={cn(
+                'noone-log-text pr-4 pb-4 font-mono leading-relaxed text-foreground select-text transition-opacity',
                 loadingFile && !editing && 'opacity-70'
               )}
-              data-testid="fs-file-content"
+              viewportProps={{ 'data-testid': 'fs-file-content' }}
+              searchMatches={previewScrollMatches}
             >
               {previewLines.length === 0 ? (
                 previewSearch.trim() ? (
@@ -540,18 +710,23 @@ export const FileViewerPanel: React.FC<Props> = ({
               ) : (
                 <div className="py-2">
                   {previewLines.map((ln) => (
-                    <div key={ln.num} className="flex gap-3 px-3 hover:bg-muted/60">
+                    <div
+                      key={ln.num}
+                      data-scroll-match-context="true"
+                      data-preview-line={`L${ln.num}`}
+                      className="flex gap-3 px-3 hover:bg-muted/60"
+                    >
                       <span className="min-w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-muted-foreground/50">
                         {ln.num}
                       </span>
                       <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">
-                        {ln.text || ' '}
+                        {renderPreviewLineText(ln.text)}
                       </span>
                     </div>
                   ))}
                 </div>
               )}
-            </div>
+            </ScrollArea>
           </>
         )}
       </div>
@@ -577,7 +752,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 aria-label={t('fm.chunk_size_aria')}
                 data-testid="fs-chunk-size-select"
                 value={pagination.chunkLimit}
-                disabled={busy}
+                disabled={busy || offlineCachedMode}
                 onChange={(e) => onChangeChunkLimit(Number(e.target.value))}
               >
                 {pagination.effectiveMode === 'lines'
@@ -617,7 +792,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                       : t('fm.chunk_jump_page_placeholder')
                   }
                   value={jumpInput}
-                  disabled={busy}
+                  disabled={busy || offlineCachedMode}
                   onChange={(e) => {
                     setJumpInput(e.target.value);
                     if (jumpError) setJumpError('');
@@ -628,7 +803,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                   size="xs"
                   variant="ghost"
                   data-testid="fs-chunk-jump-btn"
-                  disabled={busy}
+                  disabled={busy || offlineCachedMode}
                 >
                   {t('fm.chunk_jump_go')}
                 </Button>
@@ -654,7 +829,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                   size="xs"
                   variant="ghost"
                   data-testid="fs-read-first-btn"
-                  disabled={busy || !pagination.hasPrev}
+                  disabled={busy || offlineCachedMode || !pagination.hasPrev}
                   onClick={onLoadFirst}
                 >
                   {t('fm.load_first')}
@@ -673,7 +848,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 size="xs"
                 variant="outline"
                 data-testid="fs-read-prev-btn"
-                disabled={busy || !pagination.hasPrev}
+                disabled={busy || offlineCachedMode || !pagination.hasPrev}
                 onClick={onLoadPrev}
               >
                 <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} data-icon="inline-start" />
@@ -684,7 +859,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 size="xs"
                 variant="outline"
                 data-testid="fs-read-next-btn"
-                disabled={busy || !pagination.hasNext}
+                disabled={busy || offlineCachedMode || !pagination.hasNext}
                 onClick={onLoadNext}
               >
                 {t('fm.load_next')}

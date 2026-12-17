@@ -602,13 +602,24 @@ http.createServer((req, res) => mw(req, res, () => {
     expect((await clearHistoryPromise).ok()).toBeTruthy();
     await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(0);
 
-    // Return to procnet tab and wait for its auto-collection to settle before locale sync checks
-    const returnProcPromise = page.waitForResponse(
-      (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
+    // Return to procnet tab -> replays cached snapshot without firing a redundant live POST collection
+    let returnProcPostCount = 0;
+    const onReturnProcRequest = (req: { url: () => string; method: () => string }) => {
+      if (req.method() === 'POST' && req.url().endsWith(`/api/sites/${siteId}/procnet`)) {
+        returnProcPostCount += 1;
+      }
+    };
+    page.on('request', onReturnProcRequest);
+    const returnHistoryPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/procnet/history`) && r.request().method() === 'GET'
     );
     await page.getByTestId('site-nav-procnet').click();
-    await returnProcPromise;
+    await returnHistoryPromise;
     await expect(page.getByTestId('procnet-refresh-all-btn')).toBeVisible();
+    await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible();
+    await page.waitForTimeout(250);
+    page.off('request', onReturnProcRequest);
+    expect(returnProcPostCount).toBe(0);
 
     // Syncing locale changes from another window updates UI labels without re-collecting procnet data or re-probing the site
     let unexpectedProcNetRequests = 0;

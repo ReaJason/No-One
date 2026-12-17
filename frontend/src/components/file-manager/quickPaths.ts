@@ -1,4 +1,11 @@
-import { getPathBaseName, isSameRemotePath, remotePathKey } from './pathUtils.ts';
+import {
+  getPathBaseName,
+  getRootPath,
+  isSameRemotePath,
+  isWindowsPath,
+  normalizeRemotePath,
+  remotePathKey,
+} from './pathUtils.ts';
 
 export interface QuickPathBookmark {
   id: string;
@@ -7,10 +14,73 @@ export interface QuickPathBookmark {
 }
 
 export interface QuickPathFilesystemSource {
+  path_separator?: string;
   working_dir?: string;
   app_root?: string;
   temp_dir?: string;
   known_log_dirs?: string[];
+  file_roots?: string[];
+  mounts?: Array<{ path: string }>;
+}
+
+export function extractFileRoots(
+  filesystem?: QuickPathFilesystemSource | null,
+  fallbackWorkDir?: string | null
+): string[] {
+  const candidates: string[] = [];
+  for (const r of filesystem?.file_roots || []) {
+    if (r?.trim()) candidates.push(r.trim());
+  }
+  for (const m of filesystem?.mounts || []) {
+    if (m?.path?.trim()) candidates.push(m.path.trim());
+  }
+
+  const pathHints = [
+    filesystem?.working_dir,
+    filesystem?.app_root,
+    filesystem?.temp_dir,
+    fallbackWorkDir,
+  ].filter((p): p is string => Boolean(p?.trim()));
+
+  const isWin =
+    filesystem?.path_separator === '\\' ||
+    candidates.some((p) => isWindowsPath(p)) ||
+    pathHints.some((p) => isWindowsPath(p));
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const addRoot = (raw: string, allowSubpathDrive: boolean) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (isWindowsPath(trimmed)) {
+      if (!isWin) return;
+      const root = getRootPath(trimmed);
+      const key = remotePathKey(root);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(root);
+      }
+      return;
+    }
+    if (isWin || allowSubpathDrive) return;
+    if (normalizeRemotePath(trimmed) === '/' && !seen.has('/')) {
+      seen.add('/');
+      out.push('/');
+    }
+  };
+
+  for (const raw of candidates) {
+    addRoot(raw, false);
+  }
+  if (isWin) {
+    for (const hint of pathHints) {
+      addRoot(hint, true);
+    }
+  } else if (out.length === 0 && (candidates.length > 0 || pathHints.length > 0)) {
+    out.push('/');
+  }
+
+  return out.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 }
 
 export interface QuickPathLabels {

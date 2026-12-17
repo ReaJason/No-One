@@ -24,20 +24,22 @@ import {
 } from '@/components/file-manager/pathUtils';
 import { isQuickPathActive, type QuickPathBookmark } from '@/components/file-manager/quickPaths';
 import { computeTreeScrollTarget } from '@/components/file-manager/treeScroll';
+import {
+  findNode,
+  mergeFileRoots,
+  resetTreeRoots,
+  updateNodeByPath,
+  upsertPathChain,
+  type TreeNode,
+} from '@/components/file-manager/treeState';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
-import type { FsListResponse } from '@/types';
-
-interface TreeNode {
-  path: string;
-  title: string;
-  children?: TreeNode[];
-  loaded: boolean;
-}
+import type { CachedFSFileEntry, FsListResponse } from '@/types';
 
 interface Props {
   siteId: string;
@@ -45,67 +47,17 @@ interface Props {
   listing: FsListResponse | null;
   busy: boolean;
   offlineCachedMode?: boolean;
+  fileRoots?: string[];
   quickPaths?: QuickPathBookmark[];
   resolvedPathAliases?: Record<string, string>;
   cachedDirs?: Array<{ path: string; cachedAt: string }>;
+  cachedFiles?: CachedFSFileEntry[];
+  activeFilePath?: string | null;
   treeError?: AppError | null;
   onRetryTree?: () => void;
   onNavigate: (path: string) => void;
+  onOpenCachedFile?: (path: string) => void;
   onReload: () => void;
-}
-
-function upsertPathChain(nodes: TreeNode[], chain: string[]): TreeNode[] {
-  const [head, ...rest] = chain;
-  if (!head) return nodes;
-
-  let matched = false;
-  const next = nodes.map((node) => {
-    if (node.path !== head) return node;
-    matched = true;
-    if (rest.length === 0) return node;
-    return {
-      ...node,
-      children: upsertPathChain(node.children || [], rest),
-    };
-  });
-
-  if (matched) return next;
-
-  return [
-    ...next,
-    {
-      path: head,
-      title: getPathBaseName(head),
-      loaded: false,
-      children: rest.length > 0 ? upsertPathChain([], rest) : undefined,
-    },
-  ];
-}
-
-function updateNodeByPath(
-  nodes: TreeNode[],
-  targetPath: string,
-  updater: (node: TreeNode) => TreeNode
-): TreeNode[] {
-  return nodes.map((node) => {
-    if (node.path === targetPath) return updater(node);
-    if (!node.children || node.children.length === 0) return node;
-    return {
-      ...node,
-      children: updateNodeByPath(node.children, targetPath, updater),
-    };
-  });
-}
-
-function findNode(nodes: TreeNode[], targetPath: string): TreeNode | null {
-  for (const node of nodes) {
-    if (node.path === targetPath) return node;
-    if (node.children) {
-      const hit = findNode(node.children, targetPath);
-      if (hit) return hit;
-    }
-  }
-  return null;
 }
 
 export const RemoteFileTree: React.FC<Props> = ({
@@ -114,12 +66,16 @@ export const RemoteFileTree: React.FC<Props> = ({
   listing,
   busy,
   offlineCachedMode = false,
+  fileRoots = [],
   quickPaths = [],
   resolvedPathAliases,
   cachedDirs = [],
+  cachedFiles = [],
+  activeFilePath = null,
   treeError = null,
   onRetryTree,
   onNavigate,
+  onOpenCachedFile,
   onReload,
 }) => {
   const { t } = useI18n();
@@ -141,6 +97,12 @@ export const RemoteFileTree: React.FC<Props> = ({
     pendingScrollRef.current = false;
     pendingForceAlignRef.current = null;
   }, [siteId]);
+
+  // Seed all known filesystem roots (e.g. C:\, D:\, E:\ on Windows) into the directory tree
+  useEffect(() => {
+    if (offlineCachedMode || fileRoots.length === 0) return;
+    setTreeData((prev) => mergeFileRoots(prev, fileRoots));
+  }, [siteId, offlineCachedMode, fileRoots]);
 
   const normalizedCurrent = useMemo(
     () => (currentPath ? normalizeRemotePath(currentPath) : ''),
@@ -334,16 +296,9 @@ export const RemoteFileTree: React.FC<Props> = ({
   function handleReloadTree() {
     const root = normalizedCurrent ? getRootPath(normalizedCurrent) : '/';
     const existingRoot = findNode(treeData, root);
-    if (existingRoot) {
-      setTreeData([
-        {
-          path: root,
-          title: getPathBaseName(root),
-          loaded: false,
-          children: undefined,
-        },
-      ]);
-      setExpandedPaths(new Set([root]));
+    if (existingRoot || fileRoots.length > 0) {
+      setTreeData(resetTreeRoots(normalizedCurrent, offlineCachedMode ? [] : fileRoots));
+      setExpandedPaths(new Set(normalizedCurrent ? [root] : []));
     }
     onReload();
   }
@@ -487,10 +442,11 @@ export const RemoteFileTree: React.FC<Props> = ({
           </div>
         </div>
 
-        <div
-          ref={treeScrollRef}
-          data-testid="fs-tree-scroll"
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto py-1"
+        <ScrollArea
+          className="min-h-0 flex-1"
+          viewportRef={treeScrollRef}
+          viewportClassName="py-1 pr-4"
+          viewportProps={{ 'data-testid': 'fs-tree-scroll' }}
         >
           {treeData.length === 0 ? (
             busy ? (
@@ -519,7 +475,7 @@ export const RemoteFileTree: React.FC<Props> = ({
               {treeData.map((node) => renderTreeNode(node, 0))}
             </ul>
           )}
-        </div>
+        </ScrollArea>
 
         {/* Quick Jump Locations (from Diagnostics Snapshot) */}
         {!offlineCachedMode && quickPaths.length > 0 && (
@@ -557,7 +513,7 @@ export const RemoteFileTree: React.FC<Props> = ({
 
         {/* Offline Cached Directories */}
         {offlineCachedMode && cachedDirs.length > 0 && (
-          <div className="shrink-0 px-2 pb-2 pt-3">
+          <div className="shrink-0 px-2 pb-2 pt-3" data-testid="fs-cached-dirs-list">
             <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
               <HugeiconsIcon
                 icon={Database01Icon}
@@ -566,7 +522,7 @@ export const RemoteFileTree: React.FC<Props> = ({
               />
               {t('fm.cached_dirs')}
             </div>
-            <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
+            <ScrollArea className="max-h-36" viewportClassName="flex flex-col gap-1 pr-4">
               {cachedDirs.map((cd) => {
                 const active = isSameRemotePath(normalizedCurrent, cd.path);
                 return (
@@ -590,7 +546,51 @@ export const RemoteFileTree: React.FC<Props> = ({
                   </TooltipLabel>
                 );
               })}
+            </ScrollArea>
+          </div>
+        )}
+
+        {/* Offline Cached Files */}
+        {offlineCachedMode && cachedFiles.length > 0 && onOpenCachedFile && (
+          <div
+            className="shrink-0 border-t border-border/60 px-2 pb-2 pt-3"
+            data-testid="fs-cached-files-list"
+          >
+            <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
+              <HugeiconsIcon
+                icon={Database01Icon}
+                strokeWidth={2}
+                className="size-3 text-primary"
+              />
+              {t('fm.cached_files_section')}
             </div>
+            <ScrollArea className="max-h-36" viewportClassName="flex flex-col gap-1 pr-4">
+              {cachedFiles.map((cf) => {
+                const active = Boolean(
+                  activeFilePath && isSameRemotePath(activeFilePath, cf.resolved_path)
+                );
+                return (
+                  <TooltipLabel
+                    key={cf.id}
+                    content={`${cf.resolved_path} · ${formatLocalDateTime(cf.cached_at)}`}
+                    side="right"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`fs-cached-file-shortcut-${cf.path_key}`}
+                      data-active={active ? 'true' : 'false'}
+                      onClick={() => onOpenCachedFile(cf.resolved_path)}
+                      className={cn(
+                        'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                        active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
+                      )}
+                    >
+                      {cf.resolved_path}
+                    </button>
+                  </TooltipLabel>
+                );
+              })}
+            </ScrollArea>
           </div>
         )}
       </div>

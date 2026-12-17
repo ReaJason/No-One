@@ -1731,7 +1731,6 @@ export const EN_MESSAGES = {
   'procnet.col_pid': 'PID',
   'procnet.col_process': 'Process',
   'procnet.col_user': 'User',
-  'procnet.col_memory': 'Memory',
   'procnet.col_ports_link': 'Ports',
   'procnet.col_proto': 'Proto',
   'procnet.col_local': 'Local Address',
@@ -2129,6 +2128,68 @@ export const EN_MESSAGES = {
   'repeater.import_err_missing_method':
     'Missing or empty HTTP method. Supported methods: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS.',
   'repeater.import_err_invalid': 'Could not parse the pasted request. Check the request line or syntax.',
+
+  // Comprehensive Cached Mode & Replay
+  'sites.open_cached_mode': 'Open in Cached Mode',
+  'ws.switch_to_cached_tooltip': 'Switch to Cached Mode (Read-Only)',
+  'ws.cached_summary_total': '{total} cached records across tools',
+  'ws.enter_cached_anytime': 'Enter Cached Mode',
+  'ws.cached_tool_tooltip': 'Cached Mode (Read-Only)',
+  'fm.cached_files_section': 'Cached Files',
+  'fm.cached_badge': 'Cached',
+  'fm.cached_file_not_cached': 'File content was not cached before going offline',
+  'fm.cached_chunk_selector': 'Cached segment',
+  'fm.cached_chunk_bytes': 'Bytes {offset}–{end} ({time})',
+  'fm.cached_chunk_lines': 'Lines {start}+ ({time})',
+  'fm.cached_file_replay_banner': 'Replaying cached file content ({time})',
+  'fm.cached_empty_title': 'No cached file records',
+  'fm.cached_empty_desc':
+    'Directories, file previews, and transfers recorded while online will appear here for offline replay.',
+  'term.cached_banner': 'Cached Mode (Read-Only) — displaying {count} persisted command records',
+  'term.cached_input_placeholder': 'Cached Mode (Read-Only) — reconnect to run commands',
+  'term.cached_empty_title': 'No cached terminal history',
+  'term.cached_empty_desc':
+    'Commands executed while online are saved automatically and can be replayed here when the site is unreachable.',
+  'portscan.history_title': 'Scan History',
+  'portscan.history_count': '{count} records',
+  'portscan.history_select_placeholder': 'Select historical scan',
+  'portscan.history_open_badge': '{open} open',
+  'portscan.history_error_badge': 'Failed',
+  'portscan.history_clear': 'Clear History',
+  'portscan.history_delete': 'Delete record',
+  'portscan.history_viewing': 'Viewing scan from {time}',
+  'portscan.cached_empty_title': 'No cached port scans',
+  'portscan.cached_empty_desc':
+    'Port scans run while online are recorded automatically and can be replayed here offline.',
+  'procnet.history_title': 'Snapshot History',
+  'procnet.history_select_label': 'Snapshot',
+  'procnet.history_item': '{time} · {procs} procs / {ports} ports',
+  'procnet.history_error_item': '{time} · Failed',
+  'procnet.history_clear': 'Clear History',
+  'procnet.history_viewing': 'Viewing snapshot from {time}',
+  'procnet.cached_empty_title': 'No cached process & port snapshots',
+  'procnet.cached_empty_desc':
+    'Process and port snapshots collected while online are saved automatically for offline replay.',
+  'repeater.cached_empty_title': 'No cached HTTP requests',
+  'repeater.cached_empty_desc':
+    'HTTP requests and full responses sent while online are persisted automatically for offline replay.',
+  'repeater.cached_no_response_body':
+    'This historical entry was recorded before full response caching was enabled.',
+  'repeater.cached_readonly_badge': 'Read-Only Replay',
+  'plugins.history_title': 'Action & Invocation History',
+  'plugins.history_count': '{count} records',
+  'plugins.history_empty': 'No plugin load, invoke, or unload actions recorded yet.',
+  'plugins.history_clear': 'Clear Cache',
+  'plugins.history_action_load': 'Load',
+  'plugins.history_action_exec': 'Invoke',
+  'plugins.history_action_unload': 'Unload',
+  'plugins.history_request': 'Request',
+  'plugins.history_response': 'Response',
+  'plugins.history_error': 'Error',
+  'plugins.cached_snapshot_at': 'Cached plugin state from {time}',
+  'plugins.cached_empty_title': 'No cached plugin state or history',
+  'plugins.cached_empty_desc':
+    'Plugin cache state and every load, invoke, or unload action are saved automatically for offline replay.',
 } as const;
 
 export type I18nKey = keyof typeof EN_MESSAGES;
@@ -3849,7 +3910,6 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'procnet.col_pid': 'PID',
   'procnet.col_process': '进程 / 命令',
   'procnet.col_user': '用户',
-  'procnet.col_memory': '内存',
   'procnet.col_ports_link': '关联端口',
   'procnet.col_proto': '协议',
   'procnet.col_local': '本地地址',
@@ -4243,6 +4303,68 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'repeater.import_err_missing_method':
     '缺少或为空的 HTTP 方法。支持的方法：GET、POST、PUT、DELETE、PATCH、HEAD、OPTIONS。',
   'repeater.import_err_invalid': '无法解析粘贴的内容，请检查请求行或语法格式。',
+
+  // 离线缓存与历史重放
+  'sites.open_cached_mode': '以缓存模式打开',
+  'ws.switch_to_cached_tooltip': '切换至离线缓存模式（只读）',
+  'ws.cached_summary_total': '共缓存 {total} 条操作记录',
+  'ws.enter_cached_anytime': '进入缓存模式',
+  'ws.cached_tool_tooltip': '离线缓存模式（只读）',
+  'fm.cached_files_section': '已缓存文件',
+  'fm.cached_badge': '已缓存',
+  'fm.cached_file_not_cached': '该文件在离线前未读取，暂无缓存内容',
+  'fm.cached_chunk_selector': '已缓存片段',
+  'fm.cached_chunk_bytes': '字节 {offset}–{end}（{time}）',
+  'fm.cached_chunk_lines': '第 {start} 行起（{time}）',
+  'fm.cached_file_replay_banner': '正在重放缓存的文件内容（{time}）',
+  'fm.cached_empty_title': '暂无缓存的文件记录',
+  'fm.cached_empty_desc':
+    '在线期间浏览的目录、查看的文件与传输任务会自动缓存，供离线重放查看。',
+  'term.cached_banner': '离线缓存模式（只读）— 已载入 {count} 条历史命令记录',
+  'term.cached_input_placeholder': '离线缓存模式（只读）— 重新连接后可执行命令',
+  'term.cached_empty_title': '暂无缓存的终端命令记录',
+  'term.cached_empty_desc':
+    '在线期间执行的每条命令与输出都会自动缓存，站点失联后可在此完整重放。',
+  'portscan.history_title': '扫描历史',
+  'portscan.history_count': '{count} 条记录',
+  'portscan.history_select_placeholder': '选择历史扫描记录',
+  'portscan.history_open_badge': '{open} 开放',
+  'portscan.history_error_badge': '失败',
+  'portscan.history_clear': '清空历史',
+  'portscan.history_delete': '删除记录',
+  'portscan.history_viewing': '正在查看 {time} 的扫描记录',
+  'portscan.cached_empty_title': '暂无缓存的端口扫描记录',
+  'portscan.cached_empty_desc':
+    '在线期间执行的每次端口扫描结果都会自动缓存，站点失联后可在此重放。',
+  'procnet.history_title': '采集历史',
+  'procnet.history_select_label': '历史快照',
+  'procnet.history_item': '{time} · {procs} 进程 / {ports} 端口',
+  'procnet.history_error_item': '{time} · 采集失败',
+  'procnet.history_clear': '清空历史',
+  'procnet.history_viewing': '正在查看 {time} 的采集快照',
+  'procnet.cached_empty_title': '暂无缓存的进程与端口快照',
+  'procnet.cached_empty_desc':
+    '在线期间采集的进程与端口快照会自动缓存，站点失联后可在此重放与筛选。',
+  'repeater.cached_empty_title': '暂无缓存的 HTTP 调试记录',
+  'repeater.cached_empty_desc':
+    '在线期间发送的 HTTP 请求与完整响应会自动缓存，站点失联后可在此重放查看。',
+  'repeater.cached_no_response_body':
+    '该历史记录创建于完整响应缓存之前，仅包含请求草稿与状态摘要。',
+  'repeater.cached_readonly_badge': '只读重放',
+  'plugins.history_title': '插件操作与调用历史',
+  'plugins.history_count': '{count} 条记录',
+  'plugins.history_empty': '暂无插件加载、调用或卸载记录。',
+  'plugins.history_clear': '清空缓存',
+  'plugins.history_action_load': '加载',
+  'plugins.history_action_exec': '调用',
+  'plugins.history_action_unload': '卸载',
+  'plugins.history_request': '请求参数',
+  'plugins.history_response': '返回结果',
+  'plugins.history_error': '错误信息',
+  'plugins.cached_snapshot_at': '缓存于 {time} 的插件状态',
+  'plugins.cached_empty_title': '暂无缓存的插件状态与操作记录',
+  'plugins.cached_empty_desc':
+    '在线期间查看的插件状态以及每次加载、调用与卸载操作都会自动缓存，供离线重放。',
 };
 
 const MESSAGES: Record<LocaleMode, Record<I18nKey, string>> = {

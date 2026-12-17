@@ -864,11 +864,15 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(offlinePage.getByTestId('snapshot-detail-panel')).toBeVisible();
   await expect(offlinePage.getByTestId('collect-snapshot-btn')).toBeDisabled();
 
-  // Verify File Manager cached directory view (metadata-only, read-only)
+  // Verify File Manager cached directory view & cached file content replay (read-only)
   await offlinePage.getByTestId('site-nav-files').click();
   await expect(offlinePage.getByTestId('fs-cached-notice')).toBeVisible();
   await expect(offlinePage.getByTestId('fs-entry-large.log')).toBeVisible();
-  await expect(offlinePage.getByTestId('fs-view-large.log')).toBeDisabled();
+  await expect(offlinePage.getByTestId('fs-view-large.log')).toBeEnabled();
+  await offlinePage.getByTestId('fs-view-large.log').click();
+  await expect(offlinePage.getByTestId('fs-viewer-cached-banner')).toBeVisible();
+  await expect(offlinePage.getByTestId('fs-file-content')).toContainText('line=');
+  await expect(offlinePage.getByTestId('fs-view-e2e_multi_b.txt')).toBeDisabled();
   await offlinePage.close();
 
   // 3. Control Hub search, filter pills, and Cmd+K Quick Switcher

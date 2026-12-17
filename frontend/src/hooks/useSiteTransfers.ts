@@ -178,10 +178,11 @@ export function useSiteTransfers(
   } | null>(null);
 
   const siteId = site?.id || '';
-  const canPoll = Boolean(
-    siteId && !site?.archived_at && site?.runtime !== 'asp' && !offlineCachedMode
+  const canLoadHistory = Boolean(
+    siteId && site?.runtime !== 'asp' && (!site?.archived_at || offlineCachedMode)
   );
-  const [initialLoading, setInitialLoading] = useState(canPoll);
+  const canPoll = canLoadHistory && !offlineCachedMode;
+  const [initialLoading, setInitialLoading] = useState(canLoadHistory);
   const loadError = useMemo(
     () => (loadErrorRaw ? classifyError(loadErrorRaw, locale) : null),
     [loadErrorRaw, locale]
@@ -208,6 +209,8 @@ export function useSiteTransfers(
   siteIdRef.current = siteId;
   const canPollRef = useRef(canPoll);
   canPollRef.current = canPoll;
+  const canLoadHistoryRef = useRef(canLoadHistory);
+  canLoadHistoryRef.current = canLoadHistory;
   const deletedRef = useRef(false);
 
   useEffect(() => {
@@ -219,7 +222,7 @@ export function useSiteTransfers(
     setSummary(EMPTY_SUMMARY);
     setLoadErrorRaw(null);
     setRetrying(false);
-    setInitialLoading(canPollRef.current);
+    setInitialLoading(canLoadHistoryRef.current);
     setLastUploadCompletion(null);
     prevStatusRef.current.clear();
     localEnqueuedRef.current.clear();
@@ -571,7 +574,7 @@ export function useSiteTransfers(
 
   const refresh = useCallback(
     async (silent = true) => {
-      if (!canPoll || deletedRef.current) return;
+      if (!canLoadHistory || deletedRef.current) return;
       const targetSiteId = siteId;
       const seq = ++refreshSeqRef.current;
       if (!silent) {
@@ -603,11 +606,11 @@ export function useSiteTransfers(
         }
       }
     },
-    [applyListResponse, canPoll, siteId]
+    [applyListResponse, canLoadHistory, siteId]
   );
 
   useEffect(() => {
-    if (!canPoll) {
+    if (!canLoadHistory) {
       setInitialLoading(false);
       setRetrying(false);
       return;
@@ -616,7 +619,7 @@ export function useSiteTransfers(
       setInitialLoading(true);
     }
     void refresh(false);
-  }, [canPoll, refresh]);
+  }, [canLoadHistory, refresh]);
 
   // Adaptive chained polling: wait for the current poll to finish before scheduling the next 400ms tick.
   useEffect(() => {

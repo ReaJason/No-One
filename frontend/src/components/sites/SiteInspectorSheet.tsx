@@ -7,6 +7,7 @@ import {
   CommandLineIcon,
   Copy01Icon,
   CpuIcon,
+  Database01Icon,
   Folder01Icon,
   PencilEdit01Icon,
   PuzzleIcon,
@@ -18,6 +19,7 @@ import { classifyError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Sheet,
   SheetContent,
@@ -48,7 +50,7 @@ interface Props {
   isPinging: boolean;
   isBusy: boolean;
   onClose: () => void;
-  onEnterSite: (site: Site, tab?: SiteTab) => void;
+  onEnterSite: (site: Site, tab?: SiteTab, mode?: 'cached') => void;
   onPingSite: (site: Site) => void;
   onEditSite: (site: Site) => void;
   onArchiveToggle: (site: Site) => void;
@@ -180,7 +182,11 @@ export const SiteInspectorSheet: React.FC<Props> = ({
           </SheetDescription>
         </SheetHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-4 text-xs">
+        <ScrollArea
+          className="min-h-0 flex-1"
+          viewportClassName="flex flex-col gap-6 px-6 py-4 text-xs"
+          padContent={false}
+        >
           {/* Status & Primary Entry */}
           <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/20 p-4">
             <div className="flex items-center justify-between gap-2">
@@ -193,15 +199,26 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                   </span>
                 )}
               </div>
-              <Button
-                size="xs"
-                variant={isOpenWindow ? 'outline' : 'default'}
-                data-testid="inspector-enter-site-btn"
-                onClick={() => onEnterSite(site)}
-              >
-                {isOpenWindow ? t('sites.focus') : t('sites.inspector_open_workspace')}
-                <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={2} data-icon="inline-end" />
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="inspector-open-cached-btn"
+                  onClick={() => onEnterSite(site, undefined, 'cached')}
+                >
+                  <HugeiconsIcon icon={Database01Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('sites.open_cached_mode')}
+                </Button>
+                <Button
+                  size="xs"
+                  variant={isOpenWindow ? 'outline' : 'default'}
+                  data-testid="inspector-enter-site-btn"
+                  onClick={() => onEnterSite(site)}
+                >
+                  {isOpenWindow ? t('sites.focus') : t('sites.inspector_open_workspace')}
+                  <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={2} data-icon="inline-end" />
+                </Button>
+              </div>
             </div>
 
             <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
@@ -340,7 +357,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               <dd className="font-mono tabular-nums text-foreground">{site.snapshot_count}</dd>
             </dl>
           </div>
-        </div>
+        </ScrollArea>
 
         <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-6 py-4">
           <div className="flex items-center gap-2">

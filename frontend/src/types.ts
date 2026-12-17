@@ -709,7 +709,6 @@ export interface ProcessEntry {
   name: string;
   user?: string;
   state?: string;
-  memory_kb?: number;
   command?: string;
   port_count: number;
 }
@@ -990,5 +989,102 @@ export interface HttpRepeaterHistoryRecord {
   duration_ms?: number;
   body_size?: number;
   error_code?: string;
+  error_message?: string;
   draft: unknown;
+  response?: HttpRepeaterSendResponse;
+}
+
+export interface SiteCacheSummary {
+  site_id: string;
+  snapshots: number;
+  fs_dirs: number;
+  fs_files: number;
+  fs_transfers: number;
+  cmd_history: number;
+  port_scans: number;
+  proc_net: number;
+  http_repeater: number;
+  plugins_snapshot: boolean;
+  plugin_actions: number;
+  total_records: number;
+  latest_at?: string;
+}
+
+export interface CachedFSDirEntry {
+  site_id: string;
+  path_key: string;
+  resolved_path: string;
+  cached_at: string;
+  listing: FsListResponse;
+}
+
+export interface CachedFSFileEntry {
+  id: string;
+  site_id: string;
+  path_key: string;
+  resolved_path: string;
+  mode: string;
+  offset: number;
+  start_line: number;
+  chunk_limit: number;
+  file_size: number;
+  is_binary: boolean;
+  cached_at: string;
+  response?: FsReadResponse;
+}
+
+export interface PortScanHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  target_ip: string;
+  ports_expr?: string;
+  include_common: boolean;
+  timeout_ms?: number;
+  concurrency?: number;
+  open_count: number;
+  checked_count: number;
+  duration_ms: number;
+  error_message?: string;
+  response?: PortScanResponse;
+}
+
+export interface ProcNetHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  mode: string;
+  os_name?: string;
+  backend?: string;
+  process_count: number;
+  port_count: number;
+  listening_count: number;
+  established_count: number;
+  duration_ms: number;
+  error_message?: string;
+  response?: ProcNetResponse;
+}
+
+export interface PluginSnapshotCacheEntry {
+  site_id: string;
+  cached_at: string;
+  snapshot: SitePluginsResponse;
+}
+
+export interface PluginActionHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  action: string;
+  plugin_id: string;
+  plugin_ver?: string;
+  duration_ms: number;
+  error_message?: string;
+  request?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+}
+
+export interface SitePluginsCacheResponse {
+  snapshot: PluginSnapshotCacheEntry | null;
+  history: PluginActionHistoryEntry[];
 }

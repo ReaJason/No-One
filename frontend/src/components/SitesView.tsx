@@ -26,6 +26,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { pushNotification } from '@/components/ui/notifications';
@@ -72,7 +73,7 @@ interface Props {
   onSelectGroup: (groupId: string | null) => void;
   onSearchAllSites?: (query: string) => void;
   onCreateGroup: (parentId?: string | null) => void;
-  onEnterSite: (site: Site, tab?: SiteTab) => Promise<void> | void;
+  onEnterSite: (site: Site, tab?: SiteTab, mode?: 'cached') => Promise<void> | void;
   onRefresh: (broadcastSiteId?: string) => Promise<void>;
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenProxyPresetsSettings?: () => void;
@@ -1045,6 +1046,7 @@ export const SitesView: React.FC<Props> = ({
           onToggleSiteSelection={toggleSiteSelection}
           onInspectSite={(site) => setInspectedSiteId(site.id)}
           onEnterSite={(site) => void onEnterSite(site)}
+          onEnterSiteCached={(site) => void onEnterSite(site, undefined, 'cached')}
           onSelectGroup={(gid) => onSelectGroup(gid)}
           onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
           onPingSite={(site) => void handlePingSite(site)}
@@ -1062,7 +1064,7 @@ export const SitesView: React.FC<Props> = ({
         isPinging={Boolean(inspectedSite && pingingIds.has(inspectedSite.id))}
         isBusy={Boolean(inspectedSite && (busySiteId === inspectedSite.id || deleting))}
         onClose={() => setInspectedSiteId(null)}
-        onEnterSite={(site, tab) => void onEnterSite(site, tab)}
+        onEnterSite={(site, tab, mode) => void onEnterSite(site, tab, mode)}
         onPingSite={(site) => void handlePingSite(site)}
         onEditSite={openEditModal}
         onArchiveToggle={(site) => void handleArchiveToggle(site)}
@@ -1156,24 +1158,27 @@ export const SitesView: React.FC<Props> = ({
             </div>
           )}
           {selectedSites.length > 0 && (
-            <ul
-              className="flex max-h-36 flex-col gap-1 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-foreground"
-              data-testid="bulk-delete-target-list"
+            <ScrollArea
+              className="max-h-36 rounded-lg border border-border/70 bg-muted/30"
+              viewportClassName="py-2 pr-4 pl-3 text-xs text-foreground"
+              padContent={false}
             >
-              {selectedSites.slice(0, 6).map((site) => (
-                <li key={site.id} className="flex items-center justify-between gap-2 truncate">
-                  <span className="truncate font-medium">{site.name}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                    {site.id}
-                  </span>
-                </li>
-              ))}
-              {selectedSites.length > 6 && (
-                <li className="text-[11px] text-muted-foreground">
-                  {t('sites.bulk_delete_more', { count: selectedSites.length - 6 })}
-                </li>
-              )}
-            </ul>
+              <ul className="flex flex-col gap-1" data-testid="bulk-delete-target-list">
+                {selectedSites.slice(0, 6).map((site) => (
+                  <li key={site.id} className="flex items-center justify-between gap-2 truncate">
+                    <span className="truncate font-medium">{site.name}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                      {site.id}
+                    </span>
+                  </li>
+                ))}
+                {selectedSites.length > 6 && (
+                  <li className="text-[11px] text-muted-foreground">
+                    {t('sites.bulk_delete_more', { count: selectedSites.length - 6 })}
+                  </li>
+                )}
+              </ul>
+            </ScrollArea>
           )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={bulkBusy}>{t('common.cancel')}</AlertDialogCancel>
