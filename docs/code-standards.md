@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 纯 Go 零 CGO | `cmd/`、`internal/`、`tests/` 禁止 `import "C"` | `TestNoCGOImports`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |
 | 标准库 HTTP 路由 | `go.mod` 禁止引入第三方 HTTP 路由框架 | `TestNoThirdPartyHTTPRouter`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |
-| 桌面壳解耦与回环校验 | `nogui` 与非 macOS 构建不得链接 `mygo` / `purego`；仅允许本机回环 Host | `TestNoGUIBinaryDecoupledFromMyGo`（[`arch_test.go`](../internal/guardrails/arch_test.go)）、`TestLoopbackHostGuardrail`（[`cmd/noone-desktop/guardrails_test.go`](../cmd/noone-desktop/guardrails_test.go)） |
+| 桌面壳解耦与回环校验 | `nogui` 与 Linux 构建不得链接 `mygo` / `purego`；原生桌面壳仅在 `darwin` 与 `windows` 的 `!nogui` 构建中链接 `mygo`；仅允许本机回环 Host | `TestNoGUIBinaryDecoupledFromMyGo`（[`arch_test.go`](../internal/guardrails/arch_test.go)）、`TestLoopbackHostGuardrail`（[`cmd/noone-desktop/guardrails_test.go`](../cmd/noone-desktop/guardrails_test.go)） |
 | 链接器裁剪保护 | `cmd/noone-desktop` 不得引入 `<ReflectMethod>` 阻碍死代码消除 | `TestNothingKeepsEveryMethod`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |
 | 通信层分层解耦 | `internal/comm` 禁止依赖 `internal/builder` 或 `internal/scriptgen` | `TestCommLayerDoesNotImportBuilderOrScriptgen`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |
 | SQLite 统一入口 | 所有 SQLite 访问必须经过 `internal/sqlitedb` | `TestSQLiteOnlyThroughSQLiteDB`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |

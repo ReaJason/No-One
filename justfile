@@ -65,6 +65,11 @@ build-jre *args:
 build-macos *args:
     ./scripts/build-macos.sh "$@"
 
+# 构建 Windows 原生桌面应用（WebView2，GUI 子系统，支持 javagen 注入）
+[group('build')]
+build-windows *args:
+    ./scripts/build-windows.sh "$@"
+
 # 构建 5 平台离线发布压缩包（.zip / .tar.gz + SHA256SUMS.txt）
 [group('build')]
 build-release *args:

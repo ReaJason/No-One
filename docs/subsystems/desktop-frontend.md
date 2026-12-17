@@ -24,7 +24,8 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 | 运行形态 | 构建/启动条件 | UI 承载方式 | 会话令牌传递 |
 | --- | --- | --- | --- |
 | macOS 原生桌面 | 默认 `darwin` 构建（`!nogui`） | `mygo` `WKWebView` 主窗口 + 按站点打开独立工作台窗口（`desktopWindowManager`） | 预加载脚本注入 `window.__NOONE__ = { apiBaseURL, token }` |
-| 跨平台单文件发布 | `-tags nogui,embedui`（或非 macOS `-tags embedui`） | `uiassets.FS()` 内存提供静态资源，自动拉起系统默认浏览器 | 同源 HTML `<meta>` / Cookie 会话 |
+| Windows 原生桌面 | 默认 `windows` 构建（`!nogui`，`just build-windows`） | `mygo` `WebView2` 主窗口 + 按站点打开独立工作台窗口（`desktopWindowManager`），GUI 子系统无控制台窗口 | 预加载脚本注入 `window.__NOONE__ = { apiBaseURL, token }` |
+| 跨平台单文件发布 | `-tags nogui,embedui`（Linux 或显式 `nogui`） | `uiassets.FS()` 内存提供静态资源，自动拉起系统默认浏览器 | 同源 HTML `<meta>` / Cookie 会话 |
 | 无头与自动化调试 | `-headless -workspace <tmp> [-static-dir frontend/dist]`（`just headless`） | 不打开窗口或浏览器，监听回环 HTTP 服务 | 由控制面输出或开发态换票（`POST /api/dev/session`）获取 |
 
 ### 2. 多窗口与桌面能力桥接
@@ -52,7 +53,7 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 
 ## 约束与失败行为
 
-1. **桌面依赖隔离**：`nogui` 及 Linux/Windows 构建严禁链接 `github.com/egoist/mygo` 与 `github.com/ebitengine/purego`，由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestNoGUIBinaryDecoupledFromMyGo` 验证；链接器死代码消除由 `TestNothingKeepsEveryMethod` 守护。
+1. **桌面依赖隔离**：`nogui` 及 Linux 构建严禁链接 `github.com/egoist/mygo` 与 `github.com/ebitengine/purego`；macOS 与 Windows 原生桌面壳在 `!nogui` 构建中链接 `mygo`，由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestNoGUIBinaryDecoupledFromMyGo` 验证 `nogui` 与非原生目标解耦；链接器死代码消除由 `TestNothingKeepsEveryMethod` 守护。
 2. **回环地址强制约束**：`-dev-url` 与回环 HTTP 监听地址均经 `isLoopbackHost` 校验（[`cmd/noone-desktop/guardrails_test.go`](../../cmd/noone-desktop/guardrails_test.go)），拒绝非回环开发源地址。
 3. **前端 API 收口**：除 `frontend/src/api.ts` 外，禁止任何 `.ts`/`.tsx` 文件直接调用 `fetch` 或 `new XMLHttpRequest`，由 `TestFrontendFetchCentralizedInAPITS` 强制拦截。
 4. **双语文案一致性**：[`i18n_guardrails_test.go`](../../internal/guardrails/i18n_guardrails_test.go) 的 `TestI18nCatalogCompleteness` 与 `pnpm --dir frontend run check:i18n` 共同校验 `EN_MESSAGES` 与 `ZH_MESSAGES` 键集完全对称、无重复/空值、模板占位符一致且无硬编码可见文本。
@@ -65,6 +66,9 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 # 桌面入口单测、前端单测、oxfmt/oxlint 类型感知检查、i18n 检查、TypeScript 类型检查与生产构建
 just check
 CGO_ENABLED=0 go test -v ./cmd/noone-desktop/...
+
+# Windows 原生桌面应用（WebView2，GUI 子系统，产出 build/windows-amd64/NoOne.exe）
+just build-windows --without-javagen
 
 # 无头模式联调与 Playwright E2E（含 Chromium / WebKit 兼容）
 just headless

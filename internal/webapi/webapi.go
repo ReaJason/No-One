@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1977,8 +1978,8 @@ func (s *Server) staticHandler() http.Handler {
 			writeErrCode(w, http.StatusNotFound, "not_found", "api route not found")
 			return
 		}
-		clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		if clean == "" || clean == "." || clean == "index.html" {
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "" || clean == "index.html" {
 			s.serveIndexWithToken(w, fsys)
 			return
 		}
@@ -1999,7 +2000,7 @@ func isMissingStaticAssetPath(cleanPath string) bool {
 	if strings.HasPrefix(cleanPath, "assets/") {
 		return true
 	}
-	switch strings.ToLower(filepath.Ext(cleanPath)) {
+	switch strings.ToLower(path.Ext(cleanPath)) {
 	case ".js", ".mjs", ".cjs", ".css", ".map", ".wasm",
 		".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp",
 		".woff", ".woff2", ".ttf", ".eot", ".otf",

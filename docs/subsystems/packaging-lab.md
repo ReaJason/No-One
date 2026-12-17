@@ -9,7 +9,7 @@
 | 统一任务入口与桌面清单 | 封装开发、构建、检查、测试与靶场命令；定义应用版本与 `mygo` 打包元数据 | [`justfile`](../../justfile)、[`mygo.json`](../../mygo.json) |
 | 嵌入式连接器与插件构建 | 编译 Java 1.5 `.class` 与 .NET `.dll`，同步脚本文本并生成 `sources.sha256` | [`build-assets.sh`](../../scripts/build-assets.sh) |
 | JavaGen 分发与离线 JRE | 构建并校验 `javagen-cli.jar`、`lib/*.jar`、`manifest.json`、`sbom.json`、`licenses/`；按 5 平台交叉 `jlink` 生成精简 JRE | [`build-javagen.sh`](../../scripts/build-javagen.sh)、[`javagen_distribution.py`](../../scripts/javagen_distribution.py)、[`build-jre.sh`](../../scripts/build-jre.sh) |
-| macOS 与五平台发包 | 构建注入 `Contents/Resources/javagen/` 的 macOS `.app` 与 DMG 并做 `codesign` 校验；构建 5 平台离线压缩包与 `SHA256SUMS.txt` | [`build-macos.sh`](../../scripts/build-macos.sh)、[`build-cross-platform.sh`](../../scripts/build-cross-platform.sh) |
+| 桌面与五平台发包 | 构建注入 `Contents/Resources/javagen/` 的 macOS `.app` 与 DMG 并做 `codesign` 校验；构建注入同级 `javagen/` 的 Windows 原生桌面应用 `NoOne.exe`；构建 5 平台离线压缩包与 `SHA256SUMS.txt` | [`build-macos.sh`](../../scripts/build-macos.sh)、[`build-windows.sh`](../../scripts/build-windows.sh)、[`build-cross-platform.sh`](../../scripts/build-cross-platform.sh) |
 | 四语言 Docker 靶场 | 编排 PHP 8.4 FPM、Tomcat 10.1（JDK 17）、Node.js 22、ASP.NET Core 8 与 Nginx 反向代理靶场，提供沙箱重置与回滚脚本；`lab_lock` 串行化共享靶场的测试与变更 | [`compose.yaml`](../../lab/compose.yaml)、[`deploy-lab.sh`](../../scripts/deploy-lab.sh)、[`seed-sandbox.sh`](../../scripts/seed-sandbox.sh)、[`rollback-lab.sh`](../../scripts/rollback-lab.sh)、[`with_lab_lock.py`](../../scripts/with_lab_lock.py) |
 | 互通、集成与 E2E 套件 | 五语言协议/插件互通测试、四语言真实容器集成测试与 Playwright 浏览器 E2E 测试 | [`run-interop.sh`](../../scripts/run-interop.sh)、[`tests/interop`](../../tests/interop)、[`tests/integration`](../../tests/integration)、[`e2e/tests`](../../e2e/tests) |
 | GitHub Actions CI/CD | 跨平台快速护栏与无头 E2E、五语言互通与四语言 Docker 靶场验证、多平台打包与签名公证发布流水线 | [`test.yml`](../../.github/workflows/test.yml)、[`interop-lab.yml`](../../.github/workflows/interop-lab.yml)、[`release.yml`](../../.github/workflows/release.yml) |
@@ -23,6 +23,7 @@
 3. **平台离线 JRE**：`just build-jre --platform <platform>` 或 `just build-jre --all --fetch-jmods` 生成各平台精简 JRE 至 `build/jre/<platform>/jre`。
 4. **平台安装包**：
    - macOS 桌面包：`just build-macos --arch arm64`（或 `arm64,amd64`）调用 `mygo build`、注入 `NoOne.app/Contents/Resources/javagen/`、执行 `codesign` 与 DMG 校验。
+   - Windows 原生桌面应用：`just build-windows`（默认 `amd64`，`--without-javagen` 构建仅内置模式）调用 `mygo build -platform windows/amd64`，产出 GUI 子系统、内嵌前端与 `mygo://localhost` 页面的 `build/windows-amd64/NoOne.exe`，并将 `resources/windows-amd64/javagen/` 注入为同级 `javagen/` 目录；默认跳过 NSIS 安装包，传 `--installer` 启用。
    - 五平台离线压缩包：`just build-release` 产出 `windows/amd64`（`.zip`）与 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`darwin/amd64`（`.tar.gz`）以及 `SHA256SUMS.txt`；每个压缩包解压为零 CGO 二进制（含 `-tags embedui` 前端资源）及同级 `javagen/` 目录（可使用 `--without-javagen` 显式构建仅内置模式包）。
 
 ### 2. 四语言 Docker 靶场拓扑与测试闭环
@@ -61,7 +62,7 @@
 
 1. **沙箱原地清理约束**：`scripts/seed-sandbox.sh` 必须使用 `find ... -mindepth 1` 原地清空挂载目录内容，禁止 `rm -rf` 删除顶层挂载目录本身，避免破坏 Docker bind-mount inode 导致容器内看到过期目录；该约束由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestSeedSandboxClearsInPlace` 检验。
 2. **许可证与完整性发布门禁**：`build-javagen.sh` 与 `javagen_distribution.py` 对上游 JAR 集合做逐文件 SHA-256 与 SBOM 核对；`license_review.status` 为 `pending` 时阻断生产随包发布。
-3. **平台匹配强校验**：`build-macos.sh` 与 `build-cross-platform.sh` 仅允许打包与目标 OS/架构匹配的平台 JRE；`build-macos.sh` 要求在 macOS 宿主执行（依赖 `codesign` 与 `hdiutil`）。
+3. **平台匹配强校验**：`build-macos.sh`、`build-windows.sh` 与 `build-cross-platform.sh` 仅允许打包与目标 OS/架构匹配的平台 JRE；`build-macos.sh` 要求在 macOS 宿主执行（依赖 `codesign` 与 `hdiutil`）。
 4. **靶场隔离边界与锁范围**：靶场端口全部绑定 `127.0.0.1`，禁止暴露到公网或非回环网卡；E2E 与集成测试使用独立临时工作区。共享靶场锁文件位于 `lab/runtime/.test.lock`，由 `with_lab_lock.py` 的 `lab_lock` 管理，仅保护共享四语言靶场的启停、沙箱重置/回滚、`just test-integration` 与 `just e2e`，锁等待不计入浏览器单用例超时。外层运行器通过 `NOONE_LAB_LOCK_HELD=1` 标记子进程已持有锁，沙箱脚本据此避免递归申请；直接执行脚本仍会获取排他锁。
 5. **独立容器矩阵门禁与超时预算**：所有独立 Testcontainers 容器矩阵及边界场景默认跳过，必须显式设置 `NOONE_CONTAINER_MATRIX=1`（或调用 `just test-matrix-*`）才会运行；启用后若检测到 `NOONE_LAB_LOCK_HELD=1` 直接失败，防止长耗时矩阵长时间阻塞共享靶场锁。启动容器前由 `requireContainerMatrixTimeoutBudget`（[`java_container_matrix_helpers_test.go`](../../tests/integration/java_container_matrix_helpers_test.go)）校验 `go test -timeout` 包级超时不得小于所选目标的单目标超时预算（例如 .NET 单目标 21–24 分钟、Spring 23–29 分钟、Node.js 20–22 分钟），避免沿用 Go 默认 10 分钟包级超时导致中途中断；显式启用后若 Docker 或 `build/javagen` 不可用按失败处理。
 

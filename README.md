@@ -27,6 +27,9 @@ just build-javagen
 just build-jre --platform darwin-arm64
 just build-macos --arch arm64
 
+# 构建 Windows 原生桌面应用（WebView2，GUI 子系统，产出 build/windows-amd64/NoOne.exe）
+just build-windows
+
 # 5 平台交叉 jlink JRE（本地/CI 缓存）与按平台离线压缩包（.zip / .tar.gz + SHA256SUMS.txt）
 just build-jre --all --fetch-jmods
 just build-release

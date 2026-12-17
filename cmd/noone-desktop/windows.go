@@ -1,4 +1,4 @@
-//go:build !nogui && darwin
+//go:build !nogui && (darwin || windows)
 
 package main
 
@@ -9,12 +9,21 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
 )
+
+func applyPlatformTitleBar(opts mygo.WindowOptions) mygo.WindowOptions {
+	if runtime.GOOS == "darwin" {
+		opts.TitleBarStyle = mygo.TitleBarHiddenInset
+		opts.TrafficLightPosition = &mygo.Point{X: 16, Y: 17}
+	}
+	return opts
+}
 
 type desktopWindowManager struct {
 	mu            sync.Mutex
@@ -67,17 +76,16 @@ func (m *desktopWindowManager) attachWindowOpenHandler(win *mygo.Window) {
 			}
 			return nil
 		}
-		return &mygo.WindowOptions{
-			Title:                "NoOne Control",
-			URL:                  target.String(),
-			Width:                1280,
-			Height:               820,
-			MinWidth:             960,
-			MinHeight:            640,
-			TitleBarStyle:        mygo.TitleBarHiddenInset,
-			TrafficLightPosition: &mygo.Point{X: 16, Y: 17},
-			Page:                 mygo.PageOptions{PreloadScript: m.preloadScript},
-		}
+		opts := applyPlatformTitleBar(mygo.WindowOptions{
+			Title:     "NoOne Control",
+			URL:       target.String(),
+			Width:     1280,
+			Height:    820,
+			MinWidth:  960,
+			MinHeight: 640,
+			Page:      mygo.PageOptions{PreloadScript: m.preloadScript},
+		})
+		return &opts
 	})
 }
 
@@ -98,17 +106,15 @@ func (m *desktopWindowManager) OpenMainWindow() {
 	}
 	m.mu.Unlock()
 
-	win := mygo.NewWindow(m.windowOptions(mygo.WindowOptions{
-		Title:                "NoOne",
-		URL:                  m.baseURL + "/",
-		Width:                1280,
-		Height:               820,
-		MinWidth:             960,
-		MinHeight:            640,
-		TitleBarStyle:        mygo.TitleBarHiddenInset,
-		TrafficLightPosition: &mygo.Point{X: 16, Y: 17},
-		StateKey:             "main-control",
-	}))
+	win := mygo.NewWindow(m.windowOptions(applyPlatformTitleBar(mygo.WindowOptions{
+		Title:     "NoOne",
+		URL:       m.baseURL + "/",
+		Width:     1280,
+		Height:    820,
+		MinWidth:  960,
+		MinHeight: 640,
+		StateKey:  "main-control",
+	})))
 	m.attachWindowOpenHandler(win)
 	win.OnClosed(func() {
 		m.mu.Lock()
@@ -234,17 +240,15 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, 
 		title = "Site Management — NoOne"
 	}
 
-	opts := mygo.WindowOptions{
-		Title:                title,
-		URL:                  targetURL,
-		Width:                1280,
-		Height:               820,
-		MinWidth:             960,
-		MinHeight:            640,
-		TitleBarStyle:        mygo.TitleBarHiddenInset,
-		TrafficLightPosition: &mygo.Point{X: 16, Y: 17},
-		StateKey:             "site-" + siteID,
-	}
+	opts := applyPlatformTitleBar(mygo.WindowOptions{
+		Title:     title,
+		URL:       targetURL,
+		Width:     1280,
+		Height:    820,
+		MinWidth:  960,
+		MinHeight: 640,
+		StateKey:  "site-" + siteID,
+	})
 	if startX > 0 || startY > 0 {
 		opts.X = startX
 		opts.Y = startY
