@@ -1,0 +1,1111 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultFSDirCacheLimit      = 200
+	MaxFSDirCacheLimit          = 500
+	DefaultFSFileCacheLimit     = 200
+	MaxFSFileCacheLimit         = 500
+	DefaultFileTransferLimit    = 200
+	DefaultPortScanHistoryLimit = 100
+	MaxPortScanHistoryLimit     = 300
+	DefaultProcNetHistoryLimit  = 50
+	MaxProcNetHistoryLimit      = 200
+	DefaultPluginHistoryLimit   = 100
+	MaxPluginHistoryLimit       = 300
+)
+
+type CachedFSDirEntry struct {
+	SiteID       string          `json:"site_id"`
+	PathKey      string          `json:"path_key"`
+	ResolvedPath string          `json:"resolved_path"`
+	CachedAt     string          `json:"cached_at"`
+	Listing      json.RawMessage `json:"listing"`
+}
+
+type CachedFSFileEntry struct {
+	ID           string          `json:"id"`
+	SiteID       string          `json:"site_id"`
+	PathKey      string          `json:"path_key"`
+	ResolvedPath string          `json:"resolved_path"`
+	Mode         string          `json:"mode"`
+	Offset       int64           `json:"offset"`
+	StartLine    int             `json:"start_line"`
+	ChunkLimit   int             `json:"chunk_limit"`
+	FileSize     int64           `json:"file_size"`
+	IsBinary     bool            `json:"is_binary"`
+	CachedAt     string          `json:"cached_at"`
+	Response     json.RawMessage `json:"response,omitempty"`
+}
+
+type FileTransferRecord struct {
+	ID        string          `json:"id"`
+	SiteID    string          `json:"site_id"`
+	CreatedAt string          `json:"created_at"`
+	UpdatedAt string          `json:"updated_at"`
+	Task      json.RawMessage `json:"task"`
+}
+
+type PortScanHistoryEntry struct {
+	ID            string          `json:"id"`
+	SiteID        string          `json:"site_id"`
+	CreatedAt     string          `json:"created_at"`
+	TargetIP      string          `json:"target_ip"`
+	PortsExpr     string          `json:"ports_expr,omitempty"`
+	IncludeCommon bool            `json:"include_common"`
+	TimeoutMS     int             `json:"timeout_ms,omitempty"`
+	Concurrency   int             `json:"concurrency,omitempty"`
+	OpenCount     int             `json:"open_count"`
+	CheckedCount  int             `json:"checked_count"`
+	DurationMS    int64           `json:"duration_ms"`
+	ErrorMessage  string          `json:"error_message,omitempty"`
+	Response      json.RawMessage `json:"response,omitempty"`
+}
+
+type ProcNetHistoryEntry struct {
+	ID               string          `json:"id"`
+	SiteID           string          `json:"site_id"`
+	CreatedAt        string          `json:"created_at"`
+	Mode             string          `json:"mode"`
+	OSName           string          `json:"os_name,omitempty"`
+	Backend          string          `json:"backend,omitempty"`
+	ProcessCount     int             `json:"process_count"`
+	PortCount        int             `json:"port_count"`
+	ListeningCount   int             `json:"listening_count"`
+	EstablishedCount int             `json:"established_count"`
+	DurationMS       int64           `json:"duration_ms"`
+	ErrorMessage     string          `json:"error_message,omitempty"`
+	Response         json.RawMessage `json:"response,omitempty"`
+}
+
+type PluginSnapshotCacheEntry struct {
+	SiteID   string          `json:"site_id"`
+	CachedAt string          `json:"cached_at"`
+	Snapshot json.RawMessage `json:"snapshot"`
+}
+
+type PluginActionHistoryEntry struct {
+	ID           string          `json:"id"`
+	SiteID       string          `json:"site_id"`
+	CreatedAt    string          `json:"created_at"`
+	Action       string          `json:"action"` // load | exec | unload
+	PluginID     string          `json:"plugin_id"`
+	PluginVer    string          `json:"plugin_ver,omitempty"`
+	DurationMS   int64           `json:"duration_ms"`
+	ErrorMessage string          `json:"error_message,omitempty"`
+	Request      json.RawMessage `json:"request,omitempty"`
+	Response     json.RawMessage `json:"response,omitempty"`
+}
+
+type SiteCacheSummary struct {
+	SiteID          string `json:"site_id"`
+	Snapshots       int    `json:"snapshots"`
+	FSDirs          int    `json:"fs_dirs"`
+	FSFiles         int    `json:"fs_files"`
+	FSTransfers     int    `json:"fs_transfers"`
+	CmdHistory      int    `json:"cmd_history"`
+	PortScans       int    `json:"port_scans"`
+	ProcNet         int    `json:"proc_net"`
+	HTTPRepeater    int    `json:"http_repeater"`
+	PluginsSnapshot bool   `json:"plugins_snapshot"`
+	PluginActions   int    `json:"plugin_actions"`
+	TotalRecords    int    `json:"total_records"`
+	LatestAt        string `json:"latest_at,omitempty"`
+}
+
+func NormalizeRemotePathKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	isWindows := len(trimmed) >= 2 &&
+		((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) &&
+		trimmed[1] == ':'
+	if isWindows || strings.HasPrefix(trimmed, `\\`) {
+		norm := strings.ReplaceAll(trimmed, `\`, `/`)
+		for len(norm) > 3 && strings.HasSuffix(norm, "/") {
+			norm = strings.TrimSuffix(norm, "/")
+		}
+		if len(norm) == 2 && norm[1] == ':' {
+			norm += "/"
+		}
+		return strings.ToLower(norm)
+	}
+	norm := trimmed
+	for len(norm) > 1 && strings.HasSuffix(norm, "/") {
+		norm = strings.TrimSuffix(norm, "/")
+	}
+	return norm
+}
+
+func (s *Store) migrateSiteCacheTables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS site_fs_dir_cache (
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			path_key TEXT NOT NULL,
+			resolved_path TEXT NOT NULL,
+			cached_at TEXT NOT NULL,
+			listing_json TEXT NOT NULL,
+			PRIMARY KEY (site_id, path_key)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_fs_dir_cache_site_time
+			ON site_fs_dir_cache(site_id, cached_at DESC, path_key ASC);`,
+		`CREATE TABLE IF NOT EXISTS site_fs_file_cache (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			path_key TEXT NOT NULL,
+			resolved_path TEXT NOT NULL,
+			mode TEXT NOT NULL DEFAULT 'bytes',
+			offset INTEGER NOT NULL DEFAULT 0,
+			start_line INTEGER NOT NULL DEFAULT 1,
+			chunk_limit INTEGER NOT NULL DEFAULT 0,
+			file_size INTEGER NOT NULL DEFAULT 0,
+			is_binary INTEGER NOT NULL DEFAULT 0,
+			cached_at TEXT NOT NULL,
+			response_json TEXT NOT NULL
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_site_fs_file_cache_key
+			ON site_fs_file_cache(site_id, path_key, mode, offset, start_line, chunk_limit);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_fs_file_cache_site_time
+			ON site_fs_file_cache(site_id, cached_at DESC, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_fs_file_cache_site_path
+			ON site_fs_file_cache(site_id, path_key, cached_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_file_transfers (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			task_json TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_file_transfers_site_created
+			ON site_file_transfers(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_port_scan_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			target_ip TEXT NOT NULL,
+			ports_expr TEXT NOT NULL DEFAULT '',
+			include_common INTEGER NOT NULL DEFAULT 1,
+			timeout_ms INTEGER NOT NULL DEFAULT 0,
+			concurrency INTEGER NOT NULL DEFAULT 0,
+			open_count INTEGER NOT NULL DEFAULT 0,
+			checked_count INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_port_scan_history_site_created
+			ON site_port_scan_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_proc_net_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			mode TEXT NOT NULL DEFAULT 'all',
+			os_name TEXT NOT NULL DEFAULT '',
+			backend TEXT NOT NULL DEFAULT '',
+			process_count INTEGER NOT NULL DEFAULT 0,
+			port_count INTEGER NOT NULL DEFAULT 0,
+			listening_count INTEGER NOT NULL DEFAULT 0,
+			established_count INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_proc_net_history_site_created
+			ON site_proc_net_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_plugin_snapshots (
+			site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+			cached_at TEXT NOT NULL,
+			snapshot_json TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS site_plugin_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			action TEXT NOT NULL,
+			plugin_id TEXT NOT NULL DEFAULT '',
+			plugin_ver TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			request_json TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_plugin_history_site_created
+			ON site_plugin_history(site_id, created_at DESC, id DESC);`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate site cache tables failed on %q: %w", stmt[:min(48, len(stmt))], err)
+		}
+	}
+	return nil
+}
+
+// ==================== File Manager Dir & File Cache ====================
+
+func (s *Store) UpsertFSDirCache(ctx context.Context, entry CachedFSDirEntry, maxPerSite int) error {
+	if strings.TrimSpace(entry.SiteID) == "" {
+		return fmt.Errorf("fs dir cache site_id is required")
+	}
+	if strings.TrimSpace(entry.ResolvedPath) == "" {
+		return fmt.Errorf("fs dir cache resolved_path is required")
+	}
+	if !json.Valid(entry.Listing) {
+		return fmt.Errorf("fs dir cache listing must be valid JSON")
+	}
+	pathKey := NormalizeRemotePathKey(entry.ResolvedPath)
+	if pathKey == "" {
+		return fmt.Errorf("fs dir cache path_key is required")
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxFSDirCacheLimit {
+		maxPerSite = DefaultFSDirCacheLimit
+	}
+	if strings.TrimSpace(entry.CachedAt) == "" {
+		entry.CachedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CachedAt = normalizeSQLiteTimestamp(entry.CachedAt)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_fs_dir_cache (site_id, path_key, resolved_path, cached_at, listing_json)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(site_id, path_key) DO UPDATE SET
+		     resolved_path = excluded.resolved_path,
+		     cached_at = excluded.cached_at,
+		     listing_json = excluded.listing_json`,
+		entry.SiteID, pathKey, entry.ResolvedPath, entry.CachedAt, string(entry.Listing),
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_fs_dir_cache
+		 WHERE site_id = ?
+		   AND path_key NOT IN (
+		       SELECT path_key FROM site_fs_dir_cache
+		       WHERE site_id = ?
+		       ORDER BY cached_at DESC, path_key ASC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (s *Store) ListFSDirCache(ctx context.Context, siteID string, limit int) ([]CachedFSDirEntry, error) {
+	if limit <= 0 || limit > MaxFSDirCacheLimit {
+		limit = DefaultFSDirCacheLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT site_id, path_key, resolved_path, cached_at, listing_json
+		 FROM site_fs_dir_cache
+		 WHERE site_id = ?
+		 ORDER BY cached_at DESC, path_key ASC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []CachedFSDirEntry{}
+	for rows.Next() {
+		var (
+			item        CachedFSDirEntry
+			listingJSON string
+		)
+		if err := rows.Scan(&item.SiteID, &item.PathKey, &item.ResolvedPath, &item.CachedAt, &listingJSON); err != nil {
+			return nil, err
+		}
+		if !json.Valid([]byte(listingJSON)) {
+			return nil, fmt.Errorf("invalid site_fs_dir_cache listing_json for %s", item.PathKey)
+		}
+		item.Listing = json.RawMessage(listingJSON)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertFSFileCache(ctx context.Context, entry CachedFSFileEntry, maxPerSite int) error {
+	if strings.TrimSpace(entry.ID) == "" {
+		return fmt.Errorf("fs file cache id is required")
+	}
+	if strings.TrimSpace(entry.SiteID) == "" {
+		return fmt.Errorf("fs file cache site_id is required")
+	}
+	if strings.TrimSpace(entry.ResolvedPath) == "" {
+		return fmt.Errorf("fs file cache resolved_path is required")
+	}
+	if !json.Valid(entry.Response) {
+		return fmt.Errorf("fs file cache response must be valid JSON")
+	}
+	pathKey := NormalizeRemotePathKey(entry.ResolvedPath)
+	if pathKey == "" {
+		return fmt.Errorf("fs file cache path_key is required")
+	}
+	if strings.TrimSpace(entry.Mode) == "" {
+		entry.Mode = "bytes"
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxFSFileCacheLimit {
+		maxPerSite = DefaultFSFileCacheLimit
+	}
+	if strings.TrimSpace(entry.CachedAt) == "" {
+		entry.CachedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CachedAt = normalizeSQLiteTimestamp(entry.CachedAt)
+	isBin := 0
+	if entry.IsBinary {
+		isBin = 1
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_fs_file_cache
+		 (id, site_id, path_key, resolved_path, mode, offset, start_line, chunk_limit, file_size, is_binary, cached_at, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(site_id, path_key, mode, offset, start_line, chunk_limit) DO UPDATE SET
+		     resolved_path = excluded.resolved_path,
+		     file_size = excluded.file_size,
+		     is_binary = excluded.is_binary,
+		     cached_at = excluded.cached_at,
+		     response_json = excluded.response_json`,
+		entry.ID, entry.SiteID, pathKey, entry.ResolvedPath, entry.Mode,
+		entry.Offset, entry.StartLine, entry.ChunkLimit, entry.FileSize, isBin,
+		entry.CachedAt, string(entry.Response),
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_fs_file_cache
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_fs_file_cache
+		       WHERE site_id = ?
+		       ORDER BY cached_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+// ListFSFileCacheSummary returns one latest metadata row per cached file path (omitting response body).
+func (s *Store) ListFSFileCacheSummary(ctx context.Context, siteID string, limit int) ([]CachedFSFileEntry, error) {
+	if limit <= 0 || limit > MaxFSFileCacheLimit {
+		limit = DefaultFSFileCacheLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT f.id, f.site_id, f.path_key, f.resolved_path, f.mode, f.offset, f.start_line, f.chunk_limit, f.file_size, f.is_binary, f.cached_at
+		 FROM site_fs_file_cache f
+		 INNER JOIN (
+		     SELECT path_key, MAX(cached_at) AS max_cached_at
+		     FROM site_fs_file_cache
+		     WHERE site_id = ?
+		     GROUP BY path_key
+		 ) latest
+		   ON f.site_id = ? AND f.path_key = latest.path_key AND f.cached_at = latest.max_cached_at
+		 GROUP BY f.path_key
+		 ORDER BY f.cached_at DESC, f.path_key ASC
+		 LIMIT ?`,
+		siteID, siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []CachedFSFileEntry{}
+	for rows.Next() {
+		var (
+			item  CachedFSFileEntry
+			isBin int
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.PathKey, &item.ResolvedPath, &item.Mode,
+			&item.Offset, &item.StartLine, &item.ChunkLimit, &item.FileSize, &isBin, &item.CachedAt,
+		); err != nil {
+			return nil, err
+		}
+		item.IsBinary = isBin != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// ListFSFileCacheByPath returns all cached chunks for a file path, newest first.
+func (s *Store) ListFSFileCacheByPath(ctx context.Context, siteID, remotePath string) ([]CachedFSFileEntry, error) {
+	pathKey := NormalizeRemotePathKey(remotePath)
+	if pathKey == "" {
+		return []CachedFSFileEntry{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, path_key, resolved_path, mode, offset, start_line, chunk_limit, file_size, is_binary, cached_at, response_json
+		 FROM site_fs_file_cache
+		 WHERE site_id = ? AND path_key = ?
+		 ORDER BY cached_at DESC, id DESC`,
+		siteID, pathKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []CachedFSFileEntry{}
+	for rows.Next() {
+		var (
+			item     CachedFSFileEntry
+			isBin    int
+			respJSON string
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.PathKey, &item.ResolvedPath, &item.Mode,
+			&item.Offset, &item.StartLine, &item.ChunkLimit, &item.FileSize, &isBin, &item.CachedAt, &respJSON,
+		); err != nil {
+			return nil, err
+		}
+		if !json.Valid([]byte(respJSON)) {
+			return nil, fmt.Errorf("invalid site_fs_file_cache response_json for %s", item.ID)
+		}
+		item.IsBinary = isBin != 0
+		item.Response = json.RawMessage(respJSON)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ClearSiteFSCache(ctx context.Context, siteID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM site_fs_dir_cache WHERE site_id = ?`, siteID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM site_fs_file_cache WHERE site_id = ?`, siteID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ==================== File Transfers Persistence ====================
+
+func (s *Store) UpsertFileTransfer(ctx context.Context, rec FileTransferRecord, maxPerSite int) error {
+	if strings.TrimSpace(rec.ID) == "" || strings.TrimSpace(rec.SiteID) == "" {
+		return fmt.Errorf("file transfer id and site_id are required")
+	}
+	if !json.Valid(rec.Task) {
+		return fmt.Errorf("file transfer task must be valid JSON")
+	}
+	if maxPerSite <= 0 {
+		maxPerSite = DefaultFileTransferLimit
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	}
+	if strings.TrimSpace(rec.UpdatedAt) == "" {
+		rec.UpdatedAt = now
+	}
+	rec.CreatedAt = normalizeSQLiteTimestamp(rec.CreatedAt)
+	rec.UpdatedAt = normalizeSQLiteTimestamp(rec.UpdatedAt)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_file_transfers (id, site_id, created_at, updated_at, task_json)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		     updated_at = excluded.updated_at,
+		     task_json = excluded.task_json`,
+		rec.ID, rec.SiteID, rec.CreatedAt, rec.UpdatedAt, string(rec.Task),
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_file_transfers
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_file_transfers
+		       WHERE site_id = ?
+		       ORDER BY created_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		rec.SiteID, rec.SiteID, maxPerSite,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListAllFileTransfers(ctx context.Context) ([]FileTransferRecord, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, updated_at, task_json
+		 FROM site_file_transfers
+		 ORDER BY created_at ASC, id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []FileTransferRecord{}
+	for rows.Next() {
+		var (
+			rec      FileTransferRecord
+			taskJSON string
+		)
+		if err := rows.Scan(&rec.ID, &rec.SiteID, &rec.CreatedAt, &rec.UpdatedAt, &taskJSON); err != nil {
+			return nil, err
+		}
+		if !json.Valid([]byte(taskJSON)) {
+			return nil, fmt.Errorf("invalid site_file_transfers task_json for %s", rec.ID)
+		}
+		rec.Task = json.RawMessage(taskJSON)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteFileTransfer(ctx context.Context, siteID, taskID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM site_file_transfers WHERE site_id = ? AND id = ?`,
+		siteID, taskID,
+	)
+	return err
+}
+
+func (s *Store) DeleteFileTransfersByIDs(ctx context.Context, siteID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM site_file_transfers WHERE site_id = ? AND id = ?`,
+			siteID, id,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ==================== Port Scan History ====================
+
+func (s *Store) AppendPortScanHistory(ctx context.Context, entry PortScanHistoryEntry, maxPerSite int) (*PortScanHistoryEntry, error) {
+	if strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.SiteID) == "" {
+		return nil, fmt.Errorf("port scan history id and site_id are required")
+	}
+	if len(entry.Response) > 0 && !json.Valid(entry.Response) {
+		return nil, fmt.Errorf("port scan history response must be valid JSON")
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxPortScanHistoryLimit {
+		maxPerSite = DefaultPortScanHistoryLimit
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
+	inc := 0
+	if entry.IncludeCommon {
+		inc = 1
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_port_scan_history
+		 (id, site_id, created_at, target_ip, ports_expr, include_common, timeout_ms, concurrency,
+		  open_count, checked_count, duration_ms, error_message, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.SiteID, entry.CreatedAt, entry.TargetIP, entry.PortsExpr, inc,
+		entry.TimeoutMS, entry.Concurrency, entry.OpenCount, entry.CheckedCount,
+		entry.DurationMS, entry.ErrorMessage, string(entry.Response),
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_port_scan_history
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_port_scan_history
+		       WHERE site_id = ?
+		       ORDER BY created_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (s *Store) ListPortScanHistory(ctx context.Context, siteID string, limit int) ([]PortScanHistoryEntry, error) {
+	if limit <= 0 || limit > MaxPortScanHistoryLimit {
+		limit = DefaultPortScanHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, target_ip, ports_expr, include_common, timeout_ms, concurrency,
+		        open_count, checked_count, duration_ms, error_message, response_json
+		 FROM site_port_scan_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []PortScanHistoryEntry{}
+	for rows.Next() {
+		var (
+			item     PortScanHistoryEntry
+			inc      int
+			respJSON string
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.TargetIP, &item.PortsExpr, &inc,
+			&item.TimeoutMS, &item.Concurrency, &item.OpenCount, &item.CheckedCount,
+			&item.DurationMS, &item.ErrorMessage, &respJSON,
+		); err != nil {
+			return nil, err
+		}
+		item.IncludeCommon = inc != 0
+		if respJSON != "" {
+			if !json.Valid([]byte(respJSON)) {
+				return nil, fmt.Errorf("invalid site_port_scan_history response_json for %s", item.ID)
+			}
+			item.Response = json.RawMessage(respJSON)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeletePortScanHistory(ctx context.Context, siteID, entryID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM site_port_scan_history WHERE site_id = ? AND id = ?`,
+		siteID, entryID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ClearPortScanHistory(ctx context.Context, siteID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM site_port_scan_history WHERE site_id = ?`, siteID)
+	return err
+}
+
+// ==================== ProcNet History ====================
+
+func (s *Store) AppendProcNetHistory(ctx context.Context, entry ProcNetHistoryEntry, maxPerSite int) (*ProcNetHistoryEntry, error) {
+	if strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.SiteID) == "" {
+		return nil, fmt.Errorf("procnet history id and site_id are required")
+	}
+	if len(entry.Response) > 0 && !json.Valid(entry.Response) {
+		return nil, fmt.Errorf("procnet history response must be valid JSON")
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxProcNetHistoryLimit {
+		maxPerSite = DefaultProcNetHistoryLimit
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
+	if strings.TrimSpace(entry.Mode) == "" {
+		entry.Mode = "all"
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_proc_net_history
+		 (id, site_id, created_at, mode, os_name, backend, process_count, port_count,
+		  listening_count, established_count, duration_ms, error_message, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.SiteID, entry.CreatedAt, entry.Mode, entry.OSName, entry.Backend,
+		entry.ProcessCount, entry.PortCount, entry.ListeningCount, entry.EstablishedCount,
+		entry.DurationMS, entry.ErrorMessage, string(entry.Response),
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_proc_net_history
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_proc_net_history
+		       WHERE site_id = ?
+		       ORDER BY created_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (s *Store) ListProcNetHistory(ctx context.Context, siteID string, limit int) ([]ProcNetHistoryEntry, error) {
+	if limit <= 0 || limit > MaxProcNetHistoryLimit {
+		limit = DefaultProcNetHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
+		        listening_count, established_count, duration_ms, error_message, response_json
+		 FROM site_proc_net_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ProcNetHistoryEntry{}
+	for rows.Next() {
+		var (
+			item     ProcNetHistoryEntry
+			respJSON string
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Mode, &item.OSName, &item.Backend,
+			&item.ProcessCount, &item.PortCount, &item.ListeningCount, &item.EstablishedCount,
+			&item.DurationMS, &item.ErrorMessage, &respJSON,
+		); err != nil {
+			return nil, err
+		}
+		if respJSON != "" {
+			if !json.Valid([]byte(respJSON)) {
+				return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", item.ID)
+			}
+			item.Response = json.RawMessage(respJSON)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetLatestSuccessfulProcNetHistory(ctx context.Context, siteID string) (*ProcNetHistoryEntry, error) {
+	var (
+		item     ProcNetHistoryEntry
+		respJSON string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
+		        listening_count, established_count, duration_ms, error_message, response_json
+		 FROM site_proc_net_history
+		 WHERE site_id = ? AND error_message = '' AND response_json <> ''
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT 1`,
+		siteID,
+	).Scan(
+		&item.ID, &item.SiteID, &item.CreatedAt, &item.Mode, &item.OSName, &item.Backend,
+		&item.ProcessCount, &item.PortCount, &item.ListeningCount, &item.EstablishedCount,
+		&item.DurationMS, &item.ErrorMessage, &respJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid([]byte(respJSON)) {
+		return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", item.ID)
+	}
+	item.Response = json.RawMessage(respJSON)
+	return &item, nil
+}
+
+func (s *Store) DeleteProcNetHistory(ctx context.Context, siteID, entryID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM site_proc_net_history WHERE site_id = ? AND id = ?`,
+		siteID, entryID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ClearProcNetHistory(ctx context.Context, siteID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM site_proc_net_history WHERE site_id = ?`, siteID)
+	return err
+}
+
+// ==================== Plugins Snapshot & Action History ====================
+
+func (s *Store) UpsertPluginSnapshotCache(ctx context.Context, entry PluginSnapshotCacheEntry) error {
+	if strings.TrimSpace(entry.SiteID) == "" {
+		return fmt.Errorf("plugin snapshot cache site_id is required")
+	}
+	if !json.Valid(entry.Snapshot) {
+		return fmt.Errorf("plugin snapshot cache must be valid JSON")
+	}
+	if strings.TrimSpace(entry.CachedAt) == "" {
+		entry.CachedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CachedAt = normalizeSQLiteTimestamp(entry.CachedAt)
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO site_plugin_snapshots (site_id, cached_at, snapshot_json)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(site_id) DO UPDATE SET
+		     cached_at = excluded.cached_at,
+		     snapshot_json = excluded.snapshot_json`,
+		entry.SiteID, entry.CachedAt, string(entry.Snapshot),
+	)
+	return err
+}
+
+func (s *Store) GetPluginSnapshotCache(ctx context.Context, siteID string) (*PluginSnapshotCacheEntry, error) {
+	var (
+		item     PluginSnapshotCacheEntry
+		snapJSON string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT site_id, cached_at, snapshot_json
+		 FROM site_plugin_snapshots
+		 WHERE site_id = ?`,
+		siteID,
+	).Scan(&item.SiteID, &item.CachedAt, &snapJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid([]byte(snapJSON)) {
+		return nil, fmt.Errorf("invalid site_plugin_snapshots snapshot_json for %s", siteID)
+	}
+	item.Snapshot = json.RawMessage(snapJSON)
+	return &item, nil
+}
+
+func (s *Store) AppendPluginActionHistory(ctx context.Context, entry PluginActionHistoryEntry, maxPerSite int) (*PluginActionHistoryEntry, error) {
+	if strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.SiteID) == "" {
+		return nil, fmt.Errorf("plugin action history id and site_id are required")
+	}
+	if len(entry.Request) > 0 && !json.Valid(entry.Request) {
+		return nil, fmt.Errorf("plugin action history request must be valid JSON")
+	}
+	if len(entry.Response) > 0 && !json.Valid(entry.Response) {
+		return nil, fmt.Errorf("plugin action history response must be valid JSON")
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxPluginHistoryLimit {
+		maxPerSite = DefaultPluginHistoryLimit
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_plugin_history
+		 (id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.PluginID, entry.PluginVer,
+		entry.DurationMS, entry.ErrorMessage, string(entry.Request), string(entry.Response),
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_plugin_history
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_plugin_history
+		       WHERE site_id = ?
+		       ORDER BY created_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (s *Store) ListPluginActionHistory(ctx context.Context, siteID string, limit int) ([]PluginActionHistoryEntry, error) {
+	if limit <= 0 || limit > MaxPluginHistoryLimit {
+		limit = DefaultPluginHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json
+		 FROM site_plugin_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []PluginActionHistoryEntry{}
+	for rows.Next() {
+		var (
+			item     PluginActionHistoryEntry
+			reqJSON  string
+			respJSON string
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.PluginID,
+			&item.PluginVer, &item.DurationMS, &item.ErrorMessage, &reqJSON, &respJSON,
+		); err != nil {
+			return nil, err
+		}
+		if reqJSON != "" {
+			if !json.Valid([]byte(reqJSON)) {
+				return nil, fmt.Errorf("invalid site_plugin_history request_json for %s", item.ID)
+			}
+			item.Request = json.RawMessage(reqJSON)
+		}
+		if respJSON != "" {
+			if !json.Valid([]byte(respJSON)) {
+				return nil, fmt.Errorf("invalid site_plugin_history response_json for %s", item.ID)
+			}
+			item.Response = json.RawMessage(respJSON)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ClearSitePluginCache(ctx context.Context, siteID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM site_plugin_snapshots WHERE site_id = ?`, siteID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM site_plugin_history WHERE site_id = ?`, siteID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ==================== Aggregated Cache Summary ====================
+
+func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCacheSummary, error) {
+	summary := &SiteCacheSummary{SiteID: siteID}
+
+	type countQuery struct {
+		sql    string
+		dest   *int
+		tsDest *string
+	}
+	var (
+		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, plugSnapTS, plugActTS string
+		plugSnapCount                                                                       int
+	)
+	queries := []countQuery{
+		{`SELECT COUNT(*), COALESCE(MAX(received_at), '') FROM snapshots WHERE site_id = ?`, &summary.Snapshots, &snapTS},
+		{`SELECT COUNT(*), COALESCE(MAX(cached_at), '') FROM site_fs_dir_cache WHERE site_id = ?`, &summary.FSDirs, &dirTS},
+		{`SELECT COUNT(DISTINCT path_key), COALESCE(MAX(cached_at), '') FROM site_fs_file_cache WHERE site_id = ?`, &summary.FSFiles, &fileTS},
+		{`SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM site_file_transfers WHERE site_id = ?`, &summary.FSTransfers, &xferTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM cmd_exec_history WHERE site_id = ?`, &summary.CmdHistory, &cmdTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_port_scan_history WHERE site_id = ?`, &summary.PortScans, &portTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_proc_net_history WHERE site_id = ?`, &summary.ProcNet, &procTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM http_repeater_history WHERE site_id = ?`, &summary.HTTPRepeater, &httpTS},
+		{`SELECT COUNT(*), COALESCE(MAX(cached_at), '') FROM site_plugin_snapshots WHERE site_id = ?`, &plugSnapCount, &plugSnapTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_plugin_history WHERE site_id = ?`, &summary.PluginActions, &plugActTS},
+	}
+
+	for _, q := range queries {
+		if err := s.db.QueryRowContext(ctx, q.sql, siteID).Scan(q.dest, q.tsDest); err != nil {
+			return nil, err
+		}
+	}
+	summary.PluginsSnapshot = plugSnapCount > 0
+	summary.TotalRecords = summary.Snapshots + summary.FSDirs + summary.FSFiles + summary.FSTransfers +
+		summary.CmdHistory + summary.PortScans + summary.ProcNet + summary.HTTPRepeater +
+		plugSnapCount + summary.PluginActions
+
+	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, plugSnapTS, plugActTS} {
+		if ts != "" && ts > summary.LatestAt {
+			summary.LatestAt = ts
+		}
+	}
+	return summary, nil
+}

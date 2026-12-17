@@ -41,7 +41,7 @@ func (s *stubWindowManager) CloseSiteWindow(siteID string) {
 	s.closedIDs = append(s.closedIDs, siteID)
 }
 
-func (s *stubWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, error) {
+func (s *stubWindowManager) OpenSiteWindow(siteID, title, tab, _ string) (bool, error) {
 	if s.openSet == nil {
 		s.openSet = make(map[string]bool)
 	}
@@ -309,7 +309,7 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("set mcp permission: %v", err)
 	}
-	_, _ = wm.OpenSiteWindow(site.ID, "Disposable PHP [PHP] — NoOne", "")
+	_, _ = wm.OpenSiteWindow(site.ID, "Disposable PHP [PHP] — NoOne", "", "")
 
 	// Unauthenticated DELETE rejected
 	req := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:18760/api/sites/"+site.ID, http.NoBody)

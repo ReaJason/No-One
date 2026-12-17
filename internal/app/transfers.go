@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -189,7 +191,7 @@ type transferManager struct {
 func newTransferManager(svc *Service, workspaceDir string) *transferManager {
 	stageDir := filepath.Join(workspaceDir, ".staging", "transfers")
 	_ = os.RemoveAll(stageDir)
-	return &transferManager{
+	m := &transferManager{
 		svc:                  svc,
 		stagingDir:           stageDir,
 		maxConcurrentPerSite: defaultMaxConcurrentTransfersPerSite,
@@ -197,6 +199,67 @@ func newTransferManager(svc *Service, workspaceDir string) *transferManager {
 		tasks:                make(map[string]*transferEntry),
 		runningBySite:        make(map[string]int),
 		activeLocalPaths:     make(map[string]string),
+	}
+	m.restorePersistedTransfers()
+	return m
+}
+
+func (m *transferManager) restorePersistedTransfers() {
+	if m.svc == nil || m.svc.store == nil {
+		return
+	}
+	records, err := m.svc.store.ListAllFileTransfers(context.Background())
+	if err != nil {
+		log.Printf("restorePersistedTransfers: load transfers from sqlite: %v", err)
+		return
+	}
+	now := nowRFC3339()
+	for _, rec := range records {
+		var task FileTransferTask
+		if err := json.Unmarshal(rec.Task, &task); err != nil {
+			continue
+		}
+		if task.ID == "" || task.SiteID == "" {
+			continue
+		}
+		needsPersist := false
+		if !isTerminalTransferStatus(task.Status) {
+			task.Status = TransferStatusFailed
+			task.ErrorCode = "interrupted"
+			task.ErrorMessage = "transfer interrupted by application restart"
+			task.FinishedAt = now
+			task.UpdatedAt = now
+			task.SpeedBytesPerSec = 0
+			task.Resumable = false
+			task.ResumeOffset = 0
+			task.CanRetry = task.Direction == TransferDirectionDownload
+			needsPersist = true
+		} else {
+			task.Resumable = false
+			task.ResumeOffset = 0
+			if task.Direction == TransferDirectionUpload {
+				task.CanRetry = false
+			}
+		}
+		targetLocalPath := ""
+		if task.Direction == TransferDirectionDownload && task.Destination == TransferDestWorkspace {
+			targetLocalPath = task.LocalPath
+		}
+		if task.Destination == TransferDestBrowser {
+			// Browser transfer staging directory is recreated fresh on startup.
+			task.ArtifactAvailable = false
+		}
+		entry := &transferEntry{
+			task:            task,
+			targetLocalPath: targetLocalPath,
+			resumeFileSize:  -1,
+			resumeFileMtime: -1,
+		}
+		m.tasks[task.ID] = entry
+		m.order = append(m.order, task.ID)
+		if needsPersist {
+			m.svc.persistFileTransferSnapshot(task)
+		}
 	}
 }
 
@@ -916,6 +979,7 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 	}
 	close(doneCh)
 	hydrateArtifactAvailability(&finalTask, artifactPath)
+	m.svc.persistFileTransferSnapshot(finalTask)
 
 	if shouldAbortRemote && !m.isClosed() {
 		abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1165,6 +1229,7 @@ func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, site
 	snap, artifactPath := s.transfers.snapshotEntryNoStatLocked(entry)
 	s.transfers.mu.Unlock()
 	hydrateArtifactAvailability(&snap, artifactPath)
+	s.persistFileTransferSnapshot(snap)
 
 	params["transfer_id"] = taskID
 	s.logActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, "allow", "queued", &store.ActivityDetails{
@@ -1313,6 +1378,7 @@ func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, si
 	snap, artifactPath := s.transfers.snapshotEntryNoStatLocked(entry)
 	s.transfers.mu.Unlock()
 	hydrateArtifactAvailability(&snap, artifactPath)
+	s.persistFileTransferSnapshot(snap)
 
 	params["transfer_id"] = taskID
 	s.logActivityWithDetails(ctx, actor, "file.download", site.ID, reqPath, "allow", "queued", &store.ActivityDetails{
@@ -1505,6 +1571,7 @@ func (s *Service) CancelFileTransfer(ctx context.Context, actor Actor, siteID, t
 	}
 	s.transfers.abortRemoteUploads(abortTargets)
 	hydrateArtifactAvailability(&snap, artifactPath)
+	s.persistFileTransferSnapshot(snap)
 
 	s.logActivityWithDetails(ctx, actor, "file.transfer.cancel", siteID, sanitizePath(snap.RemotePath), "allow", "ok", &store.ActivityDetails{
 		Summary:    "Canceled file transfer task",
@@ -1799,6 +1866,7 @@ func (s *Service) RetryFileTransfer(ctx context.Context, actor Actor, siteID, ta
 	}
 	s.transfers.abortRemoteUploads(abortTargets)
 	hydrateArtifactAvailability(&snap, artifactPath)
+	s.persistFileTransferSnapshot(snap)
 
 	retryParams := map[string]any{
 		"transfer_id":        snap.ID,
@@ -1883,6 +1951,9 @@ func (s *Service) DeleteFileTransfer(ctx context.Context, siteID, taskID string)
 		_ = os.Remove(p)
 	}
 	s.transfers.abortRemoteUploads(abortTargets)
+	if err := s.store.DeleteFileTransfer(ctx, siteID, entry.task.ID); err != nil {
+		log.Printf("DeleteFileTransfer: remove persisted task %s: %v", entry.task.ID, err)
+	}
 	return nil
 }
 
@@ -1892,6 +1963,7 @@ func (s *Service) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 	}
 	s.transfers.mu.Lock()
 	var removePaths []string
+	var removedIDs []string
 	var abortTargets []remoteUploadAbortTarget
 	kept := make([]string, 0, len(s.transfers.order))
 	removed := 0
@@ -1918,6 +1990,7 @@ func (s *Service) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 				}
 			}
 			delete(s.transfers.tasks, id)
+			removedIDs = append(removedIDs, id)
 			removed++
 			continue
 		}
@@ -1930,6 +2003,11 @@ func (s *Service) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 		_ = os.Remove(p)
 	}
 	s.transfers.abortRemoteUploads(abortTargets)
+	if len(removedIDs) > 0 {
+		if err := s.store.DeleteFileTransfersByIDs(ctx, siteID, removedIDs); err != nil {
+			log.Printf("ClearFinishedFileTransfers: remove persisted tasks for site %s: %v", siteID, err)
+		}
+	}
 	return removed, nil
 }
 

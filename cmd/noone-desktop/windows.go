@@ -196,7 +196,7 @@ func (m *desktopWindowManager) NotifySitesChanged(siteID string) {
 	}()
 }
 
-func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, error) {
+func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab, mode string) (bool, error) {
 	m.openMu.Lock()
 	defer m.openMu.Unlock()
 
@@ -209,11 +209,18 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, 
 		}
 		existing.Show()
 		existing.Focus()
-		if tab != "" && existing.Page() != nil {
-			if encoded, err := json.Marshal(tab); err == nil {
+		if (tab != "" || mode != "") && existing.Page() != nil {
+			detail := map[string]string{}
+			if tab != "" {
+				detail["tab"] = tab
+			}
+			if mode != "" {
+				detail["mode"] = mode
+			}
+			if encoded, err := json.Marshal(detail); err == nil {
 				go func() {
 					_, _ = existing.Page().Eval(fmt.Sprintf(
-						`window.dispatchEvent(new CustomEvent('noone:navigate-tab', { detail: { tab: %s } }));`,
+						`window.dispatchEvent(new CustomEvent('noone:navigate-tab', { detail: %s }));`,
 						string(encoded),
 					))
 				}()
@@ -233,8 +240,15 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, 
 	m.mu.Unlock()
 
 	targetURL := fmt.Sprintf("%s/sites/%s", m.baseURL, url.PathEscape(siteID))
+	q := url.Values{}
 	if tab != "" {
-		targetURL += "?tab=" + url.QueryEscape(tab)
+		q.Set("tab", tab)
+	}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	if encoded := q.Encode(); encoded != "" {
+		targetURL += "?" + encoded
 	}
 	if strings.TrimSpace(title) == "" {
 		title = "Site Management — NoOne"

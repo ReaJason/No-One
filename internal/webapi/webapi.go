@@ -43,7 +43,7 @@ const (
 )
 
 type WindowManager interface {
-	OpenSiteWindow(siteID, title, tab string) (focusedExisting bool, err error)
+	OpenSiteWindow(siteID, title, tab, mode string) (focusedExisting bool, err error)
 	CloseSiteWindow(siteID string)
 	FocusMainWindow() error
 	OpenSiteIDs() []string
@@ -453,7 +453,8 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Tab string `json:"tab"`
+		Tab  string `json:"tab"`
+		Mode string `json:"mode"`
 	}
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
@@ -463,9 +464,23 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, or plugins")
 		return
 	}
+	mode := strings.TrimSpace(body.Mode)
+	switch mode {
+	case "", "cached":
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "mode must be empty or cached")
+		return
+	}
 	relURL := "/sites/" + url.PathEscape(site.ID)
+	q := url.Values{}
 	if tab != "" {
-		relURL += "?tab=" + url.QueryEscape(tab)
+		q.Set("tab", tab)
+	}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	if encoded := q.Encode(); encoded != "" {
+		relURL += "?" + encoded
 	}
 	if s.windowMgr == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -477,7 +492,7 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title := fmt.Sprintf("%s [%s] — NoOne", site.Name, runtimeDisplayLabel(site.Runtime))
-	focusedExisting, err := s.windowMgr.OpenSiteWindow(site.ID, title, tab)
+	focusedExisting, err := s.windowMgr.OpenSiteWindow(site.ID, title, tab, mode)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1737,9 +1752,9 @@ func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleAppendHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
 	var in store.HTTPRepeaterHistoryEntry
-	if err := decodeJSONLimit(w, r, &in, 4<<20); err != nil {
+	if err := decodeJSONLimit(w, r, &in, 16<<20); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "history entry exceeds 4 MiB limit")
+			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "history entry exceeds 16 MiB limit")
 			return
 		}
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())

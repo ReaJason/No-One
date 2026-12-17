@@ -530,7 +530,9 @@ func (s *Store) migrate() error {
 			duration_ms INTEGER,
 			body_size INTEGER,
 			error_code TEXT NOT NULL DEFAULT '',
-			draft_json TEXT NOT NULL
+			error_message TEXT NOT NULL DEFAULT '',
+			draft_json TEXT NOT NULL,
+			response_json TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_http_repeater_history_site_created
 			ON http_repeater_history(site_id, created_at DESC, id DESC);`,
@@ -606,6 +608,15 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.ensureColumn("activity_log", "details_json", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("http_repeater_history", "error_message", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("http_repeater_history", "response_json", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.migrateSiteCacheTables(); err != nil {
 		return err
 	}
 	if err := s.migrateNNEP2Tables(); err != nil {

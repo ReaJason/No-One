@@ -2346,6 +2346,7 @@ func (s *Service) FileList(ctx context.Context, actor Actor, siteID string, req 
 		return nil, err
 	}
 	resolved := sanitizePath(resp.ResolvedPath)
+	s.recordFSDirCache(site.ID, resp)
 	s.logActivityWithDetails(ctx, actor, "file.list", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Listed directory entries",
 		Params:     params,
@@ -2395,6 +2396,7 @@ func (s *Service) FileRead(ctx context.Context, actor Actor, siteID string, req 
 		return nil, err
 	}
 	resolved := sanitizePath(resp.ResolvedPath)
+	s.recordFSFileCache(site.ID, req, resp)
 	s.logActivityWithDetails(ctx, actor, "file.read", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Read remote file",
 		Params:     params,
@@ -2447,6 +2449,7 @@ func (s *Service) FileWrite(ctx context.Context, actor Actor, siteID string, req
 		return nil, err
 	}
 	resolved := sanitizePath(resp.ResolvedPath)
+	s.recordFSFileWriteCache(site.ID, req, resp)
 	s.logActivityWithDetails(ctx, actor, "file.write", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Wrote remote file",
 		Params:     params,
@@ -3319,6 +3322,7 @@ func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req
 	cli := portscan.NewClient(pc, payload, entry)
 	resp, err := cli.ScanWithCatalogContext(reqCtx, req, catalog)
 	if err != nil {
+		s.recordPortScanHistory(site.ID, req, norm.IP, norm.TimeoutMS, norm.Concurrency, nil, err)
 		s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Risk port scan failed",
 			Params:     params,
@@ -3328,6 +3332,7 @@ func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req
 		})
 		return nil, err
 	}
+	s.recordPortScanHistory(site.ID, req, norm.IP, norm.TimeoutMS, norm.Concurrency, resp, nil)
 
 	s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, resp.IP, "allow", "ok", &store.ActivityDetails{
 		Summary:    fmt.Sprintf("Scanned %d ports on %s (%d open)", resp.Summary.CheckedCount, resp.IP, resp.Summary.OpenCount),
@@ -3407,6 +3412,7 @@ func (s *Service) CollectProcNet(ctx context.Context, actor Actor, siteID string
 	cli := procnet.NewClient(pc, payload, entry)
 	resp, err := cli.CollectContext(reqCtx, req)
 	if err != nil {
+		s.recordProcNetHistory(site.ID, mode, nil, err)
 		s.logActivityWithDetails(ctx, actor, "sys.proc_net", site.ID, mode, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Process & port collection failed",
 			Params:    params,
@@ -3415,6 +3421,7 @@ func (s *Service) CollectProcNet(ctx context.Context, actor Actor, siteID string
 		})
 		return nil, err
 	}
+	s.recordProcNetHistory(site.ID, mode, resp, nil)
 
 	s.logActivityWithDetails(ctx, actor, "sys.proc_net", site.ID, resp.Mode, "allow", "ok", &store.ActivityDetails{
 		Summary:   fmt.Sprintf("Collected %d processes and %d ports (%d correlated PIDs)", resp.Summary.ProcessCount, resp.Summary.PortCount, resp.Summary.CorrelatedPIDCount),
@@ -3512,6 +3519,9 @@ func (s *Service) SendHTTPRequest(ctx context.Context, actor Actor, siteID strin
 	cli := httprepeater.NewClient(pc, payload, entry)
 	resp, err := cli.SendContext(reqCtx, req)
 	if err != nil {
+		if actor.Type == "mcp" {
+			s.recordMCPHTTPRepeaterHistory(site.ID, req, &norm, nil, err)
+		}
 		s.logActivityWithDetails(ctx, actor, "net.http_repeater", site.ID, targetURL, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "HTTP repeater request failed",
 			Params:     params,
@@ -3520,6 +3530,9 @@ func (s *Service) SendHTTPRequest(ctx context.Context, actor Actor, siteID strin
 			Result:     errorResultDetails(err),
 		})
 		return nil, err
+	}
+	if actor.Type == "mcp" {
+		s.recordMCPHTTPRepeaterHistory(site.ID, req, &norm, resp, nil)
 	}
 
 	s.logActivityWithDetails(ctx, actor, "net.http_repeater", site.ID, targetURL, "allow", "ok", &store.ActivityDetails{
@@ -3561,6 +3574,9 @@ func (s *Service) AppendHTTPRepeaterHistory(ctx context.Context, siteID string, 
 	}
 	if !json.Valid(entry.Draft) {
 		return nil, fmt.Errorf("%w: draft must be valid JSON", ErrInvalidInput)
+	}
+	if err := validateOptionalJSONField(entry.Response, "response"); err != nil {
+		return nil, err
 	}
 	return s.store.AppendHTTPRepeaterHistory(ctx, entry, store.DefaultHTTPRepeaterHistoryLimit)
 }
@@ -3694,7 +3710,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		plugins = []session.CachedPluginInfo{}
 	}
 	s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", "ok")
-	return &SitePluginsResponse{
+	out := &SitePluginsResponse{
 		Runtime:         resp.Runtime,
 		CacheMode:       resp.CacheMode,
 		CacheCount:      resp.CacheCount,
@@ -3704,7 +3720,9 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		MaxPayloadBytes: resp.MaxPayloadBytes,
 		Plugins:         plugins,
 		Builtins:        builtins,
-	}, nil
+	}
+	s.recordPluginSnapshotCache(site.ID, out)
+	return out, nil
 }
 
 func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string, in LoadSitePluginInput) (*session.PluginLoadResponse, error) {
@@ -3748,12 +3766,14 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		}
 	}
 
+	loadStarted := time.Now()
 	resp, err := pc.PluginLoad(reqCtx, session.PluginLoadRequest{
 		PluginID:  pluginID,
 		PluginVer: pluginVer,
 		Payload:   payload,
 		Entry:     entry,
 	})
+	loadDurMS := time.Since(loadStarted).Milliseconds()
 	loadParams := map[string]any{
 		"plugin_id":     pluginID,
 		"plugin_ver":    pluginVer,
@@ -3764,6 +3784,7 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		loadParams["variant"] = variantID
 	}
 	if err != nil {
+		s.recordPluginActionHistory(site.ID, "load", pluginID, pluginVer, loadDurMS, loadParams, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.load", site.ID, pluginID, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Failed to load remote plugin",
 			Params:     loadParams,
@@ -3773,6 +3794,7 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		})
 		return nil, err
 	}
+	s.recordPluginActionHistory(site.ID, "load", resp.PluginID, resp.PluginVer, loadDurMS, loadParams, resp, nil)
 	s.logActivityWithDetails(ctx, actor, "plugin.load", site.ID, pluginID, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Loaded remote plugin",
 		Params:     loadParams,
@@ -3807,7 +3829,9 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	defer call.cancel()
 	reqCtx, site, pc := call.ctx, call.site, call.sess
 
+	unloadStarted := time.Now()
 	resp, err := pc.PluginUnload(reqCtx, pid)
+	unloadDurMS := time.Since(unloadStarted).Milliseconds()
 	if err == nil {
 		s.mu.Lock()
 		if cached := s.pluginClients[site.ID]; cached != nil {
@@ -3820,6 +3844,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		s.mu.Unlock()
 	}
 	if err != nil {
+		s.recordPluginActionHistory(site.ID, "unload", pid, "", unloadDurMS, map[string]any{"plugin_id": pid}, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin unload failed",
 			Params:     map[string]any{"plugin_id": pid},
@@ -3829,6 +3854,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		})
 		return nil, err
 	}
+	s.recordPluginActionHistory(site.ID, "unload", pid, "", unloadDurMS, map[string]any{"plugin_id": pid}, resp, nil)
 	s.logActivityWithDetails(ctx, actor, "plugin.unload", site.ID, pid, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Unloaded remote plugin",
 		Params:     map[string]any{"plugin_id": pid},
@@ -3891,6 +3917,14 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		}
 	}
 
+	execReqRecord := map[string]any{
+		"plugin_id":  pid,
+		"plugin_ver": strings.TrimSpace(in.PluginVer),
+		"args":       in.Args,
+		"cache":      in.Cache,
+		"timeout_ms": timeoutMS,
+	}
+	execStarted := time.Now()
 	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
 		PluginID:    pid,
 		PluginVer:   strings.TrimSpace(in.PluginVer),
@@ -3900,7 +3934,9 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		Args:        args,
 		TimeoutMS:   timeoutMS,
 	})
+	execWallMS := time.Since(execStarted).Milliseconds()
 	if err != nil {
+		s.recordPluginActionHistory(site.ID, "exec", pid, strings.TrimSpace(in.PluginVer), execWallMS, execReqRecord, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution failed",
 			Params:     execParams,
@@ -3913,6 +3949,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 
 	if !resp.OK {
 		err = &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		s.recordPluginActionHistory(site.ID, "exec", pid, strings.TrimSpace(in.PluginVer), resp.DurationMS, execReqRecord, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{Summary: "Plugin execution failed", Params: execParams, TargetPath: pid, Result: errorResultDetails(err), HighRisk: true})
 		return nil, err
 	}
@@ -3928,6 +3965,15 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			outMap[key] = string(raw)
 		}
 	}
+	execOut := &ExecSitePluginResponse{
+		Runtime:    resp.Runtime,
+		PluginID:   resp.PluginID,
+		PluginVer:  resp.PluginVer,
+		CacheHit:   resp.CacheHit,
+		DurationMS: resp.DurationMS,
+		Result:     outMap,
+	}
+	s.recordPluginActionHistory(site.ID, "exec", resp.PluginID, resp.PluginVer, resp.DurationMS, execReqRecord, execOut, nil)
 	s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Executed remote plugin",
 		Params:     execParams,
@@ -3941,14 +3987,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		},
 		HighRisk: true,
 	})
-	return &ExecSitePluginResponse{
-		Runtime:    resp.Runtime,
-		PluginID:   resp.PluginID,
-		PluginVer:  resp.PluginVer,
-		CacheHit:   resp.CacheHit,
-		DurationMS: resp.DurationMS,
-		Result:     outMap,
-	}, nil
+	return execOut, nil
 }
 
 // ==================== Platform MCP Key & Site Plugin Authorization ====================

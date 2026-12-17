@@ -12,17 +12,19 @@ import (
 const DefaultHTTPRepeaterHistoryLimit = 50
 
 type HTTPRepeaterHistoryEntry struct {
-	ID         string          `json:"id"`
-	SiteID     string          `json:"site_id"`
-	CreatedAt  string          `json:"created_at"`
-	Method     string          `json:"method"`
-	URL        string          `json:"url"`
-	StatusCode *int            `json:"status_code,omitempty"`
-	StatusText string          `json:"status_text,omitempty"`
-	DurationMS *int64          `json:"duration_ms,omitempty"`
-	BodySize   *int            `json:"body_size,omitempty"`
-	ErrorCode  string          `json:"error_code,omitempty"`
-	Draft      json.RawMessage `json:"draft"`
+	ID           string          `json:"id"`
+	SiteID       string          `json:"site_id"`
+	CreatedAt    string          `json:"created_at"`
+	Method       string          `json:"method"`
+	URL          string          `json:"url"`
+	StatusCode   *int            `json:"status_code,omitempty"`
+	StatusText   string          `json:"status_text,omitempty"`
+	DurationMS   *int64          `json:"duration_ms,omitempty"`
+	BodySize     *int            `json:"body_size,omitempty"`
+	ErrorCode    string          `json:"error_code,omitempty"`
+	ErrorMessage string          `json:"error_message,omitempty"`
+	Draft        json.RawMessage `json:"draft"`
+	Response     json.RawMessage `json:"response,omitempty"`
 }
 
 func (s *Store) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limit int) ([]HTTPRepeaterHistoryEntry, error) {
@@ -30,7 +32,7 @@ func (s *Store) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limi
 		limit = DefaultHTTPRepeaterHistoryLimit
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, draft_json
+		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, response_json
 		 FROM http_repeater_history
 		 WHERE site_id = ?
 		 ORDER BY created_at DESC, id DESC
@@ -45,15 +47,16 @@ func (s *Store) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limi
 	out := []HTTPRepeaterHistoryEntry{}
 	for rows.Next() {
 		var (
-			item       HTTPRepeaterHistoryEntry
-			statusCode sql.NullInt64
-			durationMS sql.NullInt64
-			bodySize   sql.NullInt64
-			draftJSON  string
+			item         HTTPRepeaterHistoryEntry
+			statusCode   sql.NullInt64
+			durationMS   sql.NullInt64
+			bodySize     sql.NullInt64
+			draftJSON    string
+			responseJSON string
 		)
 		if err := rows.Scan(
 			&item.ID, &item.SiteID, &item.CreatedAt, &item.Method, &item.URL,
-			&statusCode, &item.StatusText, &durationMS, &bodySize, &item.ErrorCode, &draftJSON,
+			&statusCode, &item.StatusText, &durationMS, &bodySize, &item.ErrorCode, &item.ErrorMessage, &draftJSON, &responseJSON,
 		); err != nil {
 			return nil, err
 		}
@@ -73,6 +76,12 @@ func (s *Store) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limi
 			return nil, fmt.Errorf("invalid http_repeater_history draft_json for entry %s", item.ID)
 		}
 		item.Draft = json.RawMessage(draftJSON)
+		if responseJSON != "" {
+			if !json.Valid([]byte(responseJSON)) {
+				return nil, fmt.Errorf("invalid http_repeater_history response_json for entry %s", item.ID)
+			}
+			item.Response = json.RawMessage(responseJSON)
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -87,6 +96,9 @@ func (s *Store) AppendHTTPRepeaterHistory(ctx context.Context, entry HTTPRepeate
 	}
 	if !json.Valid(entry.Draft) {
 		return nil, fmt.Errorf("http repeater history draft must be valid JSON")
+	}
+	if len(entry.Response) > 0 && !json.Valid(entry.Response) {
+		return nil, fmt.Errorf("http repeater history response must be valid JSON")
 	}
 	if maxPerSite <= 0 || maxPerSite > 200 {
 		maxPerSite = DefaultHTTPRepeaterHistoryLimit
@@ -117,10 +129,10 @@ func (s *Store) AppendHTTPRepeaterHistory(ctx context.Context, entry HTTPRepeate
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO http_repeater_history
-		 (id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, draft_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.ID, entry.SiteID, entry.CreatedAt, entry.Method, entry.URL,
-		statusVal, entry.StatusText, durVal, sizeVal, entry.ErrorCode, string(entry.Draft),
+		statusVal, entry.StatusText, durVal, sizeVal, entry.ErrorCode, entry.ErrorMessage, string(entry.Draft), string(entry.Response),
 	); err != nil {
 		return nil, err
 	}
