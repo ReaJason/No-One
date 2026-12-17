@@ -16,6 +16,7 @@ import {
 } from '@/components/audit/auditMeta';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import {
   Sheet,
@@ -193,7 +194,11 @@ export const ActivityDetailSheet: React.FC<Props> = ({
               <SheetDescription>{details?.summary || t('local.detail_title')}</SheetDescription>
             </SheetHeader>
 
-            <div className="flex-1 overflow-y-auto px-6 py-4 select-text">
+            <ScrollArea
+              className="min-h-0 flex-1"
+              viewportClassName="px-6 py-4 select-text"
+              padContent={false}
+            >
               <div className="flex flex-col gap-6">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-xl border border-border/70 bg-muted/20 p-4">
                   <div className="flex flex-col gap-1">
@@ -481,13 +486,19 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                         {t('local.detail_copy_json')}
                       </Button>
                     </div>
-                    <pre className="noone-log-text max-h-72 overflow-auto rounded-md border border-border/60 bg-background/80 p-3 font-mono leading-relaxed text-foreground">
+                    <ScrollArea
+                      as="pre"
+                      orientation="both"
+                      className="max-h-72 rounded-md border border-border/60 bg-background/80"
+                      viewportClassName="noone-log-text p-3 pr-4 pb-4 font-mono leading-relaxed text-foreground"
+                      padContent={false}
+                    >
                       {rawJSON}
-                    </pre>
+                    </ScrollArea>
                   </div>
                 </CollapsibleSection>
               </div>
-            </div>
+            </ScrollArea>
           </div>
         )}
       </SheetContent>

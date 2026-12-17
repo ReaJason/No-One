@@ -21,6 +21,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -294,18 +295,24 @@ const ArtifactAndGuideSection: React.FC<{
               </div>
             ) : (
               <div className="flex flex-col gap-2">
-                <pre
-                  className="max-h-60 overflow-auto rounded-md border border-border bg-muted/35 p-3 font-mono text-[11px] leading-relaxed text-foreground"
-                  data-testid="wizard-inline-script-preview"
-                  tabIndex={0}
-                  role="region"
-                  aria-label={t('modal.script_preview_aria')}
+                <ScrollArea
+                  as="pre"
+                  orientation="both"
+                  className="max-h-60 rounded-md border border-border bg-muted/35"
+                  viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
+                  viewportProps={{
+                    'data-testid': 'wizard-inline-script-preview',
+                    tabIndex: 0,
+                    role: 'region',
+                    'aria-label': t('modal.script_preview_aria'),
+                  }}
+                  padContent={false}
                 >
                   {previewSource.slice(0, 4000)}
                   {previewSource.length > 4000
                     ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
                     : ''}
-                </pre>
+                </ScrollArea>
                 {previewSource.length > 4000 && (
                   <p className="text-[11px] text-muted-foreground">
                     {t('modal.preview_truncated')}

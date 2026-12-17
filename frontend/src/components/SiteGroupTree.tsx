@@ -525,7 +525,10 @@ export const SiteGroupTree: React.FC<Props> = ({
         </SidebarMenu>
 
         {/* Hierarchical Site Groups Tree */}
-        <div className="mt-3 pt-1 group-data-[collapsible=icon]:hidden">
+        <div
+          data-scroll-group={t('nav.groups')}
+          className="mt-3 pt-1 group-data-[collapsible=icon]:hidden"
+        >
           <div className="mb-1 flex items-center justify-between px-2">
             <span className="text-[11px] font-medium tracking-[0.02em] text-sidebar-foreground/55">
               {t('nav.groups')}

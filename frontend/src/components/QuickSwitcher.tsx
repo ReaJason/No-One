@@ -21,6 +21,7 @@ import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { buildGroupPathMap, flattenGroupOptions } from '@/lib/siteGroups';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipGroup, TooltipGroupStrip, TooltipLabel } from '@/components/ui/tooltip';
 import { DEFAULT_GROUP_ID, type Site, type SiteGroup, type SiteTab } from '@/types';
 import { cn } from 'cn';
@@ -187,132 +188,139 @@ export const QuickSwitcher: React.FC<Props> = ({
           />
         </InputGroup>
 
-        <div
-          ref={listRef}
-          id="quick-switcher-listbox"
-          role="listbox"
-          className="flex max-h-80 flex-col gap-4 overflow-y-auto pr-1"
+        <ScrollArea
+          className="max-h-80"
+          viewportRef={listRef}
+          viewportClassName="flex flex-col gap-4 pr-4"
+          viewportProps={{ id: 'quick-switcher-listbox', role: 'listbox' }}
+          groupSelector="[data-scroll-group]"
         >
           {filteredSites.length > 0 && (
-            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-1">
-              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
-                {t('nav.sites')}
-              </div>
-              {filteredSites.map((st) => {
-                const isOpen = openSiteIds.has(st.id);
-                const canFiles =
-                  !st.archived_at &&
-                  Boolean(st.endpoint) &&
-                  st.credential_bound &&
-                  st.status !== 'pending_deploy';
-                const groupLabel =
-                  groupPathById.get(st.group_id) ||
-                  (st.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name);
-                const itemKey = `site:${st.id}`;
-                const isActive = activeKey === itemKey;
-                return (
-                  <div
-                    key={st.id}
-                    id={`quick-switcher-option-${itemKey}`}
-                    role="option"
-                    aria-selected={isActive}
-                    data-quick-active={isActive ? 'true' : undefined}
-                    className={cn(
-                      'flex items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
-                      isActive && 'bg-muted/80'
-                    )}
-                  >
-                    <button
-                      type="button"
-                      className="flex min-w-0 flex-1 flex-col items-start text-left"
-                      onClick={() => selectSite(st)}
-                    >
-                      <div className="flex items-center gap-2">
-                        {isOpen && (
-                          <span
-                            aria-hidden="true"
-                            className="size-1.5 shrink-0 rounded-full bg-primary"
-                          />
-                        )}
-                        <span className="truncate font-medium text-foreground">{st.name}</span>
-                        <span className="text-[11px] text-muted-foreground">
-                          {getRuntimeMeta(st.runtime, t).label}
-                          {groupLabel ? ` · ${groupLabel}` : ''}
-                        </span>
-                      </div>
-                      <span className="max-w-full truncate font-mono text-[11px] text-muted-foreground">
-                        {st.endpoint || st.id}
-                      </span>
-                    </button>
-
-                    <TooltipGroupStrip className="flex shrink-0 items-center gap-1">
-                      <TooltipLabel content={t('quick.open_diagnostics')}>
-                        <button
-                          type="button"
-                          aria-label={t('quick.open_diagnostics')}
-                          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                          onClick={() => selectSite(st, 'diagnostics')}
-                        >
-                          <HugeiconsIcon
-                            icon={Activity01Icon}
-                            strokeWidth={2}
-                            className="size-3.5"
-                          />
-                        </button>
-                      </TooltipLabel>
-                      {canFiles && st.runtime !== 'asp' && (
-                        <>
-                          <TooltipLabel content={t('quick.open_files')}>
-                            <button
-                              type="button"
-                              aria-label={t('quick.open_files')}
-                              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                              onClick={() => selectSite(st, 'files')}
-                            >
-                              <HugeiconsIcon
-                                icon={Folder01Icon}
-                                strokeWidth={2}
-                                className="size-3.5"
-                              />
-                            </button>
-                          </TooltipLabel>
-                          <TooltipLabel content={t('quick.open_terminal')}>
-                            <button
-                              type="button"
-                              aria-label={t('quick.open_terminal')}
-                              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                              onClick={() => selectSite(st, 'terminal')}
-                            >
-                              <HugeiconsIcon
-                                icon={CommandLineIcon}
-                                strokeWidth={2}
-                                className="size-3.5"
-                              />
-                            </button>
-                          </TooltipLabel>
-                        </>
+            <div data-scroll-group={t('nav.sites')} className="flex flex-col gap-1">
+              <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-1">
+                <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                  {t('nav.sites')}
+                </div>
+                {filteredSites.map((st) => {
+                  const isOpen = openSiteIds.has(st.id);
+                  const canFiles =
+                    !st.archived_at &&
+                    Boolean(st.endpoint) &&
+                    st.credential_bound &&
+                    st.status !== 'pending_deploy';
+                  const groupLabel =
+                    groupPathById.get(st.group_id) ||
+                    (st.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name);
+                  const itemKey = `site:${st.id}`;
+                  const isActive = activeKey === itemKey;
+                  return (
+                    <div
+                      key={st.id}
+                      id={`quick-switcher-option-${itemKey}`}
+                      role="option"
+                      aria-selected={isActive}
+                      data-quick-active={isActive ? 'true' : undefined}
+                      className={cn(
+                        'flex items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
+                        isActive && 'bg-muted/80'
                       )}
-                      {canFiles && (
-                        <TooltipLabel content={t('quick.open_plugins')}>
+                    >
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 flex-col items-start text-left"
+                        onClick={() => selectSite(st)}
+                      >
+                        <div className="flex items-center gap-2">
+                          {isOpen && (
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 shrink-0 rounded-full bg-primary"
+                            />
+                          )}
+                          <span className="truncate font-medium text-foreground">{st.name}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            {getRuntimeMeta(st.runtime, t).label}
+                            {groupLabel ? ` · ${groupLabel}` : ''}
+                          </span>
+                        </div>
+                        <span className="max-w-full truncate font-mono text-[11px] text-muted-foreground">
+                          {st.endpoint || st.id}
+                        </span>
+                      </button>
+
+                      <TooltipGroupStrip className="flex shrink-0 items-center gap-1">
+                        <TooltipLabel content={t('quick.open_diagnostics')}>
                           <button
                             type="button"
-                            aria-label={t('quick.open_plugins')}
+                            aria-label={t('quick.open_diagnostics')}
                             className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                            onClick={() => selectSite(st, 'plugins')}
+                            onClick={() => selectSite(st, 'diagnostics')}
                           >
-                            <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="size-3.5" />
+                            <HugeiconsIcon
+                              icon={Activity01Icon}
+                              strokeWidth={2}
+                              className="size-3.5"
+                            />
                           </button>
                         </TooltipLabel>
-                      )}
-                    </TooltipGroupStrip>
-                  </div>
-                );
-              })}
-            </TooltipGroup>
+                        {canFiles && st.runtime !== 'asp' && (
+                          <>
+                            <TooltipLabel content={t('quick.open_files')}>
+                              <button
+                                type="button"
+                                aria-label={t('quick.open_files')}
+                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                                onClick={() => selectSite(st, 'files')}
+                              >
+                                <HugeiconsIcon
+                                  icon={Folder01Icon}
+                                  strokeWidth={2}
+                                  className="size-3.5"
+                                />
+                              </button>
+                            </TooltipLabel>
+                            <TooltipLabel content={t('quick.open_terminal')}>
+                              <button
+                                type="button"
+                                aria-label={t('quick.open_terminal')}
+                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                                onClick={() => selectSite(st, 'terminal')}
+                              >
+                                <HugeiconsIcon
+                                  icon={CommandLineIcon}
+                                  strokeWidth={2}
+                                  className="size-3.5"
+                                />
+                              </button>
+                            </TooltipLabel>
+                          </>
+                        )}
+                        {canFiles && (
+                          <TooltipLabel content={t('quick.open_plugins')}>
+                            <button
+                              type="button"
+                              aria-label={t('quick.open_plugins')}
+                              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                              onClick={() => selectSite(st, 'plugins')}
+                            >
+                              <HugeiconsIcon
+                                icon={PuzzleIcon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                              />
+                            </button>
+                          </TooltipLabel>
+                        )}
+                      </TooltipGroupStrip>
+                    </div>
+                  );
+                })}
+              </TooltipGroup>
+            </div>
           )}
 
           {filteredGroups.length > 0 && (
-            <div className="flex flex-col gap-1">
+            <div data-scroll-group={t('nav.groups')} className="flex flex-col gap-1">
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.groups')}
               </div>
@@ -353,7 +361,7 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredNav.length > 0 && (
-            <div className="flex flex-col gap-1">
+            <div data-scroll-group={t('nav.views')} className="flex flex-col gap-1">
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.views')}
               </div>
@@ -403,7 +411,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                 className="px-3 py-2"
               />
             )}
-        </div>
+        </ScrollArea>
       </DialogContent>
     </Dialog>
   );

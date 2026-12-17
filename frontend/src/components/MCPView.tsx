@@ -36,6 +36,7 @@ import { pushToast } from '@/components/ui/toast';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import {
   Dialog,
@@ -992,9 +993,15 @@ export const MCPView: React.FC<Props> = ({
                   {t('common.copy')}
                 </Button>
               </div>
-              <pre className="max-h-56 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
+              <ScrollArea
+                as="pre"
+                orientation="both"
+                className="max-h-56 rounded-md bg-muted/40"
+                viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
+                padContent={false}
+              >
                 {templateSnippet}
-              </pre>
+              </ScrollArea>
             </div>
           )}
         </section>
@@ -1057,12 +1064,16 @@ export const MCPView: React.FC<Props> = ({
               <SegmentedControlItem value="codex">Codex</SegmentedControlItem>
               <SegmentedControlItem value="json">JSON</SegmentedControlItem>
             </SegmentedControl>
-            <pre
-              className="max-h-64 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
-              data-testid="mcp-setup-preview"
+            <ScrollArea
+              as="pre"
+              orientation="both"
+              className="max-h-64 rounded-md bg-background"
+              viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
+              viewportProps={{ 'data-testid': 'mcp-setup-preview' }}
+              padContent={false}
             >
               {mcpSnippet}
-            </pre>
+            </ScrollArea>
           </div>
         </section>
       )}
@@ -1319,10 +1330,7 @@ export const MCPView: React.FC<Props> = ({
           if (!open) closeSitePermModal();
         }}
       >
-        <DialogContent
-          className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
-          data-testid="mcp-site-perm-modal"
-        >
+        <DialogContent className="max-h-[90vh] sm:max-w-lg" data-testid="mcp-site-perm-modal">
           <DialogHeader>
             <DialogTitle>
               {t('mcp.perm_modal_title', { name: editingSite?.name || '' })}

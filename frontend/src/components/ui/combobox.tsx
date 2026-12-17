@@ -10,6 +10,7 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group';
 import { useFieldDescribedBy } from '@/components/ui/field';
+import { ScrollBarOverlay } from '@/components/ui/scroll-area';
 import { cn } from 'cn';
 
 const Combobox = ComboboxPrimitive.Root;
@@ -120,15 +121,21 @@ function ComboboxContent({
 }
 
 function ComboboxList({ className, ...props }: ComboboxPrimitive.List.Props) {
+  const [listEl, setListEl] = React.useState<HTMLDivElement | null>(null);
+
   return (
-    <ComboboxPrimitive.List
-      data-slot="combobox-list"
-      className={cn(
-        'max-h-[min(12.5rem,calc(var(--available-height)-1rem))] scroll-py-1 overflow-y-auto overscroll-contain p-1 data-empty:p-0',
-        className
-      )}
-      {...props}
-    />
+    <div className="noone-scroll-host relative">
+      <ComboboxPrimitive.List
+        ref={setListEl}
+        data-slot="combobox-list"
+        className={cn(
+          'noone-scroll-viewport noone-scroll-menu-viewport max-h-[min(12.5rem,calc(var(--available-height)-1rem))] scroll-py-1 overflow-y-auto overscroll-contain p-1 data-empty:p-0',
+          className
+        )}
+        {...props}
+      />
+      <ScrollBarOverlay targetElement={listEl} orientation="vertical" variant="menu" />
+    </div>
   );
 }
 

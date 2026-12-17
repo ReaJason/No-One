@@ -39,6 +39,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
@@ -1093,12 +1094,16 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                         <div className="mb-1 text-[10px] font-semibold text-foreground">
                           {t('tp.task_example_label')}
                         </div>
-                        <pre
-                          className="max-h-44 overflow-auto rounded-md bg-muted/35 p-2 font-mono text-[10px] leading-relaxed text-foreground"
-                          data-testid="tp-task-example-request"
+                        <ScrollArea
+                          as="pre"
+                          orientation="both"
+                          className="max-h-44 rounded-md bg-muted/35"
+                          viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] leading-relaxed text-foreground"
+                          viewportProps={{ 'data-testid': 'tp-task-example-request' }}
+                          padContent={false}
                         >
                           {buildExampleRequest(workingProfile)}
-                        </pre>
+                        </ScrollArea>
                       </div>
                       <div>
                         <div className="mb-1 text-[10px] font-semibold text-foreground">
@@ -1199,7 +1204,11 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                               />
                             )
                           ) : (
-                            <div className="flex max-h-32 flex-col gap-1 overflow-auto">
+                            <ScrollArea
+                              orientation="both"
+                              className="max-h-32"
+                              viewportClassName="flex flex-col gap-1 pr-4 pb-4"
+                            >
                               {displayedSites.map((site) => {
                                 const state = getSiteCompatibility(site, workingProfile);
                                 return (
@@ -1228,7 +1237,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                                   </div>
                                 );
                               })}
-                            </div>
+                            </ScrollArea>
                           )}
                         </div>
                       );

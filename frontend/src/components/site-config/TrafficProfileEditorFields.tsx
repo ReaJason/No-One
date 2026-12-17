@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
@@ -1001,11 +1002,17 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 </span>
               )}
             </div>
-            <pre className="max-h-32 overflow-auto rounded-md bg-background p-2 font-mono text-[10px] text-foreground">
+            <ScrollArea
+              as="pre"
+              orientation="both"
+              className="max-h-32 rounded-md bg-background"
+              viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
+              padContent={false}
+            >
               {preview.request_text}
               {'\n\n'}
               {preview.response_text}
-            </pre>
+            </ScrollArea>
           </div>
         )}
       </div>

@@ -1,20 +1,54 @@
 import * as React from 'react';
 import { cn } from 'cn';
 
+import { StickyHorizontalScrollBar } from '@/components/ui/scroll-area';
+
 function Table({
   className,
   containerClassName,
+  stickySurface = 'background',
   ...props
-}: React.ComponentProps<'table'> & { containerClassName?: string }) {
+}: React.ComponentProps<'table'> & {
+  containerClassName?: string;
+  stickySurface?: 'background' | 'card';
+}) {
+  const hostRef = React.useRef<HTMLDivElement | null>(null);
+  const [containerEl, setContainerEl] = React.useState<HTMLDivElement | null>(null);
+  const managesHorizontalScroll =
+    !containerClassName || !containerClassName.includes('overflow-visible');
+
+  if (!managesHorizontalScroll) {
+    return (
+      <div
+        data-slot="table-container"
+        className={cn('relative w-full overflow-x-auto', containerClassName)}
+      >
+        <table
+          data-slot="table"
+          className={cn('w-full caption-bottom text-xs', className)}
+          {...props}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div
-      data-slot="table-container"
-      className={cn('relative w-full overflow-x-auto', containerClassName)}
-    >
-      <table
-        data-slot="table"
-        className={cn('w-full caption-bottom text-xs', className)}
-        {...props}
+    <div ref={hostRef} data-slot="table-host" className="relative w-full">
+      <div
+        ref={setContainerEl}
+        data-slot="table-container"
+        className={cn('noone-scroll-viewport relative w-full overflow-x-auto', containerClassName)}
+      >
+        <table
+          data-slot="table"
+          className={cn('w-full caption-bottom text-xs', className)}
+          {...props}
+        />
+      </div>
+      <StickyHorizontalScrollBar
+        targetElement={containerEl}
+        hostRef={hostRef}
+        surface={stickySurface}
       />
     </div>
   );

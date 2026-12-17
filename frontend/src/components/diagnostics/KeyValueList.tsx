@@ -4,6 +4,7 @@ import { Search01Icon } from '@hugeicons/core-free-icons';
 
 import { EmptyState } from '@/components/empty/EmptyState';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 
@@ -60,8 +61,8 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
         </InputGroup>
       </div>
 
-      <div className="max-h-80 overflow-auto">
-        <Table>
+      <ScrollArea orientation="both" className="max-h-80" viewportClassName="pr-4 pb-4">
+        <Table containerClassName="overflow-visible">
           <TableBody>
             {filteredEntries.map(([k, v]) => (
               <TableRow key={k}>
@@ -97,7 +98,7 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
             )}
           </TableBody>
         </Table>
-      </div>
+      </ScrollArea>
     </div>
   );
 };

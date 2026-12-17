@@ -86,7 +86,7 @@ export const ImportRequestDialog: React.FC<ImportRequestDialogProps> = ({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-3xl"
+        className="max-h-[88vh] sm:max-w-3xl"
         data-testid="http-repeater-import-dialog"
       >
         <DialogHeader>

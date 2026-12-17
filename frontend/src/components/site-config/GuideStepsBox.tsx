@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { copyText } from '@/lib/clipboard';
@@ -55,9 +56,12 @@ export const GuideStepsBox: React.FC<{
     .filter(Boolean);
 
   return (
-    <div
-      className={`flex flex-col gap-3 overflow-auto rounded-xl border border-border/60 bg-muted/30 p-4 text-xs leading-relaxed text-foreground ${maxHeightClass}`}
-      data-testid={testId}
+    <ScrollArea
+      orientation="both"
+      className={`rounded-xl border border-border/60 bg-muted/30 ${maxHeightClass}`}
+      viewportClassName="flex flex-col gap-3 p-4 text-xs leading-relaxed text-foreground"
+      viewportProps={{ 'data-testid': testId }}
+      padContent={false}
     >
       {lines.map((line, idx) => {
         if (line.startsWith('### ')) {
@@ -90,6 +94,6 @@ export const GuideStepsBox: React.FC<{
           </p>
         );
       })}
-    </div>
+    </ScrollArea>
   );
 };

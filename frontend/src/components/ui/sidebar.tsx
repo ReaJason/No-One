@@ -11,6 +11,7 @@ import { useI18n } from '@/lib/i18n';
 import { attachSidebarHighlight, attachSidebarNavlamp } from '@/lib/sidebarMotion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { ScrollBarOverlay } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import {
   Sheet,
@@ -377,38 +378,44 @@ function SidebarSeparator({ className, ...props }: React.ComponentProps<typeof S
 }
 
 function SidebarContent({ className, children, ...props }: React.ComponentProps<'div'>) {
-  const contentRef = React.useRef<HTMLDivElement | null>(null);
+  const [contentEl, setContentEl] = React.useState<HTMLDivElement | null>(null);
   const highlightRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
-    const container = contentRef.current;
     const highlight = highlightRef.current;
-    if (!container || !highlight) return;
-    const handle = attachSidebarHighlight(container, highlight);
+    if (!contentEl || !highlight) return;
+    const handle = attachSidebarHighlight(contentEl, highlight);
     return () => handle.destroy();
-  }, []);
+  }, [contentEl]);
 
   return (
-    <div
-      ref={contentRef}
-      data-slot="sidebar-content"
-      data-sidebar="content"
-      className={cn(
-        'no-scrollbar relative flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-hidden',
-        className
-      )}
-      {...props}
-    >
+    <div className="noone-scroll-host relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
-        ref={highlightRef}
-        data-slot="sidebar-nav-highlight"
-        aria-hidden="true"
-        hidden
-        className="noone-nav-hl"
+        ref={setContentEl}
+        data-slot="sidebar-content"
+        data-sidebar="content"
+        className={cn(
+          'noone-scroll-viewport relative flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-hidden',
+          className
+        )}
+        {...props}
+      >
+        <div
+          ref={highlightRef}
+          data-slot="sidebar-nav-highlight"
+          aria-hidden="true"
+          hidden
+          className="noone-nav-hl"
+        />
+        <TooltipGroup side="right" sideOffset={6}>
+          {children}
+        </TooltipGroup>
+      </div>
+      <ScrollBarOverlay
+        targetElement={contentEl}
+        orientation="vertical"
+        groupSelector="[data-scroll-group]"
       />
-      <TooltipGroup side="right" sideOffset={6}>
-        {children}
-      </TooltipGroup>
     </div>
   );
 }

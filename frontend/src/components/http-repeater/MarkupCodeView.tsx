@@ -1,6 +1,12 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from 'cn';
 
+import {
+  ScrollArea,
+  collectDomSearchMatches,
+  scrollElementIntoViewport,
+  type ScrollSearchMatch,
+} from '@/components/ui/scroll-area';
 import { formatXmlOrHtml, tokenizeMarkup, type MarkupTokenKind } from '@/lib/httpRepeaterParsers';
 
 interface MarkupCodeViewProps {
@@ -8,6 +14,9 @@ interface MarkupCodeViewProps {
   mode: 'json' | 'xml' | 'html' | 'text';
   pretty?: boolean;
   searchQuery?: string;
+  activeMatchIndex?: number;
+  onActiveMatchChange?: (index: number) => void;
+  onMatchCountChange?: (count: number) => void;
   className?: string;
 }
 
@@ -68,7 +77,12 @@ const JSON_KIND_CLASS: Record<JsonToken['kind'], string> = {
   punct: 'text-muted-foreground',
 };
 
-function renderHighlightedText(text: string, query: string): React.ReactNode {
+function renderHighlightedText(
+  text: string,
+  query: string,
+  counter: { current: number },
+  activeIndex: number
+): React.ReactNode {
   if (!query) return text;
   const lower = text.toLowerCase();
   const q = query.toLowerCase();
@@ -79,8 +93,19 @@ function renderHighlightedText(text: string, query: string): React.ReactNode {
   let keyIdx = 0;
   while (idx >= 0) {
     if (idx > cursor) parts.push(text.slice(cursor, idx));
+    const matchIdx = counter.current++;
+    const isCurrent = matchIdx === activeIndex;
     parts.push(
-      <mark key={keyIdx++} className="rounded bg-status-warn/30 px-0 text-foreground">
+      <mark
+        key={keyIdx++}
+        data-scroll-match="true"
+        data-scroll-match-index={matchIdx}
+        data-current={isCurrent ? 'true' : undefined}
+        className={cn(
+          'rounded px-0 text-foreground',
+          isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
+        )}
+      >
         {text.slice(idx, idx + query.length)}
       </mark>
     );
@@ -91,13 +116,30 @@ function renderHighlightedText(text: string, query: string): React.ReactNode {
   return parts;
 }
 
+const TOKEN_TAG_LABEL: Record<string, string> = {
+  key: 'JSON key',
+  string: 'JSON value',
+  number: 'JSON number',
+  bool: 'JSON boolean',
+  tag: 'Tag',
+  attrName: 'Attribute',
+  attrValue: 'Attribute value',
+  comment: 'Comment',
+};
+
 export const MarkupCodeView: React.FC<MarkupCodeViewProps> = ({
   source,
   mode,
   pretty = true,
   searchQuery = '',
+  activeMatchIndex = 0,
+  onActiveMatchChange,
+  onMatchCountChange,
   className,
 }) => {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const [scrollMatches, setScrollMatches] = useState<ScrollSearchMatch[]>([]);
+
   const formatted = useMemo(() => {
     if (!pretty) return source;
     if (mode === 'json') {
@@ -126,26 +168,90 @@ export const MarkupCodeView: React.FC<MarkupCodeViewProps> = ({
     [formatted, mode]
   );
 
+  const matchCounter = { current: 0 };
+
+  const renderedBody = jsonTokens
+    ? jsonTokens.map((tok, i) => (
+        <span
+          key={i}
+          data-scroll-match-tag={TOKEN_TAG_LABEL[tok.kind] ?? ''}
+          className={JSON_KIND_CLASS[tok.kind]}
+        >
+          {renderHighlightedText(tok.value, trimmedQuery, matchCounter, activeMatchIndex)}
+        </span>
+      ))
+    : markupTokens
+      ? markupTokens.map((tok, i) => (
+          <span
+            key={i}
+            data-scroll-match-tag={TOKEN_TAG_LABEL[tok.kind] ?? ''}
+            className={MARKUP_KIND_CLASS[tok.kind]}
+          >
+            {renderHighlightedText(tok.value, trimmedQuery, matchCounter, activeMatchIndex)}
+          </span>
+        ))
+      : renderHighlightedText(formatted, trimmedQuery, matchCounter, activeMatchIndex);
+
+  const totalMatches = matchCounter.current;
+
+  useEffect(() => {
+    onMatchCountChange?.(totalMatches);
+  }, [totalMatches, onMatchCountChange]);
+
+  useEffect(() => {
+    const preEl = preRef.current;
+    if (!preEl || !trimmedQuery || totalMatches === 0) {
+      setScrollMatches([]);
+      return;
+    }
+
+    const collect = () => {
+      const next = collectDomSearchMatches(
+        preEl,
+        'mark[data-scroll-match="true"]',
+        activeMatchIndex,
+        (idx) => onActiveMatchChange?.(idx),
+        (el) =>
+          el.closest('[data-scroll-match-tag]')?.getAttribute('data-scroll-match-tag') || undefined
+      );
+      setScrollMatches(next);
+    };
+
+    const rafId = requestAnimationFrame(collect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(collect);
+      ro.observe(preEl);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [trimmedQuery, totalMatches, activeMatchIndex, formatted, onActiveMatchChange]);
+
+  useEffect(() => {
+    const preEl = preRef.current;
+    if (!preEl || !trimmedQuery || totalMatches === 0) return;
+    const clampedIdx = Math.max(0, Math.min(activeMatchIndex, totalMatches - 1));
+    const activeEl = preEl.querySelector<HTMLElement>(
+      `mark[data-scroll-match-index="${clampedIdx}"]`
+    );
+    if (activeEl) {
+      scrollElementIntoViewport(preEl, activeEl, { targetFraction: 0.35, durationMs: 420 });
+    }
+  }, [activeMatchIndex, trimmedQuery, totalMatches]);
+
   return (
-    <pre
-      className={cn(
-        'min-h-0 flex-1 overflow-auto rounded-md border border-border/70 bg-muted/20 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all',
-        className
-      )}
+    <ScrollArea
+      as="pre"
+      orientation="both"
+      className={cn('min-h-0 flex-1 rounded-md border border-border/70 bg-muted/20', className)}
+      viewportRef={preRef}
+      viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
+      padContent={false}
+      searchMatches={scrollMatches}
     >
-      {jsonTokens
-        ? jsonTokens.map((tok, i) => (
-            <span key={i} className={JSON_KIND_CLASS[tok.kind]}>
-              {renderHighlightedText(tok.value, trimmedQuery)}
-            </span>
-          ))
-        : markupTokens
-          ? markupTokens.map((tok, i) => (
-              <span key={i} className={MARKUP_KIND_CLASS[tok.kind]}>
-                {renderHighlightedText(tok.value, trimmedQuery)}
-              </span>
-            ))
-          : renderHighlightedText(formatted, trimmedQuery)}
-    </pre>
+      {renderedBody}
+    </ScrollArea>
   );
 };

@@ -28,6 +28,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -323,81 +324,87 @@ function CustomAccentPicker({
           aria-label={t('settings.accent_custom')}
           data-testid="accent-color-popover"
           className={cn(
-            'absolute right-0 z-30 flex max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-x-auto rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg',
+            'absolute right-0 z-30 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-lg',
             openAbove ? 'bottom-full mb-2' : 'top-full mt-2'
           )}
         >
-          <div className="grid grid-cols-[repeat(13,16px)] gap-1">
-            {CUSTOM_COLOR_PALETTE.map((hex, idx) => {
-              const selected = currentHex === hex;
-              return (
-                <button
-                  key={hex}
-                  ref={(el) => {
-                    dotRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  title={hex.toUpperCase()}
-                  aria-label={hex.toUpperCase()}
-                  aria-pressed={selected}
-                  data-testid={`accent-palette-${hex.slice(1)}`}
-                  style={{ backgroundColor: hex }}
-                  onClick={() => commitColor(hex)}
-                  onKeyDown={(e) => handleDotKeyDown(idx, e)}
-                  className={cn(
-                    'size-4 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover',
-                    selected
-                      ? 'shadow-[0_0_0_2px_var(--popover),0_0_0_3.5px_var(--foreground)]'
-                      : 'shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_14%,transparent)]'
-                  )}
-                />
-              );
-            })}
-          </div>
+          <ScrollArea
+            orientation="horizontal"
+            variant="compact"
+            viewportClassName="flex flex-col gap-2 p-3"
+          >
+            <div className="grid grid-cols-[repeat(13,16px)] gap-1">
+              {CUSTOM_COLOR_PALETTE.map((hex, idx) => {
+                const selected = currentHex === hex;
+                return (
+                  <button
+                    key={hex}
+                    ref={(el) => {
+                      dotRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    title={hex.toUpperCase()}
+                    aria-label={hex.toUpperCase()}
+                    aria-pressed={selected}
+                    data-testid={`accent-palette-${hex.slice(1)}`}
+                    style={{ backgroundColor: hex }}
+                    onClick={() => commitColor(hex)}
+                    onKeyDown={(e) => handleDotKeyDown(idx, e)}
+                    className={cn(
+                      'size-4 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover',
+                      selected
+                        ? 'shadow-[0_0_0_2px_var(--popover),0_0_0_3.5px_var(--foreground)]'
+                        : 'shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_14%,transparent)]'
+                    )}
+                  />
+                );
+              })}
+            </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <span
-              aria-hidden="true"
-              style={{ backgroundColor: parsedDraft ?? 'transparent' }}
-              className={cn(
-                'size-4 shrink-0 rounded-full border',
-                parsedDraft ? 'border-foreground/15' : 'border-dashed border-muted-foreground/50'
-              )}
-            />
-            <Input
-              ref={inputRef}
-              type="text"
-              spellCheck={false}
-              maxLength={7}
-              value={hexDraft}
-              aria-label={t('settings.accent_hex_aria')}
-              aria-invalid={draftInvalid}
-              placeholder="#4f46e5"
-              data-testid="accent-custom-hex-input"
-              className={cn(
-                'h-7 flex-1 font-mono text-xs uppercase',
-                draftInvalid && 'border-destructive focus-visible:ring-destructive/40'
-              )}
-              onChange={(e) => setHexDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && parsedDraft) {
-                  e.preventDefault();
-                  commitColor(parsedDraft);
-                }
-              }}
-            />
-            <Button
-              type="button"
-              size="xs"
-              data-testid="accent-custom-apply-btn"
-              disabled={!parsedDraft}
-              onClick={() => {
-                if (parsedDraft) commitColor(parsedDraft);
-              }}
-            >
-              {t('settings.accent_apply')}
-            </Button>
-          </div>
+            <div className="flex items-center gap-2 pt-1">
+              <span
+                aria-hidden="true"
+                style={{ backgroundColor: parsedDraft ?? 'transparent' }}
+                className={cn(
+                  'size-4 shrink-0 rounded-full border',
+                  parsedDraft ? 'border-foreground/15' : 'border-dashed border-muted-foreground/50'
+                )}
+              />
+              <Input
+                ref={inputRef}
+                type="text"
+                spellCheck={false}
+                maxLength={7}
+                value={hexDraft}
+                aria-label={t('settings.accent_hex_aria')}
+                aria-invalid={draftInvalid}
+                placeholder="#4f46e5"
+                data-testid="accent-custom-hex-input"
+                className={cn(
+                  'h-7 flex-1 font-mono text-xs uppercase',
+                  draftInvalid && 'border-destructive focus-visible:ring-destructive/40'
+                )}
+                onChange={(e) => setHexDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && parsedDraft) {
+                    e.preventDefault();
+                    commitColor(parsedDraft);
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                size="xs"
+                data-testid="accent-custom-apply-btn"
+                disabled={!parsedDraft}
+                onClick={() => {
+                  if (parsedDraft) commitColor(parsedDraft);
+                }}
+              >
+                {t('settings.accent_apply')}
+              </Button>
+            </div>
+          </ScrollArea>
         </div>
       )}
     </div>
@@ -683,39 +690,47 @@ export const SettingsView: React.FC<Props> = ({
       data-testid="settings-view"
       className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4 md:grid-cols-[180px_minmax(0,1fr)] md:grid-rows-1 md:gap-8"
     >
-      <nav
-        aria-label={t('settings.tabs_aria')}
-        data-testid="settings-tabs"
-        className="flex flex-row gap-1 overflow-x-auto border-b border-border/70 pb-3 md:flex-col md:overflow-y-auto md:border-b-0 md:py-1"
+      <ScrollArea
+        orientation="both"
+        variant="compact"
+        className="border-b border-border/70 pb-3 md:border-b-0 md:pb-0"
+        viewportClassName="py-1"
       >
-        {tabs.map((item) => {
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              data-settings-tab={item.id}
-              data-testid={`settings-tab-${item.id}`}
-              aria-current={active ? 'true' : undefined}
-              onClick={() => onChangeTab(item.id)}
-              className={cn(
-                'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-full',
-                active
-                  ? 'bg-card text-foreground shadow-[inset_0_0_0_1px_var(--border)] [&_svg]:text-foreground'
-                  : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:text-muted-foreground'
-              )}
-            >
-              <HugeiconsIcon icon={item.icon} strokeWidth={2} className="size-4 shrink-0" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+        <nav
+          aria-label={t('settings.tabs_aria')}
+          data-testid="settings-tabs"
+          className="flex flex-row gap-1 md:flex-col"
+        >
+          {tabs.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-settings-tab={item.id}
+                data-testid={`settings-tab-${item.id}`}
+                aria-current={active ? 'true' : undefined}
+                onClick={() => onChangeTab(item.id)}
+                className={cn(
+                  'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-full',
+                  active
+                    ? 'bg-card text-foreground shadow-[inset_0_0_0_1px_var(--border)] [&_svg]:text-foreground'
+                    : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:text-muted-foreground'
+                )}
+              >
+                <HugeiconsIcon icon={item.icon} strokeWidth={2} className="size-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </ScrollArea>
 
-      <div
-        ref={bodyRef}
-        data-testid="settings-body"
-        className="min-w-0 h-full overflow-x-hidden overflow-y-auto py-1 pr-2 pb-8 [scrollbar-gutter:stable]"
+      <ScrollArea
+        className="min-w-0 h-full"
+        viewportRef={bodyRef}
+        viewportClassName="py-1 pr-4 pb-8"
+        viewportProps={{ 'data-testid': 'settings-body' }}
       >
         {activeTab === 'appearance' && (
           <section
@@ -1008,9 +1023,15 @@ export const SettingsView: React.FC<Props> = ({
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">{t('settings.preview_body')}</p>
-                <pre className="noone-log-text overflow-x-auto rounded-md bg-muted/40 px-3 py-2 font-mono leading-relaxed text-foreground">
+                <ScrollArea
+                  as="pre"
+                  orientation="horizontal"
+                  className="rounded-md bg-muted/40"
+                  viewportClassName="noone-log-text px-3 py-2 pb-4 font-mono leading-relaxed text-foreground"
+                  padContent={false}
+                >
                   {t('settings.preview_log_sample')}
-                </pre>
+                </ScrollArea>
               </div>
 
               <SettingRow
@@ -1434,7 +1455,7 @@ export const SettingsView: React.FC<Props> = ({
             </p>
           </section>
         )}
-      </div>
+      </ScrollArea>
     </div>
   );
 };

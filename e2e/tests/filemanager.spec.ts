@@ -780,6 +780,59 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'true');
   await expect.poll(isSelectedRowInView).toBe(true);
 
+  // 14. New File dialog stays within viewport, is widened, and scrolls internally with long content
+  await page.getByTestId('fs-path-input').fill(sandboxDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir);
+
+  const longFileName = 'long_scroll_test.txt';
+  const longFileContent = Array.from(
+    { length: 180 },
+    (_, i) => `Line ${String(i + 1).padStart(3, '0')}: sample long configuration content for scrolling verification`
+  ).join('\n');
+
+  await page.getByTestId('fs-new-file-btn').click();
+  const newFileModal = page.getByTestId('fs-new-file-modal');
+  await expect(newFileModal).toBeVisible();
+  await page.getByTestId('fs-new-file-path').fill(longFileName);
+  const newFileTextarea = page.getByTestId('fs-new-file-content');
+  await newFileTextarea.fill(longFileContent);
+
+  const layoutMetrics = await newFileModal.evaluate((modal) => {
+    const fieldGroup = modal.querySelector('[data-slot="field-group"]') as HTMLElement;
+    const textarea = modal.querySelector('[data-testid="fs-new-file-content"]') as HTMLTextAreaElement;
+    const submitBtn = modal.querySelector('[data-testid="fs-new-file-submit"]') as HTMLButtonElement;
+    const modalRect = modal.getBoundingClientRect();
+    const submitRect = submitBtn.getBoundingClientRect();
+    textarea.scrollTop = 240;
+    return {
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      modalWidth: modalRect.width,
+      modalTop: modalRect.top,
+      modalBottom: modalRect.bottom,
+      modalOverflowY: getComputedStyle(modal).overflowY,
+      fieldGroupOverflowY: getComputedStyle(fieldGroup).overflowY,
+      submitBottom: submitRect.bottom,
+      textareaClientHeight: textarea.clientHeight,
+      textareaScrollHeight: textarea.scrollHeight,
+      textareaScrollTop: textarea.scrollTop,
+    };
+  });
+
+  expect(layoutMetrics.modalWidth).toBeGreaterThanOrEqual(700);
+  expect(layoutMetrics.modalTop).toBeGreaterThanOrEqual(0);
+  expect(layoutMetrics.modalBottom).toBeLessThanOrEqual(layoutMetrics.viewportHeight);
+  expect(layoutMetrics.modalOverflowY).toBe('hidden');
+  expect(layoutMetrics.fieldGroupOverflowY).toBe('visible');
+  expect(layoutMetrics.submitBottom).toBeLessThanOrEqual(layoutMetrics.viewportHeight);
+  expect(layoutMetrics.textareaScrollHeight).toBeGreaterThan(layoutMetrics.textareaClientHeight);
+  expect(layoutMetrics.textareaScrollTop).toBeGreaterThan(0);
+
+  await page.getByTestId('fs-new-file-submit').click();
+  await expect(newFileModal).toBeHidden({ timeout: 10_000 });
+  expect(fs.readFileSync(path.join(sandboxDir, longFileName), 'utf8')).toBe(longFileContent);
+
   const unexpectedErrors = consoleErrors.filter((msg) => !msg.includes('409 (Conflict)'));
   expect(unexpectedErrors).toEqual([]);
 });

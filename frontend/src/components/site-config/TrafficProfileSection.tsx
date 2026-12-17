@@ -23,6 +23,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Dialog,
   DialogContent,
@@ -481,11 +482,17 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 <div className="text-[10px] font-semibold text-foreground">
                   {t('tp.preview_run_result')}
                 </div>
-                <pre className="max-h-32 overflow-auto rounded-md bg-background p-2 font-mono text-[10px] text-foreground">
+                <ScrollArea
+                  as="pre"
+                  orientation="both"
+                  className="max-h-32 rounded-md bg-background"
+                  viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
+                  padContent={false}
+                >
                   {preview.request_text}
                   {'\n\n'}
                   {preview.response_text}
-                </pre>
+                </ScrollArea>
               </div>
             )}
 

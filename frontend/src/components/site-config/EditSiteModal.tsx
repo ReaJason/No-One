@@ -22,6 +22,7 @@ import {
 } from '@/components/site-config/useSiteConfigController';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Dialog,
   DialogContent,
@@ -191,7 +192,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsList>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+            <ScrollArea className="min-h-0 flex-1" viewportClassName="px-6 py-4" padContent={false}>
               <TabsContent value="connection" className="mt-0 flex flex-col gap-6">
                 <FieldGroup className="gap-3">
                   <Field>
@@ -531,7 +532,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   </dl>
                 )}
               </TabsContent>
-            </div>
+            </ScrollArea>
           </Tabs>
 
           {contractChanged && (

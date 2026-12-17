@@ -12,6 +12,7 @@ import {
 import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/time';
@@ -759,7 +760,7 @@ export const NotificationBell: React.FC = () => {
             </div>
           </div>
 
-          <div className="max-h-80 overflow-y-auto">
+          <ScrollArea className="max-h-80" variant="menu">
             {items.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                 <HugeiconsIcon icon={BellIcon} strokeWidth={1.6} className="size-5 opacity-40" />
@@ -836,7 +837,7 @@ export const NotificationBell: React.FC = () => {
                 })}
               </ul>
             )}
-          </div>
+          </ScrollArea>
 
           {permState !== 'unsupported' && (
             <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-[11px] text-muted-foreground">

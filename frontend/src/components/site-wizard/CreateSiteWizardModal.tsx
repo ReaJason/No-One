@@ -21,6 +21,7 @@ import { StepScriptDeploy } from '@/components/site-wizard/StepScriptDeploy';
 import { WizardStepper, type WizardStep } from '@/components/site-wizard/WizardStepper';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Dialog,
   DialogContent,
@@ -299,7 +300,12 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
             }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div ref={scrollBodyRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+            <ScrollArea
+              className="min-h-0 flex-1"
+              viewportRef={scrollBodyRef}
+              viewportClassName="px-6 py-4"
+              padContent={false}
+            >
               {step === 1 && (
                 <StepRuntimeBasics
                   controller={c}
@@ -339,7 +345,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                   headingRef={stepHeadingRef}
                 />
               )}
-            </div>
+            </ScrollArea>
 
             <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-6 py-4 sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2">

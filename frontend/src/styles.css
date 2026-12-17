@@ -1118,3 +1118,477 @@
     transition-duration: 0ms !important;
   }
 }
+
+/* ---- Thin overlay scrollbars ---- */
+
+:root {
+  --scroll-ink: var(--foreground);
+  --scroll-thumb-always: color-mix(in oklch, var(--scroll-ink) 40%, transparent);
+  --scroll-thumb-overlay: color-mix(in oklch, var(--scroll-ink) 30%, transparent);
+  --scroll-thumb-hover: color-mix(in oklch, var(--scroll-ink) 50%, transparent);
+  --scroll-thumb-drag: color-mix(in oklch, var(--scroll-ink) 60%, transparent);
+  --scroll-track-hover: color-mix(in oklch, var(--scroll-ink) 6%, transparent);
+  --scroll-sticky-thumb: #d6d6d6;
+  --scroll-sticky-ring: var(--background);
+  --scroll-match: var(--status-warn);
+  --scroll-match-current: var(--primary);
+  --scroll-landmark: color-mix(in oklch, var(--scroll-ink) 22%, transparent);
+  --scroll-landmark-active: color-mix(in oklch, var(--scroll-ink) 55%, transparent);
+  --scroll-card-bg: #ffffff;
+  --scroll-card-border: color-mix(in oklch, var(--scroll-ink) 10%, transparent);
+  --scroll-card-shadow:
+    0 12px 32px oklch(0.141 0.005 285.823 / 11%), 0 2px 8px oklch(0.141 0.005 285.823 / 6%);
+  --scroll-bubble-bg: oklch(0.18 0.005 285.823);
+  --scroll-bubble-fg: oklch(0.985 0 0);
+}
+
+.dark {
+  --scroll-sticky-thumb: #52555d;
+  --scroll-sticky-ring: var(--background);
+  --scroll-card-bg: var(--popover);
+  --scroll-card-border: oklch(1 0 0 / 12%);
+  --scroll-card-shadow: 0 14px 36px oklch(0 0 0 / 42%), 0 3px 10px oklch(0 0 0 / 28%);
+  --scroll-bubble-bg: oklch(0.94 0.003 286);
+  --scroll-bubble-fg: oklch(0.16 0.005 285.823);
+}
+
+.noone-scroll-viewport,
+html.noone-page-scroll-custom {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.noone-scroll-viewport::-webkit-scrollbar,
+html.noone-page-scroll-custom::-webkit-scrollbar {
+  display: none;
+}
+
+.noone-scroll-host {
+  position: relative;
+}
+
+/* Keep interactive content clear of the 16px hit zone on the bar's side. */
+@layer components {
+  .noone-scroll-pad-y {
+    padding-right: 16px;
+  }
+
+  .noone-scroll-pad-x {
+    padding-bottom: 16px;
+  }
+}
+
+/* Menus & popovers: 6px edge gap + 4px thumb + 6px row-highlight gap = 16px lane. */
+.noone-scroll-menu-viewport {
+  padding-right: 16px !important;
+}
+
+.noone-scroll-bar {
+  position: absolute;
+  z-index: 30;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+.noone-scroll-bar[data-scrollable='false'] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.noone-scroll-bar[data-mode='when-scrolling'][data-visible='false'] {
+  opacity: 0;
+  pointer-events: auto;
+}
+
+.noone-scroll-bar[data-mode='when-scrolling'][data-visible='true'] {
+  opacity: 1;
+}
+
+.noone-scroll-bar-y {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+}
+
+.noone-scroll-bar-y[data-has-x='true'] {
+  bottom: 14px;
+}
+
+.noone-scroll-bar-x {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 16px;
+}
+
+.noone-scroll-bar-x[data-has-y='true'] {
+  right: 14px;
+}
+
+.noone-scroll-bar-page {
+  position: fixed;
+  top: var(--noone-page-scroll-top, 48px);
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  z-index: 35;
+}
+
+.noone-scroll-sticky-rail {
+  position: sticky;
+  bottom: 2px;
+  z-index: 20;
+  height: 16px;
+  margin-top: -16px;
+  pointer-events: none;
+}
+
+.noone-scroll-sticky-rail > .noone-scroll-bar-x {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: 16px;
+}
+
+.noone-scroll-track {
+  position: absolute;
+  border-radius: 9999px;
+  background-color: transparent;
+  pointer-events: none;
+  transition: background-color 150ms ease;
+}
+
+.noone-scroll-bar-y > .noone-scroll-track {
+  top: 3px;
+  bottom: 3px;
+  right: 3px;
+  width: 8px;
+}
+
+.noone-scroll-bar-y[data-variant='menu'] > .noone-scroll-track {
+  right: 4px;
+  width: 8px;
+}
+
+.noone-scroll-bar-x > .noone-scroll-track {
+  left: 3px;
+  right: 3px;
+  bottom: 3px;
+  height: 8px;
+}
+
+.noone-scroll-bar[data-hovered='true'] > .noone-scroll-track,
+.noone-scroll-bar[data-dragging='true'] > .noone-scroll-track {
+  background-color: var(--scroll-track-hover);
+}
+
+.noone-scroll-thumb {
+  position: absolute;
+  border-radius: 9999px;
+  background-color: var(--scroll-thumb-always);
+  will-change: transform;
+  transition:
+    width 150ms ease,
+    height 150ms ease,
+    right 150ms ease,
+    bottom 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.noone-scroll-bar[data-mode='when-scrolling'] > .noone-scroll-thumb {
+  background-color: var(--scroll-thumb-overlay);
+}
+
+.noone-scroll-bar-y > .noone-scroll-thumb {
+  top: 0;
+  right: 3px;
+  width: 4px;
+}
+
+.noone-scroll-bar-y[data-variant='menu'] > .noone-scroll-thumb {
+  right: 6px;
+  width: 4px;
+}
+
+.noone-scroll-bar-x > .noone-scroll-thumb {
+  left: 0;
+  bottom: 3px;
+  height: 4px;
+}
+
+.noone-scroll-bar-y[data-hovered='true'] > .noone-scroll-thumb,
+.noone-scroll-bar-y[data-dragging='true'] > .noone-scroll-thumb {
+  width: 8px;
+}
+
+.noone-scroll-bar-y[data-variant='menu'][data-hovered='true'] > .noone-scroll-thumb,
+.noone-scroll-bar-y[data-variant='menu'][data-dragging='true'] > .noone-scroll-thumb {
+  right: 4px;
+  width: 8px;
+}
+
+.noone-scroll-bar-x[data-hovered='true'] > .noone-scroll-thumb,
+.noone-scroll-bar-x[data-dragging='true'] > .noone-scroll-thumb {
+  height: 8px;
+}
+
+.noone-scroll-bar[data-hovered='true'] > .noone-scroll-thumb {
+  background-color: var(--scroll-thumb-hover);
+}
+
+.noone-scroll-bar[data-dragging='true'] > .noone-scroll-thumb {
+  background-color: var(--scroll-thumb-drag);
+}
+
+/* Sticky wide-table horizontal bar while hovering over content below the viewport edge. */
+.noone-scroll-bar-x[data-stuck='true']:not([data-hovered='true']):not([data-dragging='true'])
+  > .noone-scroll-thumb {
+  background-color: var(--scroll-sticky-thumb);
+  box-shadow: 0 0 0 2px var(--scroll-sticky-ring);
+}
+
+/* Search matches on vertical track (Section 5). */
+.noone-scroll-match-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 32;
+}
+
+.noone-scroll-match {
+  position: absolute;
+  right: 1px;
+  width: 12px;
+  height: 4px;
+  border: 0;
+  padding: 0;
+  border-radius: 9999px;
+  background-color: var(--scroll-match);
+  transform: translateY(-50%);
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    width 150ms ease,
+    background-color 150ms ease;
+}
+
+.noone-scroll-match::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+
+.noone-scroll-match[data-current='true'] {
+  background-color: var(--scroll-match-current);
+}
+
+.noone-scroll-match:hover,
+.noone-scroll-match[data-hovered='true'] {
+  width: 16px;
+}
+
+/* Landmarks on vertical track (Section 6). */
+.noone-scroll-landmark-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 31;
+}
+
+.noone-scroll-landmark {
+  position: absolute;
+  right: 14px;
+  height: 3px;
+  border: 0;
+  padding: 0;
+  border-radius: 9999px;
+  background-color: var(--scroll-landmark);
+  transform: translateY(-50%);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    background-color 150ms ease;
+}
+
+.noone-scroll-landmark::before {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
+}
+
+.noone-scroll-landmark[data-active='true'] {
+  background-color: var(--scroll-landmark-active);
+}
+
+.noone-scroll-landmark-layer[data-shown='true'] > .noone-scroll-landmark {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: calc(var(--landmark-index, 0) * 30ms);
+}
+
+/* Group position bubble while dragging (Section 7). */
+.noone-scroll-bubble {
+  position: fixed;
+  z-index: 75;
+  pointer-events: none;
+  border-radius: 9999px;
+  padding: 9px 14px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  background-color: var(--scroll-bubble-bg);
+  color: var(--scroll-bubble-fg);
+  box-shadow: var(--scroll-card-shadow);
+  transform: translate(-100%, -50%);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.noone-scroll-bubble[data-shown='true'] {
+  opacity: 1;
+}
+
+/* Hover preview card for search matches & landmarks (Section 8). */
+.noone-scroll-card {
+  position: fixed;
+  z-index: 80;
+  width: 330px;
+  max-width: calc(100vw - 64px);
+  padding: 16px;
+  border-radius: 18px;
+  background-color: var(--scroll-card-bg);
+  color: var(--popover-foreground);
+  border: 1px solid var(--scroll-card-border);
+  box-shadow: var(--scroll-card-shadow);
+  pointer-events: none;
+  user-select: none;
+}
+
+.noone-scroll-card-snippet {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.noone-scroll-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.noone-scroll-card-preview {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.noone-scroll-card-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.noone-scroll-card-mark {
+  border-radius: 3px;
+  padding: 0 2px;
+  background-color: color-mix(in oklch, var(--scroll-match) 32%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.noone-scroll-card-mark[data-current='true'] {
+  background-color: color-mix(in oklch, var(--scroll-match-current) 26%, transparent);
+}
+
+/* Reduced motion (Section 8). */
+@media (prefers-reduced-motion: reduce) {
+  .noone-scroll-bar,
+  .noone-scroll-track,
+  .noone-scroll-thumb,
+  .noone-scroll-match,
+  .noone-scroll-landmark,
+  .noone-scroll-landmark-layer[data-shown='true'] > .noone-scroll-landmark,
+  .noone-scroll-bubble {
+    transition: none !important;
+    transition-delay: 0ms !important;
+  }
+}
+
+/* Touch / coarse pointer devices (Section 8). */
+@media (pointer: coarse), (hover: none) {
+  .noone-scroll-bar-y,
+  .noone-scroll-bar-page {
+    width: 24px;
+  }
+
+  .noone-scroll-bar-x {
+    height: 24px;
+  }
+
+  .noone-scroll-bar[data-hovered='true'] > .noone-scroll-track {
+    background-color: transparent;
+  }
+
+  .noone-scroll-bar-y[data-hovered='true']:not([data-dragging='true']) > .noone-scroll-thumb {
+    width: 4px;
+  }
+
+  .noone-scroll-bar-x[data-hovered='true']:not([data-dragging='true']) > .noone-scroll-thumb {
+    height: 4px;
+  }
+
+  .noone-scroll-card {
+    display: none !important;
+  }
+}
+
+/* Windows High Contrast / Forced Colors (Section 8). */
+@media (forced-colors: active) {
+  .noone-scroll-viewport,
+  html.noone-page-scroll-custom {
+    scrollbar-width: auto !important;
+    -ms-overflow-style: auto !important;
+  }
+
+  .noone-scroll-viewport::-webkit-scrollbar,
+  html.noone-page-scroll-custom::-webkit-scrollbar {
+    display: initial !important;
+  }
+
+  .noone-scroll-bar,
+  .noone-scroll-sticky-rail,
+  .noone-scroll-match-layer,
+  .noone-scroll-landmark-layer,
+  .noone-scroll-card,
+  .noone-scroll-bubble {
+    display: none !important;
+  }
+}

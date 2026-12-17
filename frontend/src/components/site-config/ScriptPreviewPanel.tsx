@@ -15,6 +15,7 @@ import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
 import { JavaGenAdvancedForm } from '@/components/site-config/JavaGenAdvancedForm';
 import { Button } from '@/components/ui/button';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { TooltipLabel } from '@/components/ui/tooltip';
@@ -125,9 +126,11 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   );
 
   return (
-    <div
-      className="flex flex-col gap-3 lg:col-span-6 lg:min-h-0 lg:overflow-y-auto lg:pr-1"
-      data-testid="create-site-script-panel"
+    <ScrollArea
+      className="lg:col-span-6 lg:min-h-0"
+      viewportClassName="flex flex-col gap-3 lg:pr-4"
+      viewportProps={{ 'data-testid': 'create-site-script-panel' }}
+      padContent={false}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
@@ -381,18 +384,24 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                 </div>
               ) : (
                 <>
-                  <pre
-                    className="noone-log-text max-h-72 overflow-auto rounded-md bg-muted/35 p-3 font-mono leading-relaxed text-foreground"
-                    data-testid="script-content-box"
-                    tabIndex={0}
-                    role="region"
-                    aria-label={t('modal.script_preview_aria')}
+                  <ScrollArea
+                    as="pre"
+                    orientation="both"
+                    className="max-h-72 rounded-md bg-muted/35"
+                    viewportClassName="noone-log-text p-3 pr-4 pb-4 font-mono leading-relaxed text-foreground"
+                    viewportProps={{
+                      'data-testid': 'script-content-box',
+                      tabIndex: 0,
+                      role: 'region',
+                      'aria-label': t('modal.script_preview_aria'),
+                    }}
+                    padContent={false}
                   >
                     {previewSource.slice(0, 3500)}
                     {previewSource.length > 3500
                       ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
                       : ''}
-                  </pre>
+                  </ScrollArea>
                   {previewSource.length > 3500 && (
                     <p
                       className="text-[11px] text-muted-foreground"
@@ -430,6 +439,6 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           retrying={scriptLoading}
         />
       )}
-    </div>
+    </ScrollArea>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { ArrowDown01Icon, ArrowRight01Icon, Copy01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -11,6 +11,12 @@ import {
   type JsonTreeNodeOverride,
 } from '@/components/http-repeater/jsonTreeState';
 import { Button } from '@/components/ui/button';
+import {
+  ScrollArea,
+  collectDomSearchMatches,
+  scrollElementIntoViewport,
+  type ScrollSearchMatch,
+} from '@/components/ui/scroll-area';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
@@ -18,6 +24,9 @@ import { useI18n } from '@/lib/i18n';
 interface JsonTreeViewProps {
   data: unknown;
   searchQuery?: string;
+  activeMatchIndex?: number;
+  onActiveMatchChange?: (index: number) => void;
+  onMatchCountChange?: (count: number) => void;
 }
 
 interface NodeProps {
@@ -100,6 +109,9 @@ const JsonTreeNode: React.FC<NodeProps> = ({
 
     return (
       <div
+        data-scroll-match={isHit ? 'true' : undefined}
+        data-scroll-match-context={isHit ? 'true' : undefined}
+        data-scroll-match-path={path}
         className={cn(
           'group flex items-start gap-2 rounded px-2 py-0 font-mono text-xs leading-6 hover:bg-muted/50',
           isHit && 'bg-status-warn/15'
@@ -138,6 +150,9 @@ const JsonTreeNode: React.FC<NodeProps> = ({
   return (
     <div className="font-mono text-xs leading-6">
       <div
+        data-scroll-match={isHit ? 'true' : undefined}
+        data-scroll-match-context={isHit ? 'true' : undefined}
+        data-scroll-match-path={path}
         className={cn(
           'group flex items-center gap-1 rounded px-1 hover:bg-muted/50',
           isHit && 'bg-status-warn/15'
@@ -206,14 +221,64 @@ const JsonTreeNode: React.FC<NodeProps> = ({
   );
 };
 
-export const JsonTreeView: React.FC<JsonTreeViewProps> = ({ data, searchQuery = '' }) => {
+export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
+  data,
+  searchQuery = '',
+  activeMatchIndex = 0,
+  onActiveMatchChange,
+  onMatchCountChange,
+}) => {
   const { t } = useI18n();
   const searchLower = searchQuery.trim().toLowerCase();
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [scrollMatches, setScrollMatches] = useState<ScrollSearchMatch[]>([]);
   const [expandCommand, setExpandCommand] = useState<JsonTreeExpandCommand>({
     gen: 0,
     mode: 'default',
     appliedSearch: '',
   });
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || !searchLower) {
+      setScrollMatches([]);
+      onMatchCountChange?.(0);
+      return;
+    }
+
+    const collect = () => {
+      const next = collectDomSearchMatches(
+        vp,
+        '[data-scroll-match="true"]',
+        activeMatchIndex,
+        (idx) => onActiveMatchChange?.(idx),
+        (el) => el.getAttribute('data-scroll-match-path') ?? undefined
+      );
+      setScrollMatches(next);
+      onMatchCountChange?.(next.length);
+    };
+
+    const rafId = requestAnimationFrame(collect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(collect);
+      ro.observe(vp);
+      if (vp.firstElementChild) ro.observe(vp.firstElementChild);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [data, searchLower, expandCommand, activeMatchIndex, onActiveMatchChange, onMatchCountChange]);
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || !searchLower) return;
+    const hits = vp.querySelectorAll<HTMLElement>('[data-scroll-match="true"]');
+    if (hits.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(activeMatchIndex, hits.length - 1));
+    scrollElementIntoViewport(vp, hits[clampedIdx], { targetFraction: 0.35, durationMs: 420 });
+  }, [activeMatchIndex, searchLower]);
 
   const handleCopy = (text: string) => {
     void copyText(text).then((ok) => {
@@ -258,7 +323,14 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({ data, searchQuery = 
           {t('repeater.json_collapse_all')}
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border/70 bg-muted/20 p-3 select-text">
+      <ScrollArea
+        orientation="both"
+        className="min-h-0 flex-1 rounded-md border border-border/70 bg-muted/20"
+        viewportRef={viewportRef}
+        viewportClassName="p-3 pr-4 pb-4 select-text"
+        padContent={false}
+        searchMatches={scrollMatches}
+      >
         <JsonTreeNode
           value={data}
           path="$"
@@ -268,7 +340,7 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({ data, searchQuery = 
           copyLabel={t('common.copy')}
           onCopy={handleCopy}
         />
-      </div>
+      </ScrollArea>
     </div>
   );
 };

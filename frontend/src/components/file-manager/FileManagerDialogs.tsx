@@ -253,19 +253,22 @@ export const FileManagerDialogs: React.FC<Props> = ({
 
       {/* New File Dialog */}
       <Dialog open={newFileModal} onOpenChange={onNewFileModalChange}>
-        <DialogContent className="sm:max-w-lg" data-testid="fs-new-file-modal">
-          <DialogHeader>
+        <DialogContent
+          className="flex h-[min(640px,88vh)] flex-col overflow-hidden sm:max-w-3xl"
+          data-testid="fs-new-file-modal"
+        >
+          <DialogHeader className="shrink-0">
             <DialogTitle>{t('fm.new_file')}</DialogTitle>
           </DialogHeader>
           {newFileError && (
-            <Alert variant="destructive" data-testid="fs-new-file-error">
+            <Alert variant="destructive" className="shrink-0" data-testid="fs-new-file-error">
               <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
               <AlertDescription>{newFileError}</AlertDescription>
             </Alert>
           )}
-          <form onSubmit={onCreateFileSubmit} className="flex flex-col gap-4">
-            <FieldGroup>
-              <Field>
+          <form onSubmit={onCreateFileSubmit} className="flex min-h-0 flex-1 flex-col gap-4">
+            <FieldGroup className="min-h-0 flex-1">
+              <Field className="shrink-0">
                 <FieldLabel htmlFor="fs-new-file-path-input">{t('fm.file_path')}</FieldLabel>
                 <Input
                   id="fs-new-file-path-input"
@@ -277,17 +280,19 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   required
                 />
               </Field>
-              <Field>
-                <FieldLabel htmlFor="fs-new-file-content-input">{t('fm.file_content')}</FieldLabel>
+              <Field className="min-h-0 flex-1">
+                <FieldLabel htmlFor="fs-new-file-content-input" className="shrink-0">
+                  {t('fm.file_content')}
+                </FieldLabel>
                 <Textarea
                   id="fs-new-file-content-input"
-                  className="min-h-32 font-mono"
+                  className="field-sizing-fixed min-h-0 flex-1 resize-none overflow-y-auto font-mono leading-relaxed"
                   data-testid="fs-new-file-content"
                   value={newFileContent}
                   onChange={(e) => onNewFileContentChange(e.target.value)}
                 />
               </Field>
-              <Field orientation="horizontal">
+              <Field orientation="horizontal" className="shrink-0">
                 <Checkbox
                   id="fs-create-parents-check"
                   checked={createParents}
@@ -298,7 +303,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 </FieldLabel>
               </Field>
             </FieldGroup>
-            <DialogFooter>
+            <DialogFooter className="shrink-0">
               <Button type="button" variant="outline" onClick={() => onNewFileModalChange(false)}>
                 {t('common.cancel')}
               </Button>
