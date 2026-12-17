@@ -141,8 +141,15 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private Mono<Void> openWebSocket(WebSocketSession session) {
-        return subscribeBlocking(Mono.fromCallable(this::openSessionMux))
-                .flatMap(mux -> handleWebSocket(session, mux));
+        // Open the in-memory mux synchronously so Reactor Netty 0.7 subscribes to
+        // session.receive() immediately on upgrade instead of dropping early client frames.
+        Object[] mux;
+        try {
+            mux = openSessionMux();
+        } catch (Throwable error) {
+            return Mono.error(error);
+        }
+        return handleWebSocket(session, mux);
     }
 
     private boolean handleDuplex(byte[] wire, Object value, Object[] format, Object[] ack) {
