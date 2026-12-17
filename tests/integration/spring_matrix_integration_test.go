@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -20,14 +19,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/moby/moby/api/types/build"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
-	"github.com/moby/moby/client"
+	specs "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -44,6 +44,8 @@ const (
 	springMatrixFilterEnv          = "NOONE_SPRING_MATRIX_FILTER"
 	springMatrixMavenRepoEnv       = "NOONE_SPRING_MATRIX_MAVEN_REPO"
 	springMatrixDefaultMavenRepo   = "https://maven.aliyun.com/repository/central"
+	springMatrixMavenCacheVolume   = "noone-spring-matrix-m2"
+	springMatrixArtifactVolume     = "noone-spring-matrix-artifacts"
 	springMatrixSelectionHelperEnv = "NOONE_SPRING_MATRIX_SELECTION_HELPER"
 	springMatrixSelectionSuiteEnv  = "NOONE_SPRING_MATRIX_SELECTION_SUITE"
 	springMatrixSelectionConcurEnv = "NOONE_SPRING_MATRIX_SELECTION_CONCURRENCY"
@@ -564,20 +566,17 @@ type springContainer struct {
 	baseURL string
 }
 
-func startSpringMatrixContainer(t *testing.T, ctx context.Context, target springMatrixTarget) (*springContainer, error) {
-	t.Helper()
-	root, err := filepath.Abs(filepath.Join("testdata", "spring_matrix"))
-	if err != nil {
-		return nil, err
-	}
-	dockerfile := filepath.Join(root, "mvc.Dockerfile")
-	if target.container == "spring_webflux" {
-		dockerfile = filepath.Join(root, "webflux.Dockerfile")
-	}
-	df, err := os.ReadFile(dockerfile)
-	if err != nil {
-		return nil, err
-	}
+type springMatrixBuildSpec struct {
+	mavenImage  string
+	pomXML      []byte
+	settingsXML []byte
+	fixtureName string
+	fixtureSrc  []byte
+	artifactJar string
+	outputJar   string
+}
+
+func prepareSpringMatrixBuildSpec(root string, target springMatrixTarget, mavenRepoURL string) (springMatrixBuildSpec, error) {
 	servletAPI := "javax.servlet"
 	if strings.HasPrefix(target.servletAPI, "jakarta.servlet") {
 		servletAPI = "jakarta.servlet"
@@ -588,12 +587,26 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	} else if target.frameworkVersion[0] == '5' {
 		javaMajor = 8
 	}
-	content := strings.ReplaceAll(string(df), "${BASE_IMAGE}", target.image)
-	content = strings.ReplaceAll(content, "${MAVEN_IMAGE}", fmt.Sprintf("maven:3.9.11-eclipse-temurin-%d", target.jdk))
-	content = strings.ReplaceAll(content, "${SPRING_VERSION}", target.frameworkVersion)
-	content = strings.ReplaceAll(content, "${RUNTIME_VERSION}", target.runtimeVersion)
-	content = strings.ReplaceAll(content, "${TOMCAT_VERSION}", target.runtimeVersion)
-	content = strings.ReplaceAll(content, "${REACTOR_NETTY_VERSION}", target.reactorNetty)
+	pomFile := "SpringMvcPom.xml"
+	fixtureName := "SpringMvcFixture.java"
+	artifactJar := "spring-mvc-fixture-1.jar"
+	if target.container == "spring_webflux" {
+		pomFile = "SpringWebFluxPom.xml"
+		fixtureName = "SpringWebFluxFixture.java"
+		artifactJar = "spring-webflux-fixture-1.jar"
+	}
+	pomRaw, err := os.ReadFile(filepath.Join(root, pomFile))
+	if err != nil {
+		return springMatrixBuildSpec{}, err
+	}
+	fixtureRaw, err := os.ReadFile(filepath.Join(root, fixtureName))
+	if err != nil {
+		return springMatrixBuildSpec{}, err
+	}
+	settingsRaw, err := os.ReadFile(filepath.Join(root, "maven-settings.xml"))
+	if err != nil {
+		return springMatrixBuildSpec{}, err
+	}
 	reactorGroup, reactorArtifact := "io.projectreactor.netty", "reactor-netty-http"
 	if strings.HasPrefix(target.reactorNetty, "0.") {
 		reactorArtifact = "reactor-netty"
@@ -601,56 +614,160 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 			reactorGroup = "io.projectreactor.ipc"
 		}
 	}
-	content = strings.ReplaceAll(content, "${REACTOR_NETTY_GROUP}", reactorGroup)
-	content = strings.ReplaceAll(content, "${REACTOR_NETTY_ARTIFACT}", reactorArtifact)
-	content = strings.ReplaceAll(content, "${JAVA_RELEASE}", fmt.Sprint(javaMajor))
-	mavenRepoURL := springMatrixMavenRepoURL()
-	digestInput := []byte(content + "\n" + servletAPI + "\n" + mavenRepoURL)
-	for _, name := range []string{"SpringMvcFixture.java", "SpringMvcPom.xml", "SpringWebFluxFixture.java", "SpringWebFluxPom.xml", "maven-settings.xml"} {
-		data, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			return nil, err
-		}
-		data = bytes.ReplaceAll(data, []byte("@SERVLET_API@"), []byte(servletAPI))
-		data = bytes.ReplaceAll(data, []byte("@MAVEN_REPO_URL@"), []byte(mavenRepoURL))
-		digestInput = append(digestInput, data...)
+	pomReplacer := strings.NewReplacer(
+		"@SPRING_VERSION@", target.frameworkVersion,
+		"@FRAMEWORK_VERSION@", target.frameworkVersion,
+		"@TOMCAT_VERSION@", target.runtimeVersion,
+		"@BOOT_VERSION@", target.runtimeVersion,
+		"@REACTOR_NETTY_GROUP@", reactorGroup,
+		"@REACTOR_NETTY_ARTIFACT@", reactorArtifact,
+		"@REACTOR_NETTY_VERSION@", target.reactorNetty,
+		"@JAVA_RELEASE@", fmt.Sprint(javaMajor),
+	)
+	pomXML := []byte(pomReplacer.Replace(string(pomRaw)))
+	fixtureSrc := bytes.ReplaceAll(fixtureRaw, []byte("@SERVLET_API@"), []byte(servletAPI))
+	settingsXML := bytes.ReplaceAll(settingsRaw, []byte("@MAVEN_REPO_URL@"), []byte(mavenRepoURL))
+	mavenImage := fmt.Sprintf("maven:3.9.11-eclipse-temurin-%d", target.jdk)
+
+	h := sha256.New()
+	_, _ = h.Write([]byte(mavenImage + "\n" + target.container + "\n" + fixtureName + "\n"))
+	_, _ = h.Write(pomXML)
+	_, _ = h.Write(fixtureSrc)
+	outputJar := fmt.Sprintf("%s-%x.jar", target.container, h.Sum(nil)[:12])
+	return springMatrixBuildSpec{
+		mavenImage:  mavenImage,
+		pomXML:      pomXML,
+		settingsXML: settingsXML,
+		fixtureName: fixtureName,
+		fixtureSrc:  fixtureSrc,
+		artifactJar: artifactJar,
+		outputJar:   outputJar,
+	}, nil
+}
+
+func springMatrixBuildScript(spec springMatrixBuildSpec) string {
+	return fmt.Sprintf(`set -eu
+OUT="/opt/noone-spring/out/%s"
+if [ -s "$OUT" ]; then
+  exit 0
+fi
+mkdir -p /opt/noone-spring/src/main/java /opt/noone-spring/out
+cp /tmp/noone-spring-pom.xml /opt/noone-spring/pom.xml
+cp /tmp/noone-spring-settings.xml /opt/noone-spring/settings.xml
+cp /tmp/noone-spring-fixture.java "/opt/noone-spring/src/main/java/%s"
+cd /opt/noone-spring
+for attempt in 1 2 3 4 5; do
+  mvn --batch-mode --no-transfer-progress --settings /opt/noone-spring/settings.xml \
+    -Dmaven.test.skip=true \
+    -Daether.connector.basic.threads=8 \
+    -Daether.connector.connectTimeout=10000 \
+    -Daether.connector.requestTimeout=20000 \
+    -Daether.connector.http.retryHandler.count=3 \
+    -Daether.connector.http.retryHandler.requestSentEnabled=true \
+    -Daether.connector.smartChecksums=false \
+    -Daether.persistedChecksums=false \
+    -Daether.syncContext.named.factory=file-lock \
+    -Daether.syncContext.named.nameMapper=file-gav \
+    -Daether.syncContext.named.time=120 \
+    package && break
+  test "$attempt" = 5 && exit 1
+done
+TMP="$OUT.tmp.$$"
+cp "/opt/noone-spring/target/%s" "$TMP"
+mv -f "$TMP" "$OUT"
+`, spec.outputJar, spec.fixtureName, spec.artifactJar)
+}
+
+func buildSpringMatrixArtifact(t *testing.T, ctx context.Context, target springMatrixTarget, spec springMatrixBuildSpec) error {
+	t.Helper()
+	builder, err := testcontainers.Run(ctx, spec.mavenImage,
+		testcontainers.WithLogger(tclog.TestLogger(t)),
+		testcontainers.WithImagePlatform("linux/amd64"),
+		testcontainers.WithLabels(map[string]string{"org.noone.test.scope": "spring-matrix-builder"}),
+		testcontainers.WithFiles(
+			testcontainers.ContainerFile{
+				Reader:            bytes.NewReader(spec.pomXML),
+				ContainerFilePath: "/tmp/noone-spring-pom.xml",
+				FileMode:          0o600,
+			},
+			testcontainers.ContainerFile{
+				Reader:            bytes.NewReader(spec.settingsXML),
+				ContainerFilePath: "/tmp/noone-spring-settings.xml",
+				FileMode:          0o600,
+			},
+			testcontainers.ContainerFile{
+				Reader:            bytes.NewReader(spec.fixtureSrc),
+				ContainerFilePath: "/tmp/noone-spring-fixture.java",
+				FileMode:          0o600,
+			},
+		),
+		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.Mounts = append(hc.Mounts,
+				mount.Mount{Type: mount.TypeVolume, Source: springMatrixMavenCacheVolume, Target: "/root/.m2"},
+				mount.Mount{Type: mount.TypeVolume, Source: springMatrixArtifactVolume, Target: "/opt/noone-spring/out"},
+			)
+		}),
+		testcontainers.WithCmd("sh", "-c", springMatrixBuildScript(spec)),
+		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(15*time.Minute)),
+	)
+	if builder != nil {
+		defer func() { _ = testcontainers.TerminateContainer(builder) }()
 	}
-	digest := sha256.Sum256(digestInput)
-	repo := "noone-spring-matrix"
-	tag := fmt.Sprintf("%x", digest[:12])
-	buildCtx, err := springBuildContext(root, content, servletAPI, mavenRepoURL)
+	if err != nil {
+		return fmt.Errorf("build Spring %s artifact: %w\n%s", target.frameworkVersion, err, readContainerLogs(builder))
+	}
+	state, err := builder.State(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect Spring %s builder state: %w", target.frameworkVersion, err)
+	}
+	if state.ExitCode != 0 {
+		return fmt.Errorf("build Spring %s artifact failed with exit %d:\n%s", target.frameworkVersion, state.ExitCode, readContainerLogs(builder))
+	}
+	return nil
+}
+
+func startSpringMatrixContainer(t *testing.T, ctx context.Context, target springMatrixTarget) (*springContainer, error) {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("testdata", "spring_matrix"))
 	if err != nil {
 		return nil, err
 	}
-	req := testcontainers.ContainerRequest{
-		FromDockerfile: testcontainers.FromDockerfile{
-			ContextArchive: buildCtx,
-			Dockerfile:     "Dockerfile",
-			Repo:           repo,
-			Tag:            tag,
-			KeepImage:      true,
-			BuildLogWriter: os.Stderr,
-			BuildOptionsModifier: func(opts *client.ImageBuildOptions) {
-				opts.Version = build.BuilderBuildKit
-			},
-		},
-		ExposedPorts: []string{springMatrixPort},
-		WaitingFor: wait.ForHTTP(springMatrixBusinessPath).WithPort(springMatrixPort).
-			WithForcedIPv4LocalHost().WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
-			WithResponseMatcher(springBusinessResponse).WithStartupTimeout(240 * time.Second),
-		Labels: map[string]string{"org.noone.test.scope": "spring-matrix"},
+	spec, err := prepareSpringMatrixBuildSpec(root, target, springMatrixMavenRepoURL())
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureSpringMatrixBaseImages(ctx, spec.mavenImage, target.image); err != nil {
+		return nil, err
+	}
+	if err := buildSpringMatrixArtifact(t, ctx, target, spec); err != nil {
+		return nil, err
 	}
 	opts := []testcontainers.ContainerCustomizer{
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		testcontainers.WithImagePlatform("linux/amd64"),
-		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
+		testcontainers.WithExposedPorts(springMatrixPort),
+		testcontainers.WithLabels(map[string]string{"org.noone.test.scope": "spring-matrix"}),
+		testcontainers.WithCmd("sh", "-c", fmt.Sprintf("mkdir -p /opt/noone-spring && cp /opt/noone-spring/out/%s /opt/noone-spring/app.jar && exec java -jar /opt/noone-spring/app.jar", spec.outputJar)),
+		testcontainers.WithWaitStrategy(
+			wait.ForHTTP(springMatrixBusinessPath).WithPort(springMatrixPort).
+				WithForcedIPv4LocalHost().WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
+				WithResponseMatcher(springBusinessResponse).WithStartupTimeout(240 * time.Second),
+		),
+		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.Mounts = append(hc.Mounts, mount.Mount{
+				Type:     mount.TypeVolume,
+				Source:   springMatrixArtifactVolume,
+				Target:   "/opt/noone-spring/out",
+				ReadOnly: true,
+			})
+		}),
 	}
 	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
 		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
 			hc.PortBindings = network.PortMap{network.MustParsePort(springMatrixPort): []network.PortBinding{{HostIP: netip.MustParseAddr("127.0.0.1")}}}
 		}))
 	}
-	ctr, err := testcontainers.Run(ctx, "", opts...)
+	ctr, err := testcontainers.Run(ctx, target.image, opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		return nil, fmt.Errorf("start Spring %s: %w\n%s", target.frameworkVersion, err, readContainerLogs(ctr))
@@ -670,47 +787,78 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	return &springContainer{DockerContainer: ctr, baseURL: baseURL}, nil
 }
 
+type springMatrixImagePullState struct {
+	mu   sync.Mutex
+	done bool
+}
+
+var springMatrixBaseImagePulls sync.Map
+
+// ensureSpringMatrixBaseImages pre-pulls unique builder/runtime base images once
+// per process so concurrent Spring targets do not issue redundant pulls.
+func ensureSpringMatrixBaseImages(ctx context.Context, images ...string) error {
+	unique := make([]string, 0, len(images))
+	for _, img := range images {
+		if img == "" || slices.Contains(unique, img) {
+			continue
+		}
+		unique = append(unique, img)
+	}
+	errCh := make(chan error, len(unique))
+	var wg sync.WaitGroup
+	for _, img := range unique {
+		wg.Add(1)
+		go func(image string) {
+			defer wg.Done()
+			if err := ensureSpringMatrixBaseImage(ctx, image); err != nil {
+				errCh <- err
+			}
+		}(img)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		return err
+	}
+	return nil
+}
+
+func ensureSpringMatrixBaseImage(ctx context.Context, image string) error {
+	raw, _ := springMatrixBaseImagePulls.LoadOrStore(image, &springMatrixImagePullState{})
+	state, ok := raw.(*springMatrixImagePullState)
+	if !ok {
+		return fmt.Errorf("unexpected pull state type for %s", image)
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.done {
+		return nil
+	}
+	provider, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		return fmt.Errorf("create docker provider for %s: %w", image, err)
+	}
+	defer func() { _ = provider.Close() }()
+	if inspect, inspectErr := provider.Client().ImageInspect(ctx, image); inspectErr == nil &&
+		inspect.Os == "linux" && inspect.Architecture == "amd64" {
+		state.done = true
+		return nil
+	}
+	if err := provider.PullImageWithOpts(ctx, image, testcontainers.PullDockerImageWithPlatform(specs.Platform{
+		OS:           "linux",
+		Architecture: "amd64",
+	})); err != nil {
+		return fmt.Errorf("pull Spring matrix base image %s: %w", image, err)
+	}
+	state.done = true
+	return nil
+}
+
 func springMatrixMavenRepoURL() string {
 	if repo := strings.TrimSpace(os.Getenv(springMatrixMavenRepoEnv)); repo != "" {
 		return repo
 	}
 	return springMatrixDefaultMavenRepo
-}
-
-func springBuildContext(root, dockerfile, servletAPI, mavenRepoURL string) (*bytes.Reader, error) {
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o600, Size: int64(len(dockerfile))}); err != nil {
-		return nil, err
-	}
-	if _, err := tw.Write([]byte(dockerfile)); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || (filepath.Ext(entry.Name()) != ".java" && !strings.HasSuffix(entry.Name(), "Pom.xml") && entry.Name() != "maven-settings.xml") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(root, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
-		content = bytes.ReplaceAll(content, []byte("@SERVLET_API@"), []byte(servletAPI))
-		content = bytes.ReplaceAll(content, []byte("@MAVEN_REPO_URL@"), []byte(mavenRepoURL))
-		if err := tw.WriteHeader(&tar.Header{Name: entry.Name(), Mode: 0o600, Size: int64(len(content))}); err != nil {
-			return nil, err
-		}
-		if _, err := tw.Write(content); err != nil {
-			return nil, err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		return nil, err
-	}
-	return bytes.NewReader(buf.Bytes()), nil
 }
 
 func springBusinessResponse(r io.Reader) bool {
@@ -809,21 +957,32 @@ func TestSpringMatrixTargetGroupingAndIsolation(t *testing.T) {
 
 func verifySpringMatrixMavenBuildConfig(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"mvc.Dockerfile", "webflux.Dockerfile"} {
-		contents, err := os.ReadFile(filepath.Join("testdata", "spring_matrix", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		dockerfile := string(contents)
-		if strings.Count(dockerfile, " package") != 1 || strings.Contains(dockerfile, "dependency:go-offline") {
-			t.Fatalf("%s must use exactly one Maven package invocation", name)
-		}
-		if !strings.Contains(dockerfile, "--mount=type=cache,target=/root/.m2,sharing=shared") {
-			t.Fatalf("%s must share the Maven local repository concurrently", name)
-		}
-		if !strings.Contains(dockerfile, "-Daether.syncContext.named.factory=file-lock") {
-			t.Fatalf("%s must enable Maven file-lock sync context for shared cache", name)
-		}
+	root := filepath.Join("testdata", "spring_matrix")
+	webfluxTarget := springNormalizeTarget("spring_webflux", springWebFluxTargets[0])
+	spec, err := prepareSpringMatrixBuildSpec(root, webfluxTarget, "https://maven-central.storage-download.googleapis.com/maven2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(spec.pomXML, []byte("@")) {
+		t.Fatalf("unresolved placeholder in WebFlux pom.xml:\n%s", spec.pomXML)
+	}
+	if !bytes.Contains(spec.settingsXML, []byte("https://maven-central.storage-download.googleapis.com/maven2")) {
+		t.Fatalf("settings.xml missing configured maven repo URL:\n%s", spec.settingsXML)
+	}
+	script := springMatrixBuildScript(spec)
+	if strings.Count(script, "package && break") != 1 || strings.Contains(script, "dependency:go-offline") {
+		t.Fatalf("build script must use a single Maven package invocation:\n%s", script)
+	}
+	if !strings.Contains(script, "-Daether.syncContext.named.factory=file-lock") || !strings.Contains(script, "-Dmaven.test.skip=true") {
+		t.Fatalf("build script must enable file-lock sync and skip tests:\n%s", script)
+	}
+	mvcTarget := springNormalizeTarget("spring_mvc", springMVCTargets[0])
+	mvcSpec, err := prepareSpringMatrixBuildSpec(root, mvcTarget, springMatrixDefaultMavenRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(mvcSpec.pomXML, []byte("@")) || bytes.Contains(mvcSpec.fixtureSrc, []byte("@SERVLET_API@")) {
+		t.Fatalf("unresolved placeholder in MVC build spec")
 	}
 	t.Setenv(springMatrixMavenRepoEnv, "https://maven-central.storage-download.googleapis.com/maven2")
 	if got := springMatrixMavenRepoURL(); got != "https://maven-central.storage-download.googleapis.com/maven2" {
