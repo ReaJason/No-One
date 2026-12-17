@@ -121,15 +121,45 @@ if (incFs) {
     if (applPath) sb += ",\"working_dir\":" + js(applPath) + ",\"app_root\":" + js(applPath);
     if (tmpDir) sb += ",\"temp_dir\":" + js(tmpDir);
     sb += ",\"temp_writable\":" + (tmpW ? "true" : "false");
-    if (incMounts && fso && fso.Drives && typeof fso.Drives.length === "number") {
-        var ms = "", mc = 0;
-        for (i = 0; i < fso.Drives.length; i++) {
-            if (!fso.Drives[i].IsReady) continue;
-            if (mc++ > 0) ms += ",";
-            ms += "{\"path\":" + js(fso.Drives[i].DriveLetter + ":\\") + ",\"total_bytes\":" + fso.Drives[i].TotalSize + ",\"free_bytes\":" + fso.Drives[i].FreeSpace + "}";
-        }
-        if (mc > 0) sb += ",\"mounts\":[" + ms + "]";
+    var drvItems = [], roots = [], seenRoots = {}, ms = "", mc = 0;
+    if (fso && fso.Drives) {
+        try {
+            if (typeof fso.Drives.length === "number") {
+                for (i = 0; i < fso.Drives.length; i++) drvItems.push(fso.Drives[i]);
+            } else if (typeof Enumerator !== "undefined") {
+                for (var en = new Enumerator(fso.Drives); !en.atEnd(); en.moveNext()) drvItems.push(en.item());
+            }
+        } catch (e) {}
     }
+    for (i = 0; i < drvItems.length; i++) {
+        try {
+            var drv = drvItems[i];
+            if (!drv || !drv.DriveLetter) continue;
+            var isReady = false;
+            try { isReady = !!drv.IsReady; } catch (e) {}
+            if (!isReady) continue;
+            var rp = ("" + drv.DriveLetter).toUpperCase() + ":\\";
+            if (!seenRoots[rp]) {
+                seenRoots[rp] = true;
+                roots.push(rp);
+            }
+            if (incMounts) {
+                if (mc++ > 0) ms += ",";
+                ms += "{\"path\":" + js(rp);
+                try { ms += ",\"total_bytes\":" + drv.TotalSize + ",\"free_bytes\":" + drv.FreeSpace; } catch (e) {}
+                ms += "}";
+            }
+        } catch (e) {}
+    }
+    if (applPath && applPath.length >= 2 && applPath.charAt(1) === ":") {
+        var appRootDrv = applPath.charAt(0).toUpperCase() + ":\\";
+        if (!seenRoots[appRootDrv]) {
+            seenRoots[appRootDrv] = true;
+            roots.push(appRootDrv);
+        }
+    }
+    if (roots.length > 0) sb += ",\"file_roots\":" + jarr(roots);
+    if (incMounts && mc > 0) sb += ",\"mounts\":[" + ms + "]";
     sb += "}";
 }
 

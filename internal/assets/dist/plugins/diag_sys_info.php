@@ -188,12 +188,43 @@ return function ($action, $args) {
         if ($openBasedir !== '') $fs['open_basedir'] = $openBasedir;
         $el = (string) @ini_get('error_log');
         if ($el !== '' && dirname($el) !== '.') $fs['known_log_dirs'] = array(dirname($el));
+        $fileRoots = array();
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $seenRoots = array();
+            $addRoot = function ($candidate) use (&$fileRoots, &$seenRoots) {
+                if (!is_string($candidate) || !preg_match('/^([A-Za-z]):/', $candidate, $rm)) return;
+                $drv = strtoupper($rm[1]) . ':\\';
+                if (isset($seenRoots[$drv])) return;
+                $seenRoots[$drv] = true;
+                $fileRoots[] = $drv;
+            };
+            if ($openBasedir === '') {
+                for ($ci = 65; $ci <= 90; $ci++) {
+                    $drv = chr($ci) . ':\\';
+                    if (@is_dir($drv)) $addRoot($drv);
+                }
+            } else {
+                foreach (explode(PATH_SEPARATOR, $openBasedir) as $obp) {
+                    $addRoot(trim($obp));
+                }
+            }
+            if ($cwd) $addRoot($cwd);
+            if (!empty($_SERVER['DOCUMENT_ROOT'])) $addRoot((string) $_SERVER['DOCUMENT_ROOT']);
+            if (count($fileRoots) === 0) $fileRoots[] = 'C:\\';
+            sort($fileRoots);
+        } else {
+            $fileRoots = array('/');
+        }
+        $fs['file_roots'] = $fileRoots;
         if ($incMounts) {
-            $rp = (DIRECTORY_SEPARATOR === '\\') ? 'C:\\' : '/';
-            $m = array('path' => $rp);
-            if ($okFn('disk_total_space') && ($t = @disk_total_space($rp)) !== false) $m['total_bytes'] = (int) $t;
-            if ($okFn('disk_free_space') && ($f = @disk_free_space($rp)) !== false) $m['free_bytes'] = (int) $f;
-            $fs['mounts'] = array($m);
+            $mounts = array();
+            foreach ($fileRoots as $rp) {
+                $m = array('path' => $rp);
+                if ($okFn('disk_total_space') && ($t = @disk_total_space($rp)) !== false) $m['total_bytes'] = (int) $t;
+                if ($okFn('disk_free_space') && ($f = @disk_free_space($rp)) !== false) $m['free_bytes'] = (int) $f;
+                $mounts[] = $m;
+            }
+            $fs['mounts'] = $mounts;
         }
         $snap['filesystem'] = $fs;
     }

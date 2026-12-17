@@ -355,6 +355,7 @@ type FilesystemInfo struct {
 	TempWritable  *bool       `json:"temp_writable,omitempty"`
 	OpenBasedir   *string     `json:"open_basedir,omitempty"`
 	KnownLogDirs  []string    `json:"known_log_dirs,omitempty"`
+	FileRoots     []string    `json:"file_roots,omitempty"`
 	Mounts        []MountInfo `json:"mounts,omitempty"`
 }
 
@@ -568,6 +569,73 @@ func normalizeMounts(mounts []MountInfo, osFamily string) []MountInfo {
 		out = append(out, m)
 	}
 	return out
+}
+
+func canonicalFileRoot(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", false
+	}
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		return strings.ToUpper(p[:1]) + `:\`, true
+	}
+	if p == "/" {
+		return "/", true
+	}
+	return "", false
+}
+
+func normalizeFileRoots(fs *FilesystemInfo, osFamily string) {
+	if fs == nil {
+		return
+	}
+	isWindows := osFamily == "windows" || fs.PathSeparator == `\`
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(fs.FileRoots)+len(fs.Mounts))
+	add := func(raw string) {
+		root, ok := canonicalFileRoot(raw)
+		if !ok {
+			return
+		}
+		if isWindows && root == "/" {
+			return
+		}
+		if !isWindows && root != "/" {
+			return
+		}
+		if _, dup := seen[root]; dup {
+			return
+		}
+		seen[root] = struct{}{}
+		out = append(out, root)
+	}
+	for _, r := range fs.FileRoots {
+		add(r)
+	}
+	if len(out) == 0 {
+		for _, m := range fs.Mounts {
+			add(m.Path)
+		}
+		if isWindows {
+			if fs.WorkingDir != nil {
+				add(*fs.WorkingDir)
+			}
+			if fs.AppRoot != nil {
+				add(*fs.AppRoot)
+			}
+			if fs.TempDir != nil {
+				add(*fs.TempDir)
+			}
+		} else if len(out) == 0 && (len(fs.Mounts) > 0 || fs.PathSeparator == "/" || (fs.WorkingDir != nil && strings.HasPrefix(*fs.WorkingDir, "/"))) {
+			out = append(out, "/")
+		}
+	}
+	sort.Strings(out)
+	if len(out) > 0 {
+		fs.FileRoots = out
+	} else {
+		fs.FileRoots = nil
+	}
 }
 
 func dedupSort(ss []string) []string {
@@ -1033,8 +1101,11 @@ func NormalizeSnapshot(snap *SysInfoSnapshot, opts ParseDiagOptions) {
 			}
 		}
 	}
-	if snap.Filesystem != nil && len(snap.Filesystem.Mounts) > 0 {
-		snap.Filesystem.Mounts = normalizeMounts(snap.Filesystem.Mounts, snap.Host.OSFamily)
+	if snap.Filesystem != nil {
+		if len(snap.Filesystem.Mounts) > 0 {
+			snap.Filesystem.Mounts = normalizeMounts(snap.Filesystem.Mounts, snap.Host.OSFamily)
+		}
+		normalizeFileRoots(snap.Filesystem, snap.Host.OSFamily)
 	}
 	if snap.Network != nil {
 		snap.Network.OutboundProxyConfigured = snap.Network.OutboundProxyConfigured || snap.Network.OutboundProxy != nil || envLookup(snap.Env, "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy") != ""
@@ -1243,6 +1314,7 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 		sanitizePtr(snap.Filesystem.TempDir)
 		sanitizePtr(snap.Filesystem.OpenBasedir)
 		sanitizeSlice(snap.Filesystem.KnownLogDirs)
+		sanitizeSlice(snap.Filesystem.FileRoots)
 		for i := range snap.Filesystem.Mounts {
 			snap.Filesystem.Mounts[i].Path = SanitizeControlChars(snap.Filesystem.Mounts[i].Path, false)
 		}

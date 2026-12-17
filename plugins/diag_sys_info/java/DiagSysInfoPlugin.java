@@ -221,6 +221,8 @@ public final class DiagSysInfoPlugin {
         // filesystem
         if (incFs) {
             String wd = prop("user.dir", "");
+            File[] roots = null;
+            try { roots = File.listRoots(); } catch (Throwable ignored) {}
             sb.append(",\"filesystem\":{");
             kv(sb, "path_separator", File.separator, false);
             kv(sb, "line_separator", prop("line.separator", "\n"), true);
@@ -229,7 +231,8 @@ public final class DiagSysInfoPlugin {
             kv(sb, "temp_dir", tmpDir, true);
             sb.append(",\"temp_writable\":").append(tmpWritable);
             if (catBase.length() > 0) sb.append(",\"known_log_dirs\":[").append(js(catBase + File.separator + "logs")).append(']');
-            if (incMounts) appendMounts(sb);
+            appendFileRoots(sb, roots);
+            if (incMounts) appendMounts(sb, roots);
             sb.append('}');
         }
 
@@ -344,13 +347,29 @@ public final class DiagSysInfoPlugin {
         sb.append('}');
     }
 
-    private static void appendMounts(StringBuilder sb) {
-        File[] roots = File.listRoots();
+    private static void appendFileRoots(StringBuilder sb, File[] roots) {
+        if (roots == null || roots.length == 0) return;
+        List<String> paths = new ArrayList<String>();
+        for (int i = 0; i < roots.length; i++) {
+            if (roots[i] == null) continue;
+            String p = roots[i].getPath();
+            if (p != null && p.length() > 0) paths.add(p);
+        }
+        if (paths.isEmpty()) return;
+        sb.append(",\"file_roots\":");
+        jarr(sb, paths);
+    }
+
+    private static void appendMounts(StringBuilder sb, File[] roots) {
         if (roots == null || roots.length == 0) return;
         sb.append(",\"mounts\":[");
+        int count = 0;
         for (int i = 0; i < roots.length; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"path\":").append(js(roots[i].getPath()));
+            if (roots[i] == null) continue;
+            String p = roots[i].getPath();
+            if (p == null || p.length() == 0) continue;
+            if (count++ > 0) sb.append(',');
+            sb.append("{\"path\":").append(js(p));
             try {
                 Object t = File.class.getMethod("getTotalSpace").invoke(roots[i]);
                 Object f = File.class.getMethod("getUsableSpace").invoke(roots[i]);

@@ -157,12 +157,47 @@ module.exports = {
 
     if (incFs) {
       const f = { path_separator: path.sep, line_separator: os.EOL, working_dir: cwd, app_root: cwd, temp_dir: tmpDir, temp_writable: tmpW };
-      if (incMounts && typeof fs.statfsSync === 'function') {
-        try {
-          const rp = process.platform === 'win32' ? 'C:\\' : '/';
-          const st = fs.statfsSync(rp);
-          f.mounts = [{ path: rp, total_bytes: st.blocks * st.bsize, free_bytes: st.bavail * st.bsize }];
-        } catch (_) {}
+      const fileRoots = [];
+      if (process.platform === 'win32') {
+        const seenRoots = new Set();
+        const addRoot = (candidate) => {
+          const m = typeof candidate === 'string' && candidate.match(/^([A-Za-z]):/);
+          if (!m) return;
+          const drv = m[1].toUpperCase() + ':\\';
+          if (seenRoots.has(drv)) return;
+          seenRoots.add(drv);
+          fileRoots.push(drv);
+        };
+        for (let ci = 65; ci <= 90; ci++) {
+          const drv = String.fromCharCode(ci) + ':\\';
+          try {
+            fs.statSync(drv);
+            addRoot(drv);
+          } catch (e) {
+            if (e && (e.code === 'EACCES' || e.code === 'EPERM')) addRoot(drv);
+          }
+        }
+        try { addRoot(path.parse(cwd).root); } catch (_) {}
+        if (fileRoots.length === 0) fileRoots.push('C:\\');
+        fileRoots.sort();
+      } else {
+        fileRoots.push('/');
+      }
+      f.file_roots = fileRoots;
+      if (incMounts) {
+        const mounts = [];
+        for (const rp of fileRoots) {
+          const m = { path: rp };
+          if (typeof fs.statfsSync === 'function') {
+            try {
+              const st = fs.statfsSync(rp);
+              m.total_bytes = st.blocks * st.bsize;
+              m.free_bytes = st.bavail * st.bsize;
+            } catch (_) {}
+          }
+          mounts.push(m);
+        }
+        f.mounts = mounts;
       }
       snap.filesystem = f;
     }

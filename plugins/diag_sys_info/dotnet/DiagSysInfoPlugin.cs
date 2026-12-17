@@ -194,35 +194,7 @@ public sealed class NoOnePlugin
             try { Kv(sb, "app_root", AppDomain.CurrentDomain.BaseDirectory, true); } catch { }
             Kv(sb, "temp_dir", tmpDir, true);
             sb.Append(",\"temp_writable\":").Append(B(tmpW));
-            if (incMounts)
-            {
-                try
-                {
-                    DriveInfo[] drs = DriveInfo.GetDrives();
-                    sb.Append(",\"mounts\":[");
-                    int n = 0;
-                    for (int i = 0; i < drs.Length; i++)
-                    {
-                        try
-                        {
-                            if (!drs[i].IsReady) continue;
-                            string dn = drs[i].Name ?? "";
-                            if (isLinux && (dn == "/proc" || dn.StartsWith("/proc/")
-                                || dn == "/sys" || dn.StartsWith("/sys/")
-                                || dn == "/dev" || dn.StartsWith("/dev/")
-                                || dn == "/run" || dn.StartsWith("/run/")
-                                || dn.StartsWith("/etc/"))) continue;
-                            if (n++ > 0) sb.Append(',');
-                            sb.Append("{\"path\":").Append(Js(dn))
-                              .Append(",\"total_bytes\":").Append(drs[i].TotalSize)
-                              .Append(",\"free_bytes\":").Append(drs[i].AvailableFreeSpace).Append('}');
-                        }
-                        catch { }
-                    }
-                    sb.Append(']');
-                }
-                catch { warnings.Add("filesystem.mounts:unavailable"); }
-            }
+            AppendRootsAndMounts(sb, isLinux, incMounts, warnings);
             sb.Append('}');
         }
 
@@ -360,6 +332,110 @@ public sealed class NoOnePlugin
             }
         }
         catch { return null; }
+    }
+
+    private static bool IsLinuxPseudoMount(string dn)
+    {
+        return dn == "/proc" || dn.StartsWith("/proc/")
+            || dn == "/sys" || dn.StartsWith("/sys/")
+            || dn == "/dev" || dn.StartsWith("/dev/")
+            || dn == "/run" || dn.StartsWith("/run/")
+            || dn.StartsWith("/etc/");
+    }
+
+    private static void AddUniqueRoot(List<string> roots, string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        for (int i = 0; i < roots.Count; i++)
+        {
+            if (string.Equals(roots[i], path, StringComparison.OrdinalIgnoreCase)) return;
+        }
+        roots.Add(path);
+    }
+
+    private static void AppendRootsAndMounts(StringBuilder sb, bool isLinux, bool incMounts, List<string> warnings)
+    {
+        List<string> fileRoots = new List<string>();
+        StringBuilder msb = incMounts ? new StringBuilder() : null;
+        int mountCount = 0;
+        bool drivesEnumerated = false;
+
+        try
+        {
+            DriveInfo[] drs = DriveInfo.GetDrives();
+            drivesEnumerated = true;
+            for (int i = 0; i < drs.Length; i++)
+            {
+                string dn = "";
+                try { dn = drs[i].Name ?? ""; } catch { continue; }
+                if (dn.Length == 0) continue;
+                if (isLinux && IsLinuxPseudoMount(dn)) continue;
+
+                bool ready = false;
+                bool accessDenied = false;
+                try { ready = drs[i].IsReady; }
+                catch (UnauthorizedAccessException) { accessDenied = true; }
+                catch { continue; }
+                if (!ready && !accessDenied) continue;
+
+                if (!isLinux) AddUniqueRoot(fileRoots, dn);
+                else if (dn == "/") AddUniqueRoot(fileRoots, "/");
+
+                if (incMounts)
+                {
+                    if (mountCount++ > 0) msb.Append(',');
+                    msb.Append("{\"path\":").Append(Js(dn));
+                    if (ready)
+                    {
+                        try
+                        {
+                            long tot = drs[i].TotalSize;
+                            long avail = drs[i].AvailableFreeSpace;
+                            msb.Append(",\"total_bytes\":").Append(tot)
+                               .Append(",\"free_bytes\":").Append(avail);
+                        }
+                        catch { }
+                    }
+                    msb.Append('}');
+                }
+            }
+        }
+        catch
+        {
+            if (incMounts) warnings.Add("filesystem.mounts:unavailable");
+        }
+
+        if (!isLinux && (!drivesEnumerated || fileRoots.Count == 0))
+        {
+            try
+            {
+                string[] logical = Environment.GetLogicalDrives();
+                for (int i = 0; i < logical.Length; i++)
+                {
+                    string dn = logical[i] ?? "";
+                    if (dn.Length == 0) continue;
+                    int prevCount = fileRoots.Count;
+                    AddUniqueRoot(fileRoots, dn);
+                    if (incMounts && fileRoots.Count > prevCount)
+                    {
+                        if (mountCount++ > 0) msb.Append(',');
+                        msb.Append("{\"path\":").Append(Js(dn)).Append('}');
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (isLinux && fileRoots.Count == 0) fileRoots.Add("/");
+        if (fileRoots.Count > 0)
+        {
+            sb.Append(",\"file_roots\":");
+            JArr(sb, fileRoots);
+        }
+        if (incMounts && (drivesEnumerated || mountCount > 0))
+        {
+            sb.Append(",\"mounts\":[").Append(msb.ToString()).Append(']');
+        }
     }
 
     private static string GetArg(Dictionary<string, byte[]> a, string k, string def) { byte[] b; return a.TryGetValue(k, out b) && b != null && b.Length > 0 ? Encoding.UTF8.GetString(b) : def; }

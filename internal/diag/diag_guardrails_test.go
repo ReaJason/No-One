@@ -106,6 +106,51 @@ func TestDiagCanonicalizesIPv6AndDeduplicatesLinuxMounts(t *testing.T) {
 	if snap.Filesystem.Mounts[0].Path != "/app" || snap.Filesystem.Mounts[1].Path != "/" {
 		t.Fatalf("unexpected mounts: %+v", snap.Filesystem.Mounts)
 	}
+	if !slices.Equal(snap.Filesystem.FileRoots, []string{"/"}) {
+		t.Fatalf("expected linux file_roots=[/], got %v", snap.Filesystem.FileRoots)
+	}
+}
+
+func TestDiagNormalizesAndDerivesWindowsFileRoots(t *testing.T) {
+	rawExplicit := []byte(`{
+		"runtime":{"language":"dotnet","language_version":"4.0.30319","sapi_or_host":"aspnet-iis"},
+		"host":{"hostname":"win-01","os_name":"Microsoft Windows NT 10.0.17763.0","arch":"amd64"},
+		"capabilities":{"memory_resident":true},
+		"filesystem":{
+			"path_separator":"\\",
+			"working_dir":"C:\\Windows\\System32\\inetsrv",
+			"app_root":"D:\\Flowportal",
+			"file_roots":["e:/", "c:\\", "D:\\", "d:/"],
+			"mounts":[{"path":"C:\\","total_bytes":100,"free_bytes":50},{"path":"D:\\","total_bytes":200,"free_bytes":100}]
+		}
+	}`)
+	res, err := ParseAndValidateSysInfo(map[string][]byte{"data": rawExplicit}, ParseDiagOptions{Scope: ProbeScopeFull})
+	if err != nil {
+		t.Fatalf("ParseAndValidateSysInfo(explicit): %v", err)
+	}
+	want := []string{`C:\`, `D:\`, `E:\`}
+	if !slices.Equal(res.Snapshot.Filesystem.FileRoots, want) {
+		t.Fatalf("file_roots = %v, want %v", res.Snapshot.Filesystem.FileRoots, want)
+	}
+
+	rawLegacy := []byte(`{
+		"runtime":{"language":"dotnet","language_version":"4.0.30319","sapi_or_host":"aspnet-iis"},
+		"host":{"hostname":"win-02","os_name":"Microsoft Windows NT 10.0.17763.0","arch":"amd64"},
+		"capabilities":{"memory_resident":true},
+		"filesystem":{
+			"path_separator":"\\",
+			"working_dir":"C:\\Windows\\System32\\inetsrv",
+			"app_root":"D:\\Flowportal",
+			"mounts":[{"path":"C:\\","total_bytes":100,"free_bytes":50},{"path":"E:\\","total_bytes":200,"free_bytes":100}]
+		}
+	}`)
+	legacyRes, err := ParseAndValidateSysInfo(map[string][]byte{"data": rawLegacy}, ParseDiagOptions{Scope: ProbeScopeFull})
+	if err != nil {
+		t.Fatalf("ParseAndValidateSysInfo(legacy): %v", err)
+	}
+	if !slices.Equal(legacyRes.Snapshot.Filesystem.FileRoots, want) {
+		t.Fatalf("legacy derived file_roots = %v, want %v", legacyRes.Snapshot.Filesystem.FileRoots, want)
+	}
 }
 
 func TestDiagPreservesAndSanitizesJavaSystemProperties(t *testing.T) {

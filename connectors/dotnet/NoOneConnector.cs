@@ -494,7 +494,51 @@ public sealed class NoOneConnector
         }
         catch { }
         List<object> mounts = new List<object>();
-        mounts.Add(Map().A("path", mount).A("total_bytes", total).A("free_bytes", free));
+        bool isUnix = Path.DirectorySeparatorChar == '/';
+        try
+        {
+            DriveInfo[] drives = DriveInfo.GetDrives();
+            for (int i = 0; i < drives.Length; i++)
+            {
+                string dn = "";
+                try { dn = drives[i].Name ?? ""; } catch { continue; }
+                if (dn.Length == 0) continue;
+                if (isUnix && (dn == "/proc" || dn.StartsWith("/proc/")
+                    || dn == "/sys" || dn.StartsWith("/sys/")
+                    || dn == "/dev" || dn.StartsWith("/dev/")
+                    || dn == "/run" || dn.StartsWith("/run/")
+                    || dn.StartsWith("/etc/"))) continue;
+                bool ready = false;
+                bool denied = false;
+                try { ready = drives[i].IsReady; }
+                catch (UnauthorizedAccessException) { denied = true; }
+                catch { continue; }
+                if (!ready && !denied) continue;
+                long dt = 0, df = 0;
+                if (ready)
+                {
+                    try { dt = drives[i].TotalSize; df = drives[i].AvailableFreeSpace; } catch { }
+                }
+                mounts.Add(Map().A("path", dn).A("total_bytes", dt).A("free_bytes", df));
+            }
+        }
+        catch { }
+        if (mounts.Count == 0 && !isUnix)
+        {
+            try
+            {
+                string[] logical = Environment.GetLogicalDrives();
+                for (int i = 0; i < logical.Length; i++)
+                {
+                    if (!string.IsNullOrEmpty(logical[i])) mounts.Add(Map().A("path", logical[i]).A("total_bytes", 0L).A("free_bytes", 0L));
+                }
+            }
+            catch { }
+        }
+        if (mounts.Count == 0 && !string.IsNullOrEmpty(mount))
+        {
+            mounts.Add(Map().A("path", mount).A("total_bytes", total).A("free_bytes", free));
+        }
         Dictionary<string, object> data = Map().A("runtime", runtime).A("language", runtime["language"]).A("version", runtime["version"]).A("os", runtime["os"]).A("arch", runtime["arch"]).A("work_dir", workDir).A("path_sep", runtime["path_sep"]).A("env", env).A("environment", env).A("memory_bytes", GC.GetTotalMemory(false)).A("disk_total_bytes", total).A("disk_free_bytes", free).A("mounts", mounts).A("temp_dir", Path.GetTempPath());
         return Success(Map().A("data", data));
     }
