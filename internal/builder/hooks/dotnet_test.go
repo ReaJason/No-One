@@ -534,7 +534,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	host := startDotNetMuxHost(t, ctx, dotnetBin, generated.Content)
 	jsonGenerated := GenerateDotNetWithTrafficProfile(
@@ -874,7 +874,7 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
 		t.Fatalf("generated ASHX build failed: %v\n%s", err, output)

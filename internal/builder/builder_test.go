@@ -101,9 +101,11 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	})
 
 	endpoint := "http://" + addr + "/noone.php"
+	readyClient := &http.Client{Timeout: 500 * time.Millisecond}
+	readyDeadline := time.Now().Add(10 * time.Second)
 	ready := false
-	for range 30 {
-		resp, reqErr := http.Get(endpoint)
+	for time.Now().Before(readyDeadline) {
+		resp, reqErr := readyClient.Get(endpoint)
 		if reqErr == nil {
 			_ = resp.Body.Close()
 			ready = true

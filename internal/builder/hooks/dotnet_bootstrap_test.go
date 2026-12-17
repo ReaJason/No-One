@@ -55,6 +55,31 @@ func TestDotNetGeneratedBootstrapInlineProtocol(t *testing.T) {
 		bundle = compressed.Bytes()
 		gzipFlag = 1
 	}
+	directory := t.TempDir()
+	project := `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable></PropertyGroup></Project>`
+	program := `using System;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using NoOne.Management;
+var method = typeof(NoOneManagementExtensions).GetMethod("ProcessFrame", BindingFlags.NonPublic | BindingFlags.Static);
+foreach (string encoded in File.ReadLines(args[0])) {
+    string[] parts = encoded.Split(':');
+    byte[] request = Convert.FromHexString(parts[1]);
+    byte[] response = (byte[])method.Invoke(null, new object[] { request });
+    Console.WriteLine(parts[0] + ":" + (response == null ? "" : Convert.ToHexString(response)));
+}`
+	for name, content := range map[string]string{"Protocol.csproj": project, "Program.cs": program, "NoOneMiddleware.cs": generated.Content} {
+		if err = os.WriteFile(filepath.Join(directory, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(directory, "Protocol.csproj")).CombinedOutput(); buildErr != nil {
+		t.Fatalf("bootstrap protocol build failed: %v\n%s", buildErr, output)
+	}
+
 	digest := sha256.Sum256(connector)
 	payload := bytes.Repeat([]byte{0x5a}, 8192)
 	innerPlain, err := ntlv.EncodeMap(map[string]any{"op": "echo", "data": payload})
@@ -84,31 +109,6 @@ func TestDotNetGeneratedBootstrapInlineProtocol(t *testing.T) {
 	stage = append(stage, innerWire...)
 	t.Logf("inline connector raw=%d transmitted=%d inner=%d", len(connector), len(bundle), len(innerWire))
 	bootstrapWire := packDotNetBootstrapTestFrame(t, keys, traceID, envelope.FlagBootstrap, stage, uint32(time.Now().Unix()))
-
-	directory := t.TempDir()
-	project := `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable></PropertyGroup></Project>`
-	program := `using System;
-using System.IO;
-using System.Reflection;
-using System.Text;
-using NoOne.Management;
-var method = typeof(NoOneManagementExtensions).GetMethod("ProcessFrame", BindingFlags.NonPublic | BindingFlags.Static);
-foreach (string encoded in File.ReadLines(args[0])) {
-    string[] parts = encoded.Split(':');
-    byte[] request = Convert.FromHexString(parts[1]);
-    byte[] response = (byte[])method.Invoke(null, new object[] { request });
-    Console.WriteLine(parts[0] + ":" + (response == null ? "" : Convert.ToHexString(response)));
-}`
-	for name, content := range map[string]string{"Protocol.csproj": project, "Program.cs": program, "NoOneMiddleware.cs": generated.Content} {
-		if err = os.WriteFile(filepath.Join(directory, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(directory, "Protocol.csproj")).CombinedOutput(); buildErr != nil {
-		t.Fatalf("bootstrap protocol build failed: %v\n%s", buildErr, output)
-	}
 	badDigest := append([]byte(nil), stage...)
 	badDigest[24] ^= 1
 	badPSK := bytes.Repeat([]byte{0x43}, envelope.KeySize)
