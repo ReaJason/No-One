@@ -656,6 +656,7 @@ cp /tmp/noone-spring-pom.xml /opt/noone-spring/pom.xml
 cp /tmp/noone-spring-settings.xml /opt/noone-spring/settings.xml
 cp /tmp/noone-spring-fixture.java "/opt/noone-spring/src/main/java/%s"
 cd /opt/noone-spring
+export MAVEN_OPTS="-XX:TieredStopAtLevel=1 -Xmx512m"
 for attempt in 1 2 3 4 5; do
   mvn --batch-mode --no-transfer-progress --settings /opt/noone-spring/settings.xml \
     -Dmaven.test.skip=true \

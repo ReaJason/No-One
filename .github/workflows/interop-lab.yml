@@ -374,7 +374,7 @@ jobs:
         timeout-minutes: 45
         env:
           NOONE_CONTAINER_MATRIX: '1'
-          NOONE_SPRING_MATRIX_CONCURRENCY: '4'
+          NOONE_SPRING_MATRIX_CONCURRENCY: '3'
           NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
         run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
 
