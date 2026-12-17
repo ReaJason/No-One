@@ -24,8 +24,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/build"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -40,6 +42,8 @@ const (
 	springMatrixPort               = "8080/tcp"
 	springMatrixConcurrency        = "NOONE_SPRING_MATRIX_CONCURRENCY"
 	springMatrixFilterEnv          = "NOONE_SPRING_MATRIX_FILTER"
+	springMatrixMavenRepoEnv       = "NOONE_SPRING_MATRIX_MAVEN_REPO"
+	springMatrixDefaultMavenRepo   = "https://maven.aliyun.com/repository/central"
 	springMatrixSelectionHelperEnv = "NOONE_SPRING_MATRIX_SELECTION_HELPER"
 	springMatrixSelectionSuiteEnv  = "NOONE_SPRING_MATRIX_SELECTION_SUITE"
 	springMatrixSelectionConcurEnv = "NOONE_SPRING_MATRIX_SELECTION_CONCURRENCY"
@@ -600,19 +604,21 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	content = strings.ReplaceAll(content, "${REACTOR_NETTY_GROUP}", reactorGroup)
 	content = strings.ReplaceAll(content, "${REACTOR_NETTY_ARTIFACT}", reactorArtifact)
 	content = strings.ReplaceAll(content, "${JAVA_RELEASE}", fmt.Sprint(javaMajor))
-	digestInput := []byte(content + "\n" + servletAPI)
+	mavenRepoURL := springMatrixMavenRepoURL()
+	digestInput := []byte(content + "\n" + servletAPI + "\n" + mavenRepoURL)
 	for _, name := range []string{"SpringMvcFixture.java", "SpringMvcPom.xml", "SpringWebFluxFixture.java", "SpringWebFluxPom.xml", "maven-settings.xml"} {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			return nil, err
 		}
 		data = bytes.ReplaceAll(data, []byte("@SERVLET_API@"), []byte(servletAPI))
+		data = bytes.ReplaceAll(data, []byte("@MAVEN_REPO_URL@"), []byte(mavenRepoURL))
 		digestInput = append(digestInput, data...)
 	}
 	digest := sha256.Sum256(digestInput)
 	repo := "noone-spring-matrix"
 	tag := fmt.Sprintf("%x", digest[:12])
-	buildCtx, err := springBuildContext(root, content, servletAPI)
+	buildCtx, err := springBuildContext(root, content, servletAPI, mavenRepoURL)
 	if err != nil {
 		return nil, err
 	}
@@ -624,6 +630,9 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 			Tag:            tag,
 			KeepImage:      true,
 			BuildLogWriter: os.Stderr,
+			BuildOptionsModifier: func(opts *client.ImageBuildOptions) {
+				opts.Version = build.BuilderBuildKit
+			},
 		},
 		ExposedPorts: []string{springMatrixPort},
 		WaitingFor: wait.ForHTTP(springMatrixBusinessPath).WithPort(springMatrixPort).
@@ -661,7 +670,14 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 	return &springContainer{DockerContainer: ctr, baseURL: baseURL}, nil
 }
 
-func springBuildContext(root, dockerfile, servletAPI string) (*bytes.Reader, error) {
+func springMatrixMavenRepoURL() string {
+	if repo := strings.TrimSpace(os.Getenv(springMatrixMavenRepoEnv)); repo != "" {
+		return repo
+	}
+	return springMatrixDefaultMavenRepo
+}
+
+func springBuildContext(root, dockerfile, servletAPI, mavenRepoURL string) (*bytes.Reader, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o600, Size: int64(len(dockerfile))}); err != nil {
@@ -683,6 +699,7 @@ func springBuildContext(root, dockerfile, servletAPI string) (*bytes.Reader, err
 			return nil, err
 		}
 		content = bytes.ReplaceAll(content, []byte("@SERVLET_API@"), []byte(servletAPI))
+		content = bytes.ReplaceAll(content, []byte("@MAVEN_REPO_URL@"), []byte(mavenRepoURL))
 		if err := tw.WriteHeader(&tar.Header{Name: entry.Name(), Mode: 0o600, Size: int64(len(content))}); err != nil {
 			return nil, err
 		}
@@ -786,7 +803,36 @@ func TestSpringMatrixTargetGroupingAndIsolation(t *testing.T) {
 		}
 	}
 
+	t.Run("maven_package_with_shared_cache", verifySpringMatrixMavenBuildConfig)
 	t.Run("go_test_run_selection", verifySpringMatrixSubtestSelection)
+}
+
+func verifySpringMatrixMavenBuildConfig(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"mvc.Dockerfile", "webflux.Dockerfile"} {
+		contents, err := os.ReadFile(filepath.Join("testdata", "spring_matrix", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dockerfile := string(contents)
+		if strings.Count(dockerfile, " package") != 1 || strings.Contains(dockerfile, "dependency:go-offline") {
+			t.Fatalf("%s must use exactly one Maven package invocation", name)
+		}
+		if !strings.Contains(dockerfile, "--mount=type=cache,target=/root/.m2,sharing=shared") {
+			t.Fatalf("%s must share the Maven local repository concurrently", name)
+		}
+		if !strings.Contains(dockerfile, "-Daether.syncContext.named.factory=file-lock") {
+			t.Fatalf("%s must enable Maven file-lock sync context for shared cache", name)
+		}
+	}
+	t.Setenv(springMatrixMavenRepoEnv, "https://maven-central.storage-download.googleapis.com/maven2")
+	if got := springMatrixMavenRepoURL(); got != "https://maven-central.storage-download.googleapis.com/maven2" {
+		t.Fatalf("springMatrixMavenRepoURL() = %q", got)
+	}
+	t.Setenv(springMatrixMavenRepoEnv, "")
+	if got := springMatrixMavenRepoURL(); got != springMatrixDefaultMavenRepo {
+		t.Fatalf("default springMatrixMavenRepoURL() = %q, want %q", got, springMatrixDefaultMavenRepo)
+	}
 }
 
 func TestSpringMatrixSubtestSelectionHelper(t *testing.T) {

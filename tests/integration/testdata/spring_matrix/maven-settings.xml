@@ -3,7 +3,7 @@
     <mirror>
       <id>central-mirror</id>
       <name>Maven Central mirror</name>
-      <url>https://maven.aliyun.com/repository/central</url>
+      <url>@MAVEN_REPO_URL@</url>
       <mirrorOf>central</mirrorOf>
     </mirror>
   </mirrors>
@@ -13,7 +13,7 @@
       <repositories>
         <repository>
           <id>central-mirror</id>
-          <url>https://maven.aliyun.com/repository/central</url>
+          <url>@MAVEN_REPO_URL@</url>
           <releases><enabled>true</enabled><checksumPolicy>ignore</checksumPolicy></releases>
           <snapshots><enabled>false</enabled><checksumPolicy>ignore</checksumPolicy></snapshots>
         </repository>
@@ -21,7 +21,7 @@
       <pluginRepositories>
         <pluginRepository>
           <id>central-mirror</id>
-          <url>https://maven.aliyun.com/repository/central</url>
+          <url>@MAVEN_REPO_URL@</url>
           <releases><enabled>true</enabled><checksumPolicy>ignore</checksumPolicy></releases>
           <snapshots><enabled>false</enabled><checksumPolicy>ignore</checksumPolicy></snapshots>
         </pluginRepository>
