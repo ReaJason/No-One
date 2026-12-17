@@ -74,7 +74,7 @@ public final class ProcNetPlugin_j11_unix implements Runnable {
                 } else {
                     pf = "ps";
                     backend = "unix-cmd";
-                    String[] r = execCmd(new String[]{"/bin/sh", "-c", "ps -axww -o pid=,ppid=,rss=,user=,args="}, timeoutMs);
+                    String[] r = execCmd(new String[]{"/bin/sh", "-c", "ps -axww -o pid=,ppid=,user=,args="}, timeoutMs);
                     if (r[1] != null) pw = r[1];
                     else procText = r[0];
                 }
@@ -155,7 +155,7 @@ public final class ProcNetPlugin_j11_unix implements Runnable {
                 if (name.isEmpty()) name = baseName(firstToken(cmd));
                 if (cmd.length() > MAX_CMDLINE_CHARS) cmd = cmd.substring(0, MAX_CMDLINE_CHARS);
                 sb.append(pid).append('\t').append(ppid).append('\t').append(cleanTab(user))
-                    .append("\tR\t0\t").append(cleanTab(name)).append('\t').append(cleanTab(cmd)).append('\n');
+                    .append("\tR\t").append(cleanTab(name)).append('\t').append(cleanTab(cmd)).append('\n');
                 count++;
             }
         } catch (Throwable ignored) {

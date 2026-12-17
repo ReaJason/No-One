@@ -84,7 +84,7 @@ func parseLinuxProcTSV(raw string, uidMap map[string]string) []ProcessEntry {
 			continue
 		}
 		cols := strings.Split(line, "\t")
-		if len(cols) < 6 {
+		if len(cols) < 5 {
 			continue
 		}
 		pid, err := strconv.Atoi(strings.TrimSpace(cols[0]))
@@ -98,23 +98,21 @@ func parseLinuxProcTSV(raw string, uidMap map[string]string) []ProcessEntry {
 			user = mapped
 		}
 		state := strings.TrimSpace(cols[3])
-		memKB, _ := strconv.ParseInt(strings.TrimSpace(cols[4]), 10, 64)
-		name := strings.TrimSpace(cols[5])
+		name := strings.TrimSpace(cols[4])
 		cmd := ""
-		if len(cols) >= 7 {
-			cmd = strings.TrimSpace(cols[6])
+		if len(cols) >= 6 {
+			cmd = strings.TrimSpace(cols[5])
 		}
 		if name == "" && cmd != "" {
 			name = basenameFromCmd(cmd)
 		}
 		out = append(out, ProcessEntry{
-			PID:      pid,
-			PPID:     ppid,
-			Name:     name,
-			User:     user,
-			State:    state,
-			MemoryKB: memKB,
-			Command:  cmd,
+			PID:     pid,
+			PPID:    ppid,
+			Name:    name,
+			User:    user,
+			State:   state,
+			Command: cmd,
 		})
 	}
 	return out
@@ -138,14 +136,9 @@ func parseWindowsTasklistCSV(raw string) []ProcessEntry {
 			continue
 		}
 		name := strings.TrimSpace(rec[0])
-		var memKB int64
-		if len(rec) >= 5 {
-			memKB = parseDigitsInt64(rec[4])
-		}
 		out = append(out, ProcessEntry{
-			PID:      pid,
-			Name:     name,
-			MemoryKB: memKB,
+			PID:  pid,
+			Name: name,
 		})
 	}
 	return out
@@ -158,7 +151,7 @@ func parseWindowsWMITSV(raw string) []ProcessEntry {
 			continue
 		}
 		cols := strings.Split(line, "\t")
-		if len(cols) < 4 {
+		if len(cols) < 3 {
 			continue
 		}
 		pid, err := strconv.Atoi(strings.TrimSpace(cols[0]))
@@ -166,18 +159,16 @@ func parseWindowsWMITSV(raw string) []ProcessEntry {
 			continue
 		}
 		ppid, _ := strconv.Atoi(strings.TrimSpace(cols[1]))
-		memKB, _ := strconv.ParseInt(strings.TrimSpace(cols[2]), 10, 64)
-		name := strings.TrimSpace(cols[3])
+		name := strings.TrimSpace(cols[2])
 		cmd := ""
-		if len(cols) >= 5 {
-			cmd = strings.TrimSpace(cols[4])
+		if len(cols) >= 4 {
+			cmd = strings.TrimSpace(cols[3])
 		}
 		out = append(out, ProcessEntry{
-			PID:      pid,
-			PPID:     ppid,
-			Name:     name,
-			MemoryKB: memKB,
-			Command:  cmd,
+			PID:     pid,
+			PPID:    ppid,
+			Name:    name,
+			Command: cmd,
 		})
 	}
 	return out
@@ -190,8 +181,8 @@ func parseUnixPS(raw string) []ProcessEntry {
 		if trimmed == "" {
 			continue
 		}
-		fields := splitNWhitespace(trimmed, 5)
-		if len(fields) < 5 {
+		fields := splitNWhitespace(trimmed, 4)
+		if len(fields) < 4 {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
@@ -199,16 +190,14 @@ func parseUnixPS(raw string) []ProcessEntry {
 			continue
 		}
 		ppid, _ := strconv.Atoi(fields[1])
-		rss, _ := strconv.ParseInt(fields[2], 10, 64)
-		user := fields[3]
-		cmd := strings.TrimSpace(fields[4])
+		user := fields[2]
+		cmd := strings.TrimSpace(fields[3])
 		out = append(out, ProcessEntry{
-			PID:      pid,
-			PPID:     ppid,
-			Name:     basenameFromCmd(cmd),
-			User:     user,
-			MemoryKB: rss,
-			Command:  cmd,
+			PID:     pid,
+			PPID:    ppid,
+			Name:    basenameFromCmd(cmd),
+			User:    user,
+			Command: cmd,
 		})
 	}
 	return out
@@ -538,20 +527,6 @@ func splitHostPortLoose(spec string) (string, int, bool) {
 	}
 	port, _ := strconv.Atoi(portStr)
 	return host, port, isV6
-}
-
-func parseDigitsInt64(s string) int64 {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] >= '0' && s[i] <= '9' {
-			b.WriteByte(s[i])
-		}
-	}
-	if b.Len() == 0 {
-		return 0
-	}
-	n, _ := strconv.ParseInt(b.String(), 10, 64)
-	return n
 }
 
 func splitNWhitespace(s string, n int) []string {

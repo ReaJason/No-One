@@ -105,7 +105,7 @@ public sealed class NoOnePlugin
                 {
                     pf = "ps";
                     string err;
-                    procText = ExecCmd("/bin/sh", "-c \"ps -axww -o pid=,ppid=,rss=,user=,args=\"", timeoutMs, out err);
+                    procText = ExecCmd("/bin/sh", "-c \"ps -axww -o pid=,ppid=,user=,args=\"", timeoutMs, out err);
                     if (err != null) pw = err;
                 }
                 if (wantNet)
@@ -174,11 +174,9 @@ public sealed class NoOnePlugin
                     Process p = procs[i];
                     try
                     {
-                        long memKb = 0;
-                        try { memKb = p.WorkingSet64 / 1024; } catch { }
                         string name = "";
                         try { name = CleanTab(p.ProcessName); } catch { }
-                        sb.Append(p.Id).Append("\t0\t").Append(memKb).Append('\t').Append(name).Append("\t\n");
+                        sb.Append(p.Id).Append("\t0\t").Append(name).Append("\t\n");
                     }
                     catch { }
                     finally { try { p.Dispose(); } catch { } }
@@ -252,7 +250,7 @@ public sealed class NoOnePlugin
                     string st = ReadTextFile(Path.Combine(dir, "status"), 2048);
                     if (st.Length > 0)
                     {
-                        string name = "", state = "", ppid = "0", uid = "", rss = "0";
+                        string name = "", state = "", ppid = "0", uid = "";
                         string[] lines = st.Split('\n');
                         for (int j = 0; j < lines.Length; j++)
                         {
@@ -261,12 +259,11 @@ public sealed class NoOnePlugin
                             else if (l.StartsWith("State:")) { string v = l.Substring(6).Trim(); if (v.Length > 0) state = v.Substring(0, 1); }
                             else if (l.StartsWith("PPid:")) ppid = l.Substring(5).Trim();
                             else if (l.StartsWith("Uid:")) { string[] u = SplitWS(l.Substring(4).Trim()); if (u.Length > 0) uid = u[0]; }
-                            else if (l.StartsWith("VmRSS:")) { string[] r = SplitWS(l.Substring(6).Trim()); if (r.Length > 0) rss = r[0]; }
                         }
                         if (uid.Length > 0) usedUids[uid] = true;
                         string cmd = ReadCmdline(Path.Combine(dir, "cmdline"), MaxCmdlineBytes);
                         procSb.Append(pid).Append('\t').Append(ppid).Append('\t').Append(uid)
-                            .Append('\t').Append(state).Append('\t').Append(rss)
+                            .Append('\t').Append(state)
                             .Append('\t').Append(name).Append('\t').Append(cmd).Append('\n');
                         procCount++;
                     }

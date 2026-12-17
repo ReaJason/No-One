@@ -110,18 +110,17 @@ function collectLinuxProc(wantProc, wantNet) {
         const stBuf = readHead(dir + '/status', 2048);
         if (stBuf) {
           const st = stBuf.toString('utf8');
-          let name = '', state = '', ppid = '0', uid = '', rss = '0';
+          let name = '', state = '', ppid = '0', uid = '';
           for (const l of st.split('\n')) {
             if (l.startsWith('Name:')) name = l.slice(5).trim().replace(/[\t\r\n]/g, ' ');
             else if (l.startsWith('State:')) { const v = l.slice(6).trim(); if (v) state = v[0]; }
             else if (l.startsWith('PPid:')) ppid = l.slice(5).trim();
             else if (l.startsWith('Uid:')) { const u = l.slice(4).trim().split(/\s+/)[0]; if (u) uid = u; }
-            else if (l.startsWith('VmRSS:')) { const r = l.slice(6).trim().split(/\s+/)[0]; if (r) rss = r; }
           }
           if (uid) usedUids.add(uid);
           const cmdBuf = readHead(dir + '/cmdline', MAX_CMDLINE_BYTES);
           const cmd = cmdBuf ? cmdBuf.toString('utf8').replace(/[\0\t\r\n]+/g, ' ').trim() : '';
-          const line = `${pid}\t${ppid}\t${uid}\t${state}\t${rss}\t${name}\t${cmd}`;
+          const line = `${pid}\t${ppid}\t${uid}\t${state}\t${name}\t${cmd}`;
           procLines.push(line);
           procBytes += Buffer.byteLength(line, 'utf8') + 1;
         }
@@ -212,7 +211,7 @@ module.exports = {
       backend = 'unix-cmd';
       if (wantProc) {
         pf = 'ps';
-        const r = execCmd('/bin/sh', ['-c', 'ps -axww -o pid=,ppid=,rss=,user=,args='], timeoutMs);
+        const r = execCmd('/bin/sh', ['-c', 'ps -axww -o pid=,ppid=,user=,args='], timeoutMs);
         procText = r.out; pw = r.err;
       }
       if (wantNet) {

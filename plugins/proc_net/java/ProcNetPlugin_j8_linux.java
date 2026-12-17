@@ -121,7 +121,7 @@ public final class ProcNetPlugin_j8_linux {
                     if (procCount < MAX_PROCS && procSb.length() < MAX_PROC_TEXT_CHARS) {
                         String st = readTextFile(dir.resolve("status"), 2048);
                         if (!st.isEmpty()) {
-                            String name = "", state = "", ppid = "0", uid = "", rss = "0";
+                            String name = "", state = "", ppid = "0", uid = "";
                             for (String l : st.split("\n")) {
                                 if (l.startsWith("Name:")) name = cleanTab(l.substring(5).trim());
                                 else if (l.startsWith("State:")) {
@@ -131,15 +131,12 @@ public final class ProcNetPlugin_j8_linux {
                                 else if (l.startsWith("Uid:")) {
                                     String[] u = l.substring(4).trim().split("\\s+");
                                     if (u.length > 0) uid = u[0];
-                                } else if (l.startsWith("VmRSS:")) {
-                                    String[] r = l.substring(6).trim().split("\\s+");
-                                    if (r.length > 0) rss = r[0];
                                 }
                             }
                             if (!uid.isEmpty()) usedUids.add(uid);
                             String cmd = readCmdline(dir.resolve("cmdline"), MAX_CMDLINE_BYTES);
                             procSb.append(pid).append('\t').append(ppid).append('\t').append(uid)
-                                .append('\t').append(state).append('\t').append(rss)
+                                .append('\t').append(state)
                                 .append('\t').append(name).append('\t').append(cmd).append('\n');
                             procCount++;
                         }

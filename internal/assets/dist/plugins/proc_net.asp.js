@@ -37,17 +37,16 @@ function collectWmiProcs() {
     if (typeof GetObject !== "function" || typeof Enumerator === "undefined") return null;
     try {
         var svc = GetObject("winmgmts://./root/cimv2");
-        var col = svc.ExecQuery("SELECT ProcessId,ParentProcessId,Name,WorkingSetSize,CommandLine FROM Win32_Process");
+        var col = svc.ExecQuery("SELECT ProcessId,ParentProcessId,Name,CommandLine FROM Win32_Process");
         var en = new Enumerator(col), lines = [], cnt = 0, totalChars = 0;
         for (; !en.atEnd() && cnt < 2048 && totalChars < 1048576; en.moveNext()) {
             var it = en.item();
             var pid = it.ProcessId || 0;
             var ppid = it.ParentProcessId || 0;
-            var memKb = it.WorkingSetSize ? Math.floor(Number(it.WorkingSetSize) / 1024) : 0;
             var name = cleanTab(it.Name || "");
             var cmd = cleanTab(it.CommandLine || "");
             if (cmd.length > 4096) cmd = cmd.substring(0, 4096);
-            var line = pid + "\t" + ppid + "\t" + memKb + "\t" + name + "\t" + cmd;
+            var line = pid + "\t" + ppid + "\t" + name + "\t" + cmd;
             lines.push(line);
             totalChars += line.length + 1;
             cnt++;

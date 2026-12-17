@@ -12,8 +12,8 @@ import (
 )
 
 func TestParseLinuxProcAndNetCorrelation(t *testing.T) {
-	procRaw := "1\t0\t0\tS\t4096\tsystemd\t/sbin/init\n" +
-		"123\t1\t33\tS\t12800\tnginx\tnginx: worker process\n"
+	procRaw := "1\t0\t0\tS\tsystemd\t/sbin/init\n" +
+		"123\t1\t33\tS\tnginx\tnginx: worker process\n"
 	uidRaw := "0\troot\n33\twww-data\n"
 	// 0100007F:0050 -> 127.0.0.1:80, 00000000:0000 -> 0.0.0.0:0, state 0A -> LISTEN
 	// 00000000000000000000000001000000:01BB -> ::1:443
@@ -25,7 +25,7 @@ func TestParseLinuxProcAndNetCorrelation(t *testing.T) {
 	if len(procs) != 2 {
 		t.Fatalf("got %d procs, want 2", len(procs))
 	}
-	if procs[1].User != "www-data" || procs[1].MemoryKB != 12800 {
+	if procs[1].User != "www-data" || procs[1].Name != "nginx" || procs[1].Command != "nginx: worker process" {
 		t.Fatalf("unexpected proc[1]: %+v", procs[1])
 	}
 
@@ -63,7 +63,7 @@ func TestParseWindowsTasklistAndNetstat(t *testing.T) {
 		"UDP    0.0.0.0:5353           *:*                                    4020\n"
 
 	procs := ParseProcesses("wt", tasklist, "")
-	if len(procs) != 2 || procs[1].PID != 4020 || procs[1].MemoryKB != 65536 {
+	if len(procs) != 2 || procs[1].PID != 4020 || procs[1].Name != "node.exe" {
 		t.Fatalf("unexpected windows procs: %+v", procs)
 	}
 	ports := ParsePorts("wn", netstat)
@@ -87,7 +87,7 @@ func TestParseWindowsTasklistAndNetstat(t *testing.T) {
 }
 
 func TestParseUnixPSAndLsofF(t *testing.T) {
-	psRaw := "  512     1  20480 alice /usr/local/bin/node server.js --port 8080\n"
+	psRaw := "  512     1 alice /usr/local/bin/node server.js --port 8080\n"
 	lsofRaw := "p512\nf12\nPTCP\nn127.0.0.1:8080\nTST=LISTEN\nf13\nPTCP\nn127.0.0.1:8080->127.0.0.1:52100\nTST=ESTABLISHED\n"
 
 	procs := ParseProcesses("ps", psRaw, "")
@@ -130,17 +130,17 @@ func TestParseLongCommandLinePreserved(t *testing.T) {
 		t.Fatalf("expected test command longer than 256 bytes, got %d", len(longCmd))
 	}
 
-	lp := ParseProcesses("lp", "2048\t1\t0\tS\t65536\tjava\t"+longCmd+"\n", "0\troot\n")
+	lp := ParseProcesses("lp", "2048\t1\t0\tS\tjava\t"+longCmd+"\n", "0\troot\n")
 	if len(lp) != 1 || lp[0].Command != longCmd {
 		t.Fatalf("lp command mismatch: got %+v", lp)
 	}
 
-	wm := ParseProcesses("wm", "2048\t1\t65536\tjava.exe\t"+longCmd+"\n", "")
+	wm := ParseProcesses("wm", "2048\t1\tjava.exe\t"+longCmd+"\n", "")
 	if len(wm) != 1 || wm[0].Command != longCmd {
 		t.Fatalf("wm command mismatch: got %+v", wm)
 	}
 
-	ps := ParseProcesses("ps", "  2048     1  65536 root "+longCmd+"\n", "")
+	ps := ParseProcesses("ps", "  2048     1 root "+longCmd+"\n", "")
 	if len(ps) != 1 || ps[0].Command != longCmd {
 		t.Fatalf("ps command mismatch: got %+v", ps)
 	}

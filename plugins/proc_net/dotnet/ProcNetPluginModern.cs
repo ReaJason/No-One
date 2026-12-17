@@ -98,7 +98,7 @@ public sealed class NoOnePlugin
                 {
                     pf = "ps";
                     string psBin = File.Exists("/bin/ps") ? "/bin/ps" : "ps";
-                    procText = ExecCmd(psBin, new string[] { "-axww", "-o", "pid=,ppid=,rss=,user=,args=" }, timeoutMs, out string err);
+                    procText = ExecCmd(psBin, new string[] { "-axww", "-o", "pid=,ppid=,user=,args=" }, timeoutMs, out string err);
                     if (err != null) pw = err;
                 }
                 if (wantNet)
@@ -236,7 +236,7 @@ public sealed class NoOnePlugin
                     string st = ReadTextFile(Path.Combine(dir, "status"), 2048);
                     if (st.Length > 0)
                     {
-                        string name = "", state = "", ppid = "0", uid = "", rss = "0";
+                        string name = "", state = "", ppid = "0", uid = "";
                         string[] lines = st.Split('\n');
                         for (int j = 0; j < lines.Length; j++)
                         {
@@ -245,12 +245,11 @@ public sealed class NoOnePlugin
                             else if (l.StartsWith("State:", StringComparison.Ordinal)) { string v = l.Substring(6).Trim(); if (v.Length > 0) state = v.Substring(0, 1); }
                             else if (l.StartsWith("PPid:", StringComparison.Ordinal)) ppid = l.Substring(5).Trim();
                             else if (l.StartsWith("Uid:", StringComparison.Ordinal)) { string[] u = SplitWS(l.Substring(4).Trim()); if (u.Length > 0) uid = u[0]; }
-                            else if (l.StartsWith("VmRSS:", StringComparison.Ordinal)) { string[] r = SplitWS(l.Substring(6).Trim()); if (r.Length > 0) rss = r[0]; }
                         }
                         if (uid.Length > 0) usedUids.Add(uid);
                         string cmd = ReadCmdline(Path.Combine(dir, "cmdline"), MaxCmdlineBytes);
                         procSb.Append(pid).Append('\t').Append(ppid).Append('\t').Append(uid)
-                            .Append('\t').Append(state).Append('\t').Append(rss)
+                            .Append('\t').Append(state)
                             .Append('\t').Append(name).Append('\t').Append(cmd).Append('\n');
                         procCount++;
                     }
@@ -381,11 +380,9 @@ public sealed class NoOnePlugin
                     Process p = procs[i];
                     try
                     {
-                        long memKb = 0;
-                        try { memKb = p.WorkingSet64 / 1024; } catch { }
                         string name = "";
                         try { name = CleanTab(p.ProcessName); } catch { }
-                        sb.Append(p.Id).Append("\t0\t").Append(memKb).Append('\t').Append(name).Append("\t\n");
+                        sb.Append(p.Id).Append("\t0\t").Append(name).Append("\t\n");
                     }
                     catch { }
                     finally { try { p.Dispose(); } catch { } }

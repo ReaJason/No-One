@@ -41,13 +41,12 @@ function execCmd(cmd) {
 function collectWmiProcs() {
   if (typeof GetObject !== "function" || typeof Enumerator === "undefined") return null;
   try {
-    var col = GetObject("winmgmts://./root/cimv2").ExecQuery("SELECT ProcessId,ParentProcessId,Name,WorkingSetSize,CommandLine FROM Win32_Process", "WQL", 48);
+    var col = GetObject("winmgmts://./root/cimv2").ExecQuery("SELECT ProcessId,ParentProcessId,Name,CommandLine FROM Win32_Process", "WQL", 48);
     var en = new Enumerator(col), lines = [], totalChars = 0;
     for (; !en.atEnd() && lines.length < 2048 && totalChars < 1048576; en.moveNext()) {
       var it = en.item();
-      var memKb = it.WorkingSetSize ? Math.floor(Number(it.WorkingSetSize) / 1024) : 0;
       var cmd = cleanTab(it.CommandLine || "").substring(0, 4096);
-      var line = (it.ProcessId || 0) + "\t" + (it.ParentProcessId || 0) + "\t" + memKb + "\t" + cleanTab(it.Name || "") + "\t" + cmd;
+      var line = (it.ProcessId || 0) + "\t" + (it.ParentProcessId || 0) + "\t" + cleanTab(it.Name || "") + "\t" + cmd;
       lines.push(line);
       totalChars += line.length + 1;
     }

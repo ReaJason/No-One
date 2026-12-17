@@ -64,7 +64,7 @@ public final class ProcNetPlugin_j8_unix implements Runnable {
         try {
             if (wantProc) {
                 pf = "ps";
-                String[] r = execCmd(new String[]{"/bin/sh", "-c", "ps -axww -o pid=,ppid=,rss=,user=,args="}, timeoutMs);
+                String[] r = execCmd(new String[]{"/bin/sh", "-c", "ps -axww -o pid=,ppid=,user=,args="}, timeoutMs);
                 if (r[1] != null) pw = r[1];
                 else procText = r[0];
             }

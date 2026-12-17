@@ -217,18 +217,17 @@ return function ($action, $args) {
                     if ($procCount < 2048 && $procBytes < 2097152) {
                         $st = @file_get_contents($dir . '/status', false, null, 0, 2048);
                         if (is_string($st) && $st !== '') {
-                            $name = ''; $state = ''; $ppid = '0'; $uid = ''; $rss = '0';
+                            $name = ''; $state = ''; $ppid = '0'; $uid = '';
                             foreach (explode("\n", $st) as $l) {
                                 if (strpos($l, 'Name:') === 0) $name = str_replace(array("\t", "\r", "\n"), ' ', trim(substr($l, 5)));
                                 elseif (strpos($l, 'State:') === 0) { $v = trim(substr($l, 6)); if ($v !== '') $state = $v[0]; }
                                 elseif (strpos($l, 'PPid:') === 0) $ppid = trim(substr($l, 5));
                                 elseif (strpos($l, 'Uid:') === 0) { $u = preg_split('/\s+/', trim(substr($l, 4))); if (!empty($u[0])) $uid = $u[0]; }
-                                elseif (strpos($l, 'VmRSS:') === 0) { $r = preg_split('/\s+/', trim(substr($l, 6))); if (!empty($r[0])) $rss = $r[0]; }
                             }
                             if ($uid !== '') $usedUids[$uid] = true;
                             $cmd = @file_get_contents($dir . '/cmdline', false, null, 0, 4096);
                             $cmd = is_string($cmd) ? trim(str_replace(array("\0", "\t", "\r", "\n"), ' ', $cmd)) : '';
-                            $line = $pid . "\t" . $ppid . "\t" . $uid . "\t" . $state . "\t" . $rss . "\t" . $name . "\t" . $cmd;
+                            $line = $pid . "\t" . $ppid . "\t" . $uid . "\t" . $state . "\t" . $name . "\t" . $cmd;
                             $procLines[] = $line;
                             $procBytes += strlen($line) + 1;
                             $procCount++;
@@ -310,7 +309,7 @@ return function ($action, $args) {
         $backend = 'unix-cmd';
         if ($wantProc) {
             $pf = 'ps';
-            $r = $runCmd('ps -axww -o pid=,ppid=,rss=,user=,args=');
+            $r = $runCmd('ps -axww -o pid=,ppid=,user=,args=');
             $procText = $r[0]; $pw = $r[1];
         }
         if ($wantNet) {

@@ -94,7 +94,7 @@ public final class ProcNetPlugin {
                 backend = "unix-cmd";
                 if (wantProc) {
                     pf = "ps";
-                    String[] r = execCmd(new String[]{"/bin/sh", "-c", "ps -axww -o pid=,ppid=,rss=,user=,args="}, timeoutMs);
+                    String[] r = execCmd(new String[]{"/bin/sh", "-c", "ps -axww -o pid=,ppid=,user=,args="}, timeoutMs);
                     if (r[1] != null) pw = r[1];
                     else procText = r[0];
                 }
@@ -196,7 +196,7 @@ public final class ProcNetPlugin {
                     if (procCount < MAX_PROCS && procSb.length() < MAX_PROC_TEXT_CHARS) {
                         String st = readTextFile(new File(dir, "status"), 2048);
                         if (st.length() > 0) {
-                            String name = "", state = "", ppid = "0", uid = "", rss = "0";
+                            String name = "", state = "", ppid = "0", uid = "";
                             String[] lines = st.split("\n");
                             for (int j = 0; j < lines.length; j++) {
                                 String l = lines[j];
@@ -208,15 +208,12 @@ public final class ProcNetPlugin {
                                 else if (l.startsWith("Uid:")) {
                                     String[] u = l.substring(4).trim().split("\\s+");
                                     if (u.length > 0) uid = u[0];
-                                } else if (l.startsWith("VmRSS:")) {
-                                    String[] r = l.substring(6).trim().split("\\s+");
-                                    if (r.length > 0) rss = r[0];
                                 }
                             }
                             if (uid.length() > 0) usedUids.add(uid);
                             String cmd = readCmdline(new File(dir, "cmdline"), MAX_CMDLINE_BYTES);
                             procSb.append(pid).append('\t').append(ppid).append('\t').append(uid)
-                                .append('\t').append(state).append('\t').append(rss)
+                                .append('\t').append(state)
                                 .append('\t').append(name).append('\t').append(cmd).append('\n');
                             procCount++;
                         }

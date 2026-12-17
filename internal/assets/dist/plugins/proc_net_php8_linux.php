@@ -61,18 +61,17 @@ return function ($action, $args) {
                 if (count($procLines) < 2048 && $procBytes < 2097152) {
                     $st = @file_get_contents("$dir/status", false, null, 0, 2048);
                     if (is_string($st) && $st !== '') {
-                        $name = ''; $state = ''; $ppid = '0'; $uid = ''; $rss = '0';
+                        $name = ''; $state = ''; $ppid = '0'; $uid = '';
                         foreach (explode("\n", $st) as $l) {
                             if (str_starts_with($l, 'Name:')) $name = str_replace(["\t", "\r", "\n"], ' ', trim(substr($l, 5)));
                             elseif (str_starts_with($l, 'State:')) { $v = trim(substr($l, 6)); if ($v !== '') $state = $v[0]; }
                             elseif (str_starts_with($l, 'PPid:')) $ppid = trim(substr($l, 5));
                             elseif (str_starts_with($l, 'Uid:')) { $u = preg_split('/\s+/', trim(substr($l, 4))); if (!empty($u[0])) $uid = $u[0]; }
-                            elseif (str_starts_with($l, 'VmRSS:')) { $r = preg_split('/\s+/', trim(substr($l, 6))); if (!empty($r[0])) $rss = $r[0]; }
                         }
                         if ($uid !== '') $usedUids[$uid] = true;
                         $cmd = @file_get_contents("$dir/cmdline", false, null, 0, 4096);
                         $cmd = is_string($cmd) ? trim(str_replace(["\0", "\t", "\r", "\n"], ' ', $cmd)) : '';
-                        $line = "$pid\t$ppid\t$uid\t$state\t$rss\t$name\t$cmd";
+                        $line = "$pid\t$ppid\t$uid\t$state\t$name\t$cmd";
                         $procLines[] = $line;
                         $procBytes += strlen($line) + 1;
                     }

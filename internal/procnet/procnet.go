@@ -45,7 +45,6 @@ type ProcessEntry struct {
 	Name      string `json:"name"`
 	User      string `json:"user,omitempty"`
 	State     string `json:"state,omitempty"`
-	MemoryKB  int64  `json:"memory_kb,omitempty"`
 	Command   string `json:"command,omitempty"`
 	PortCount int    `json:"port_count"`
 }

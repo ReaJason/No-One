@@ -152,7 +152,7 @@ public final class ProcNetPlugin_j11_win implements Runnable {
                 if (name.isEmpty()) name = baseName(firstToken(cmd));
                 if (name.isEmpty() && pid == 4L) name = "System";
                 if (cmd.length() > MAX_CMDLINE_CHARS) cmd = cmd.substring(0, MAX_CMDLINE_CHARS);
-                sb.append(pid).append('\t').append(ppid).append("\t0\t")
+                sb.append(pid).append('\t').append(ppid).append('\t')
                     .append(cleanTab(name)).append('\t').append(cleanTab(cmd)).append('\n');
                 count++;
             }

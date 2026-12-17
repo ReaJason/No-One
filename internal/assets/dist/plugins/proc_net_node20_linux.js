@@ -88,18 +88,16 @@ function collectLinuxProc(wantProc, wantNet) {
           let state = '';
           let ppid = '0';
           let uid = '';
-          let rss = '0';
           for (const line of stBuf.toString('utf8').split('\n')) {
             if (line.startsWith('Name:')) name = line.slice(5).trim().replace(/[\t\r\n]/g, ' ');
             else if (line.startsWith('State:')) { const v = line.slice(6).trim(); if (v) state = v[0]; }
             else if (line.startsWith('PPid:')) ppid = line.slice(5).trim();
             else if (line.startsWith('Uid:')) { const u = line.slice(4).trim().split(/\s+/)[0]; if (u) uid = u; }
-            else if (line.startsWith('VmRSS:')) { const r = line.slice(6).trim().split(/\s+/)[0]; if (r) rss = r; }
           }
           if (uid) usedUids.add(uid);
           const cmdBuf = readHead(dir + '/cmdline', MAX_CMDLINE_BYTES);
           const cmd = cmdBuf ? cmdBuf.toString('utf8').replace(/[\0\t\r\n]+/g, ' ').trim() : '';
-          const line = `${pid}\t${ppid}\t${uid}\t${state}\t${rss}\t${name}\t${cmd}`;
+          const line = `${pid}\t${ppid}\t${uid}\t${state}\t${name}\t${cmd}`;
           procLines.push(line);
           procBytes += Buffer.byteLength(line, 'utf8') + 1;
         }

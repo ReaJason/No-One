@@ -129,7 +129,7 @@ return function ($action, $args) {
     };
 
     $procText = ''; $netText = ''; $pw = ''; $nw = '';
-    if ($wantProc) [$procText, $pw] = $runCmd(['ps', '-axww', '-o', 'pid=,ppid=,rss=,user=,args='], 'ps -axww -o pid=,ppid=,rss=,user=,args=');
+    if ($wantProc) [$procText, $pw] = $runCmd(['ps', '-axww', '-o', 'pid=,ppid=,user=,args='], 'ps -axww -o pid=,ppid=,user=,args=');
     if ($wantNet) [$netText, $nw] = $runCmd(['lsof', '-nP', '-iTCP', '-iUDP', '-F', 'pPnT'], 'lsof -nP -iTCP -iUDP -F pPnT', true);
 
     if (($wantProc && $procText === '' && $pw !== '') && (!$wantNet || ($netText === '' && $nw !== ''))) {

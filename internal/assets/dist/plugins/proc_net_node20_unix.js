@@ -59,7 +59,7 @@ module.exports = {
 
     if (wantProc) {
       pf = 'ps';
-      const res = execShell('ps -axww -o pid=,ppid=,rss=,user=,args=', timeoutMs);
+      const res = execShell('ps -axww -o pid=,ppid=,user=,args=', timeoutMs);
       procText = res.out;
       pw = res.err;
     }
