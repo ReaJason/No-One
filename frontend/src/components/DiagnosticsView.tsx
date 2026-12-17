@@ -30,7 +30,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { usePageScrollRegistry } from '@/components/ui/page-scroll-context';
+import { usePageScrollActions } from '@/components/ui/page-scroll-context';
 import {
   ScrollArea,
   scrollDocumentToElement,
@@ -1608,20 +1608,21 @@ export const DiagnosticsView: React.FC<Props> = ({
   }
 
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const pageScrollRegistry = usePageScrollRegistry();
+  const pageScrollActions = usePageScrollActions();
+  const setPageLandmarks = pageScrollActions?.setLandmarks;
 
   useEffect(() => {
-    if (!pageScrollRegistry) return;
+    if (!setPageLandmarks) return;
     const root = rootRef.current;
     if (!root) {
-      pageScrollRegistry.setLandmarks([]);
+      setPageLandmarks([]);
       return;
     }
 
     const collect = () => {
       const headings = Array.from(root.querySelectorAll<HTMLElement>('h2'));
       if (headings.length === 0) {
-        pageScrollRegistry.setLandmarks([]);
+        setPageLandmarks([]);
         return;
       }
       const docEl = document.scrollingElement ?? document.documentElement;
@@ -1651,7 +1652,7 @@ export const DiagnosticsView: React.FC<Props> = ({
           },
         };
       });
-      pageScrollRegistry.setLandmarks(items);
+      setPageLandmarks(items);
     };
 
     const rafId = requestAnimationFrame(collect);
@@ -1665,9 +1666,9 @@ export const DiagnosticsView: React.FC<Props> = ({
       cancelAnimationFrame(rafId);
       ro?.disconnect();
       window.removeEventListener('resize', collect);
-      pageScrollRegistry.setLandmarks([]);
+      setPageLandmarks([]);
     };
-  }, [pageScrollRegistry, activeSnap?.run_id, activeTab, compareMode, parsedBody]);
+  }, [setPageLandmarks, activeSnap?.run_id, activeTab, compareMode, parsedBody]);
 
   return (
     <div ref={rootRef} className="flex flex-col gap-6" data-testid="diagnostics-view">

@@ -2,35 +2,53 @@ import React, { createContext, useCallback, useContext, useMemo, useState } from
 
 import type { ScrollLandmark, ScrollSearchMatch } from '@/components/ui/scroll-area';
 
-interface PageScrollContextValue {
+interface PageScrollStateValue {
   landmarks: ScrollLandmark[];
   searchMatches: ScrollSearchMatch[];
+}
+
+interface PageScrollActionsValue {
   setLandmarks: (next: ScrollLandmark[]) => void;
   setSearchMatches: (next: ScrollSearchMatch[]) => void;
 }
 
-const PageScrollContext = createContext<PageScrollContextValue | null>(null);
+interface PageScrollContextValue extends PageScrollStateValue, PageScrollActionsValue {}
+
+const PageScrollStateContext = createContext<PageScrollStateValue | null>(null);
+const PageScrollActionsContext = createContext<PageScrollActionsValue | null>(null);
 
 export const PageScrollProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [landmarks, setLandmarksState] = useState<ScrollLandmark[]>([]);
   const [searchMatches, setSearchMatchesState] = useState<ScrollSearchMatch[]>([]);
 
   const setLandmarks = useCallback((next: ScrollLandmark[]) => {
-    setLandmarksState(next);
+    setLandmarksState((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, []);
 
   const setSearchMatches = useCallback((next: ScrollSearchMatch[]) => {
-    setSearchMatchesState(next);
+    setSearchMatchesState((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, []);
 
-  const value = useMemo(
-    () => ({ landmarks, searchMatches, setLandmarks, setSearchMatches }),
-    [landmarks, searchMatches, setLandmarks, setSearchMatches]
+  const actions = useMemo(
+    () => ({ setLandmarks, setSearchMatches }),
+    [setLandmarks, setSearchMatches]
   );
 
-  return <PageScrollContext.Provider value={value}>{children}</PageScrollContext.Provider>;
+  const state = useMemo(() => ({ landmarks, searchMatches }), [landmarks, searchMatches]);
+
+  return (
+    <PageScrollActionsContext.Provider value={actions}>
+      <PageScrollStateContext.Provider value={state}>{children}</PageScrollStateContext.Provider>
+    </PageScrollActionsContext.Provider>
+  );
 };
 
+export function usePageScrollActions(): PageScrollActionsValue | null {
+  return useContext(PageScrollActionsContext);
+}
+
 export function usePageScrollRegistry(): PageScrollContextValue | null {
-  return useContext(PageScrollContext);
+  const state = useContext(PageScrollStateContext);
+  const actions = useContext(PageScrollActionsContext);
+  return useMemo(() => (state && actions ? { ...state, ...actions } : null), [state, actions]);
 }
