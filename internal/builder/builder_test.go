@@ -101,9 +101,12 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	})
 
 	endpoint := "http://" + addr + "/noone.php"
-	readyClient := &http.Client{Timeout: 500 * time.Millisecond}
-	readyDeadline := time.Now().Add(10 * time.Second)
+	readyTransport := &http.Transport{DisableKeepAlives: true}
+	defer readyTransport.CloseIdleConnections()
+	readyClient := &http.Client{Timeout: 2 * time.Second, Transport: readyTransport}
+	readyDeadline := time.Now().Add(30 * time.Second)
 	ready := false
+	var lastReadyErr error
 	for time.Now().Before(readyDeadline) {
 		resp, reqErr := readyClient.Get(endpoint)
 		if reqErr == nil {
@@ -111,10 +114,11 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 			ready = true
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		lastReadyErr = reqErr
+		time.Sleep(100 * time.Millisecond)
 	}
 	if !ready {
-		t.Fatalf("php server did not start on %s (stderr=%s)", addr, stderr.String())
+		t.Fatalf("php server did not start on %s (lastErr=%v, stderr=%s)", addr, lastReadyErr, stderr.String())
 	}
 
 	// Keys derived from the explicit SiteBaseID must complete a real NNEP/2.0 handshake.
