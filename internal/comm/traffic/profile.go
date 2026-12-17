@@ -350,56 +350,6 @@ func validateProfileWithoutHash(p TrafficProfile) error {
 	return p.Validate()
 }
 
-func (p TrafficProfile) ValidateForStorage() error {
-	if err := p.Validate(); err != nil {
-		return err
-	}
-	for name := range p.Request.Headers {
-		if IsSensitiveTrafficName(name) {
-			return fmt.Errorf("traffic profile request header %q contains a credential, store it in site custom headers", name)
-		}
-	}
-	for _, rule := range p.Request.Match {
-		location := strings.ToLower(strings.TrimSpace(rule.Location))
-		if (location == "header" || location == "cookie" || location == "query") && IsSensitiveTrafficName(rule.Name) {
-			return fmt.Errorf("traffic profile match rule %q contains a credential, store it in site custom headers", rule.Name)
-		}
-		value := strings.ToLower(rule.Value)
-		if strings.Contains(value, "{{secret") || strings.Contains(value, "{{site_secret") {
-			return fmt.Errorf("traffic profile match rule %q contains a secret reference, store it in the encrypted site secret store", rule.Name)
-		}
-	}
-	for name := range p.Request.Cookies {
-		if IsSensitiveTrafficName(name) {
-			return fmt.Errorf("traffic profile request cookie %q contains a credential, store it in the encrypted site secret store", name)
-		}
-	}
-	for name := range p.Request.QueryParams {
-		if IsSensitiveTrafficName(name) {
-			return fmt.Errorf("traffic profile request query parameter %q contains a credential, store it in the encrypted site secret store", name)
-		}
-	}
-	return nil
-}
-
-func IsSensitiveTrafficName(name string) bool {
-	name = strings.ToLower(strings.TrimSpace(name))
-	name = strings.Trim(name, "-")
-	switch name {
-	case "sid", "jwt", "asp.net_sessionid", "connect.sid":
-		return true
-	}
-	for _, sensitive := range []string{
-		"authorization", "proxy-authorization", "x-api-key", "x-auth-token", "cookie", "set-cookie",
-		"session", "sessionid", "jsessionid", "phpsessid", "token", "auth", "csrf", "secret",
-	} {
-		if name == sensitive || strings.Contains(name, sensitive) {
-			return true
-		}
-	}
-	return false
-}
-
 func (c HTTPFrameCodec) EncodeRequest(wire []byte, now time.Time) (FrameRequest, error) {
 	p := c.Profile.Normalized()
 	if err := p.Validate(); err != nil {

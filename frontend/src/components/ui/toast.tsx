@@ -16,7 +16,7 @@ export type ToastKind = 'status' | 'action' | 'progress';
 
 export interface ToastAction {
   label: string;
-  onClick: () => void | Promise<void>;
+  onClick: () => void | ResolveToastOptions | Promise<void | ResolveToastOptions>;
   testId?: string;
 }
 
@@ -38,7 +38,7 @@ export interface UndoToastOptions {
   message: string;
   undoLabel: string;
   restoredMessage: string;
-  onUndo: () => void | Promise<void>;
+  onUndo: () => void | ResolveToastOptions | Promise<void | ResolveToastOptions>;
   durationMs?: number;
   testId?: string;
 }
@@ -83,17 +83,6 @@ let storeState: ToastStoreState = {
 function emit() {
   for (const listener of listeners) {
     listener();
-  }
-}
-
-function clearTimers() {
-  if (leaveTimer !== null) {
-    window.clearTimeout(leaveTimer);
-    leaveTimer = null;
-  }
-  if (morphClearTimer !== null) {
-    window.clearTimeout(morphClearTimer);
-    morphClearTimer = null;
   }
 }
 
@@ -293,30 +282,6 @@ export function dismissToast(id?: string | number): void {
     }, 240);
   }
 }
-
-export function resetToastStoreForTests(): void {
-  if (typeof window !== 'undefined') {
-    clearTimers();
-  }
-  storeState = {
-    current: null,
-    leaving: null,
-    previousContent: null,
-    announcement: '',
-    announceSeq: 0,
-  };
-  emit();
-}
-
-export const toast = {
-  success: (message: string, opts?: { duration?: number }) =>
-    pushToast(message, 'success', opts?.duration),
-  info: (message: string, opts?: { duration?: number }) =>
-    pushToast(message, 'info', opts?.duration),
-  error: (message: string, opts?: { duration?: number }) =>
-    pushToast(message, 'error', opts?.duration),
-  dismiss: dismissToast,
-};
 
 function useToastStore(): ToastStoreState {
   const [, setTick] = useState(0);
@@ -573,8 +538,10 @@ export const Toaster: React.FC = () => {
     if (!record.action || actionBusy) return;
     setActionBusy(true);
     try {
-      await record.action.onClick();
-      if (record.restoredMessage) {
+      const outcome = await record.action.onClick();
+      if (outcome && typeof outcome === 'object' && 'message' in outcome) {
+        resolveToast(record.id, outcome);
+      } else if (record.restoredMessage) {
         resolveToast(record.id, {
           message: record.restoredMessage,
           tone: 'success',
@@ -584,6 +551,12 @@ export const Toaster: React.FC = () => {
       } else {
         dismissToast(record.id);
       }
+    } catch (err) {
+      resolveToast(record.id, {
+        message: err instanceof Error && err.message ? err.message : t('toast.action_failed'),
+        tone: 'error',
+        durationMs: 4500,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -598,7 +571,7 @@ export const Toaster: React.FC = () => {
     const start = dragStartRef.current;
     if (!start || start.pointerId !== e.pointerId) return;
     const dx = e.clientX - start.x;
-    const dy = Math.min(12, e.clientY - start.y);
+    const dy = Math.max(-12, e.clientY - start.y);
     setDragOffset({ x: dx, y: dy });
   }
 
@@ -608,7 +581,7 @@ export const Toaster: React.FC = () => {
     dragStartRef.current = null;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
-    if (Math.abs(dx) > 56 || dy < -32) {
+    if (Math.abs(dx) > 56 || dy > 32) {
       dismissToast(state.current?.id);
     } else {
       setDragOffset({ x: 0, y: 0 });

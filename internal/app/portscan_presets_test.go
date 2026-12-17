@@ -3,22 +3,16 @@ package app
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"noone/internal/portscan"
-	"noone/internal/secrets"
 	"noone/internal/store"
 )
 
 func openPresetTestApp(t *testing.T) *Service {
 	t.Helper()
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

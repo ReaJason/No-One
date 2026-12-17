@@ -53,11 +53,20 @@ const (
 )
 
 type TransferOptions struct {
-	ChunkSize         int
-	ChecksumAlgorithm ChecksumAlgorithm
-	UploadID          string
-	Overwrite         *bool
-	DisableAutoAbort  bool
+	ChunkSize             int
+	ChecksumAlgorithm     ChecksumAlgorithm
+	UploadID              string
+	Overwrite             *bool
+	DisableAutoAbort      bool
+	ChunkMaxRetries       int
+	ChunkRetryBackoff     time.Duration
+	ResumeOffset          int64
+	ResumeCompletedChunks int
+	PartFilePath          string
+	PreservePartOnError   bool
+	ExpectedFileSize      int64
+	ExpectedMtime         int64
+	OnCheckpoint          func(TransferCheckpoint)
 }
 
 func (o TransferOptions) overwriteEnabled() bool {
@@ -69,6 +78,8 @@ type TransferProgress struct {
 	TotalBytes       int64
 	CompletedChunks  int
 	TotalChunks      int
+	RetryCount       int
+	ResumedFromBytes int64
 }
 
 func ParseChecksumAlgorithm(raw string, verify *bool) (ChecksumAlgorithm, error) {
@@ -98,6 +109,12 @@ func ValidateTransferOptions(opts TransferOptions) error {
 		return &Error{
 			Code:    "invalid_argument",
 			Message: fmt.Sprintf("chunk_size must be between %d and %d bytes", MinChunkSize, MaxChunkSize),
+		}
+	}
+	if opts.ChunkMaxRetries < MinChunkMaxRetries || opts.ChunkMaxRetries > MaxChunkMaxRetries {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("chunk_max_retries must be between %d and %d", MinChunkMaxRetries, MaxChunkMaxRetries),
 		}
 	}
 	switch opts.ChecksumAlgorithm {
@@ -211,6 +228,8 @@ type UploadResponse struct {
 	Checksum          string            `json:"checksum,omitempty"`
 	ChecksumVerified  bool              `json:"checksum_verified"`
 	Chunks            int               `json:"chunks"`
+	ResumedFromBytes  int64             `json:"resumed_from_bytes,omitempty"`
+	ChunkRetries      int               `json:"chunk_retries,omitempty"`
 }
 
 type DownloadResponse struct {
@@ -224,6 +243,8 @@ type DownloadResponse struct {
 	Checksum          string            `json:"checksum,omitempty"`
 	ChecksumVerified  bool              `json:"checksum_verified"`
 	Chunks            int               `json:"chunks"`
+	ResumedFromBytes  int64             `json:"resumed_from_bytes,omitempty"`
+	ChunkRetries      int               `json:"chunk_retries,omitempty"`
 }
 
 type HashResponse struct {
@@ -843,6 +864,44 @@ func (c *Client) hashFileContextWithOptions(ctx context.Context, remotePath stri
 	return out, nil
 }
 
+func (c *Client) resolveUploadResumeOffset(ctx context.Context, uploadID string, totalSize int64, opts TransferOptions, allowedRoots []string, onRetry func()) (int64, bool, error) {
+	if opts.ResumeOffset <= 0 {
+		return 0, false, nil
+	}
+	maxRetries := max(opts.ChunkMaxRetries, 0)
+	baseBackoff := chunkRetryBaseBackoff(opts)
+	var probe *UploadProbeResult
+	var err error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		probe, err = c.QueryUploadOffsetContext(ctx, uploadID, allowedRoots)
+		if err == nil {
+			break
+		}
+		if !isRetryableChunkError(ctx, err) || attempt >= maxRetries {
+			return 0, false, err
+		}
+		if onRetry != nil {
+			onRetry()
+		}
+		if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+			return 0, false, waitErr
+		}
+	}
+	if probe != nil && probe.Supported {
+		if probe.Exists && probe.ReceivedBytes > 0 && (totalSize < 0 || probe.ReceivedBytes <= totalSize) {
+			return probe.ReceivedBytes, true, nil
+		}
+		return 0, true, nil
+	}
+	if probe == nil || !probe.LegacyStrictOffset {
+		return 0, false, nil
+	}
+	if totalSize >= 0 && opts.ResumeOffset > totalSize {
+		return 0, false, nil
+	}
+	return opts.ResumeOffset, false, nil
+}
+
 func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath string, r io.Reader, totalSize int64, createParents bool, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*UploadResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -856,7 +915,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 	if err := ValidateTransferOptions(opts); err != nil {
 		return nil, err
 	}
-	if !createParents {
+	if !createParents && opts.ResumeOffset <= 0 {
 		if resp, handled, err := c.uploadReaderStream(ctx, remotePath, r, totalSize, opts, allowedRoots, onProgress); handled {
 			return resp, err
 		}
@@ -872,21 +931,103 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 	}
 	effectiveChunkSize := c.effectiveUploadChunkSize(opts.ChunkSize)
 	buf := make([]byte, effectiveChunkSize)
-	totalChunks := 0
-	if totalSize >= 0 {
-		totalChunks = calcTotalChunks(totalSize, effectiveChunkSize)
-	}
-	var offset int64
-	chunks := 0
-	remoteStarted := false
-	committed := false
+	maxRetries := max(opts.ChunkMaxRetries, 0)
+	baseBackoff := chunkRetryBaseBackoff(opts)
+	_, canSeek := r.(io.ReadSeeker)
+
+	var (
+		offset        int64
+		resumedFrom   int64
+		chunks        int
+		totalChunks   int
+		retryCount    int
+		remoteStarted bool
+		committed     bool
+		lastResolved  string
+	)
 	defer func() {
 		if remoteStarted && !committed && !opts.DisableAutoAbort {
 			c.abortUploadBestEffort(uploadID, allowedRoots)
 		}
 	}()
 
-	// Read-ahead one chunk so we know accurately which chunk is_last
+	reportProgress := func(reportedBytes, reportedTotal int64, doneChunks, allChunks int) {
+		if onProgress == nil {
+			return
+		}
+		onProgress(TransferProgress{
+			TransferredBytes: reportedBytes,
+			TotalBytes:       reportedTotal,
+			CompletedChunks:  doneChunks,
+			TotalChunks:      allChunks,
+			RetryCount:       retryCount,
+			ResumedFromBytes: resumedFrom,
+		})
+	}
+
+	reportCheckpoint := func(off int64, doneChunks, allChunks int) {
+		if opts.OnCheckpoint == nil {
+			return
+		}
+		opts.OnCheckpoint(TransferCheckpoint{
+			Offset:          off,
+			TotalBytes:      totalSize,
+			ResolvedPath:    lastResolved,
+			UploadID:        uploadID,
+			CompletedChunks: doneChunks,
+			TotalChunks:     allChunks,
+		})
+	}
+
+	startOffset := int64(0)
+	probeSupported := false
+	if opts.ResumeOffset > 0 && canSeek {
+		var probeErr error
+		startOffset, probeSupported, probeErr = c.resolveUploadResumeOffset(ctx, uploadID, totalSize, opts, allowedRoots, func() {
+			retryCount++
+			reportProgress(offset, totalSize, chunks, totalChunks)
+		})
+		if probeErr != nil {
+			return nil, probeErr
+		}
+	}
+
+	realignedOnce := false
+	preparePosition := func(targetOff int64) error {
+		pos, seekErr := seekUploadReaderToOffset(r, targetOff, hasher)
+		if seekErr != nil {
+			return seekErr
+		}
+		offset = pos
+		resumedFrom = pos
+		if pos > 0 {
+			remoteStarted = true
+			if opts.ResumeCompletedChunks > 0 && pos == opts.ResumeOffset {
+				chunks = opts.ResumeCompletedChunks
+			} else {
+				chunks = calcTotalChunks(pos, effectiveChunkSize)
+			}
+			if totalSize >= 0 {
+				totalChunks = calcResumedTotalChunks(chunks, totalSize-pos, effectiveChunkSize)
+			} else {
+				totalChunks = chunks
+			}
+			reportCheckpoint(offset, chunks, totalChunks)
+			reportProgress(offset, totalSize, chunks, totalChunks)
+		} else {
+			chunks = 0
+			totalChunks = 0
+			if totalSize >= 0 {
+				totalChunks = calcTotalChunks(totalSize, effectiveChunkSize)
+			}
+		}
+		return nil
+	}
+
+	if err := preparePosition(startOffset); err != nil {
+		return nil, err
+	}
+
 	readChunk := func() ([]byte, bool, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
@@ -910,6 +1051,9 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 
 	buildUploadResponse := func(res map[string]any, receivedBytes int64, sentChunks int, localSum string) (*UploadResponse, error) {
 		resolvedPath := stringValue(res, "resolved_path")
+		if resolvedPath == "" {
+			resolvedPath = lastResolved
+		}
 		if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
 			return nil, err
 		}
@@ -918,6 +1062,8 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 			ReceivedBytes:     receivedBytes,
 			ChecksumAlgorithm: opts.ChecksumAlgorithm,
 			Chunks:            sentChunks,
+			ResumedFromBytes:  resumedFrom,
+			ChunkRetries:      retryCount,
 		}
 		switch opts.ChecksumAlgorithm {
 		case ChecksumSHA256:
@@ -963,114 +1109,223 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 		return sum
 	}
 
-	cur, eof, err := readChunk()
-	if err != nil {
-		return nil, err
+	verifyCommittedAfterDrop := func(expectedSum string) (map[string]any, bool) {
+		if opts.ChecksumAlgorithm == ChecksumNone || expectedSum == "" {
+			return nil, false
+		}
+		hashResp, hashErr := c.HashFileContext(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots)
+		if hashErr != nil || hashResp == nil {
+			return nil, false
+		}
+		if opts.ChecksumAlgorithm == ChecksumSHA256 && hashResp.SHA256 == expectedSum {
+			return map[string]any{
+				"ok":            "1",
+				"resolved_path": hashResp.ResolvedPath,
+				"sha256":        hashResp.SHA256,
+			}, true
+		}
+		if opts.ChecksumAlgorithm == ChecksumMD5 && hashResp.MD5 == expectedSum {
+			return map[string]any{
+				"ok":            "1",
+				"resolved_path": hashResp.ResolvedPath,
+				"md5":           hashResp.MD5,
+			}, true
+		}
+		return nil, false
 	}
-	if cur == nil && eof {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+
+	sendUploadFrame := func(frameOffset int64, frameChunk []byte, isLastFrame bool, timeoutMS uint32) (map[string]any, string, bool, int64, error) {
+		curOffset := frameOffset
+		curChunk := frameChunk
+		wantAfter := frameOffset + int64(len(frameChunk))
+		var localSum string
+		var lastErr error
+
+		for attempt := 0; attempt <= maxRetries; attempt++ {
+			args := map[string]any{
+				"action":         []byte("upload"),
+				"path":           []byte(remotePath),
+				"upload_id":      []byte(uploadID),
+				"offset":         []byte(strconv.FormatInt(curOffset, 10)),
+				"chunk":          curChunk,
+				"is_last":        boolFlag(isLastFrame),
+				"create_parents": boolFlag(createParents),
+				"overwrite":      overwriteFlag,
+			}
+			if isLastFrame {
+				localSum = applyFinalChecksumArgs(args)
+			}
+			remoteStarted = true
+			res, err := c.execContextWithTimeout(ctx, args, allowedRoots, timeoutMS)
+			if err == nil {
+				if rp := stringValue(res, "resolved_path"); rp != "" {
+					lastResolved = rp
+				}
+				return res, localSum, false, 0, nil
+			}
+			lastErr = err
+
+			// Legacy plugin without probe support: realign once on initial resumed chunk mismatch.
+			if attempt == 0 && !probeSupported && !realignedOnce && canSeek && resumedFrom > 0 && curOffset == resumedFrom {
+				var fsErr *Error
+				if errors.As(err, &fsErr) && fsErr.Code == "invalid_range" {
+					if expOff, ok := parseExpectedUploadOffset(err); ok && expOff > 0 && (totalSize < 0 || expOff <= totalSize) {
+						return nil, localSum, true, expOff, nil
+					}
+					return nil, localSum, true, 0, nil
+				}
+			}
+
+			// If a retry hits invalid_range after a dropped response on an older plugin, detect already-persisted bytes.
+			if attempt > 0 {
+				if expOff, ok := parseExpectedUploadOffset(err); ok && expOff == wantAfter {
+					if !isLastFrame {
+						return map[string]any{"ok": "1", "resolved_path": lastResolved}, localSum, false, 0, nil
+					}
+					if len(curChunk) > 0 {
+						curOffset = wantAfter
+						curChunk = []byte{}
+						continue
+					}
+				}
+			}
+
+			if !isRetryableChunkError(ctx, err) || attempt >= maxRetries {
+				return nil, localSum, false, 0, err
+			}
+
+			retryCount++
+			reportProgress(offset, totalSize, chunks, totalChunks)
+			if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+				return nil, localSum, false, 0, waitErr
+			}
+
+			// Probe remote staging file before resending so a dropped response does not duplicate bytes.
+			if len(curChunk) > 0 || isLastFrame {
+				probe, pErr := c.QueryUploadOffsetContext(ctx, uploadID, allowedRoots)
+				if pErr == nil && probe != nil && probe.Supported {
+					probeSupported = true
+					if probe.Exists && probe.ReceivedBytes == wantAfter {
+						if !isLastFrame {
+							return map[string]any{"ok": "1", "resolved_path": lastResolved}, localSum, false, 0, nil
+						}
+						if len(curChunk) > 0 {
+							curOffset = wantAfter
+							curChunk = []byte{}
+						}
+						continue
+					}
+					if !probe.Exists && isLastFrame {
+						if verifiedRes, ok := verifyCommittedAfterDrop(localSum); ok {
+							return verifiedRes, localSum, false, 0, nil
+						}
+						if curOffset > 0 {
+							return nil, localSum, false, 0, lastErr
+						}
+					}
+					if probe.Exists && probe.ReceivedBytes != curOffset && curOffset > 0 {
+						return nil, localSum, false, 0, lastErr
+					}
+					if !probe.Exists && curOffset > 0 {
+						return nil, localSum, false, 0, lastErr
+					}
+				}
+			}
 		}
-		args := map[string]any{
-			"action":         []byte("upload"),
-			"path":           []byte(remotePath),
-			"upload_id":      []byte(uploadID),
-			"offset":         []byte("0"),
-			"chunk":          []byte{},
-			"is_last":        []byte("1"),
-			"create_parents": boolFlag(createParents),
-			"overwrite":      overwriteFlag,
-		}
-		localSum := applyFinalChecksumArgs(args)
-		remoteStarted = true
-		res, err := c.execContextWithTimeout(ctx, args, allowedRoots, session.MaxTimeoutMS)
-		if err != nil {
-			return nil, err
-		}
-		committed = true
-		if onProgress != nil {
-			onProgress(TransferProgress{
-				TransferredBytes: 0,
-				TotalBytes:       0,
-				CompletedChunks:  1,
-				TotalChunks:      1,
-			})
-		}
-		return buildUploadResponse(res, 0, 1, localSum)
+		return nil, localSum, false, 0, lastErr
 	}
 
 	var lastRes map[string]any
 	var finalLocalSum string
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var next []byte
-		var nextEOF bool
-		if !eof {
-			next, nextEOF, err = readChunk()
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			nextEOF = true
-		}
-		isLast := (next == nil && nextEOF)
-		if hasher != nil {
-			hasher.Write(cur)
-		}
 
-		// Separate final checksum+commit into a dedicated frame for large files so chunk transfer time
-		// does not eat into the remote hashing and cross-device commit timeout budget.
-		separateFinalize := isLast && offset >= largeTransferSeparateHashThreshold
-		args := map[string]any{
-			"action":         []byte("upload"),
-			"path":           []byte(remotePath),
-			"upload_id":      []byte(uploadID),
-			"offset":         []byte(strconv.FormatInt(offset, 10)),
-			"chunk":          cur,
-			"is_last":        boolFlag(isLast && !separateFinalize),
-			"create_parents": boolFlag(createParents),
-			"overwrite":      overwriteFlag,
-		}
-		timeoutMS := uint32(25000)
-		if isLast && !separateFinalize {
-			finalLocalSum = applyFinalChecksumArgs(args)
-			timeoutMS = session.MaxTimeoutMS
-		}
-		remoteStarted = true
-		res, err := c.execContextWithTimeout(ctx, args, allowedRoots, timeoutMS)
+	for {
+		cur, eof, err := readChunk()
 		if err != nil {
 			return nil, err
 		}
-		if err := checkResolvedAllowedRoots(stringValue(res, "resolved_path"), allowedRoots); err != nil {
-			return nil, err
-		}
-		offset += int64(len(cur))
-		chunks++
-		lastRes = res
-		if separateFinalize {
-			finArgs := map[string]any{
-				"action":         []byte("upload"),
-				"path":           []byte(remotePath),
-				"upload_id":      []byte(uploadID),
-				"offset":         []byte(strconv.FormatInt(offset, 10)),
-				"chunk":          []byte{},
-				"is_last":        []byte("1"),
-				"create_parents": boolFlag(createParents),
-				"overwrite":      overwriteFlag,
+		if cur == nil && eof {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			finalLocalSum = applyFinalChecksumArgs(finArgs)
-			finRes, err := c.execContextWithTimeout(ctx, finArgs, allowedRoots, session.MaxTimeoutMS)
+			res, localSum, needRealign, realignOff, err := sendUploadFrame(offset, []byte{}, true, session.MaxTimeoutMS)
+			if needRealign && !realignedOnce {
+				realignedOnce = true
+				if posErr := preparePosition(realignOff); posErr != nil {
+					return nil, posErr
+				}
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
-			lastRes = finRes
-		}
-		if isLast {
 			committed = true
+			if chunks == 0 {
+				chunks = 1
+			}
+			reportCheckpoint(offset, chunks, chunks)
+			reportProgress(offset, offset, chunks, chunks)
+			return buildUploadResponse(res, offset, chunks, localSum)
 		}
-		if onProgress != nil {
+
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var next []byte
+			var nextEOF bool
+			if !eof {
+				next, nextEOF, err = readChunk()
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				nextEOF = true
+			}
+			isLast := (next == nil && nextEOF)
+			if hasher != nil {
+				hasher.Write(cur)
+			}
+
+			// Separate final checksum+commit into a dedicated frame for large files so chunk transfer time
+			// does not eat into the remote hashing and cross-device commit timeout budget.
+			separateFinalize := isLast && offset >= largeTransferSeparateHashThreshold
+			timeoutMS := uint32(25000)
+			if isLast && !separateFinalize {
+				timeoutMS = session.MaxTimeoutMS
+			}
+			res, localSum, needRealign, realignOff, err := sendUploadFrame(offset, cur, isLast && !separateFinalize, timeoutMS)
+			if needRealign && !realignedOnce {
+				realignedOnce = true
+				if posErr := preparePosition(realignOff); posErr != nil {
+					return nil, posErr
+				}
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := checkResolvedAllowedRoots(stringValue(res, "resolved_path"), allowedRoots); err != nil {
+				return nil, err
+			}
+			if isLast && !separateFinalize {
+				finalLocalSum = localSum
+			}
+			offset += int64(len(cur))
+			chunks++
+			lastRes = res
+			reportCheckpoint(offset, chunks, max(totalChunks, chunks))
+
+			if separateFinalize {
+				finRes, finSum, _, _, err := sendUploadFrame(offset, []byte{}, true, session.MaxTimeoutMS)
+				if err != nil {
+					return nil, err
+				}
+				finalLocalSum = finSum
+				lastRes = finRes
+			}
+			if isLast {
+				committed = true
+			}
 			reportedTotal := totalSize
 			reportedChunks := totalChunks
 			if isLast {
@@ -1079,21 +1334,14 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 			} else if reportedChunks < chunks {
 				reportedChunks = chunks
 			}
-			onProgress(TransferProgress{
-				TransferredBytes: offset,
-				TotalBytes:       reportedTotal,
-				CompletedChunks:  chunks,
-				TotalChunks:      reportedChunks,
-			})
+			reportProgress(offset, reportedTotal, chunks, reportedChunks)
+			if isLast {
+				return buildUploadResponse(lastRes, offset, chunks, finalLocalSum)
+			}
+			cur = next
+			eof = nextEOF
 		}
-		if isLast {
-			break
-		}
-		cur = next
-		eof = nextEOF
 	}
-
-	return buildUploadResponse(lastRes, offset, chunks, finalLocalSum)
 }
 
 func (c *Client) UploadFileContext(ctx context.Context, remotePath, localPath string, createParents bool, chunkSize int, allowedRoots []string, onProgress func(sent, total int64)) (*UploadResponse, error) {
@@ -1147,155 +1395,38 @@ func (c *Client) DownloadToFileContext(ctx context.Context, remotePath, localDes
 	}, allowedRoots, cb)
 }
 
-func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := CheckAllowedRoots(remotePath, allowedRoots); err != nil {
-		return nil, err
-	}
-	if err := ValidateTransferOptions(opts); err != nil {
-		return nil, err
-	}
-	resp, handled, forceUnary, err := c.downloadToFileStream(ctx, remotePath, localDest, opts, allowedRoots, onProgress)
-	if handled {
-		return resp, err
-	}
-	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
-		return nil, err
-	}
-	partPath := localDest + ".part." + randomHex(8)
-	pf, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	cleanup := func() {
-		_ = pf.Close()
-		_ = os.Remove(partPath)
-	}
+type downloadStreamFallback struct {
+	offset          int64
+	expectedSize    int64
+	expectedMtime   int64
+	resolvedPath    string
+	completedChunks int
+	resumedFrom     int64
+	forceUnary      bool
+}
 
-	hasher := newTransferHasher(opts.ChecksumAlgorithm)
-	var offset int64
-	var expectedSize int64 = -1
-	var expectedMtime int64 = -1
-	var resolvedPath string
-	var remoteSha string
-	var remoteMd5 string
-	chunks := 0
-
-	effectiveChunkSize := effectiveDownloadChunkSize(opts.ChunkSize)
-	deferSeparateHash := false
-	for {
-		if err := ctx.Err(); err != nil {
-			cleanup()
-			return nil, err
-		}
-		args := map[string]any{
-			"action":     []byte("download"),
-			"path":       []byte(remotePath),
-			"offset":     []byte(strconv.FormatInt(offset, 10)),
-			"chunk_size": []byte(strconv.Itoa(effectiveChunkSize)),
-		}
-		if !deferSeparateHash {
-			switch opts.ChecksumAlgorithm {
-			case ChecksumSHA256:
-				args["with_sha256"] = []byte("1")
-			case ChecksumMD5:
-				args["with_md5"] = []byte("1")
-			}
-		}
-		res, err := c.execContextWithOptions(ctx, args, allowedRoots, 25000, forceUnary)
-		if err != nil {
-			if ctx.Err() == nil && effectiveChunkSize > DefaultChunkSize && shouldDowngradeDownloadChunkSize(err) {
-				effectiveChunkSize = DefaultChunkSize
-				continue
-			}
-			cleanup()
-			return nil, err
-		}
-		fSize, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "file_size")), 10, 64)
-		if parseErr != nil || fSize < 0 {
-			cleanup()
-			return nil, &Error{Code: "io_error", Message: "remote plugin returned invalid file_size"}
-		}
-		fMtime, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
-		if parseErr != nil {
-			cleanup()
-			return nil, &Error{Code: "io_error", Message: "remote plugin returned invalid mtime"}
-		}
-		if expectedSize < 0 {
-			expectedSize = fSize
-			expectedMtime = fMtime
-			resolvedPath = stringValue(res, "resolved_path")
-			if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
-				cleanup()
-				return nil, err
-			}
-			if expectedSize > largeTransferSeparateHashThreshold && opts.ChecksumAlgorithm != ChecksumNone {
-				deferSeparateHash = true
-			}
-		} else if fSize != expectedSize || fMtime != expectedMtime {
-			cleanup()
-			return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
-		}
-
-		chunk := bytesValue(res, "chunk")
-		if len(chunk) > 0 {
-			if _, err := pf.Write(chunk); err != nil {
-				cleanup()
-				return nil, err
-			}
-			if hasher != nil {
-				hasher.Write(chunk)
-			}
-			offset += int64(len(chunk))
-		}
-		chunks++
-		if onProgress != nil {
-			totalChunks := max(calcTotalChunks(expectedSize, effectiveChunkSize), chunks)
-			onProgress(TransferProgress{
-				TransferredBytes: offset,
-				TotalBytes:       expectedSize,
-				CompletedChunks:  chunks,
-				TotalChunks:      totalChunks,
-			})
-		}
-		if boolValue(res, "eof") {
-			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
-			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
-			break
-		}
-		if len(chunk) == 0 {
-			cleanup()
-			return nil, &Error{Code: "io_error", Message: "empty non-eof download chunk"}
-		}
-	}
-
-	if err := pf.Sync(); err != nil {
-		cleanup()
-		return nil, err
-	}
-	if err := pf.Close(); err != nil {
-		_ = os.Remove(partPath)
-		return nil, err
-	}
-
-	if offset != expectedSize {
-		_ = os.Remove(partPath)
-		return nil, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("downloaded %d bytes, expected %d", offset, expectedSize)}
-	}
-
-	if deferSeparateHash && opts.ChecksumAlgorithm != ChecksumNone && remoteSha == "" && remoteMd5 == "" {
+func (c *Client) fetchRemoteDownloadDigestWithRetry(
+	ctx context.Context,
+	remotePath string,
+	expectedSize, expectedMtime int64,
+	opts TransferOptions,
+	allowedRoots []string,
+	forceUnary bool,
+	onRetry func(),
+) (string, string, error) {
+	maxRetries := max(opts.ChunkMaxRetries, 0)
+	baseBackoff := chunkRetryBaseBackoff(opts)
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
 		hashResp, hashErr := c.hashFileContextWithOptions(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots, forceUnary)
-		if hashErr != nil {
-			var fe *Error
-			if !errors.As(hashErr, &fe) || (fe.Code != "invalid_argument" && fe.Code != "invalid_action") {
-				_ = os.Remove(partPath)
-				return nil, hashErr
+		if hashErr == nil {
+			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
+				return "", "", &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 			}
+			return hashResp.SHA256, hashResp.MD5, nil
+		}
+		var fe *Error
+		if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
 			// Fallback for older plugins without dedicated hash action: request trailing 0-byte EOF chunk with digest.
 			fbArgs := map[string]any{
 				"action":     []byte("download"),
@@ -1309,25 +1440,332 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 				fbArgs["with_md5"] = []byte("1")
 			}
 			fbRes, fbErr := c.execContextWithOptions(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS, forceUnary)
-			if fbErr != nil {
-				_ = os.Remove(partPath)
-				return nil, fbErr
+			if fbErr == nil {
+				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
+				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
+				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
+					return "", "", &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+				}
+				return strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256"))),
+					strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5"))),
+					nil
 			}
-			fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
-			fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
-			if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
-				_ = os.Remove(partPath)
-				return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
-			}
-			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
-			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
+			lastErr = fbErr
 		} else {
-			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
-				_ = os.Remove(partPath)
-				return nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			lastErr = hashErr
+		}
+		if !isRetryableChunkError(ctx, lastErr) || attempt >= maxRetries {
+			return "", "", lastErr
+		}
+		if onRetry != nil {
+			onRetry()
+		}
+		if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+			return "", "", waitErr
+		}
+	}
+	return "", "", lastErr
+}
+
+func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := CheckAllowedRoots(remotePath, allowedRoots); err != nil {
+		return nil, err
+	}
+	if err := ValidateTransferOptions(opts); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
+		return nil, err
+	}
+	partPath := strings.TrimSpace(opts.PartFilePath)
+	if partPath == "" {
+		partPath = localDest + ".part." + randomHex(8)
+	} else if err := os.MkdirAll(filepath.Dir(partPath), 0o755); err != nil {
+		return nil, err
+	}
+
+	resp, handled, fb, err := c.downloadToFileStream(ctx, remotePath, localDest, partPath, opts, allowedRoots, onProgress)
+	if handled {
+		return resp, err
+	}
+
+	hasher := newTransferHasher(opts.ChecksumAlgorithm)
+	resumeReq := opts.ResumeOffset
+	expectedSize := int64(-1)
+	expectedMtime := int64(-1)
+	resolvedPath := ""
+	resumedChunks := 0
+	resumedFrom := int64(0)
+	forceUnary := false
+	if fb != nil {
+		forceUnary = fb.forceUnary
+		if fb.offset > 0 {
+			resumeReq = fb.offset
+			expectedSize = fb.expectedSize
+			expectedMtime = fb.expectedMtime
+			resolvedPath = fb.resolvedPath
+			resumedChunks = fb.completedChunks
+			resumedFrom = fb.resumedFrom
+		}
+	} else if opts.ResumeOffset > 0 && opts.ExpectedFileSize > 0 {
+		expectedSize = opts.ExpectedFileSize
+		expectedMtime = opts.ExpectedMtime
+		resumedChunks = opts.ResumeCompletedChunks
+	}
+
+	pf, startOffset, err := openDownloadPartFile(partPath, resumeReq, expectedSize, hasher)
+	if err != nil {
+		return nil, err
+	}
+	offset := startOffset
+	if offset == 0 {
+		expectedSize = -1
+		expectedMtime = -1
+		resolvedPath = ""
+		resumedChunks = 0
+		resumedFrom = 0
+	} else if fb == nil || fb.offset == 0 {
+		resumedFrom = offset
+	}
+
+	preservePartAllowed := opts.PreservePartOnError && strings.TrimSpace(opts.PartFilePath) != ""
+	finishOnErr := func(runErr error) {
+		if preservePartAllowed && ctx.Err() == nil && IsResumableTransferError(runErr) && offset > 0 {
+			_ = pf.Sync()
+			_ = pf.Close()
+			return
+		}
+		_ = pf.Close()
+		_ = os.Remove(partPath)
+	}
+	finishClosedOnErr := func(runErr error) {
+		if preservePartAllowed && ctx.Err() == nil && IsResumableTransferError(runErr) && offset > 0 {
+			return
+		}
+		_ = os.Remove(partPath)
+	}
+
+	var remoteSha string
+	var remoteMd5 string
+	effectiveChunkSize := effectiveDownloadChunkSize(opts.ChunkSize)
+	chunks := 0
+	if offset > 0 {
+		if resumedChunks > 0 {
+			chunks = resumedChunks
+		} else {
+			chunks = calcTotalChunks(offset, effectiveChunkSize)
+		}
+	}
+	maxRetries := max(opts.ChunkMaxRetries, 0)
+	baseBackoff := chunkRetryBaseBackoff(opts)
+	retryCount := 0
+	deferSeparateHash := expectedSize > largeTransferSeparateHashThreshold && opts.ChecksumAlgorithm != ChecksumNone
+
+	reportProgress := func(curTotalChunks int) {
+		if onProgress == nil {
+			return
+		}
+		onProgress(TransferProgress{
+			TransferredBytes: offset,
+			TotalBytes:       expectedSize,
+			CompletedChunks:  chunks,
+			TotalChunks:      curTotalChunks,
+			RetryCount:       retryCount,
+			ResumedFromBytes: resumedFrom,
+		})
+	}
+	reportCheckpoint := func(curTotalChunks int) {
+		if opts.OnCheckpoint == nil {
+			return
+		}
+		opts.OnCheckpoint(TransferCheckpoint{
+			Offset:          offset,
+			TotalBytes:      expectedSize,
+			FileMtime:       expectedMtime,
+			ResolvedPath:    resolvedPath,
+			PartFilePath:    partPath,
+			CompletedChunks: chunks,
+			TotalChunks:     curTotalChunks,
+		})
+	}
+
+	if offset > 0 && expectedSize > 0 {
+		curTotal := max(calcResumedTotalChunks(chunks, expectedSize-offset, effectiveChunkSize), chunks)
+		reportCheckpoint(curTotal)
+		reportProgress(curTotal)
+	}
+
+	resumedVerified := (fb != nil && fb.offset > 0)
+	for {
+		if err := ctx.Err(); err != nil {
+			finishOnErr(err)
+			return nil, err
+		}
+		if offset > 0 && expectedSize > 0 && offset == expectedSize {
+			deferSeparateHash = opts.ChecksumAlgorithm != ChecksumNone
+			break
+		}
+
+		var res map[string]any
+		var chunkErr error
+		for attempt := 0; attempt <= maxRetries; attempt++ {
+			args := map[string]any{
+				"action":     []byte("download"),
+				"path":       []byte(remotePath),
+				"offset":     []byte(strconv.FormatInt(offset, 10)),
+				"chunk_size": []byte(strconv.Itoa(effectiveChunkSize)),
 			}
-			remoteSha = hashResp.SHA256
-			remoteMd5 = hashResp.MD5
+			if !deferSeparateHash {
+				switch opts.ChecksumAlgorithm {
+				case ChecksumSHA256:
+					args["with_sha256"] = []byte("1")
+				case ChecksumMD5:
+					args["with_md5"] = []byte("1")
+				}
+			}
+			res, chunkErr = c.execContextWithOptions(ctx, args, allowedRoots, 25000, forceUnary)
+			if chunkErr == nil {
+				break
+			}
+			if ctx.Err() == nil && effectiveChunkSize > DefaultChunkSize && shouldDowngradeDownloadChunkSize(chunkErr) {
+				effectiveChunkSize = DefaultChunkSize
+				attempt--
+				continue
+			}
+			if !isRetryableChunkError(ctx, chunkErr) || attempt >= maxRetries {
+				finishOnErr(chunkErr)
+				return nil, chunkErr
+			}
+			retryCount++
+			curTotal := chunks
+			if expectedSize >= 0 {
+				curTotal = max(calcResumedTotalChunks(chunks, expectedSize-offset, effectiveChunkSize), chunks)
+			}
+			reportProgress(curTotal)
+			if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+				finishOnErr(waitErr)
+				return nil, waitErr
+			}
+		}
+
+		fSize, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "file_size")), 10, 64)
+		if parseErr != nil || fSize < 0 {
+			err := &Error{Code: "io_error", Message: "remote plugin returned invalid file_size"}
+			finishOnErr(err)
+			return nil, err
+		}
+		fMtime, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
+		if parseErr != nil {
+			err := &Error{Code: "io_error", Message: "remote plugin returned invalid mtime"}
+			finishOnErr(err)
+			return nil, err
+		}
+
+		switch {
+		case expectedSize < 0:
+			expectedSize = fSize
+			expectedMtime = fMtime
+			resolvedPath = stringValue(res, "resolved_path")
+			if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
+				finishOnErr(err)
+				return nil, err
+			}
+			if expectedSize > largeTransferSeparateHashThreshold && opts.ChecksumAlgorithm != ChecksumNone {
+				deferSeparateHash = true
+			}
+			resumedVerified = true
+		case fSize != expectedSize || fMtime != expectedMtime:
+			if offset > 0 && !resumedVerified {
+				// Remote file changed between failed attempt and resume: reset part file and restart cleanly from 0.
+				if resetErr := resetDownloadPartFile(pf, hasher); resetErr != nil {
+					finishOnErr(resetErr)
+					return nil, resetErr
+				}
+				offset = 0
+				resumedFrom = 0
+				chunks = 0
+				expectedSize = -1
+				expectedMtime = -1
+				resolvedPath = ""
+				deferSeparateHash = false
+				resumedVerified = true
+				continue
+			}
+			err := &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			finishOnErr(err)
+			return nil, err
+		case !resumedVerified:
+			resolvedPath = stringValue(res, "resolved_path")
+			if err := checkResolvedAllowedRoots(resolvedPath, allowedRoots); err != nil {
+				finishOnErr(err)
+				return nil, err
+			}
+			if expectedSize > largeTransferSeparateHashThreshold && opts.ChecksumAlgorithm != ChecksumNone {
+				deferSeparateHash = true
+			}
+			resumedVerified = true
+		}
+
+		chunk := bytesValue(res, "chunk")
+		if len(chunk) > 0 {
+			if _, err := pf.Write(chunk); err != nil {
+				finishOnErr(err)
+				return nil, err
+			}
+			if hasher != nil {
+				hasher.Write(chunk)
+			}
+			offset += int64(len(chunk))
+		}
+		chunks++
+		curTotalChunks := max(calcResumedTotalChunks(chunks, expectedSize-offset, effectiveChunkSize), chunks)
+		reportCheckpoint(curTotalChunks)
+		reportProgress(curTotalChunks)
+		if boolValue(res, "eof") {
+			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
+			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
+			break
+		}
+		if len(chunk) == 0 {
+			err := &Error{Code: "io_error", Message: "empty non-eof download chunk"}
+			finishOnErr(err)
+			return nil, err
+		}
+	}
+
+	if err := pf.Sync(); err != nil {
+		finishOnErr(err)
+		return nil, err
+	}
+	if err := pf.Close(); err != nil {
+		finishClosedOnErr(err)
+		return nil, err
+	}
+
+	if offset != expectedSize {
+		_ = os.Remove(partPath)
+		return nil, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("downloaded %d bytes, expected %d", offset, expectedSize)}
+	}
+
+	if (deferSeparateHash || (offset > 0 && resumedFrom > 0 && remoteSha == "" && remoteMd5 == "")) &&
+		opts.ChecksumAlgorithm != ChecksumNone && remoteSha == "" && remoteMd5 == "" {
+		var hashErr error
+		remoteSha, remoteMd5, hashErr = c.fetchRemoteDownloadDigestWithRetry(
+			ctx, remotePath, expectedSize, expectedMtime, opts, allowedRoots, forceUnary,
+			func() {
+				retryCount++
+				reportProgress(chunks)
+			},
+		)
+		if hashErr != nil {
+			finishClosedOnErr(hashErr)
+			return nil, hashErr
 		}
 	}
 
@@ -1338,6 +1776,8 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		Mtime:             expectedMtime,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm,
 		Chunks:            chunks,
+		ResumedFromBytes:  resumedFrom,
+		ChunkRetries:      retryCount,
 	}
 
 	switch opts.ChecksumAlgorithm {
@@ -1456,10 +1896,13 @@ func isStreamTransportFallbackError(err error) bool {
 	return errors.As(err, &trErr)
 }
 
-func (c *Client) openDownloadStream(ctx context.Context, remotePath string, allowedRoots []string) (*mux.Stream, error) {
+func (c *Client) openDownloadStream(ctx context.Context, remotePath string, startOffset int64, allowedRoots []string) (*mux.Stream, error) {
+	if startOffset < 0 {
+		startOffset = 0
+	}
 	args := map[string]any{
 		"path":   remotePath,
-		"offset": int64(0),
+		"offset": startOffset,
 	}
 	if len(allowedRoots) > 0 {
 		roots := make([]any, len(allowedRoots))
@@ -1471,59 +1914,100 @@ func (c *Client) openDownloadStream(ctx context.Context, remotePath string, allo
 	return c.pc.OpenStream(ctx, "fs.download", args)
 }
 
-func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, bool, bool, error) {
+func (c *Client) downloadToFileStream(
+	ctx context.Context,
+	remotePath, localDest, partPath string,
+	opts TransferOptions,
+	allowedRoots []string,
+	onProgress func(TransferProgress),
+) (*DownloadResponse, bool, *downloadStreamFallback, error) {
 	activeBefore := c.pc.ActiveTransport()
 	var (
 		stInfo *remoteFileStat
 		st     *mux.Stream
 		err    error
 	)
+
+	computeStreamResumeOffset := func(info *remoteFileStat) int64 {
+		if opts.ResumeOffset <= 0 || strings.TrimSpace(opts.PartFilePath) == "" {
+			return 0
+		}
+		if opts.ExpectedFileSize > 0 && (info.fileSize != opts.ExpectedFileSize || info.mtime != opts.ExpectedMtime) {
+			return 0
+		}
+		fi, statErr := os.Lstat(partPath)
+		if statErr != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() || fi.Size() <= 0 {
+			return 0
+		}
+		actual := min(fi.Size(), opts.ResumeOffset)
+		if actual > info.fileSize {
+			return 0
+		}
+		return actual
+	}
+
+	var startOffset int64
 	if activeBefore != handshake.TransportUnaryHTTP {
 		// Stat before opening fs.download on an already-upgraded stream so small metadata RPCs
 		// are not head-of-line blocked behind initial download frames on a slow downlink.
 		stInfo, err = c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, true, false, ctx.Err()
+				return nil, true, nil, ctx.Err()
 			}
-			return nil, false, true, nil
+			return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 		}
 		if stInfo.fileType == "dir" {
-			return nil, true, false, &Error{Code: "not_a_file", Message: "path is a directory"}
+			return nil, true, nil, &Error{Code: "not_a_file", Message: "path is a directory"}
 		}
 		if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
-			return nil, true, false, err
+			return nil, true, nil, err
 		}
-		st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+		startOffset = computeStreamResumeOffset(stInfo)
+		if startOffset == stInfo.fileSize && stInfo.fileSize > 0 {
+			return nil, false, &downloadStreamFallback{
+				offset:          startOffset,
+				expectedSize:    stInfo.fileSize,
+				expectedMtime:   stInfo.mtime,
+				resolvedPath:    stInfo.resolvedPath,
+				completedChunks: opts.ResumeCompletedChunks,
+				resumedFrom:     startOffset,
+				forceUnary:      false,
+			}, nil
+		}
+		st, err = c.openDownloadStream(ctx, remotePath, startOffset, allowedRoots)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, true, false, ctx.Err()
+				return nil, true, nil, ctx.Err()
 			}
-			return nil, false, true, nil
+			return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 		}
 	} else {
-		st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+		if opts.ResumeOffset > 0 {
+			return nil, false, nil, nil
+		}
+		st, err = c.openDownloadStream(ctx, remotePath, 0, allowedRoots)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, true, false, ctx.Err()
+				return nil, true, nil, ctx.Err()
 			}
-			return nil, false, false, nil
+			return nil, false, nil, nil
 		}
 		stInfo, err = c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
 		if err != nil {
 			_ = st.Reset("stat_failed", "stat failed")
 			if ctx.Err() != nil {
-				return nil, true, false, ctx.Err()
+				return nil, true, nil, ctx.Err()
 			}
-			return nil, false, true, nil
+			return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 		}
 		if stInfo.fileType == "dir" {
 			_ = st.Reset("not_a_file", "path is a directory")
-			return nil, true, false, &Error{Code: "not_a_file", Message: "path is a directory"}
+			return nil, true, nil, &Error{Code: "not_a_file", Message: "path is a directory"}
 		}
 		if err := checkResolvedAllowedRoots(stInfo.resolvedPath, allowedRoots); err != nil {
 			_ = st.Reset("permission_denied", err.Error())
-			return nil, true, false, err
+			return nil, true, nil, err
 		}
 	}
 	stopCancel := context.AfterFunc(ctx, func() {
@@ -1538,7 +2022,8 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		return stream.Read(buf)
 	}
 	firstTimeout := c.chunkTimeout
-	if activeMode == handshake.TransportHTTPDuplex && stInfo.fileSize > httpDuplexSlowFallbackMinFileSize {
+	remaining := stInfo.fileSize - startOffset
+	if activeMode == handshake.TransportHTTPDuplex && remaining > httpDuplexSlowFallbackMinFileSize {
 		if firstTimeout <= 0 || firstTimeout > httpDuplexFirstChunkProbeTimeout {
 			firstTimeout = httpDuplexFirstChunkProbeTimeout
 		}
@@ -1555,7 +2040,7 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 			_ = st.Close()
 		}
 		if ctx.Err() != nil {
-			return nil, true, false, ctx.Err()
+			return nil, true, nil, ctx.Err()
 		}
 		var resetErr *mux.StreamResetError
 		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged") && c.hasPluginArtifact() {
@@ -1567,12 +2052,12 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 					SHA256:    sha256Sum,
 					Entry:     entry,
 				}); loadErr == nil {
-					st, err = c.openDownloadStream(ctx, remotePath, allowedRoots)
+					st, err = c.openDownloadStream(ctx, remotePath, startOffset, allowedRoots)
 					if err != nil {
 						if ctx.Err() != nil {
-							return nil, true, false, ctx.Err()
+							return nil, true, nil, ctx.Err()
 						}
-						return nil, false, true, nil
+						return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 					}
 					stopCancel = context.AfterFunc(ctx, func() {
 						_ = st.Reset("canceled", "context canceled")
@@ -1590,21 +2075,21 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 				_ = st.Close()
 			}
 			if ctx.Err() != nil {
-				return nil, true, false, ctx.Err()
+				return nil, true, nil, ctx.Err()
 			}
-			return nil, false, true, nil
+			return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 		}
 	}
 	if activeMode == handshake.TransportHTTPDuplex &&
-		stInfo.fileSize > httpDuplexSlowFallbackMinFileSize &&
-		int64(n) < stInfo.fileSize &&
+		remaining > httpDuplexSlowFallbackMinFileSize &&
+		int64(n) < remaining &&
 		!errors.Is(rErr, io.EOF) &&
 		time.Since(firstStart) >= httpDuplexFirstChunkSlowThreshold {
 		stopCancel()
 		_ = st.Reset("slow_stream", "http_duplex downlink throttled; falling back to unary")
-		return nil, false, true, nil
+		return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 	}
-	if int64(n) < stInfo.fileSize && !errors.Is(rErr, io.EOF) && stInfo.fileSize > mux.DefaultInitialWindow {
+	if int64(n) < remaining && !errors.Is(rErr, io.EOF) && remaining > mux.DefaultInitialWindow {
 		st.ExpandReceiveWindow(mux.DefaultReceiveWindow)
 	}
 	defer func() {
@@ -1612,143 +2097,177 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		_ = st.Close()
 	}()
 
-	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
-		return nil, true, false, err
-	}
-	partPath := localDest + ".part." + randomHex(8)
-	pf, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	hasher := newTransferHasher(opts.ChecksumAlgorithm)
+	pf, actualStart, err := openDownloadPartFile(partPath, startOffset, stInfo.fileSize, hasher)
 	if err != nil {
-		return nil, true, false, err
+		return nil, true, nil, err
 	}
-	cleanup := func() {
+	if actualStart != startOffset {
 		_ = pf.Close()
 		_ = os.Remove(partPath)
+		_ = st.Reset("resume_realign", "local part file changed; falling back to unary")
+		return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 	}
 
-	hasher := newTransferHasher(opts.ChecksumAlgorithm)
 	expectedSize := stInfo.fileSize
 	expectedMtime := stInfo.mtime
 	totalChunks := calcTotalChunks(expectedSize, opts.ChunkSize)
-	var offset int64
+	offset := actualStart
+	resumedFrom := actualStart
+	retryCount := 0
+	preservePartAllowed := opts.PreservePartOnError && strings.TrimSpace(opts.PartFilePath) != ""
 
-	reportProgress := func(done bool) {
-		if onProgress == nil {
+	finishOnErr := func(runErr error) {
+		if preservePartAllowed && ctx.Err() == nil && IsResumableTransferError(runErr) && offset > 0 {
+			_ = pf.Sync()
+			_ = pf.Close()
 			return
 		}
+		_ = pf.Close()
+		_ = os.Remove(partPath)
+	}
+	finishClosedOnErr := func(runErr error) {
+		if preservePartAllowed && ctx.Err() == nil && IsResumableTransferError(runErr) && offset > 0 {
+			return
+		}
+		_ = os.Remove(partPath)
+	}
+
+	completedChunksFor := func(done bool) int {
 		completed := calcTotalChunks(offset, opts.ChunkSize)
 		if offset == 0 && !done {
 			completed = 0
 		}
 		if done {
-			completed = totalChunks
-		} else if completed > totalChunks {
-			completed = totalChunks
+			return totalChunks
+		}
+		if completed > totalChunks {
+			return totalChunks
+		}
+		return completed
+	}
+
+	reportProgress := func(done bool) {
+		if onProgress == nil {
+			return
 		}
 		onProgress(TransferProgress{
 			TransferredBytes: offset,
 			TotalBytes:       expectedSize,
-			CompletedChunks:  completed,
+			CompletedChunks:  completedChunksFor(done),
 			TotalChunks:      totalChunks,
+			RetryCount:       retryCount,
+			ResumedFromBytes: resumedFrom,
 		})
+	}
+	reportCheckpoint := func(done bool) {
+		if opts.OnCheckpoint == nil {
+			return
+		}
+		opts.OnCheckpoint(TransferCheckpoint{
+			Offset:          offset,
+			TotalBytes:      expectedSize,
+			FileMtime:       expectedMtime,
+			ResolvedPath:    stInfo.resolvedPath,
+			PartFilePath:    partPath,
+			CompletedChunks: completedChunksFor(done),
+			TotalChunks:     totalChunks,
+		})
+	}
+
+	if offset > 0 {
+		reportCheckpoint(false)
+		reportProgress(false)
 	}
 
 	for {
 		if n > 0 {
 			if _, err := pf.Write(buf[:n]); err != nil {
-				cleanup()
-				return nil, true, false, err
+				finishOnErr(err)
+				return nil, true, nil, err
 			}
 			if hasher != nil {
 				hasher.Write(buf[:n])
 			}
 			offset += int64(n)
+			reportCheckpoint(false)
 			reportProgress(false)
 		}
 		if errors.Is(rErr, io.EOF) {
 			break
 		}
 		if rErr != nil {
-			cleanup()
 			if ctx.Err() != nil {
-				return nil, true, false, ctx.Err()
+				finishOnErr(ctx.Err())
+				return nil, true, nil, ctx.Err()
 			}
 			if isStreamTransportFallbackError(rErr) {
 				_ = st.Reset("fallback", "stream interrupted; falling back to unary")
-				return nil, false, true, nil
+				if offset > 0 {
+					// Preserve already-persisted stream bytes so unary fallback resumes from this offset.
+					_ = pf.Sync()
+					_ = pf.Close()
+					return nil, false, &downloadStreamFallback{
+						offset:          offset,
+						expectedSize:    expectedSize,
+						expectedMtime:   expectedMtime,
+						resolvedPath:    stInfo.resolvedPath,
+						completedChunks: completedChunksFor(false),
+						resumedFrom:     resumedFrom,
+						forceUnary:      true,
+					}, nil
+				}
+				_ = pf.Close()
+				_ = os.Remove(partPath)
+				return nil, false, &downloadStreamFallback{forceUnary: true}, nil
 			}
-			return nil, true, false, rErr
+			finishOnErr(rErr)
+			return nil, true, nil, rErr
 		}
 		if err := ctx.Err(); err != nil {
-			cleanup()
-			return nil, true, false, err
+			finishOnErr(err)
+			return nil, true, nil, err
 		}
 		n, rErr = readChunk(st, buf, c.chunkTimeout)
 	}
 
 	if err := pf.Sync(); err != nil {
-		cleanup()
-		return nil, true, false, err
+		finishOnErr(err)
+		return nil, true, nil, err
 	}
 	if err := pf.Close(); err != nil {
-		_ = os.Remove(partPath)
-		return nil, true, false, err
+		finishClosedOnErr(err)
+		return nil, true, nil, err
 	}
 
 	if offset != expectedSize {
 		_ = os.Remove(partPath)
-		return nil, true, false, &Error{Code: "io_error", Message: fmt.Sprintf("remote file changed during chunked download (downloaded %d bytes, expected %d)", offset, expectedSize)}
+		return nil, true, nil, &Error{Code: "io_error", Message: fmt.Sprintf("remote file changed during chunked download (downloaded %d bytes, expected %d)", offset, expectedSize)}
 	}
 
 	var remoteSha, remoteMd5 string
 	if opts.ChecksumAlgorithm != ChecksumNone {
-		hashResp, hashErr := c.HashFileContext(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots)
+		var hashErr error
+		remoteSha, remoteMd5, hashErr = c.fetchRemoteDownloadDigestWithRetry(
+			ctx, remotePath, expectedSize, expectedMtime, opts, allowedRoots, false,
+			func() {
+				retryCount++
+				reportProgress(false)
+			},
+		)
 		if hashErr != nil {
-			var fe *Error
-			if !errors.As(hashErr, &fe) || (fe.Code != "invalid_argument" && fe.Code != "invalid_action") {
-				_ = os.Remove(partPath)
-				return nil, true, false, hashErr
-			}
-			fbArgs := map[string]any{
-				"action":     []byte("download"),
-				"path":       []byte(remotePath),
-				"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
-				"chunk_size": []byte("1"),
-			}
-			if opts.ChecksumAlgorithm == ChecksumSHA256 {
-				fbArgs["with_sha256"] = []byte("1")
-			} else {
-				fbArgs["with_md5"] = []byte("1")
-			}
-			fbRes, fbErr := c.execContextWithTimeout(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS)
-			if fbErr != nil {
-				_ = os.Remove(partPath)
-				return nil, true, false, fbErr
-			}
-			fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
-			fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
-			if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
-				_ = os.Remove(partPath)
-				return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
-			}
-			remoteSha = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256")))
-			remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5")))
-		} else {
-			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
-				_ = os.Remove(partPath)
-				return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
-			}
-			remoteSha = hashResp.SHA256
-			remoteMd5 = hashResp.MD5
+			finishClosedOnErr(hashErr)
+			return nil, true, nil, hashErr
 		}
 	} else {
 		postStat, postErr := c.statRemoteFileForStream(ctx, remotePath, allowedRoots)
 		if postErr != nil {
-			_ = os.Remove(partPath)
-			return nil, true, false, postErr
+			finishClosedOnErr(postErr)
+			return nil, true, nil, postErr
 		}
 		if postStat.fileSize != expectedSize || postStat.mtime != expectedMtime {
 			_ = os.Remove(partPath)
-			return nil, true, false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			return nil, true, nil, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
 		}
 	}
 
@@ -1759,6 +2278,8 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		Mtime:             expectedMtime,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm,
 		Chunks:            totalChunks,
+		ResumedFromBytes:  resumedFrom,
+		ChunkRetries:      retryCount,
 	}
 
 	switch opts.ChecksumAlgorithm {
@@ -1766,11 +2287,11 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		localSha := hex.EncodeToString(hasher.Sum(nil))
 		if remoteSha == "" {
 			_ = os.Remove(partPath)
-			return nil, true, false, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
+			return nil, true, nil, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
 		}
 		if remoteSha != localSha {
 			_ = os.Remove(partPath)
-			return nil, true, false, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", remoteSha, localSha)}
+			return nil, true, nil, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", remoteSha, localSha)}
 		}
 		out.SHA256 = localSha
 		out.Checksum = localSha
@@ -1779,11 +2300,11 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 		localMd5 := hex.EncodeToString(hasher.Sum(nil))
 		if remoteMd5 == "" {
 			_ = os.Remove(partPath)
-			return nil, true, false, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
+			return nil, true, nil, &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
 		}
 		if remoteMd5 != localMd5 {
 			_ = os.Remove(partPath)
-			return nil, true, false, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", remoteMd5, localMd5)}
+			return nil, true, nil, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", remoteMd5, localMd5)}
 		}
 		out.MD5 = localMd5
 		out.Checksum = localMd5
@@ -1795,9 +2316,9 @@ func (c *Client) downloadToFileStream(ctx context.Context, remotePath, localDest
 	reportProgress(true)
 	if err := os.Rename(partPath, localDest); err != nil {
 		_ = os.Remove(partPath)
-		return nil, true, false, err
+		return nil, true, nil, err
 	}
-	return out, true, false, nil
+	return out, true, nil, nil
 }
 
 func (c *Client) supportsDeclarativeFS(ctx context.Context) bool {

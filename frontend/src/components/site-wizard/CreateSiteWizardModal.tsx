@@ -35,7 +35,7 @@ import { useI18n } from '@/lib/i18n';
 import { evaluateWizardGate, type WizardBlockCode } from '@/lib/wizardGuards';
 
 export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => {
-  const { open, onOpenChange, onOpenTrafficProfilesLibrary } = props;
+  const { open, onOpenChange, onOpenTrafficProfilesLibrary, onOpenProxyPresetsSettings } = props;
   const { t } = useI18n();
   const c = useSiteConfigController({ ...props, site: null });
   const showSavingSpinner = useDelayedAction(c.savingMode, 'none');
@@ -322,7 +322,15 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                 />
               )}
               {step === 3 && (
-                <StepConnectionTest controller={c} endpointInputRef={endpointInputRef} />
+                <StepConnectionTest
+                  controller={c}
+                  endpointInputRef={endpointInputRef}
+                  onOpenProxyPresetsSettings={
+                    onOpenProxyPresetsSettings
+                      ? () => c.requestClose(onOpenProxyPresetsSettings)
+                      : undefined
+                  }
+                />
               )}
               {step === 4 && (
                 <StepReviewConfirm

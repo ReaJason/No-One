@@ -55,7 +55,17 @@ test('computeCustomAccentTokens guarantees readable WCAG AA contrast on both lig
 test('buildInterfaceFontStack and buildMonoFontStack return null for defaults and quoted stacks otherwise', () => {
   assert.equal(buildInterfaceFontStack('system'), null);
   assert.equal(buildMonoFontStack('system'), null);
-  assert.match(buildInterfaceFontStack('Inter') || '', /^"Inter", /);
+  const ibmStack = buildInterfaceFontStack('IBM Plex Sans') || '';
+  assert.match(ibmStack, /^'IBM Plex Sans Variable', 'IBM Plex Sans', /);
+  assert.match(ibmStack, /"PingFang SC"/);
+  assert.match(ibmStack, /"Microsoft YaHei UI"/);
+  assert.match(ibmStack, /"Noto Sans CJK SC"/);
+
+  const interStack = buildInterfaceFontStack('Inter') || '';
+  assert.match(interStack, /^"Inter", /);
+  assert.match(interStack, /"PingFang SC"/);
+  assert.match(interStack, /"Noto Sans CJK SC"/);
+
   assert.match(buildMonoFontStack('JetBrains Mono') || '', /^"JetBrains Mono", /);
 });
 

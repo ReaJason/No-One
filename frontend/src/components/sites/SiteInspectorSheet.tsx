@@ -245,7 +245,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_transport_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4">
+            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4 select-text">
               <dt className="text-muted-foreground">{t('sites.inspector_endpoint')}</dt>
               <dd className="flex min-w-0 items-center gap-2">
                 <TruncatedTooltip
@@ -320,7 +320,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_activity_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4">
+            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4 select-text">
               <dt className="text-muted-foreground">{t('sites.inspector_last_connected')}</dt>
               <TooltipLabel
                 content={

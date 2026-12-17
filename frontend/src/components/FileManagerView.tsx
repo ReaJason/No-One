@@ -5,7 +5,6 @@ import { cn } from 'cn';
 
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { FileTransfersView } from '@/components/FileTransfersView';
-import type { QuickPathBookmark } from '@/components/SiteWorkspaceWindow';
 import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
 import { FilesWireframe } from '@/components/empty/EmptyWireframes';
 import { FileEntriesTable } from '@/components/file-manager/FileEntriesTable';
@@ -13,6 +12,7 @@ import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs
 import { FileManagerToolbar } from '@/components/file-manager/FileManagerToolbar';
 import { FileViewerPanel } from '@/components/file-manager/FileViewerPanel';
 import { getParentRemotePath } from '@/components/file-manager/pathUtils';
+import type { QuickPathBookmark } from '@/components/file-manager/quickPaths';
 import { TransferSettingsDialog } from '@/components/file-manager/TransferSettingsDialog';
 import { TransferStatusBanner } from '@/components/file-manager/TransferStatusBanner';
 import { useFileManagerController } from '@/components/file-manager/useFileManagerController';
@@ -28,6 +28,7 @@ interface Props {
   site: Site;
   offlineCachedMode?: boolean;
   initialPathTarget?: { path: string; nonce: number } | null;
+  defaultPath?: string;
   lastPath?: string;
   onPathChange?: (resolvedPath: string) => void;
   onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
@@ -57,6 +58,7 @@ export const FileManagerView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
   initialPathTarget = null,
+  defaultPath,
   lastPath,
   onPathChange,
   onEditorDirtyChange,
@@ -73,11 +75,23 @@ export const FileManagerView: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
+    defaultPath,
     initialPath: lastPath,
     onPathChange,
     onEditorDirtyChange,
     transfers,
   });
+  const effectiveQuickPaths = React.useMemo(() => {
+    if (quickPaths.length > 0) return quickPaths;
+    if (!c.autoInitResolvedPath) return [];
+    return [
+      {
+        id: 'working_dir',
+        label: t('ws.quick_working_dir'),
+        path: c.autoInitResolvedPath,
+      },
+    ];
+  }, [quickPaths, c.autoInitResolvedPath, t]);
   const activeTransfers = React.useMemo(
     () =>
       (transfers?.transfers || []).filter(
@@ -307,7 +321,8 @@ export const FileManagerView: React.FC<Props> = ({
                 listing={c.listing}
                 busy={c.busy}
                 offlineCachedMode={offlineCachedMode}
-                quickPaths={quickPaths}
+                quickPaths={effectiveQuickPaths}
+                resolvedPathAliases={c.resolvedPathAliases}
                 cachedDirs={c.cachedDirs}
                 treeError={c.treeError}
                 onRetryTree={() => void c.handleRetryList()}

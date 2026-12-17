@@ -30,10 +30,12 @@ func (e *Error) Error() string {
 }
 
 type ExecRequest struct {
-	Cmd       string `json:"cmd"`
-	Cwd       string `json:"cwd,omitempty"`
-	Shell     string `json:"shell,omitempty"` // auto | sh | bash | cmd | powershell
-	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	Cmd         string `json:"cmd"`
+	Cwd         string `json:"cwd,omitempty"`
+	Shell       string `json:"shell,omitempty"`    // auto | sh | bash | cmd | powershell
+	Encoding    string `json:"encoding,omitempty"` // auto | utf-8 | gbk | gb18030 | big5 | shift_jis | euc-kr | utf-16le | utf-16be | windows-1252 | ...
+	TimeoutMS   int    `json:"timeout_ms,omitempty"`
+	HintCharset string `json:"-"` // Optional host/runtime charset hint supplied by control plane (never serialized over WebAPI/MCP).
 }
 
 type ExecResponse struct {
@@ -42,6 +44,7 @@ type ExecResponse struct {
 	Stderr     string `json:"stderr"`
 	Cwd        string `json:"cwd"`
 	Backend    string `json:"backend"`
+	Encoding   string `json:"encoding,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out,omitempty"`
@@ -75,6 +78,10 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	cmd := strings.TrimSpace(req.Cmd)
 	if cmd == "" {
 		return nil, &Error{Code: "invalid_command", Message: "command is required"}
+	}
+	requestedEncoding, err := NormalizeEncoding(req.Encoding)
+	if err != nil {
+		return nil, err
 	}
 	timeoutMS := req.TimeoutMS
 	if timeoutMS <= 0 {
@@ -120,16 +127,31 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		dur = resp.DurationMS
 	}
 	truncated := ntlv.ScalarString(resp.Data["truncated"]) == "1" || ntlv.ScalarString(resp.Data["truncated"]) == "true"
+	stdoutRaw, _ := ntlv.GetBytes(resp.Data, "stdout")
+	stderrRaw, _ := ntlv.GetBytes(resp.Data, "stderr")
+	pluginCharset := ntlv.ScalarString(resp.Data["charset"])
+	stdoutText, stderrText, resolvedEncoding, decErr := DecodeOutput(
+		stdoutRaw,
+		stderrRaw,
+		requestedEncoding,
+		truncated,
+		pluginCharset,
+		req.HintCharset,
+	)
+	if decErr != nil {
+		return nil, decErr
+	}
 	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
 		code := ntlv.ScalarString(resp.Data["error_code"])
 		msg := ntlv.ScalarString(resp.Data["error_message"])
 		if code == "exec_timeout" {
 			return &ExecResponse{
 				ExitCode:   124,
-				Stdout:     ntlv.ScalarString(resp.Data["stdout"]),
-				Stderr:     ntlv.ScalarString(resp.Data["stderr"]),
+				Stdout:     stdoutText,
+				Stderr:     stderrText,
 				Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
 				Backend:    ntlv.ScalarString(resp.Data["backend"]),
+				Encoding:   resolvedEncoding,
 				DurationMS: dur,
 				Truncated:  truncated,
 				TimedOut:   true,
@@ -144,10 +166,11 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	exitCode, _ := strconv.Atoi(ntlv.ScalarString(resp.Data["exit_code"]))
 	return &ExecResponse{
 		ExitCode:   exitCode,
-		Stdout:     ntlv.ScalarString(resp.Data["stdout"]),
-		Stderr:     ntlv.ScalarString(resp.Data["stderr"]),
+		Stdout:     stdoutText,
+		Stderr:     stderrText,
 		Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
 		Backend:    ntlv.ScalarString(resp.Data["backend"]),
+		Encoding:   resolvedEncoding,
 		DurationMS: dur,
 		Truncated:  truncated,
 	}, nil

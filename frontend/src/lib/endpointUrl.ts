@@ -1,7 +1,8 @@
-export type EndpointValidationError = '' | 'protocol' | 'invalid';
+export type EndpointValidationError = '' | 'protocol' | 'invalid' | 'credentials' | 'query';
 
 const SUPPORTED_ENDPOINT_PROTOCOL_RE = /^(https?|wss?):\/\//i;
 const EMPTY_AUTHORITY_RE = /^(https?|wss?):\/\/\//i;
+const EMBEDDED_USERINFO_RE = /^(?:https?|wss?):\/\/[^/?#]*@/i;
 const TLS_ENDPOINT_PROTOCOL_RE = /^(https|wss):\/\//i;
 
 export function validateEndpointUrl(raw: string): EndpointValidationError {
@@ -16,6 +17,12 @@ export function validateEndpointUrl(raw: string): EndpointValidationError {
   try {
     const parsed = new URL(trimmed);
     if (!parsed.hostname) return 'invalid';
+    if (parsed.username || parsed.password || EMBEDDED_USERINFO_RE.test(trimmed)) {
+      return 'credentials';
+    }
+    if (parsed.search.length > 1) {
+      return 'query';
+    }
     return '';
   } catch {
     return 'invalid';

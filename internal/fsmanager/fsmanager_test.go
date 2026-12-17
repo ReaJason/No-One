@@ -2188,6 +2188,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	var (
 		orderMu              sync.Mutex
 		orderEvents          []string
+		unaryDownloadOffsets []int
 		dropAfterFirstChunk  atomic.Bool
 		stallFirstChunk      atomic.Bool
 		directUnaryDownloads atomic.Int32
@@ -2266,6 +2267,9 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 					directUnaryDownloads.Add(1)
 				}
 				off, _ := strconv.Atoi(stringValue(args, "offset"))
+				orderMu.Lock()
+				unaryDownloadOffsets = append(unaryDownloadOffsets, off)
+				orderMu.Unlock()
 				cs, _ := strconv.Atoi(stringValue(args, "chunk_size"))
 				end := min(off+cs, len(payload))
 				eof := "0"
@@ -2481,6 +2485,10 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	if len(orderEvents) < 2 || orderEvents[0] != "stat" || orderEvents[1] != "open_stream" {
 		orderMu.Unlock()
 		t.Fatalf("expected stat before open_stream on upgraded transport, got order=%v", orderEvents)
+	}
+	if len(unaryDownloadOffsets) == 0 || unaryDownloadOffsets[0] != mux.DefaultInitialWindow {
+		orderMu.Unlock()
+		t.Fatalf("expected mid-stream unary fallback to resume at %d instead of 0, got offsets=%v", mux.DefaultInitialWindow, unaryDownloadOffsets)
 	}
 	orderMu.Unlock()
 	dropAfterFirstChunk.Store(false)

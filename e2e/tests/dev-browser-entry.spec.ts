@@ -88,8 +88,6 @@ test.describe('Dev Browser Entry Workflow', () => {
       BIN,
       [
         '-headless',
-        '-secret-mode',
-        'file',
         '-workspace',
         wsDir,
         '-http-addr',
@@ -173,6 +171,7 @@ test.describe('Dev Browser Entry Workflow', () => {
 
     const footerSession = page.getByTestId('footer-session-status');
     await expect(footerSession).toBeVisible();
+    await expect(footerSession).toHaveText(`DEV ${new URL(apiUrl).host}`);
     await footerSession.click();
 
     await expect(page.getByTestId('dev-session-popover')).toBeVisible();
@@ -218,8 +217,6 @@ test.describe('Dev Browser Entry Workflow', () => {
         BIN,
         [
           '-headless',
-          '-secret-mode',
-          'file',
           '-workspace',
           nonDevWs,
           '-http-addr',

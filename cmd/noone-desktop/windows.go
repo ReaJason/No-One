@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 
 type desktopWindowManager struct {
 	mu            sync.Mutex
+	openMu        sync.Mutex
 	saveDialogMu  sync.Mutex
 	baseURL       string // React UI origin; the API origin can differ under Vite or mygo://.
 	preloadScript string
@@ -82,6 +82,9 @@ func (m *desktopWindowManager) attachWindowOpenHandler(win *mygo.Window) {
 }
 
 func (m *desktopWindowManager) OpenMainWindow() {
+	m.openMu.Lock()
+	defer m.openMu.Unlock()
+
 	m.mu.Lock()
 	existing := m.mainWin
 	if existing != nil && !existing.IsDestroyed() {
@@ -141,7 +144,56 @@ func (m *desktopWindowManager) notifyMainWindowsChanged() {
 	}()
 }
 
+func (m *desktopWindowManager) NotifySitesChanged(siteID string) {
+	trimmedID := strings.TrimSpace(siteID)
+	payload, err := json.Marshal(struct {
+		SiteID string `json:"siteId,omitempty"`
+	}{SiteID: trimmedID})
+	if err != nil {
+		return
+	}
+	script := fmt.Sprintf(
+		`window.dispatchEvent(new CustomEvent('noone:sites-changed', { detail: %s }));`,
+		string(payload),
+	)
+
+	m.mu.Lock()
+	targets := make([]*mygo.Window, 0, len(m.siteWins)+1)
+	if m.mainWin != nil && !m.mainWin.IsDestroyed() {
+		targets = append(targets, m.mainWin)
+	}
+	if trimmedID != "" {
+		if win := m.siteWins[trimmedID]; win != nil && !win.IsDestroyed() {
+			targets = append(targets, win)
+		}
+	} else {
+		for _, win := range m.siteWins {
+			if win != nil && !win.IsDestroyed() {
+				targets = append(targets, win)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if len(targets) == 0 {
+		return
+	}
+	go func() {
+		for _, win := range targets {
+			if win == nil || win.IsDestroyed() {
+				continue
+			}
+			if page := win.Page(); page != nil {
+				_, _ = page.Eval(script)
+			}
+		}
+	}()
+}
+
 func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab string) (bool, error) {
+	m.openMu.Lock()
+	defer m.openMu.Unlock()
+
 	m.mu.Lock()
 	existing := m.siteWins[siteID]
 	if existing != nil && !existing.IsDestroyed() {
@@ -299,103 +351,6 @@ func (m *desktopWindowManager) defaultSaveDir() string {
 		return downloads
 	}
 	return home
-}
-
-func writeFileAtomically(destPath string, data []byte) error {
-	dir := filepath.Dir(destPath)
-	tmp, err := os.CreateTemp(dir, ".noone-save-*")
-	if err != nil {
-		return os.WriteFile(destPath, data, 0o600)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		return os.WriteFile(destPath, data, 0o600)
-	}
-	cleanup = false
-	return nil
-}
-
-func copyFileAtomically(srcPath, destPath string) error {
-	src, err := os.Open(srcPath)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-
-	dir := filepath.Dir(destPath)
-	tmp, err := os.CreateTemp(dir, ".noone-save-*")
-	if err != nil {
-		dst, openErr := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if openErr != nil {
-			return openErr
-		}
-		_, copyErr := io.Copy(dst, src)
-		closeErr := dst.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := io.Copy(tmp, src); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		if _, seekErr := src.Seek(0, io.SeekStart); seekErr != nil {
-			return err
-		}
-		dst, openErr := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if openErr != nil {
-			return err
-		}
-		_, copyErr := io.Copy(dst, src)
-		syncErr := dst.Sync()
-		closeErr := dst.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if syncErr != nil {
-			return syncErr
-		}
-		return closeErr
-	}
-	cleanup = false
-	return nil
 }
 
 func (m *desktopWindowManager) pickSaveDestination(filename string) (string, bool, error) {

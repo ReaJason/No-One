@@ -740,6 +740,26 @@ public final class FsManagerPlugin {
             putStr(out, "aborted", "1");
             return;
         }
+        if ("1".equals(argStr(args, "probe", "0"))) {
+            if (nioIsSymbolicLink(tmpFile)) {
+                putErr(out, "permission_denied", "refusing symlink temp file");
+                return;
+            }
+            if (!tmpFile.exists()) {
+                putStr(out, "ok", "1");
+                putStr(out, "exists", "0");
+                putStr(out, "received_bytes", "0");
+                return;
+            }
+            if (!tmpFile.isFile()) {
+                putErr(out, "io_error", "upload temp path is not a regular file");
+                return;
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "exists", "1");
+            putStr(out, "received_bytes", Long.toString(tmpFile.length()));
+            return;
+        }
 
         long offset = argLong(args, "offset", -1L);
         boolean isLast = "1".equals(argStr(args, "is_last", "0"));

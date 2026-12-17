@@ -30,8 +30,8 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 
 	now := time.Unix(1800000000, 0)
 	for _, p := range profiles {
-		if err := p.ValidateForStorage(); err != nil {
-			t.Fatalf("builtin profile %s failed ValidateForStorage: %v", p.ID, err)
+		if err := p.Validate(); err != nil {
+			t.Fatalf("builtin profile %s failed Validate: %v", p.ID, err)
 		}
 		codec := HTTPFrameCodec{Profile: p}
 		reqFrame, err := codec.EncodeRequest(sampleWire, now)
@@ -74,19 +74,12 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 	}
 }
 
-func TestValidateForStorageRejectsCredentials(t *testing.T) {
+func TestValidateAllowsCredentialHeadersAndRejectsInvalidCarrier(t *testing.T) {
 	p := DefaultTrafficProfile()
 	p.Hash = ""
 	p.Request.Headers = map[string]string{"Authorization": "Bearer secret"}
-	if err := p.ValidateForStorage(); err == nil {
-		t.Fatal("expected ValidateForStorage to reject Authorization header")
-	}
-
-	p2 := DefaultTrafficProfile()
-	p2.Hash = ""
-	p2.Request.Match = []MatchRule{{Location: "header", Name: "X-Custom", Op: "exact", Value: "{{secret.token}}"}}
-	if err := p2.ValidateForStorage(); err == nil {
-		t.Fatal("expected ValidateForStorage to reject {{secret}} match rule")
+	if err := p.Validate(); err != nil {
+		t.Fatalf("expected Validate to allow Authorization header, got %v", err)
 	}
 
 	p3 := DefaultTrafficProfile()
@@ -104,8 +97,8 @@ func TestWebSocketTrafficProfileValidationAndPreview(t *testing.T) {
 	if wsBuiltin.ID != "nnep-ws-channel-v1" || wsBuiltin.EffectiveProtocol() != ProtocolWS {
 		t.Fatalf("unexpected builtin ws profile: id=%q protocol=%q", wsBuiltin.ID, wsBuiltin.Protocol)
 	}
-	if err := wsBuiltin.ValidateForStorage(); err != nil {
-		t.Fatalf("builtin ws profile failed ValidateForStorage: %v", err)
+	if err := wsBuiltin.Validate(); err != nil {
+		t.Fatalf("builtin ws profile failed Validate: %v", err)
 	}
 
 	sampleWire := make([]byte, 80)
@@ -166,7 +159,7 @@ func TestWebSocketTrafficProfileValidationAndPreview(t *testing.T) {
 			Encoding:    EncodingBase64URL,
 		},
 	}
-	if err := wsTemplate.ValidateForStorage(); err != nil {
+	if err := wsTemplate.Validate(); err != nil {
 		t.Fatalf("expected valid ws template profile, got %v", err)
 	}
 }

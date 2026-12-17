@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,16 +19,17 @@ import (
 )
 
 const (
-	SchemaVersion    = 8
+	SchemaVersion    = 9
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 )
 
 var (
-	ErrNotFound         = errors.New("record not found")
-	ErrConflict         = errors.New("record already exists")
-	ErrAlreadyRunning   = errors.New("collection already running for site")
-	ErrIdempotencyClash = errors.New("idempotency key conflict")
+	ErrNotFound                 = errors.New("record not found")
+	ErrConflict                 = errors.New("record already exists")
+	ErrAlreadyRunning           = errors.New("collection already running for site")
+	ErrIdempotencyClash         = errors.New("idempotency key conflict")
+	ErrUnsupportedSchemaVersion = errors.New("database schema version is newer than supported")
 )
 
 type SiteGroup struct {
@@ -43,14 +45,17 @@ type Site struct {
 	ID                    string                          `json:"id"`
 	GroupID               string                          `json:"group_id"`
 	Name                  string                          `json:"name"`
-	Runtime               string                          `json:"runtime"` // java | php | dotnet | nodejs
+	Runtime               string                          `json:"runtime"` // java | php | dotnet | nodejs | asp
 	Endpoint              string                          `json:"endpoint"`
 	ProxyURL              string                          `json:"proxy_url,omitempty"`
 	ProxyHasAuth          bool                            `json:"proxy_has_auth"`
 	TLSVerify             bool                            `json:"tls_verify"`
 	CACertPEM             string                          `json:"ca_cert_pem,omitempty"`
+	CustomHeaders         map[string]string               `json:"custom_headers,omitempty"`
 	CustomHeaderNames     []string                        `json:"custom_header_names,omitempty"`
+	CustomQueryParams     map[string]string               `json:"custom_query_params,omitempty"`
 	CustomQueryParamNames []string                        `json:"custom_query_param_names,omitempty"`
+	PSKHex                string                          `json:"psk_hex,omitempty"`
 	CredentialRef         string                          `json:"credential_ref"`
 	CredentialBound       bool                            `json:"credential_bound"`
 	SiteBaseIDHex         string                          `json:"site_base_id_hex,omitempty"`
@@ -113,6 +118,7 @@ type Snapshot struct {
 
 type MCPConfig struct {
 	Configured bool    `json:"configured"`
+	Token      string  `json:"token,omitempty"`
 	TokenHash  string  `json:"-"`
 	Status     string  `json:"status"` // active | disabled
 	CreatedAt  string  `json:"created_at,omitempty"`
@@ -168,6 +174,9 @@ func Open(dbPath string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
+	if err := rejectNewerSchemaVersion(dbPath); err != nil {
+		return nil, err
+	}
 	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -184,7 +193,9 @@ func Open(dbPath string) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		if backupPath != "" {
-			_ = restoreDatabaseBackup(dbPath, backupPath)
+			if restoreErr := restoreDatabaseBackup(dbPath, backupPath); restoreErr != nil {
+				return nil, errors.Join(err, fmt.Errorf("restore migration backup %s: %w", backupPath, restoreErr))
+			}
 		}
 		return nil, err
 	}
@@ -193,6 +204,50 @@ func Open(dbPath string) (*Store, error) {
 		_, _ = s.PruneMigrationBackups(1)
 	}
 	return s, nil
+}
+
+func rejectNewerSchemaVersion(dbPath string) error {
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Size() == 0 {
+		return nil
+	}
+	roDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
+	db, err := sql.Open("sqlite", roDSN)
+	if err != nil {
+		return fmt.Errorf("inspect database schema version: %w", err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("read database schema version: %w", err)
+	}
+	if version > SchemaVersion {
+		return fmt.Errorf("%w: database version %d exceeds supported version %d", ErrUnsupportedSchemaVersion, version, SchemaVersion)
+	}
+	return nil
+}
+
+func verifySQLiteIntegrityReadOnly(dbPath string) error {
+	roDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
+	db, err := sql.Open("sqlite", roDSN)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var integrity string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		return err
+	}
+	if !strings.EqualFold(integrity, "ok") {
+		return fmt.Errorf("integrity_check=%s", integrity)
+	}
+	return nil
 }
 
 func (s *Store) prepareMigrationBackup() (string, error) {
@@ -206,7 +261,10 @@ func (s *Store) prepareMigrationBackup() (string, error) {
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return "", err
 	}
-	if version == 0 || version >= SchemaVersion {
+	if version > SchemaVersion {
+		return "", fmt.Errorf("%w: database version %d exceeds supported version %d", ErrUnsupportedSchemaVersion, version, SchemaVersion)
+	}
+	if version == 0 || version == SchemaVersion {
 		return "", nil
 	}
 	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
@@ -220,16 +278,7 @@ func (s *Store) prepareMigrationBackup() (string, error) {
 		_ = os.Remove(backupPath)
 		return "", fmt.Errorf("restrict migration backup permissions: %w", err)
 	}
-	backupDB, err := sql.Open("sqlite", backupPath)
-	if err != nil {
-		return "", fmt.Errorf("open migration backup: %w", err)
-	}
-	defer backupDB.Close()
-	var integrity string
-	if err := backupDB.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil || !strings.EqualFold(integrity, "ok") {
-		if err == nil {
-			err = fmt.Errorf("integrity_check=%s", integrity)
-		}
+	if err := verifySQLiteIntegrityReadOnly(backupPath); err != nil {
 		return "", fmt.Errorf("validate migration backup: %w", err)
 	}
 	return backupPath, nil
@@ -275,14 +324,54 @@ func (s *Store) PruneMigrationBackups(keepLatest int) (int, error) {
 }
 
 func restoreDatabaseBackup(dbPath, backupPath string) error {
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(dbPath + suffix)
+	if err := verifySQLiteIntegrityReadOnly(backupPath); err != nil {
+		return fmt.Errorf("verify backup before restore: %w", err)
 	}
-	data, err := os.ReadFile(backupPath)
+	src, err := os.Open(backupPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("open backup: %w", err)
 	}
-	return os.WriteFile(dbPath, data, 0o600)
+	defer src.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(dbPath), ".noone-restore-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create restore temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod restore temp file: %w", err)
+	}
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("copy backup to temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync restore temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close restore temp file: %w", err)
+	}
+	if err := verifySQLiteIntegrityReadOnly(tmpPath); err != nil {
+		return fmt.Errorf("verify restored temp copy: %w", err)
+	}
+	if err := os.Rename(tmpPath, dbPath); err != nil {
+		return fmt.Errorf("replace database with backup: %w", err)
+	}
+	cleanup = false
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Remove(dbPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale sidecar %s: %w", suffix, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -329,6 +418,9 @@ func (s *Store) migrate() error {
 			ca_cert_pem TEXT NOT NULL DEFAULT '',
 			custom_header_names TEXT NOT NULL DEFAULT '[]',
 			custom_query_param_names TEXT,
+			custom_headers_json TEXT NOT NULL DEFAULT '{}',
+			custom_query_params_json TEXT NOT NULL DEFAULT '{}',
+			psk_hex TEXT NOT NULL DEFAULT '',
 			credential_ref TEXT NOT NULL,
 			credential_bound INTEGER NOT NULL DEFAULT 1,
 			last_connected_at TEXT,
@@ -392,6 +484,7 @@ func (s *Store) migrate() error {
 		`DROP TABLE IF EXISTS mcp_clients;`,
 		`CREATE TABLE IF NOT EXISTS mcp_config (
 			id INTEGER PRIMARY KEY CHECK(id = 1),
+			token TEXT NOT NULL DEFAULT '',
 			token_hash TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
 			created_at TEXT NOT NULL DEFAULT '',
@@ -426,6 +519,41 @@ func (s *Store) migrate() error {
 			ON activity_log(action, created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_activity_request_id
 			ON activity_log(request_id);`,
+		`CREATE TABLE IF NOT EXISTS http_repeater_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			method TEXT NOT NULL,
+			url TEXT NOT NULL,
+			status_code INTEGER,
+			status_text TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER,
+			body_size INTEGER,
+			error_code TEXT NOT NULL DEFAULT '',
+			draft_json TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_http_repeater_history_site_created
+			ON http_repeater_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS cmd_exec_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			cmd TEXT NOT NULL,
+			cwd_before TEXT NOT NULL DEFAULT '',
+			cwd_after TEXT NOT NULL DEFAULT '',
+			shell TEXT NOT NULL DEFAULT 'auto',
+			encoding TEXT NOT NULL DEFAULT '',
+			exit_code INTEGER,
+			stdout TEXT NOT NULL DEFAULT '',
+			stderr TEXT NOT NULL DEFAULT '',
+			backend TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER,
+			truncated INTEGER NOT NULL DEFAULT 0,
+			timed_out INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_cmd_exec_history_site_created
+			ON cmd_exec_history(site_id, created_at DESC, id DESC);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -444,23 +572,23 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("sites", "custom_header_names", `TEXT NOT NULL DEFAULT '[]'`); err != nil {
 		return err
 	}
-	version, err := s.UserVersion()
-	if err != nil {
+	if err := s.ensureColumn("sites", "custom_headers_json", `TEXT NOT NULL DEFAULT '{}'`); err != nil {
 		return err
 	}
-	if version == 0 {
-		if _, err := s.db.Exec(`PRAGMA user_version = 8`); err != nil {
-			return fmt.Errorf("mark query parameter recovery pending: %w", err)
-		}
+	if err := s.ensureColumn("sites", "custom_query_params_json", `TEXT NOT NULL DEFAULT '{}'`); err != nil {
+		return err
 	}
-	hadQueryColumn := s.hasColumnBeforeMigration("sites", "custom_query_param_names")
+	if err := s.ensureColumn("sites", "psk_hex", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("mcp_config", "token", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("sites", "custom_query_param_names", `TEXT`); err != nil {
 		return err
 	}
-	if version >= 6 && !hadQueryColumn {
-		if _, updateErr := s.db.Exec(`UPDATE sites SET custom_query_param_names = '[]' WHERE custom_query_param_names IS NULL`); updateErr != nil {
-			return updateErr
-		}
+	if _, updateErr := s.db.Exec(`UPDATE sites SET custom_query_param_names = '[]' WHERE custom_query_param_names IS NULL`); updateErr != nil {
+		return updateErr
 	}
 	if err := s.ensureColumn("sites", "traffic_profile_id", `TEXT NOT NULL DEFAULT 'nnep-http-raw-v1'`); err != nil {
 		return err
@@ -510,31 +638,8 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sites_group ON sites(group_id, created_at ASC, id ASC)`); err != nil {
 		return fmt.Errorf("create idx_sites_group: %w", err)
 	}
-	if version == 6 {
-		var pending int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE custom_query_param_names IS NULL`).Scan(&pending); err != nil {
-			return err
-		}
-		if pending == 0 && hadQueryColumn {
-			if _, err := s.db.Exec(`PRAGMA user_version = 8`); err != nil {
-				return fmt.Errorf("advance schema version to 7: %w", err)
-			}
-		} else if pending == 0 {
-			if _, err := s.db.Exec(`PRAGMA user_version = 7`); err != nil {
-				return fmt.Errorf("advance schema version to 7: %w", err)
-			}
-		}
-	}
-	if version == 7 {
-		var pendingMetadata int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE custom_query_param_names IS NULL`).Scan(&pendingMetadata); err != nil {
-			return err
-		}
-		if pendingMetadata == 0 {
-			if _, err := s.db.Exec(`PRAGMA user_version = 8`); err != nil {
-				return fmt.Errorf("advance schema version to 8: %w", err)
-			}
-		}
+	if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
+		return fmt.Errorf("advance schema version to %d: %w", SchemaVersion, err)
 	}
 	return nil
 }
@@ -564,23 +669,6 @@ func (s *Store) ensureColumn(table, column, colDef string) error {
 		return fmt.Errorf("add column %s.%s: %w", table, column, err)
 	}
 	return nil
-}
-
-func (s *Store) hasColumnBeforeMigration(table, column string) bool {
-	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
-	if err != nil {
-		return true
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid, notnull, pk int
-		var name, ctype string
-		var dflt sql.NullString
-		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil && strings.EqualFold(name, column) {
-			return true
-		}
-	}
-	return rows.Err() != nil
 }
 
 // ensureSitesRuntimeSupportsASP upgrades legacy sites tables whose CHECK constraint omitted 'asp'.
@@ -616,6 +704,9 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			ca_cert_pem TEXT NOT NULL DEFAULT '',
 			custom_header_names TEXT NOT NULL DEFAULT '[]',
 			custom_query_param_names TEXT,
+			custom_headers_json TEXT NOT NULL DEFAULT '{}',
+			custom_query_params_json TEXT NOT NULL DEFAULT '{}',
+			psk_hex TEXT NOT NULL DEFAULT '',
 			credential_ref TEXT NOT NULL,
 			credential_bound INTEGER NOT NULL DEFAULT 1,
 			last_connected_at TEXT,
@@ -634,8 +725,8 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived'))
 		);`,
-		`INSERT INTO sites_new (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash)
-			 SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash FROM sites;`,
+		`INSERT INTO sites_new (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash)
+			 SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash FROM sites;`,
 		`DROP TABLE sites;`,
 		`ALTER TABLE sites_new RENAME TO sites;`,
 		`CREATE INDEX IF NOT EXISTS idx_sites_group ON sites(group_id, created_at ASC, id ASC);`,
@@ -646,62 +737,6 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 		}
 	}
 	return tx.Commit()
-}
-
-// SitesMissingQueryParamMetadata identifies legacy sites whose secret keys were
-// not yet persisted in SQLite. Recovery is deliberately done by the service,
-// which owns the SecretStore; the store package never accesses Keychain.
-func (s *Store) SitesMissingQueryParamMetadata() ([]string, error) {
-	var version int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return nil, err
-	}
-	if version >= SchemaVersion {
-		return nil, nil
-	}
-	rows, err := s.db.Query(`SELECT id FROM sites WHERE custom_query_param_names IS NULL ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-func (s *Store) RecoverQueryParamMetadata(ctx context.Context, siteID string, names []string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE sites SET custom_query_param_names = ? WHERE id = ? AND custom_query_param_names IS NULL`,
-		encodeStringSliceJSON(names), siteID)
-	return err
-}
-
-func (s *Store) MarkQueryParamMetadataRecovered() error {
-	ids, err := s.SitesMissingQueryParamMetadata()
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		return fmt.Errorf("site %s still requires query parameter recovery", id)
-	}
-	_, err = s.db.Exec(`PRAGMA user_version = 7`)
-	return err
-}
-
-func (s *Store) MarkSchemaMigrationPending() error {
-	_, err := s.db.Exec(`PRAGMA user_version = 7`)
-	return err
-}
-
-func (s *Store) MarkSchemaMigrationComplete() error {
-	_, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion))
-	return err
 }
 
 // RecoverInterruptedRuns marks any leftover running collection runs as interrupted on startup.
@@ -767,8 +802,13 @@ func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
 
 // ==================== Site Groups ====================
 
-func (s *Store) ListSiteGroups(ctx context.Context) ([]SiteGroup, error) {
-	rows, err := s.db.QueryContext(ctx,
+type sqlQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func listSiteGroups(ctx context.Context, q sqlQuerier) ([]SiteGroup, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT id, name, parent_id, sort_order, is_default, created_at
 		 FROM site_groups
 		 ORDER BY is_default DESC, sort_order ASC, LOWER(name) ASC, created_at ASC, id ASC`,
@@ -788,16 +828,36 @@ func (s *Store) ListSiteGroups(ctx context.Context) ([]SiteGroup, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) GetSiteGroup(ctx context.Context, id string) (*SiteGroup, error) {
-	row := s.db.QueryRowContext(ctx,
+func getSiteGroup(ctx context.Context, q sqlQuerier, id string) (*SiteGroup, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT id, name, parent_id, sort_order, is_default, created_at
 		 FROM site_groups WHERE id = ?`, id,
 	)
 	return scanSiteGroup(row)
 }
 
-func (s *Store) CreateSiteGroup(ctx context.Context, g SiteGroup) error {
-	_, err := s.db.ExecContext(ctx,
+func (s *Store) ListSiteGroups(ctx context.Context) ([]SiteGroup, error) {
+	return listSiteGroups(ctx, s.db)
+}
+
+func (s *Store) GetSiteGroup(ctx context.Context, id string) (*SiteGroup, error) {
+	return getSiteGroup(ctx, s.db, id)
+}
+
+type SiteGroupTx struct {
+	tx *sql.Tx
+}
+
+func (t *SiteGroupTx) List(ctx context.Context) ([]SiteGroup, error) {
+	return listSiteGroups(ctx, t.tx)
+}
+
+func (t *SiteGroupTx) Get(ctx context.Context, id string) (*SiteGroup, error) {
+	return getSiteGroup(ctx, t.tx, id)
+}
+
+func (t *SiteGroupTx) Create(ctx context.Context, g SiteGroup) error {
+	_, err := t.tx.ExecContext(ctx,
 		`INSERT INTO site_groups (id, name, parent_id, sort_order, is_default, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		g.ID, g.Name, g.ParentID, g.SortOrder, boolToInt(g.IsDefault), g.CreatedAt,
@@ -805,8 +865,8 @@ func (s *Store) CreateSiteGroup(ctx context.Context, g SiteGroup) error {
 	return err
 }
 
-func (s *Store) UpdateSiteGroup(ctx context.Context, g SiteGroup) error {
-	res, err := s.db.ExecContext(ctx,
+func (t *SiteGroupTx) Update(ctx context.Context, g SiteGroup) error {
+	res, err := t.tx.ExecContext(ctx,
 		`UPDATE site_groups SET name = ?, parent_id = ?, sort_order = ?
 		 WHERE id = ? AND is_default = 0`,
 		g.Name, g.ParentID, g.SortOrder, g.ID,
@@ -819,6 +879,18 @@ func (s *Store) UpdateSiteGroup(ctx context.Context, g SiteGroup) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) WithSiteGroupTx(ctx context.Context, fn func(tx *SiteGroupTx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(&SiteGroupTx{tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteSiteGroupCascade atomically deletes a non-default group and all descendant subgroups,
@@ -952,9 +1024,32 @@ func decodeStringSliceJSON(raw string) []string {
 	return out
 }
 
+func encodeStringMapJSON(m map[string]string) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func decodeStringMapJSON(raw string) map[string]string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return nil
+	}
+	var out map[string]string
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (s *Store) CreateSite(ctx context.Context, site Site) error {
 	if site.TrafficProfile != nil {
-		if err := site.TrafficProfile.ValidateForStorage(); err != nil {
+		if err := site.TrafficProfile.Validate(); err != nil {
 			return err
 		}
 	}
@@ -994,10 +1089,11 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		site.ID, groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), boolToInt(site.TLSVerify), site.CACertPEM,
 		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
+		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), strings.ToLower(strings.TrimSpace(site.PSKHex)),
 		site.CredentialRef, boolToInt(site.CredentialBound), site.LastConnectedAt, site.LastError, site.CreatedAt, site.ArchivedAt, site.TrafficProfileID, profileJSON, site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash,
 		siteBaseIDHex, site.MountType, capsJSON, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), lifecycleStatus,
 	)
@@ -1008,7 +1104,7 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 // concurrent runtime status updates (last_connected_at, last_error, archived_at).
 func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 	if site.TrafficProfile != nil {
-		if err := site.TrafficProfile.ValidateForStorage(); err != nil {
+		if err := site.TrafficProfile.Validate(); err != nil {
 			return err
 		}
 	}
@@ -1020,10 +1116,25 @@ func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 		site.TrafficProfileID = "nnep-http-raw-v1"
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, custom_header_names = ?, custom_query_param_names = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
+		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
 		 WHERE id = ?`,
 		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth),
-		boolToInt(site.TLSVerify), site.CACertPEM, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
+		boolToInt(site.TLSVerify), site.CACertPEM, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateSitePSKHex(ctx context.Context, siteID, pskHex string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sites SET psk_hex = ? WHERE id = ?`,
+		strings.ToLower(strings.TrimSpace(pskHex)), siteID,
 	)
 	if err != nil {
 		return err
@@ -1171,13 +1282,13 @@ func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]Collection
 
 func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
+		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
 		 FROM sites WHERE id = ?`, id)
 	return scanSite(row)
 }
 
 func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, error) {
-	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
+	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
 	if !includeArchived {
 		q += ` WHERE archived_at IS NULL`
 	}
@@ -1205,13 +1316,14 @@ type rowScanner interface {
 func scanSite(sc rowScanner) (*Site, error) {
 	var st Site
 	var proxyAuth, tlsV, credB int
-	var customHeadersJSON, customQueryParamsJSON string
+	var customHeaderNamesJSON, customQueryParamNamesJSON string
+	var customHeadersMapJSON, customQueryParamsMapJSON string
 	var trafficProfileJSONRaw string
 	var capabilitiesJSONRaw, envTagsJSONRaw string
 	var lastConn, archived sql.NullString
 	err := sc.Scan(
 		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &tlsV, &st.CACertPEM,
-		&customHeadersJSON, &customQueryParamsJSON, &st.CredentialRef, &credB, &lastConn, &st.LastError, &st.CreatedAt, &archived, &st.TrafficProfileID, &trafficProfileJSONRaw, &st.TrafficProfileHash, &st.PendingTrafficHash, &st.DeployedTrafficHash,
+		&customHeaderNamesJSON, &customQueryParamNamesJSON, &customHeadersMapJSON, &customQueryParamsMapJSON, &st.PSKHex, &st.CredentialRef, &credB, &lastConn, &st.LastError, &st.CreatedAt, &archived, &st.TrafficProfileID, &trafficProfileJSONRaw, &st.TrafficProfileHash, &st.PendingTrafficHash, &st.DeployedTrafficHash,
 		&st.SiteBaseIDHex, &st.MountType, &capabilitiesJSONRaw, &st.PreferredStreamMode, &envTagsJSONRaw, &st.LifecycleStatus,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1223,8 +1335,10 @@ func scanSite(sc rowScanner) (*Site, error) {
 	if strings.TrimSpace(st.GroupID) == "" {
 		st.GroupID = DefaultGroupID
 	}
-	st.CustomHeaderNames = decodeStringSliceJSON(customHeadersJSON)
-	st.CustomQueryParamNames = decodeStringSliceJSON(customQueryParamsJSON)
+	st.CustomHeaderNames = decodeStringSliceJSON(customHeaderNamesJSON)
+	st.CustomQueryParamNames = decodeStringSliceJSON(customQueryParamNamesJSON)
+	st.CustomHeaders = decodeStringMapJSON(customHeadersMapJSON)
+	st.CustomQueryParams = decodeStringMapJSON(customQueryParamsMapJSON)
 	st.EnvTags = decodeStringSliceJSON(envTagsJSONRaw)
 	st.ProxyHasAuth = proxyAuth != 0
 	st.TLSVerify = tlsV != 0
@@ -1618,10 +1732,10 @@ func scanSnapshot(sc rowScanner) (*Snapshot, error) {
 
 func (s *Store) GetMCPConfig(ctx context.Context) (*MCPConfig, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT token_hash, status, created_at, rotated_at, last_used_at FROM mcp_config WHERE id = 1`)
+		`SELECT token, token_hash, status, created_at, rotated_at, last_used_at FROM mcp_config WHERE id = 1`)
 	var cfg MCPConfig
 	var rotated, lastUsed sql.NullString
-	err := row.Scan(&cfg.TokenHash, &cfg.Status, &cfg.CreatedAt, &rotated, &lastUsed)
+	err := row.Scan(&cfg.Token, &cfg.TokenHash, &cfg.Status, &cfg.CreatedAt, &rotated, &lastUsed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &MCPConfig{
 			Configured: false,
@@ -1631,7 +1745,7 @@ func (s *Store) GetMCPConfig(ctx context.Context) (*MCPConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.Configured = strings.TrimSpace(cfg.TokenHash) != ""
+	cfg.Configured = strings.TrimSpace(cfg.Token) != "" || strings.TrimSpace(cfg.TokenHash) != ""
 	if rotated.Valid {
 		v := rotated.String
 		cfg.RotatedAt = &v
@@ -1645,20 +1759,21 @@ func (s *Store) GetMCPConfig(ctx context.Context) (*MCPConfig, error) {
 
 func (s *Store) UpsertMCPConfig(ctx context.Context, cfg MCPConfig) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO mcp_config (id, token_hash, status, created_at, rotated_at, last_used_at)
-		 VALUES (1, ?, ?, ?, ?, ?)
+		`INSERT INTO mcp_config (id, token, token_hash, status, created_at, rotated_at, last_used_at)
+		 VALUES (1, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
+		   token = excluded.token,
 		   token_hash = excluded.token_hash,
 		   status = excluded.status,
 		   rotated_at = excluded.rotated_at`,
-		cfg.TokenHash, cfg.Status, cfg.CreatedAt, cfg.RotatedAt, cfg.LastUsedAt,
+		cfg.Token, cfg.TokenHash, cfg.Status, cfg.CreatedAt, cfg.RotatedAt, cfg.LastUsedAt,
 	)
 	return err
 }
 
 func (s *Store) SetMCPConfigStatus(ctx context.Context, status string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE mcp_config SET status = ? WHERE id = 1 AND token_hash <> ''`, status)
+		`UPDATE mcp_config SET status = ? WHERE id = 1 AND (token <> '' OR token_hash <> '')`, status)
 	if err != nil {
 		return err
 	}
@@ -1733,13 +1848,17 @@ func scanMCPSitePermission(sc rowScanner) (*MCPSitePermission, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = json.Unmarshal([]byte(scopesJSON), &p.Scopes)
-	if p.Scopes == nil {
-		p.Scopes = []string{}
+	if err := json.Unmarshal([]byte(scopesJSON), &p.Scopes); err != nil {
+		return nil, fmt.Errorf("invalid mcp_site_permissions scopes_json for site %s: %w", p.SiteID, err)
 	}
-	_ = json.Unmarshal([]byte(rootsJSON), &p.AllowedRoots)
+	if p.Scopes == nil {
+		return nil, fmt.Errorf("invalid mcp_site_permissions scopes_json for site %s: expected JSON array", p.SiteID)
+	}
+	if err := json.Unmarshal([]byte(rootsJSON), &p.AllowedRoots); err != nil {
+		return nil, fmt.Errorf("invalid mcp_site_permissions allowed_roots_json for site %s: %w", p.SiteID, err)
+	}
 	if p.AllowedRoots == nil {
-		p.AllowedRoots = []string{}
+		return nil, fmt.Errorf("invalid mcp_site_permissions allowed_roots_json for site %s: expected JSON array", p.SiteID)
 	}
 	if exp.Valid {
 		v := exp.String
@@ -1797,7 +1916,13 @@ func normalizeSQLiteTimestamp(raw string) string {
 func (s *Store) AppendActivity(ctx context.Context, act ActivityEntry) error {
 	createdAt := normalizeSQLiteTimestamp(act.CreatedAt)
 	detailsJSON := marshalActivityDetails(act.Details)
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO activity_log (id, created_at, actor_type, client_id, request_id, action, target_site_id, target_path, decision, result_code, details_json)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		act.ID, createdAt, act.ActorType, act.ClientID, act.RequestID, act.Action, act.TargetSiteID, act.TargetPath, act.Decision, act.ResultCode, detailsJSON,
@@ -1805,7 +1930,7 @@ func (s *Store) AppendActivity(ctx context.Context, act ActivityEntry) error {
 	if err != nil {
 		return err
 	}
-	_, _ = s.AppendCausalAudit(ctx, CausalAuditEntry{
+	if _, err := appendCausalAuditTx(ctx, tx, CausalAuditEntry{
 		ID:           act.ID,
 		TraceID:      traceIDFromRequestID(act.RequestID, act.ID),
 		CreatedAt:    createdAt,
@@ -1818,8 +1943,10 @@ func (s *Store) AppendActivity(ctx context.Context, act ActivityEntry) error {
 		Decision:     act.Decision,
 		ResultCode:   act.ResultCode,
 		DetailsJSON:  detailsJSON,
-	})
-	return nil
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type ActivityFilter struct {
@@ -1908,12 +2035,7 @@ func scanActivityRows(rows *sql.Rows) ([]ActivityEntry, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) ListActivityFiltered(ctx context.Context, f ActivityFilter) ([]ActivityEntry, error) {
-	limit := f.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	offset := max(f.Offset, 0)
+func (s *Store) queryActivityFiltered(ctx context.Context, f ActivityFilter, limit, offset int) ([]ActivityEntry, error) {
 	whereClause, args := buildActivityWhere(f)
 	args = append(args, limit, offset)
 	q := `SELECT id, created_at, actor_type, client_id, request_id, action, target_site_id, target_path, decision, result_code, details_json
@@ -1926,20 +2048,19 @@ func (s *Store) ListActivityFiltered(ctx context.Context, f ActivityFilter) ([]A
 	return scanActivityRows(rows)
 }
 
+func (s *Store) ListActivityFiltered(ctx context.Context, f ActivityFilter) ([]ActivityEntry, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	return s.queryActivityFiltered(ctx, f, limit, max(f.Offset, 0))
+}
+
 func (s *Store) ListActivityExport(ctx context.Context, f ActivityFilter, maxRows int) ([]ActivityEntry, bool, error) {
 	if maxRows <= 0 {
 		maxRows = 10000
 	}
-	whereClause, args := buildActivityWhere(f)
-	args = append(args, maxRows+1)
-	q := `SELECT id, created_at, actor_type, client_id, request_id, action, target_site_id, target_path, decision, result_code, details_json
-		 FROM activity_log WHERE ` + whereClause + ` ORDER BY created_at DESC, id DESC LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	items, err := scanActivityRows(rows)
+	items, err := s.queryActivityFiltered(ctx, f, maxRows+1, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1966,10 +2087,6 @@ func (s *Store) ListActivityActions(ctx context.Context) ([]string, error) {
 		}
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) ListActivity(ctx context.Context, limit int) ([]ActivityEntry, error) {
-	return s.ListActivityFiltered(ctx, ActivityFilter{Limit: limit})
 }
 
 func boolToInt(b bool) int {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Add01Icon,
@@ -11,7 +11,7 @@ import {
 
 import { EmptyState } from '@/components/empty/EmptyState';
 import { Button } from '@/components/ui/button';
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -64,6 +64,59 @@ interface Props {
   onResetToLastValidJSON: () => void;
 }
 
+function deriveTemplateAnchors(template: string): { left: string; right: string } | null {
+  const parts = template.split('{{payload}}');
+  if (parts.length !== 2) return null;
+  let left = parts[0];
+  let right = parts[1];
+  const lastClose = left.lastIndexOf('}}');
+  if (lastClose >= 0) left = left.slice(lastClose + 2);
+  const nextOpen = right.indexOf('{{');
+  if (nextOpen >= 0) right = right.slice(0, nextOpen);
+  return { left, right };
+}
+
+function validateTemplateCarrier(
+  template: string | undefined,
+  leftAnchor: string | undefined,
+  rightAnchor: string | undefined
+): { templateErr: boolean; leftErr: boolean; rightErr: boolean } {
+  const raw = template || '';
+  const derived = deriveTemplateAnchors(raw);
+  if (!derived) {
+    return { templateErr: true, leftErr: false, rightErr: false };
+  }
+  const left = leftAnchor || '';
+  const right = rightAnchor || '';
+  const leftErr = left.includes('{{') || (left !== '' && !derived.left.endsWith(left));
+  const rightErr = right.includes('{{') || (right !== '' && !derived.right.startsWith(right));
+  return { templateErr: false, leftErr, rightErr };
+}
+
+function updateTemplateWithAnchorSync(
+  carrier: TrafficProfile['request']['carrier'],
+  nextTemplate: string
+): TrafficProfile['request']['carrier'] {
+  const prevDerived = deriveTemplateAnchors(carrier.template || '');
+  const nextDerived = deriveTemplateAnchors(nextTemplate);
+  let nextLeft = carrier.left_anchor || '';
+  let nextRight = carrier.right_anchor || '';
+  if (nextDerived) {
+    if (!nextLeft || (prevDerived && nextLeft === prevDerived.left)) {
+      nextLeft = nextDerived.left;
+    }
+    if (!nextRight || (prevDerived && nextRight === prevDerived.right)) {
+      nextRight = nextDerived.right;
+    }
+  }
+  return {
+    ...carrier,
+    template: nextTemplate,
+    left_anchor: nextLeft,
+    right_anchor: nextRight,
+  };
+}
+
 export const TrafficProfileEditorFields: React.FC<Props> = ({
   profile,
   rawJSON,
@@ -80,6 +133,13 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const [showFallback, setShowFallback] = useState(false);
+  const previewBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!preview) return;
+    previewBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    previewBoxRef.current?.focus({ preventScroll: true });
+  }, [preview]);
 
   const effectiveProtocol: TrafficProfileProtocol =
     protocolMode || effectiveTrafficProtocol(profile);
@@ -367,68 +427,94 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             )}
           </div>
 
-          {reqCarrierType === 'template' && (
-            <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
-              <Field>
-                <FieldLabel>{t('tp.req_template')}</FieldLabel>
-                <Textarea
-                  data-testid="tp-req-template"
-                  className="min-h-16 font-mono text-[11px]"
-                  disabled={readOnly}
-                  value={profile.request.carrier.template || ''}
-                  onChange={(e) =>
-                    updateStructured((cur) => ({
-                      ...cur,
-                      request: {
-                        ...cur.request,
-                        carrier: { ...cur.request.carrier, template: e.target.value },
-                      },
-                    }))
-                  }
-                  placeholder='{"payload":"{{payload}}"}'
-                />
-                <span className="text-[10px] text-muted-foreground">{t('tp.template_hint')}</span>
-              </Field>
-              <div className="grid grid-cols-2 gap-2">
-                <Field>
-                  <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
-                  <Input
-                    data-testid="tp-req-left-anchor"
-                    className="h-7 font-mono text-[11px]"
-                    disabled={readOnly}
-                    value={profile.request.carrier.left_anchor || ''}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        request: {
-                          ...cur.request,
-                          carrier: { ...cur.request.carrier, left_anchor: e.target.value },
-                        },
-                      }))
-                    }
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
-                  <Input
-                    data-testid="tp-req-right-anchor"
-                    className="h-7 font-mono text-[11px]"
-                    disabled={readOnly}
-                    value={profile.request.carrier.right_anchor || ''}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        request: {
-                          ...cur.request,
-                          carrier: { ...cur.request.carrier, right_anchor: e.target.value },
-                        },
-                      }))
-                    }
-                  />
-                </Field>
-              </div>
-            </div>
-          )}
+          {reqCarrierType === 'template' &&
+            (() => {
+              const reqTplCheck = validateTemplateCarrier(
+                profile.request.carrier.template,
+                profile.request.carrier.left_anchor,
+                profile.request.carrier.right_anchor
+              );
+              return (
+                <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
+                  <Field>
+                    <FieldLabel>{t('tp.req_template')}</FieldLabel>
+                    <Textarea
+                      data-testid="tp-req-template"
+                      className="min-h-16 font-mono text-[11px]"
+                      disabled={readOnly}
+                      aria-invalid={reqTplCheck.templateErr || undefined}
+                      value={profile.request.carrier.template || ''}
+                      onChange={(e) =>
+                        updateStructured((cur) => ({
+                          ...cur,
+                          request: {
+                            ...cur.request,
+                            carrier: updateTemplateWithAnchorSync(
+                              cur.request.carrier,
+                              e.target.value
+                            ),
+                          },
+                        }))
+                      }
+                      placeholder='{"payload":"{{payload}}"}'
+                    />
+                    {reqTplCheck.templateErr ? (
+                      <FieldError>{t('tp.template_placeholder_error')}</FieldError>
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground">
+                        {t('tp.template_hint')}
+                      </span>
+                    )}
+                  </Field>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Field>
+                      <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
+                      <Input
+                        data-testid="tp-req-left-anchor"
+                        className="h-7 font-mono text-[11px]"
+                        disabled={readOnly}
+                        aria-invalid={reqTplCheck.leftErr || undefined}
+                        value={profile.request.carrier.left_anchor || ''}
+                        onChange={(e) =>
+                          updateStructured((cur) => ({
+                            ...cur,
+                            request: {
+                              ...cur.request,
+                              carrier: { ...cur.request.carrier, left_anchor: e.target.value },
+                            },
+                          }))
+                        }
+                      />
+                      {reqTplCheck.leftErr && (
+                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                      )}
+                    </Field>
+                    <Field>
+                      <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
+                      <Input
+                        data-testid="tp-req-right-anchor"
+                        className="h-7 font-mono text-[11px]"
+                        disabled={readOnly}
+                        aria-invalid={reqTplCheck.rightErr || undefined}
+                        value={profile.request.carrier.right_anchor || ''}
+                        onChange={(e) =>
+                          updateStructured((cur) => ({
+                            ...cur,
+                            request: {
+                              ...cur.request,
+                              carrier: { ...cur.request.carrier, right_anchor: e.target.value },
+                            },
+                          }))
+                        }
+                      />
+                      {reqTplCheck.rightErr && (
+                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                      )}
+                    </Field>
+                  </div>
+                </div>
+              );
+            })()}
 
           {/* Response Spec */}
           <div className="grid grid-cols-1 gap-3 border-t border-border/50 pt-2 sm:grid-cols-2">
@@ -565,68 +651,94 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             )}
           </div>
 
-          {respCarrierType === 'template' && (
-            <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
-              <Field>
-                <FieldLabel>{t('tp.resp_template')}</FieldLabel>
-                <Textarea
-                  data-testid="tp-resp-template"
-                  className="min-h-16 font-mono text-[11px]"
-                  disabled={readOnly}
-                  value={profile.response.carrier.template || ''}
-                  onChange={(e) =>
-                    updateStructured((cur) => ({
-                      ...cur,
-                      response: {
-                        ...cur.response,
-                        carrier: { ...cur.response.carrier, template: e.target.value },
-                      },
-                    }))
-                  }
-                  placeholder='{"result":"{{payload}}"}'
-                />
-                <span className="text-[10px] text-muted-foreground">{t('tp.template_hint')}</span>
-              </Field>
-              <div className="grid grid-cols-2 gap-2">
-                <Field>
-                  <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
-                  <Input
-                    data-testid="tp-resp-left-anchor"
-                    className="h-7 font-mono text-[11px]"
-                    disabled={readOnly}
-                    value={profile.response.carrier.left_anchor || ''}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        response: {
-                          ...cur.response,
-                          carrier: { ...cur.response.carrier, left_anchor: e.target.value },
-                        },
-                      }))
-                    }
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
-                  <Input
-                    data-testid="tp-resp-right-anchor"
-                    className="h-7 font-mono text-[11px]"
-                    disabled={readOnly}
-                    value={profile.response.carrier.right_anchor || ''}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        response: {
-                          ...cur.response,
-                          carrier: { ...cur.response.carrier, right_anchor: e.target.value },
-                        },
-                      }))
-                    }
-                  />
-                </Field>
-              </div>
-            </div>
-          )}
+          {respCarrierType === 'template' &&
+            (() => {
+              const respTplCheck = validateTemplateCarrier(
+                profile.response.carrier.template,
+                profile.response.carrier.left_anchor,
+                profile.response.carrier.right_anchor
+              );
+              return (
+                <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
+                  <Field>
+                    <FieldLabel>{t('tp.resp_template')}</FieldLabel>
+                    <Textarea
+                      data-testid="tp-resp-template"
+                      className="min-h-16 font-mono text-[11px]"
+                      disabled={readOnly}
+                      aria-invalid={respTplCheck.templateErr || undefined}
+                      value={profile.response.carrier.template || ''}
+                      onChange={(e) =>
+                        updateStructured((cur) => ({
+                          ...cur,
+                          response: {
+                            ...cur.response,
+                            carrier: updateTemplateWithAnchorSync(
+                              cur.response.carrier,
+                              e.target.value
+                            ),
+                          },
+                        }))
+                      }
+                      placeholder='{"result":"{{payload}}"}'
+                    />
+                    {respTplCheck.templateErr ? (
+                      <FieldError>{t('tp.template_placeholder_error')}</FieldError>
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground">
+                        {t('tp.template_hint')}
+                      </span>
+                    )}
+                  </Field>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Field>
+                      <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
+                      <Input
+                        data-testid="tp-resp-left-anchor"
+                        className="h-7 font-mono text-[11px]"
+                        disabled={readOnly}
+                        aria-invalid={respTplCheck.leftErr || undefined}
+                        value={profile.response.carrier.left_anchor || ''}
+                        onChange={(e) =>
+                          updateStructured((cur) => ({
+                            ...cur,
+                            response: {
+                              ...cur.response,
+                              carrier: { ...cur.response.carrier, left_anchor: e.target.value },
+                            },
+                          }))
+                        }
+                      />
+                      {respTplCheck.leftErr && (
+                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                      )}
+                    </Field>
+                    <Field>
+                      <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
+                      <Input
+                        data-testid="tp-resp-right-anchor"
+                        className="h-7 font-mono text-[11px]"
+                        disabled={readOnly}
+                        aria-invalid={respTplCheck.rightErr || undefined}
+                        value={profile.response.carrier.right_anchor || ''}
+                        onChange={(e) =>
+                          updateStructured((cur) => ({
+                            ...cur,
+                            response: {
+                              ...cur.response,
+                              carrier: { ...cur.response.carrier, right_anchor: e.target.value },
+                            },
+                          }))
+                        }
+                      />
+                      {respTplCheck.rightErr && (
+                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                      )}
+                    </Field>
+                  </div>
+                </div>
+              );
+            })()}
 
           {/* Entry Gate Rules (Match Rules) */}
           <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
@@ -855,7 +967,12 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </span>
         )}
         {preview && (
-          <div className="flex flex-col gap-2 pt-1" data-testid="traffic-profile-preview-box">
+          <div
+            ref={previewBoxRef}
+            tabIndex={-1}
+            className="flex flex-col gap-2 pt-1 outline-none"
+            data-testid="traffic-profile-preview-box"
+          >
             <div className="text-[10px] font-semibold text-foreground">
               {t('tp.preview_run_result')}
             </div>

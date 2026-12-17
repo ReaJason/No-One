@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/assets"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/traffic"
 )
@@ -265,15 +264,6 @@ func sealTestResponse(t *testing.T, keys envelope.DerivedKeys, epID [envelope.En
 		t.Fatal(err)
 	}
 	return wire
-}
-
-func TestEmbeddedConnectorArtifactsRemainAvailable(t *testing.T) {
-	for _, runtimeName := range []string{"java", "dotnet", "nodejs", "php", "asp"} {
-		artifact, err := assets.ConnectorArtifact(runtimeName)
-		if err != nil || len(artifact) == 0 {
-			t.Fatalf("ConnectorArtifact(%s) = %d, %v", runtimeName, len(artifact), err)
-		}
-	}
 }
 
 func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {

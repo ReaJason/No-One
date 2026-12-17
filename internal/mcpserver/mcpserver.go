@@ -17,7 +17,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
-	"noone/internal/comm/carrier"
 	"noone/internal/comm/handshake"
 	"noone/internal/store"
 )
@@ -38,9 +37,11 @@ type Server struct {
 	mu             sync.Mutex
 	srv            *http.Server
 	ln             net.Listener
+	done           chan struct{}
 	addr           string
 	configuredAddr string
 	running        bool
+	stopping       bool
 }
 
 func New(appSvc *app.Service) *Server {
@@ -59,7 +60,7 @@ func (s *Server) SetConfiguredAddr(addr string) {
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.running {
+	if !s.running || s.stopping {
 		return Status{Running: false, Address: s.addr, ConfiguredAddr: s.configuredAddr}
 	}
 	return Status{
@@ -71,7 +72,18 @@ func (s *Server) Status() Status {
 }
 
 func (s *Server) Start(addr string) (Status, error) {
-	s.mu.Lock()
+	for {
+		s.mu.Lock()
+		if s.stopping {
+			done := s.done
+			s.mu.Unlock()
+			if done != nil {
+				<-done
+			}
+			continue
+		}
+		break
+	}
 	defer s.mu.Unlock()
 	if s.running {
 		return Status{
@@ -108,18 +120,23 @@ func (s *Server) Start(addr string) (Status, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	done := make(chan struct{})
 	s.ln = ln
 	s.srv = httpSrv
+	s.done = done
 	s.addr = ln.Addr().String()
 	s.running = true
+	s.stopping = false
 
 	go func() {
+		defer close(done)
 		_ = httpSrv.Serve(ln)
 		s.mu.Lock()
-		if s.srv == httpSrv {
+		if s.srv == httpSrv && !s.stopping {
 			s.running = false
 			s.srv = nil
 			s.ln = nil
+			s.done = nil
 		}
 		s.mu.Unlock()
 	}()
@@ -134,20 +151,49 @@ func (s *Server) Start(addr string) (Status, error) {
 
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
-	if !s.running {
+	if !s.running && !s.stopping {
 		s.mu.Unlock()
 		return nil
 	}
+	if s.stopping {
+		done := s.done
+		s.mu.Unlock()
+		if done == nil {
+			return nil
+		}
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	srv := s.srv
-	s.srv = nil
-	s.ln = nil
-	s.running = false
+	done := s.done
+	s.stopping = true
 	s.mu.Unlock()
 
+	var shutdownErr error
 	if srv != nil {
-		return srv.Shutdown(ctx)
+		shutdownErr = srv.Shutdown(ctx)
+		if shutdownErr != nil {
+			_ = srv.Close()
+		}
 	}
-	return nil
+	if done != nil {
+		<-done
+	}
+
+	s.mu.Lock()
+	if s.srv == srv {
+		s.running = false
+		s.stopping = false
+		s.srv = nil
+		s.ln = nil
+		s.done = nil
+	}
+	s.mu.Unlock()
+	return shutdownErr
 }
 
 func (s *Server) Handler() http.Handler {
@@ -435,7 +481,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 
 	filtered := make([]ToolSpec, 0, len(allSpecs))
 	for _, spec := range allSpecs {
-		if (spec.Category == "file_read" || spec.Category == "file_write") && !allowFiles {
+		if (spec.Category == "file_read" || spec.Category == "file_write" || spec.Category == "cmd_exec") && !allowFiles {
 			continue
 		}
 		if (spec.Name == "upgrade_site_transport" || spec.Name == "downgrade_site_transport") && !allowTransport {
@@ -492,7 +538,7 @@ func (s *Server) authorizePluginTool(ctx context.Context, actor app.Actor, toolN
 			"error_code":    code,
 			"error_message": msg,
 		},
-		HighRisk: requiredScope == app.ScopeFileWrite,
+		HighRisk: app.IsHighRiskMCPScope(requiredScope),
 	})
 	return nil, &mcp.CallToolResult{
 		IsError: true,
@@ -505,17 +551,6 @@ func errToolResult(err error) *mcp.CallToolResult {
 		IsError: true,
 		Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
 	}
-}
-
-func redactEndpoint(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme == "" {
-		return ""
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
 }
 
 func (s *Server) enrichMCPSite(ctx context.Context, st store.Site) map[string]any {
@@ -565,12 +600,16 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 		"group_id":                 st.GroupID,
 		"name":                     st.Name,
 		"runtime":                  st.Runtime,
-		"endpoint":                 redactEndpoint(st.Endpoint),
-		"proxy_url":                carrier.RedactProxyURL(st.ProxyURL),
+		"endpoint":                 st.Endpoint,
+		"proxy_url":                st.ProxyURL,
 		"proxy_has_auth":           st.ProxyHasAuth,
 		"tls_verify":               st.TLSVerify,
 		"has_custom_ca":            st.CACertPEM != "",
+		"ca_cert_pem":              st.CACertPEM,
+		"psk_hex":                  st.PSKHex,
+		"custom_headers":           st.CustomHeaders,
 		"custom_header_names":      st.CustomHeaderNames,
+		"custom_query_params":      st.CustomQueryParams,
 		"custom_query_param_names": st.CustomQueryParamNames,
 		"traffic_profile_id":       st.TrafficProfileID,
 		"traffic_profile_hash":     st.TrafficProfileHash,
@@ -602,9 +641,22 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 }
 
 func projectedToolsForSite(st store.Site, activeTransport string) []string {
-	tools := []string{"connect_site", "check_connection", "collect_snapshot", "scan_risk_ports", "inspect_process_ports", "list_snapshots", "get_snapshot"}
+	tools := []string{
+		"connect_site",
+		"check_connection",
+		"collect_snapshot",
+		"scan_risk_ports",
+		"inspect_process_ports",
+		"send_http_request",
+		"list_snapshots",
+		"get_snapshot",
+		"list_plugins",
+		"load_plugin",
+		"exec_plugin",
+		"unload_plugin",
+	}
 	if st.Runtime != "asp" {
-		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete")
+		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "exec_command")
 	}
 	if siteSupportsTransportControl(st, activeTransport) {
 		tools = append(tools, "upgrade_site_transport", "downgrade_site_transport")

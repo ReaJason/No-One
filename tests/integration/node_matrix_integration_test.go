@@ -9,25 +9,27 @@ import (
 
 var (
 	node16PluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "node16-universal",
-		assets.PluginIDFsManager:   "node16-universal",
-		assets.PluginIDCmdExec:     "node16-universal",
-		assets.PluginIDPortScan:    "node16-universal",
-		assets.PluginIDProcNet:     "node16-universal",
+		assets.PluginIDDiagSysInfo:  "node16-universal",
+		assets.PluginIDFsManager:    "node16-universal",
+		assets.PluginIDCmdExec:      "node16-universal",
+		assets.PluginIDPortScan:     "node16-universal",
+		assets.PluginIDProcNet:      "node16-universal",
+		assets.PluginIDHttpRepeater: "node16-universal",
 	}
 	node20LinuxPluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "node16-universal",
-		assets.PluginIDFsManager:   "node20-unix",
-		assets.PluginIDCmdExec:     "node20-unix",
-		assets.PluginIDPortScan:    "node20-universal",
-		assets.PluginIDProcNet:     "node20-linux",
+		assets.PluginIDDiagSysInfo:  "node16-universal",
+		assets.PluginIDFsManager:    "node20-unix",
+		assets.PluginIDCmdExec:      "node20-unix",
+		assets.PluginIDPortScan:     "node16-universal",
+		assets.PluginIDProcNet:      "node20-linux",
+		assets.PluginIDHttpRepeater: "node16-universal",
 	}
 )
 
 // Official Docker Hub library/node images across supported Node.js major lines (16–24) and
 // both Debian (glibc + bash) and Alpine (musl + ash) base distributions.
 // Representative targets per plugin variant tier (16 -> node16-universal, 20 & 22-alpine -> node20-*)
-// additionally execute the full 5-plugin action, stream transfer, and lifecycle suite.
+// additionally execute the full 6-plugin action, stream transfer, and lifecycle suite.
 var nodeTargets = []nodeMatrixTarget{
 	{version: "16", image: "node:16-bullseye-slim", nodePrefix: "v16.", major: 16, hasBash: true, fullPlugins: true, expectedPluginVariants: node16PluginVariants},
 	{version: "18", image: "node:18-bookworm-slim", nodePrefix: "v18.", major: 18, hasBash: true, expectedPluginVariants: node16PluginVariants},

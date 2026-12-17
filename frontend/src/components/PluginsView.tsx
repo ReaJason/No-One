@@ -316,6 +316,11 @@ export const PluginsView: React.FC<Props> = ({
       ]);
     } else if (id === 'sys.proc_net') {
       setInvokeArgs([{ id: 1, key: 'm', value: 'all' }]);
+    } else if (id === 'net.http_repeater') {
+      setInvokeArgs([
+        { id: 1, key: 'm', value: 'GET' },
+        { id: 2, key: 'u', value: 'http://127.0.0.1:80/' },
+      ]);
     } else {
       setInvokeArgs([{ id: 1, key: '', value: '' }]);
     }

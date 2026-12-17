@@ -36,9 +36,9 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/mcpserver"
 	"noone/internal/scriptgen"
-	"noone/internal/secrets"
 	"noone/internal/store"
 	"noone/internal/webapi"
 )
@@ -157,15 +157,10 @@ func checkLabReachable(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
-func openTestService(t *testing.T, wsDir string, pingT, collectT, fileT time.Duration) (*app.Service, secrets.Store) {
+func openTestService(t *testing.T, wsDir string, pingT, collectT, fileT time.Duration) *app.Service {
 	t.Helper()
-	sec, err := secrets.NewFileStore(filepath.Join(wsDir, "keyring"))
-	if err != nil {
-		t.Fatalf("new file store: %v", err)
-	}
 	svc, err := app.Open(app.Options{
 		WorkspaceDir:   wsDir,
-		SecretStore:    sec,
 		PingTimeout:    pingT,
 		CollectTimeout: collectT,
 		FileTimeout:    fileT,
@@ -173,7 +168,7 @@ func openTestService(t *testing.T, wsDir string, pingT, collectT, fileT time.Dur
 	if err != nil {
 		t.Fatalf("open app service: %v", err)
 	}
-	return svc, sec
+	return svc
 }
 
 // TestFullMVPLifecycle executes Groups A, B (all 4 runtimes), C (Streamable HTTP MCP), and D against the live Docker lab.
@@ -192,11 +187,11 @@ func TestFullMVPLifecycle(t *testing.T) {
 	otherCACertPEM := readFileStr(t, filepath.Join(root, "lab", "certs", "generated", "other-ca.crt"))
 
 	wsDir := t.TempDir()
-	svc, secStore := openTestService(t, wsDir, 10*time.Second, 30*time.Second, 30*time.Second)
+	svc := openTestService(t, wsDir, 10*time.Second, 30*time.Second, 30*time.Second)
 
 	// ==================== GROUP A: Script Generation, Deployment, Connection & Diagnostics ====================
 
-	// A01: Register 4 sites (P=PHP HTTP, J=Java HTTPS, D=.NET HTTPS, N=Node HTTP) and verify persistence across restart + zero PSK in DB
+	// A01: Register 4 sites (P=PHP HTTP, J=Java HTTPS, D=.NET HTTPS, N=Node HTTP) and verify persistence across restart
 	siteP, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Site-P-PHP", Runtime: "php"})
 	if err != nil {
 		t.Fatalf("A01 create P: %v", err)
@@ -214,21 +209,11 @@ func TestFullMVPLifecycle(t *testing.T) {
 		t.Fatalf("A01 create N: %v", err)
 	}
 
-	// Capture synthetic PSKs to assert zero leak in SQLite & exports
-	var pskHexes []string
-	for _, st := range []*store.Site{siteP, siteJ, siteD, siteN} {
-		raw, err := secStore.Get(st.CredentialRef)
-		if err != nil {
-			t.Fatalf("get psk for %s: %v", st.Name, err)
-		}
-		pskHexes = append(pskHexes, hex.EncodeToString(raw))
-	}
-
 	// Restart workspace before deployment (A01)
 	if err := svc.Close(); err != nil {
 		t.Fatalf("close svc: %v", err)
 	}
-	svc, secStore = openTestService(t, wsDir, 10*time.Second, 30*time.Second, 30*time.Second)
+	svc = openTestService(t, wsDir, 10*time.Second, 30*time.Second, 30*time.Second)
 	defer svc.Close()
 
 	sitesAfterRestart, err := svc.ListSites(ctx, true)
@@ -239,16 +224,8 @@ func TestFullMVPLifecycle(t *testing.T) {
 		if st.LastConnectedAt != nil {
 			t.Fatalf("A01 site %s should have nil last_connected_at before deploy", st.Name)
 		}
-	}
-
-	// Verify zero PSK leak in SQLite DB
-	dbRaw, err := os.ReadFile(svc.DBPath())
-	if err != nil {
-		t.Fatalf("read db bytes: %v", err)
-	}
-	for _, h := range pskHexes {
-		if bytes.Contains(dbRaw, []byte(h)) {
-			t.Fatalf("A01 SECURITY VIOLATION: PSK leaked into SQLite database!")
+		if len(st.PSKHex) != 64 {
+			t.Fatalf("A01 site %s missing persisted psk_hex", st.Name)
 		}
 	}
 
@@ -339,9 +316,13 @@ func TestFullMVPLifecycle(t *testing.T) {
 	}
 
 	t.Run("A03_BufferingProxyHTTPDuplex", func(t *testing.T) {
-		nodePSK, err := secStore.Get(siteN.CredentialRef)
+		nodeSite, err := svc.GetSite(ctx, siteN.ID)
 		if err != nil {
-			t.Fatalf("get Node PSK: %v", err)
+			t.Fatalf("get Node site: %v", err)
+		}
+		nodePSK, err := hex.DecodeString(nodeSite.PSKHex)
+		if err != nil || len(nodePSK) != 32 {
+			t.Fatalf("decode Node PSK: %v", err)
 		}
 		baseIDRaw, err := hex.DecodeString(genN1.SiteBaseIDHex)
 		if err != nil || len(baseIDRaw) != envelope.SiteBaseIDSize {
@@ -419,8 +400,8 @@ func TestFullMVPLifecycle(t *testing.T) {
 			Name: "J-BadCA", Runtime: "java", Endpoint: epJCA, TLSVerify: true, CACertPEM: otherCACertPEM,
 		})
 		// Bind J's PSK so TLS is the only difference
-		jPSK, _ := secStore.Get(siteJ.CredentialRef)
-		_ = svc.SetSitePSKHex(ctx, sBadCA.ID, hex.EncodeToString(jPSK))
+		jSite, _ := svc.GetSite(ctx, siteJ.ID)
+		_ = svc.SetSitePSKHex(ctx, sBadCA.ID, jSite.PSKHex)
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sBadCA.ID)
 		if !errors.As(err, &te) || te.Code != carrier.TransportErrTLSVerifyFailed {
 			t.Fatalf("expected tls_verify_failed with mismatched CA, got %v", err)
@@ -460,7 +441,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		}))
 		defer slowSrv.Close()
 		fastWS := t.TempDir()
-		fastSvc, _ := openTestService(t, fastWS, 400*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond)
+		fastSvc := openTestService(t, fastWS, 400*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond)
 		defer fastSvc.Close()
 		sSlow, _ := fastSvc.CreateSite(ctx, app.CreateSiteInput{Name: "Slow", Runtime: "php", Endpoint: slowSrv.URL})
 		_, _, err = fastSvc.CollectSnapshot(ctx, app.AdminActor(), sSlow.ID, "")
@@ -516,10 +497,6 @@ func TestFullMVPLifecycle(t *testing.T) {
 		}
 		// Deploy rotated script -> P connects again and other sites unaffected!
 		deployScriptToLab(t, root, genPRot)
-		// Track rotated PSK too so D01 leak scan verifies BOTH old and new PSKs!
-		if newRaw, gerr := secStore.Get(siteP.CredentialRef); gerr == nil {
-			pskHexes = append(pskHexes, hex.EncodeToString(newRaw))
-		}
 		if _, err := svc.CheckConnection(ctx, app.AdminActor(), siteP.ID); err != nil {
 			t.Fatalf("connecting after redeploying rotated script failed: %v", err)
 		}
@@ -611,7 +588,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		defer barrierSrv.Close()
 
 		cWS := t.TempDir()
-		cSvc, _ := openTestService(t, cWS, 5*time.Second, 5*time.Second, 5*time.Second)
+		cSvc := openTestService(t, cWS, 5*time.Second, 5*time.Second, 5*time.Second)
 		s1, _ := cSvc.CreateSite(ctx, app.CreateSiteInput{Name: "Barrier1", Runtime: "php", Endpoint: barrierSrv.URL})
 
 		var wg sync.WaitGroup
@@ -642,7 +619,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 		}
 		_ = cSvc.Close()
 
-		cSvc2, _ := openTestService(t, cWS, 5*time.Second, 5*time.Second, 5*time.Second)
+		cSvc2 := openTestService(t, cWS, 5*time.Second, 5*time.Second, 5*time.Second)
 		defer cSvc2.Close()
 		run, err := cSvc2.Store().GetRun(ctx, "run_crashed_sim")
 		if err != nil || run.Status != "interrupted" {
@@ -661,8 +638,8 @@ func TestFullMVPLifecycle(t *testing.T) {
 
 		newEp := newSrv.URL
 		sCopy, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "ArchTest", Runtime: "php", Endpoint: epP})
-		pPSK, _ := secStore.Get(siteP.CredentialRef)
-		_ = svc.SetSitePSKHex(ctx, sCopy.ID, hex.EncodeToString(pPSK))
+		pSite, _ := svc.GetSite(ctx, siteP.ID)
+		_ = svc.SetSitePSKHex(ctx, sCopy.ID, pSite.PSKHex)
 		if _, err := svc.ConnectSite(ctx, app.AdminActor(), sCopy.ID); err != nil {
 			t.Fatalf("connect ArchTest: %v", err)
 		}
@@ -1020,6 +997,61 @@ func TestFullMVPLifecycle(t *testing.T) {
 			if failCmd.ExitCode != 7 {
 				t.Fatalf("B08 expected exit_code=7, got %+v", failCmd)
 			}
+
+			// B09: HTTP Repeater plugin across all 4 runtimes (HTTP JSON, 302 no-follow, self-signed HTTPS skip-verify)
+			repGET, err := svc.SendHTTPRequest(ctx, app.AdminActor(), st.ID, httprepeater.SendRequest{
+				Method: "GET",
+				URL:    "http://lab-nginx:8089/business-only",
+				QueryParams: []httprepeater.KeyValue{
+					{Key: "from", Value: st.Runtime, Enabled: true},
+					{Key: "skip", Value: "1", Enabled: false},
+				},
+				Headers: []httprepeater.KeyValue{
+					{Key: "X-NoOne-Lab", Value: st.Runtime, Enabled: true},
+				},
+				Auth: httprepeater.AuthConfig{
+					Type:  "bearer",
+					Token: "lab-token",
+				},
+				TimeoutMS:    5000,
+				InsecureTLS:  new(false),
+				MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+			})
+			if err != nil {
+				t.Fatalf("B09 SendHTTPRequest(HTTP) failed: %v", err)
+			}
+			if repGET.StatusCode != http.StatusOK || !strings.Contains(repGET.BodyText, `"business_ok":true`) {
+				t.Fatalf("B09 unexpected HTTP repeater response: status=%d body=%q", repGET.StatusCode, repGET.BodyText)
+			}
+
+			repRedir, err := svc.SendHTTPRequest(ctx, app.AdminActor(), st.ID, httprepeater.SendRequest{
+				Method:          "GET",
+				URL:             "http://lab-nginx:8089/redirect",
+				FollowRedirects: false,
+				TimeoutMS:       5000,
+				InsecureTLS:     new(false),
+				MaxBodyBytes:    httprepeater.DefaultMaxBodyBytes,
+			})
+			if err != nil {
+				t.Fatalf("B09 SendHTTPRequest(redirect no-follow) failed: %v", err)
+			}
+			if repRedir.StatusCode != http.StatusFound {
+				t.Fatalf("B09 expected 302 without following redirect, got %d", repRedir.StatusCode)
+			}
+
+			repHTTPS, err := svc.SendHTTPRequest(ctx, app.AdminActor(), st.ID, httprepeater.SendRequest{
+				Method:       "GET",
+				URL:          "https://lab-nginx:8443/",
+				InsecureTLS:  new(true),
+				TimeoutMS:    5000,
+				MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+			})
+			if err != nil {
+				t.Fatalf("B09 SendHTTPRequest(HTTPS insecure_tls=true) failed: %v", err)
+			}
+			if repHTTPS.StatusCode != http.StatusOK || !strings.Contains(repHTTPS.BodyText, `"business_ok":true`) {
+				t.Fatalf("B09 unexpected HTTPS repeater response: status=%d body=%q", repHTTPS.StatusCode, repHTTPS.BodyText)
+			}
 		})
 	}
 
@@ -1039,11 +1071,11 @@ func TestFullMVPLifecycle(t *testing.T) {
 	}
 
 	// Configure per-site plugin authorizations:
-	// - Site P: file:read + file:write restricted to /sandbox
+	// - Site P: diag:read + file:read + file:write restricted to /sandbox
 	// - Site J: file:read only (no file:write)
 	// - Site D / Site N: NO plugin permissions (default denied)
 	if _, err := svc.SetMCPSitePermission(ctx, siteP.ID, app.MCPSitePermissionInput{
-		Scopes:       []string{app.ScopeFileRead, app.ScopeFileWrite},
+		Scopes:       []string{app.ScopeDiagRead, app.ScopeFileRead, app.ScopeFileWrite},
 		AllowedRoots: []string{"/sandbox"},
 	}); err != nil {
 		t.Fatalf("authorize P: %v", err)
@@ -1206,13 +1238,13 @@ func TestFullMVPLifecycle(t *testing.T) {
 			Name: "collect_snapshot", Arguments: map[string]any{"site_id": siteP.ID, "idempotency_key": idemKey},
 		})
 		if err != nil || c1.IsError {
-			t.Fatalf("collect_snapshot(1) failed: %v %+v", err, c1)
+			t.Fatalf("collect_snapshot(1) failed: %v %s", err, extractToolText(c1))
 		}
 		c2, err := sess.CallTool(ctx, &mcp.CallToolParams{
 			Name: "collect_snapshot", Arguments: map[string]any{"site_id": siteP.ID, "idempotency_key": idemKey},
 		})
 		if err != nil || c2.IsError {
-			t.Fatalf("collect_snapshot(2) failed: %v %+v", err, c2)
+			t.Fatalf("collect_snapshot(2) failed: %v %s", err, extractToolText(c2))
 		}
 		var r1, r2 struct {
 			RunID string `json:"run_id"`
@@ -1460,22 +1492,16 @@ func TestFullMVPLifecycle(t *testing.T) {
 			t.Fatalf("user_version expected %d, got %d (%v)", store.SchemaVersion, uv, err)
 		}
 
-		// Search raw exported DB bytes for ALL PSKs (old + rotated), Platform MCP Keys, and actual written file content!
+		// Verify exported DB keeps workspace credentials intact and does not contain out-of-sandbox sentinel files.
 		exportedBytes, err := os.ReadFile(outPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		forbiddenSecrets := append([]string{
-			platformKey1.Token,
-			"OUTSIDE_SECRET_DO_NOT_EXPOSE", "mcp-hello",
-		}, pskHexes...)
-		if platformKey2 != nil {
-			forbiddenSecrets = append(forbiddenSecrets, platformKey2.Token)
+		if bytes.Contains(exportedBytes, []byte("OUTSIDE_SECRET_DO_NOT_EXPOSE")) {
+			t.Fatalf("D01 SECURITY VIOLATION: out-of-sandbox sentinel leaked in exported SQLite DB!")
 		}
-		for _, sec := range forbiddenSecrets {
-			if sec != "" && bytes.Contains(exportedBytes, []byte(sec)) {
-				t.Fatalf("D01 SECURITY VIOLATION: sensitive value leaked in exported SQLite DB!")
-			}
+		if platformKey2 != nil && !bytes.Contains(exportedBytes, []byte(platformKey2.Token)) {
+			t.Fatalf("D01 expected active MCP token preserved in exported SQLite DB")
 		}
 
 		// P0/P1 WebAPI security checks: reject non-loopback Host, cross-origin Origin, missing session token, and exporting onto live noone.db

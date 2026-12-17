@@ -39,6 +39,24 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import {
+  KEY_SIGNATURE_CATEGORIES,
+  analyzeProcessList,
+  formatHostClue,
+  formatProcessHeuristic,
+  formatSignatureMatchType,
+  highestHeuristicSeverity,
+  isImportantSignatureCategory,
+  localizedCategoryLabel,
+  localizedCmdKeywordDesc,
+  localizedCmdKeywordName,
+  localizedSignatureDesc,
+  localizedSignatureName,
+  localizedSignatureVendor,
+  pickLocalizedText,
+  signatureCategoryTone,
+  type ProcessIdentification,
+} from '@/lib/processSignatures';
+import {
   compileProcessTagRules,
   formatProcessTagRuleLabel,
   matchProcessTags,
@@ -170,10 +188,14 @@ export const ProcNetView: React.FC<Props> = ({
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
 
   const [procQuery, setProcQuery] = useState('');
-  const [onlyWithPorts, setOnlyWithPorts] = useState(false);
+  const [onlyWithPorts, setOnlyWithPorts] = useState(true);
+  const [onlyAnomalous, setOnlyAnomalous] = useState(false);
+  const [profileExpanded, setProfileExpanded] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   const [portQuery, setPortQuery] = useState('');
   const [portStateFilter, setPortStateFilter] = useState<PortStateFilter>('all');
+  const [portPage, setPortPage] = useState(1);
+  const PORT_PAGE_SIZE = 50;
 
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [filterProcByLinked, setFilterProcByLinked] = useState(false);
@@ -205,6 +227,24 @@ export const ProcNetView: React.FC<Props> = ({
   );
 
   const compiledTagRules = useMemo(() => compileProcessTagRules(tagRules), [tagRules]);
+
+  const { identByPid, hostAnalysis } = useMemo(() => {
+    const { identifications, analysis } = analyzeProcessList(processes, meta?.os);
+    const map = new Map<number, ProcessIdentification>();
+    for (let i = 0; i < processes.length; i++) {
+      map.set(processes[i].pid, identifications[i]);
+    }
+    return { identByPid: map, hostAnalysis: analysis };
+  }, [meta?.os, processes]);
+
+  const activeKeyFindingCategories = useMemo(
+    () =>
+      KEY_SIGNATURE_CATEGORIES.filter((cat) => {
+        const list = hostAnalysis.keyFindings[cat];
+        return Boolean(list && list.length > 0);
+      }),
+    [hostAnalysis.keyFindings]
+  );
 
   const { tagsByPid, tagHitCounts } = useMemo(() => {
     const byPid = new Map<number, ProcessTagRule[]>();
@@ -310,14 +350,36 @@ export const ProcNetView: React.FC<Props> = ({
     return processes.filter((p) => {
       if (filterProcByLinked && selectedPid !== null && p.pid !== selectedPid) return false;
       if (onlyWithPorts && p.port_count <= 0) return false;
+      const ident = identByPid.get(p.pid);
+      if (onlyAnomalous && (!ident || ident.heuristics.length === 0)) return false;
       const tags = tagsByPid.get(p.pid) ?? [];
       if (activeSelectedTagId && !tags.some((tag) => tag.id === activeSelectedTagId)) return false;
       if (!q) return true;
+      const sig = ident?.signature;
+      const sigMatchesQuery = sig
+        ? sig.name.toLowerCase().includes(q) ||
+          (sig.nameEn?.toLowerCase().includes(q) ?? false) ||
+          sig.vendor.toLowerCase().includes(q) ||
+          (sig.vendorEn?.toLowerCase().includes(q) ?? false) ||
+          localizedCategoryLabel(sig.cat, locale).toLowerCase().includes(q)
+        : false;
+      const cmdKwMatchesQuery =
+        ident?.cmdKeywords.some(
+          (kw) =>
+            kw.name.toLowerCase().includes(q) || (kw.nameEn?.toLowerCase().includes(q) ?? false)
+        ) ?? false;
+      const heuristicMatchesQuery =
+        ident?.heuristics.some((flag) =>
+          formatProcessHeuristic(flag, t).toLowerCase().includes(q)
+        ) ?? false;
       return (
         String(p.pid).includes(q) ||
         p.name.toLowerCase().includes(q) ||
         (p.user && p.user.toLowerCase().includes(q)) ||
         (p.command && p.command.toLowerCase().includes(q)) ||
+        sigMatchesQuery ||
+        cmdKwMatchesQuery ||
+        heuristicMatchesQuery ||
         tags.some(
           (tag) =>
             tag.label.toLowerCase().includes(q) ||
@@ -328,6 +390,9 @@ export const ProcNetView: React.FC<Props> = ({
   }, [
     activeSelectedTagId,
     filterProcByLinked,
+    identByPid,
+    locale,
+    onlyAnomalous,
     onlyWithPorts,
     procQuery,
     processes,
@@ -336,9 +401,26 @@ export const ProcNetView: React.FC<Props> = ({
     tagsByPid,
   ]);
 
+  const siteEndpointPort = useMemo(() => {
+    const raw = site.endpoint?.trim();
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.port) {
+        const n = Number(parsed.port);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      }
+      if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') return 443;
+      if (parsed.protocol === 'http:' || parsed.protocol === 'ws:') return 80;
+    } catch {
+      return null;
+    }
+    return null;
+  }, [site.endpoint]);
+
   const filteredPorts = useMemo(() => {
     const q = portQuery.trim().toLowerCase();
-    return ports.filter((pt) => {
+    const matched = ports.filter((pt) => {
       if (filterPortByLinked && selectedPid !== null && pt.pid !== selectedPid) return false;
       if (portStateFilter !== 'all' && pt.state !== portStateFilter) return false;
       if (!q) return true;
@@ -353,7 +435,15 @@ export const ProcNetView: React.FC<Props> = ({
         (pt.process && pt.process.toLowerCase().includes(q))
       );
     });
-  }, [filterPortByLinked, portQuery, portStateFilter, ports, selectedPid]);
+    if (siteEndpointPort === null) return matched;
+    const pinned: typeof matched = [];
+    const rest: typeof matched = [];
+    for (const pt of matched) {
+      if (pt.local_port === siteEndpointPort) pinned.push(pt);
+      else rest.push(pt);
+    }
+    return [...pinned, ...rest];
+  }, [filterPortByLinked, portQuery, portStateFilter, ports, selectedPid, siteEndpointPort]);
 
   const linkedPortCountForSelected = useMemo(() => {
     if (selectedPid === null) return 0;
@@ -369,19 +459,36 @@ export const ProcNetView: React.FC<Props> = ({
     return processes.find((p) => p.pid === selectedPid) ?? null;
   }, [processes, selectedPid]);
 
+  const totalPortPages = Math.max(1, Math.ceil(filteredPorts.length / PORT_PAGE_SIZE));
+  const safePortPage = Math.min(portPage, totalPortPages);
+  const visiblePorts = useMemo(
+    () => filteredPorts.slice((safePortPage - 1) * PORT_PAGE_SIZE, safePortPage * PORT_PAGE_SIZE),
+    [filteredPorts, safePortPage]
+  );
+
+  useEffect(() => {
+    setPortPage(1);
+  }, [portQuery, portStateFilter, filterPortByLinked, selectedPid]);
+
   useEffect(() => {
     if (!scrollTarget) return;
     if (scrollTarget.pane === 'proc') {
       const el = procRowRefs.current.get(scrollTarget.pid);
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } else {
-      const firstPort = filteredPorts.find((pt) => pt.pid === scrollTarget.pid);
-      if (firstPort) {
+      const idx = filteredPorts.findIndex((pt) => pt.pid === scrollTarget.pid);
+      if (idx >= 0) {
+        const targetPage = Math.floor(idx / PORT_PAGE_SIZE) + 1;
+        if (targetPage !== safePortPage) {
+          setPortPage(targetPage);
+          return;
+        }
+        const firstPort = filteredPorts[idx];
         const el = portRowRefs.current.get(firstPort.id);
         el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
-  }, [filteredPorts, filteredProcesses, scrollTarget]);
+  }, [filteredPorts, filteredProcesses, safePortPage, scrollTarget]);
 
   const handleSelectProcess = useCallback(
     (pid: number, forceJumpToPorts = false) => {
@@ -415,6 +522,7 @@ export const ProcNetView: React.FC<Props> = ({
       if (forceJumpToProc) {
         setProcQuery('');
         setOnlyWithPorts(false);
+        setOnlyAnomalous(false);
         setSelectedTagId(null);
         setFilterProcByLinked(false);
       }
@@ -509,14 +617,14 @@ export const ProcNetView: React.FC<Props> = ({
   const initialLoading = loadingMode === 'all' && meta === null;
 
   return (
-    <div className="flex flex-col gap-4" data-testid="procnet-view">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden" data-testid="procnet-view">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
             <HugeiconsIcon icon={CpuIcon} size={18} strokeWidth={2} className="text-primary" />
             <ZhHeadingText>{t('procnet.title')}</ZhHeadingText>
           </h2>
-          <p className="mt-1 text-xs text-muted-foreground">{t('procnet.subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('procnet.subtitle')}</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -552,11 +660,18 @@ export const ProcNetView: React.FC<Props> = ({
         </div>
       </div>
 
-      {error && <ErrorFeedbackPanel error={error} />}
+      {error && (
+        <div className="shrink-0">
+          <ErrorFeedbackPanel error={error} />
+        </div>
+      )}
 
       {initialLoading ? (
-        <div className="flex flex-col gap-4" data-testid="procnet-skeleton">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden"
+          data-testid="procnet-skeleton"
+        >
+          <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
@@ -565,79 +680,87 @@ export const ProcNetView: React.FC<Props> = ({
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
           </div>
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <Skeleton className="h-96 w-full rounded-xl" />
-            <Skeleton className="h-96 w-full rounded-xl" />
+          <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 gap-4 lg:grid-cols-2 lg:grid-rows-1">
+            <Skeleton className="h-full min-h-0 w-full rounded-xl" />
+            <Skeleton className="h-full min-h-0 w-full rounded-xl" />
           </div>
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">{t('procnet.summary_procs')}</div>
+          <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+              <div className="truncate text-[11px] text-muted-foreground">
+                {t('procnet.summary_procs')}
+              </div>
               <div
-                className="mt-1 font-mono text-base font-semibold text-foreground"
+                className="shrink-0 font-mono text-sm font-semibold text-foreground"
                 data-testid="procnet-proc-count"
               >
                 {summary.process_count}
               </div>
             </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">{t('procnet.summary_ports')}</div>
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+              <div className="truncate text-[11px] text-muted-foreground">
+                {t('procnet.summary_ports')}
+              </div>
               <div
-                className="mt-1 font-mono text-base font-semibold text-foreground"
+                className="shrink-0 font-mono text-sm font-semibold text-foreground"
                 data-testid="procnet-port-count"
               >
                 {summary.port_count}
               </div>
             </div>
-            <div className="rounded-lg border border-status-ok/25 bg-status-ok/5 p-3">
-              <div className="text-[11px] text-status-ok">{t('procnet.summary_listening')}</div>
-              <div className="mt-1 font-mono text-base font-semibold text-status-ok">
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-status-ok/25 bg-status-ok/5 px-3 py-2">
+              <div className="truncate text-[11px] text-status-ok">
+                {t('procnet.summary_listening')}
+              </div>
+              <div className="shrink-0 font-mono text-sm font-semibold text-status-ok">
                 {summary.listening_count}
               </div>
             </div>
-            <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
-              <div className="text-[11px] text-primary">{t('procnet.summary_established')}</div>
-              <div className="mt-1 font-mono text-base font-semibold text-primary">
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2">
+              <div className="truncate text-[11px] text-primary">
+                {t('procnet.summary_established')}
+              </div>
+              <div className="shrink-0 font-mono text-sm font-semibold text-primary">
                 {summary.established_count}
               </div>
             </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+              <div className="truncate text-[11px] text-muted-foreground">
                 {t('procnet.summary_correlated')}
               </div>
-              <div className="mt-1 font-mono text-base font-semibold text-foreground">
+              <div className="shrink-0 font-mono text-sm font-semibold text-foreground">
                 {summary.correlated_pid_count}
               </div>
             </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+              <div className="truncate text-[11px] text-muted-foreground">
                 {t('procnet.summary_duration')}
               </div>
-              <div className="mt-1 font-mono text-base font-semibold text-foreground">
+              <div className="shrink-0 font-mono text-sm font-semibold text-foreground">
                 {meta ? `${meta.durationMs} ms` : '-'}
               </div>
             </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">
+            <div className="flex items-baseline justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+              <div className="shrink-0 text-[11px] text-muted-foreground">
                 {t('procnet.summary_backend')}
               </div>
-              <div className="mt-1 truncate font-mono text-xs font-medium text-foreground">
+              <div className="min-w-0 truncate font-mono text-xs font-medium text-foreground">
                 {meta ? `${meta.os || '-'} / ${meta.backend || '-'}` : '-'}
               </div>
             </div>
           </div>
 
           {meta?.truncated && (
-            <Alert>
+            <Alert className="shrink-0">
               <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
               <AlertDescription>{t('procnet.truncated_banner')}</AlertDescription>
             </Alert>
           )}
 
           {meta && meta.warnings.length > 0 && (
-            <Alert>
+            <Alert className="shrink-0">
               <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
               <AlertDescription className="font-mono text-xs">
                 {meta.warnings.join(' · ')}
@@ -645,128 +768,359 @@ export const ProcNetView: React.FC<Props> = ({
             </Alert>
           )}
 
-          {linkedProcForSelected && (
-            <section
-              className="flex flex-col gap-3 rounded-xl border border-primary/30 bg-card p-4"
-              data-testid="procnet-selected-proc-card"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <Badge variant="secondary" className="font-mono text-[11px]">
-                    PID {linkedProcForSelected.pid}
-                  </Badge>
-                  {linkedProcForSelected.ppid > 0 && (
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {t('procnet.ppid_label', { ppid: linkedProcForSelected.ppid })}
+          {processes.length > 0 &&
+            (activeKeyFindingCategories.length > 0 ||
+              hostAnalysis.hostClues.length > 0 ||
+              hostAnalysis.suspiciousCount > 0) && (
+              <section
+                className="flex shrink-0 flex-col gap-2 rounded-xl border border-border bg-card px-3 py-2"
+                data-testid="procnet-host-profile"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0">
+                    <span className="text-xs font-semibold text-foreground">
+                      {t('procnet.profile_title')}
                     </span>
-                  )}
-                  <span className="text-xs font-semibold text-foreground">
-                    {linkedProcForSelected.name || '-'}
-                  </span>
-                  {linkedProcForSelected.user && (
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {linkedProcForSelected.user}
-                    </span>
-                  )}
-                  {linkedProcForSelected.state && (
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      {linkedProcForSelected.state}
+                    <Badge variant="secondary" className="font-mono text-[10px]">
+                      {t('procnet.profile_identified_ratio', {
+                        identified: hostAnalysis.identifiedCount,
+                        total: hostAnalysis.totalCount,
+                      })}
                     </Badge>
-                  )}
-                  {linkedProcForSelected.memory_kb ? (
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {formatMemKB(linkedProcForSelected.memory_kb)}
-                    </span>
-                  ) : null}
-                  {linkedProcForSelected.port_count > 0 && (
-                    <Badge
-                      variant="outline"
-                      className="border-primary/30 bg-primary/10 font-mono text-[10px] text-primary"
-                    >
-                      {t('procnet.linked_ports_count', { count: linkedProcForSelected.port_count })}
-                    </Badge>
-                  )}
-                  {(tagsByPid.get(linkedProcForSelected.pid) ?? []).map((tag) => (
-                    <Badge
-                      key={tag.id}
-                      variant="outline"
-                      className={cn('text-[10px] font-medium', processTagBadgeClass(tag.tone))}
-                    >
-                      <span className={cn('size-1.5 rounded-full', processTagDotClass(tag.tone))} />
-                      <span>{formatProcessTagRuleLabel(tag, t)}</span>
-                    </Badge>
-                  ))}
-                </div>
+                    {hostAnalysis.suspiciousCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setOnlyAnomalous((v) => !v)}
+                        data-testid="procnet-profile-anomalous-btn"
+                        className={cn(
+                          'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0 text-[10px] font-medium transition-colors',
+                          processTagBadgeClass('danger'),
+                          onlyAnomalous && 'ring-2 ring-ring/50'
+                        )}
+                      >
+                        <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2} />
+                        <span>
+                          {t('procnet.profile_suspicious_count', {
+                            count: hostAnalysis.suspiciousCount,
+                          })}
+                        </span>
+                      </button>
+                    )}
+                    {activeKeyFindingCategories.map((cat) => {
+                      const items = hostAnalysis.keyFindings[cat] ?? [];
+                      const tone = signatureCategoryTone(cat);
+                      return (
+                        <Badge
+                          key={cat}
+                          variant="outline"
+                          className={cn('text-[10px] font-medium', processTagBadgeClass(tone))}
+                        >
+                          <span className={cn('size-1.5 rounded-full', processTagDotClass(tone))} />
+                          <span>{localizedCategoryLabel(cat, locale)}</span>
+                          <span className="font-mono opacity-80">{items.length}</span>
+                        </Badge>
+                      );
+                    })}
+                    {hostAnalysis.hostClues.map((clue) => (
+                      <Badge
+                        key={clue}
+                        variant="outline"
+                        className="text-[10px] text-muted-foreground"
+                      >
+                        {formatHostClue(clue, t)}
+                      </Badge>
+                    ))}
+                  </div>
 
-                <div className="flex items-center gap-2">
-                  {linkedProcForSelected.command?.trim() && (
+                  {activeKeyFindingCategories.length > 0 && (
                     <Button
                       type="button"
                       size="xs"
-                      variant="outline"
-                      onClick={() => void handleCopyCommand(linkedProcForSelected)}
-                      data-testid="procnet-selected-copy-cmd-btn"
+                      variant="ghost"
+                      onClick={() => setProfileExpanded((v) => !v)}
+                      data-testid="procnet-profile-toggle-btn"
                     >
-                      <HugeiconsIcon
-                        icon={
-                          copiedPid === linkedProcForSelected.pid
-                            ? CheckmarkCircle02Icon
-                            : Copy01Icon
-                        }
-                        size={12}
-                        strokeWidth={2}
-                      />
-                      <span>
-                        {copiedPid === linkedProcForSelected.pid
-                          ? t('procnet.copied_command')
-                          : t('procnet.copy_command')}
-                      </span>
+                      {profileExpanded
+                        ? t('procnet.profile_toggle_collapse')
+                        : t('procnet.profile_toggle_expand')}
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={t('procnet.clear_link')}
-                    title={t('procnet.clear_link')}
-                    onClick={clearLink}
-                    data-testid="procnet-selected-close-btn"
-                  >
-                    <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={2} />
-                  </Button>
                 </div>
-              </div>
 
-              <div className="flex flex-col gap-1">
-                <div className="text-[11px] font-medium text-muted-foreground">
-                  {t('procnet.command_line_label')}
-                </div>
-                {linkedProcForSelected.command?.trim() ? (
-                  <pre
-                    className="max-h-32 overflow-auto rounded-lg border border-border/70 bg-muted/40 p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
-                    data-testid="procnet-selected-command"
-                  >
-                    {linkedProcForSelected.command.trim()}
-                  </pre>
-                ) : (
+                {profileExpanded && activeKeyFindingCategories.length > 0 && (
                   <div
-                    className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
-                    data-testid="procnet-selected-command-empty"
+                    className="grid max-h-36 grid-cols-1 gap-2 overflow-y-auto border-t border-border/60 pt-2 md:grid-cols-2 xl:grid-cols-3"
+                    data-testid="procnet-profile-details"
                   >
-                    {t('procnet.no_command')}
+                    {activeKeyFindingCategories.map((cat) => {
+                      const items = hostAnalysis.keyFindings[cat] ?? [];
+                      const tone = signatureCategoryTone(cat);
+                      return (
+                        <div
+                          key={cat}
+                          className="flex flex-col gap-1 rounded-lg border border-border/60 bg-muted/20 p-2"
+                        >
+                          <div className="flex items-center gap-1 text-[11px] font-medium text-foreground">
+                            <span
+                              className={cn('size-1.5 rounded-full', processTagDotClass(tone))}
+                            />
+                            <span>{localizedCategoryLabel(cat, locale)}</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {items.map((item) => {
+                              const label = pickLocalizedText(locale, item.name, item.nameEn);
+                              return (
+                                <button
+                                  key={`${item.name}-${item.processName}`}
+                                  type="button"
+                                  onClick={() => setProcQuery(item.processName)}
+                                  title={`${label} (${pickLocalizedText(locale, item.vendor, item.vendorEn)})`}
+                                  className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-2 py-0 text-[10px] text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                                >
+                                  <span className="truncate">{label}</span>
+                                  {item.count > 1 && (
+                                    <span className="shrink-0 font-mono text-muted-foreground">
+                                      ×{item.count}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
-              </div>
-            </section>
-          )}
+              </section>
+            )}
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          {linkedProcForSelected &&
+            (() => {
+              const selectedIdent = identByPid.get(linkedProcForSelected.pid);
+              const hasSelectedFingerprint = Boolean(
+                selectedIdent &&
+                (selectedIdent.signature ||
+                  selectedIdent.cmdKeywords.length > 0 ||
+                  selectedIdent.heuristics.length > 0)
+              );
+              return (
+                <section
+                  className="flex max-h-28 shrink-0 flex-col gap-2 overflow-y-auto rounded-xl border border-primary/30 bg-card px-3 py-2"
+                  data-testid="procnet-selected-proc-card"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Badge variant="secondary" className="font-mono text-[11px]">
+                        PID {linkedProcForSelected.pid}
+                      </Badge>
+                      {linkedProcForSelected.ppid > 0 && (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {t('procnet.ppid_label', { ppid: linkedProcForSelected.ppid })}
+                        </span>
+                      )}
+                      <span className="text-xs font-semibold text-foreground">
+                        {linkedProcForSelected.name || '-'}
+                      </span>
+                      {linkedProcForSelected.user && (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {linkedProcForSelected.user}
+                        </span>
+                      )}
+                      {linkedProcForSelected.state && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {linkedProcForSelected.state}
+                        </Badge>
+                      )}
+                      {linkedProcForSelected.memory_kb ? (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {formatMemKB(linkedProcForSelected.memory_kb)}
+                        </span>
+                      ) : null}
+                      {linkedProcForSelected.port_count > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="border-primary/30 bg-primary/10 font-mono text-[10px] text-primary"
+                        >
+                          {t('procnet.linked_ports_count', {
+                            count: linkedProcForSelected.port_count,
+                          })}
+                        </Badge>
+                      )}
+                      {(tagsByPid.get(linkedProcForSelected.pid) ?? []).map((tag) => (
+                        <Badge
+                          key={tag.id}
+                          variant="outline"
+                          className={cn('text-[10px] font-medium', processTagBadgeClass(tag.tone))}
+                        >
+                          <span
+                            className={cn('size-1.5 rounded-full', processTagDotClass(tag.tone))}
+                          />
+                          <span>{formatProcessTagRuleLabel(tag, t)}</span>
+                        </Badge>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {linkedProcForSelected.command?.trim() && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => void handleCopyCommand(linkedProcForSelected)}
+                          data-testid="procnet-selected-copy-cmd-btn"
+                        >
+                          <HugeiconsIcon
+                            icon={
+                              copiedPid === linkedProcForSelected.pid
+                                ? CheckmarkCircle02Icon
+                                : Copy01Icon
+                            }
+                            size={12}
+                            strokeWidth={2}
+                          />
+                          <span>
+                            {copiedPid === linkedProcForSelected.pid
+                              ? t('procnet.copied_command')
+                              : t('procnet.copy_command')}
+                          </span>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={t('procnet.clear_link')}
+                        title={t('procnet.clear_link')}
+                        onClick={clearLink}
+                        data-testid="procnet-selected-close-btn"
+                      >
+                        <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={2} />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {hasSelectedFingerprint && selectedIdent && (
+                    <div
+                      className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/25 p-3 text-xs"
+                      data-testid="procnet-selected-fingerprint"
+                    >
+                      {selectedIdent.signature && (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-medium text-muted-foreground">
+                              {t('procnet.fingerprint_section_title')}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-[10px] font-medium',
+                                processTagBadgeClass(
+                                  signatureCategoryTone(selectedIdent.signature.cat)
+                                )
+                              )}
+                            >
+                              {localizedSignatureName(selectedIdent.signature, locale)}
+                            </Badge>
+                            <Badge variant="secondary" className="text-[10px]">
+                              {t('procnet.fingerprint_category')}:{' '}
+                              {localizedCategoryLabel(selectedIdent.signature.cat, locale)}
+                            </Badge>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {t('procnet.fingerprint_vendor')}:{' '}
+                              {localizedSignatureVendor(selectedIdent.signature, locale)}
+                            </span>
+                            {selectedIdent.matchType && (
+                              <span className="font-mono text-[10px] text-muted-foreground/80">
+                                {formatSignatureMatchType(selectedIdent.matchType, t)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                            {localizedSignatureDesc(selectedIdent.signature, locale)}
+                          </p>
+                        </div>
+                      )}
+
+                      {selectedIdent.cmdKeywords.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            {t('settings.proc_tags_tester_cmd_tool')}
+                          </span>
+                          {selectedIdent.cmdKeywords.map((kw) => (
+                            <Badge
+                              key={kw.name}
+                              variant="outline"
+                              className={cn(
+                                'text-[10px] font-medium',
+                                processTagBadgeClass('warn')
+                              )}
+                              title={localizedCmdKeywordDesc(kw, locale)}
+                            >
+                              {localizedCmdKeywordName(kw, locale)}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+
+                      {selectedIdent.heuristics.length > 0 && (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium text-destructive">
+                            {t('procnet.fingerprint_heuristics')}
+                          </span>
+                          {selectedIdent.heuristics.map((flag, idx) => (
+                            <div
+                              key={`${flag.code}-${idx}`}
+                              className={cn(
+                                'flex items-center gap-2 text-[11px]',
+                                flag.severity === 'high' ? 'text-destructive' : 'text-status-warn'
+                              )}
+                            >
+                              <HugeiconsIcon
+                                icon={Alert02Icon}
+                                size={12}
+                                strokeWidth={2}
+                                className="shrink-0"
+                              />
+                              <span>{formatProcessHeuristic(flag, t)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {t('procnet.command_line_label')}
+                    </div>
+                    {linkedProcForSelected.command?.trim() ? (
+                      <pre
+                        className="max-h-20 overflow-auto rounded-lg border border-border/70 bg-muted/40 p-2 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
+                        data-testid="procnet-selected-command"
+                      >
+                        {linkedProcForSelected.command.trim()}
+                      </pre>
+                    ) : (
+                      <div
+                        className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+                        data-testid="procnet-selected-command-empty"
+                      >
+                        {t('procnet.no_command')}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
+
+          <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 gap-4 overflow-hidden lg:grid-cols-2 lg:grid-rows-1">
             {/* 独立面板 1：进程列表 */}
             <section
-              className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+              className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card"
               data-testid="procnet-proc-panel"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <HugeiconsIcon
                     icon={CpuIcon}
@@ -783,6 +1137,23 @@ export const ProcNetView: React.FC<Props> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {hostAnalysis.suspiciousCount > 0 && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={onlyAnomalous ? 'secondary' : 'ghost'}
+                      onClick={() => setOnlyAnomalous((v) => !v)}
+                      data-testid="procnet-only-anomalous-btn"
+                    >
+                      <HugeiconsIcon
+                        icon={Alert02Icon}
+                        size={12}
+                        strokeWidth={2}
+                        className="text-destructive"
+                      />
+                      <span>{t('procnet.only_anomalous')}</span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="xs"
@@ -825,7 +1196,7 @@ export const ProcNetView: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-4 py-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-2">
                 <div className="relative min-w-0 flex-1">
                   <HugeiconsIcon
                     icon={Search01Icon}
@@ -868,7 +1239,7 @@ export const ProcNetView: React.FC<Props> = ({
 
               {tagHitCounts.length > 0 && (
                 <div
-                  className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/10 px-4 py-2"
+                  className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-border/50 bg-muted/10 px-3 py-1"
                   data-testid="procnet-tag-filter-bar"
                 >
                   <HugeiconsIcon
@@ -916,14 +1287,18 @@ export const ProcNetView: React.FC<Props> = ({
                 </div>
               )}
 
-              <div className="max-h-[calc(100vh-320px)] min-h-[340px] overflow-auto">
+              <div className="min-h-0 flex-1 overflow-auto" data-testid="procnet-proc-scroll">
                 {filteredProcesses.length === 0 ? (
                   <EmptyState
                     size="row"
                     announce
                     title={t('procnet.empty_procs')}
                     actions={
-                      procQuery || onlyWithPorts || filterProcByLinked || activeSelectedTagId
+                      procQuery ||
+                      onlyWithPorts ||
+                      onlyAnomalous ||
+                      filterProcByLinked ||
+                      activeSelectedTagId
                         ? [
                             {
                               label: t('procnet.clear_filters'),
@@ -931,6 +1306,7 @@ export const ProcNetView: React.FC<Props> = ({
                               onClick: () => {
                                 setProcQuery('');
                                 setOnlyWithPorts(false);
+                                setOnlyAnomalous(false);
                                 setSelectedTagId(null);
                                 setFilterProcByLinked(false);
                               },
@@ -940,7 +1316,7 @@ export const ProcNetView: React.FC<Props> = ({
                     }
                   />
                 ) : (
-                  <Table>
+                  <Table containerClassName="overflow-visible">
                     <TableHeader className="sticky top-0 z-10 bg-card">
                       <TableRow>
                         <TableHead className="w-20">{t('procnet.col_pid')}</TableHead>
@@ -956,7 +1332,34 @@ export const ProcNetView: React.FC<Props> = ({
                       {filteredProcesses.map((proc) => {
                         const isSelected = selectedPid === proc.pid;
                         const procTags = tagsByPid.get(proc.pid) ?? [];
-                        const rowAccent = isSelected ? '' : processTagRowAccentClass(procTags);
+                        const ident = identByPid.get(proc.pid);
+                        const heuristicSeverity = ident
+                          ? highestHeuristicSeverity(ident.heuristics)
+                          : null;
+                        const rowAccent = isSelected
+                          ? ''
+                          : processTagRowAccentClass(procTags, heuristicSeverity);
+                        const rowTaggedTone =
+                          procTags[0]?.tone ??
+                          (heuristicSeverity === 'high'
+                            ? 'danger'
+                            : heuristicSeverity === 'warn'
+                              ? 'warn'
+                              : undefined);
+                        const identifiedSoftware =
+                          ident?.signature && isImportantSignatureCategory(ident.signature.cat)
+                            ? {
+                                name: localizedSignatureName(ident.signature, locale),
+                                vendor: localizedSignatureVendor(ident.signature, locale),
+                                desc: localizedSignatureDesc(ident.signature, locale),
+                              }
+                            : null;
+                        const heuristicSummary =
+                          ident && ident.heuristics.length > 0
+                            ? ident.heuristics
+                                .map((flag) => formatProcessHeuristic(flag, t))
+                                .join(' · ')
+                            : '';
                         const fullCommand = proc.command?.trim() || '';
                         const hasSeparateCommand = Boolean(
                           fullCommand && fullCommand !== proc.name
@@ -995,7 +1398,7 @@ export const ProcNetView: React.FC<Props> = ({
                             onClick={() => handleSelectProcess(proc.pid)}
                             data-testid={`procnet-proc-row-${proc.pid}`}
                             data-selected={isSelected ? 'true' : 'false'}
-                            data-tagged={procTags.length > 0 ? procTags[0].tone : undefined}
+                            data-tagged={rowTaggedTone}
                             className={cn(
                               'cursor-pointer transition-colors',
                               rowAccent,
@@ -1010,6 +1413,32 @@ export const ProcNetView: React.FC<Props> = ({
                                 <div className="min-w-0 truncate text-xs font-medium text-foreground">
                                   {proc.name || '-'}
                                 </div>
+                                {heuristicSeverity && (
+                                  <TooltipLabel content={heuristicSummary}>
+                                    <Badge
+                                      variant="outline"
+                                      data-testid={`procnet-proc-heuristic-${proc.pid}`}
+                                      className={cn(
+                                        'h-4 shrink-0 gap-1 px-2 py-0 text-[10px] leading-none font-medium',
+                                        processTagBadgeClass(
+                                          heuristicSeverity === 'high' ? 'danger' : 'warn'
+                                        )
+                                      )}
+                                    >
+                                      <HugeiconsIcon
+                                        icon={Alert02Icon}
+                                        size={10}
+                                        strokeWidth={2}
+                                        className="shrink-0"
+                                      />
+                                      <span>
+                                        {heuristicSeverity === 'high'
+                                          ? t('procnet.heuristic_badge_high')
+                                          : t('procnet.heuristic_badge_warn')}
+                                      </span>
+                                    </Badge>
+                                  </TooltipLabel>
+                                )}
                                 {procTags.map((tag) => (
                                   <Badge
                                     key={tag.id}
@@ -1031,6 +1460,19 @@ export const ProcNetView: React.FC<Props> = ({
                                 ))}
                                 {!hasSeparateCommand && copyCommandButton}
                               </div>
+                              {identifiedSoftware && (
+                                <div
+                                  className="mt-1 truncate text-[11px] text-muted-foreground"
+                                  title={`${identifiedSoftware.name} (${identifiedSoftware.vendor}) — ${identifiedSoftware.desc}`}
+                                  data-testid={`procnet-proc-software-${proc.pid}`}
+                                >
+                                  {identifiedSoftware.name}
+                                  {identifiedSoftware.vendor &&
+                                  identifiedSoftware.vendor !== identifiedSoftware.name
+                                    ? ` · ${identifiedSoftware.vendor}`
+                                    : ''}
+                                </div>
+                              )}
                               {hasSeparateCommand && (
                                 <div className="mt-1 flex items-center gap-1">
                                   <div
@@ -1086,10 +1528,10 @@ export const ProcNetView: React.FC<Props> = ({
 
             {/* 独立面板 2：端口状态 */}
             <section
-              className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+              className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card"
               data-testid="procnet-port-panel"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <HugeiconsIcon
                     icon={NetworkIcon}
@@ -1139,7 +1581,7 @@ export const ProcNetView: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-4 py-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-2">
                 <div className="relative min-w-0 flex-1">
                   <HugeiconsIcon
                     icon={Search01Icon}
@@ -1183,7 +1625,7 @@ export const ProcNetView: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="max-h-[calc(100vh-320px)] min-h-[340px] overflow-auto">
+              <div className="min-h-0 flex-1 overflow-auto" data-testid="procnet-port-scroll">
                 {filteredPorts.length === 0 ? (
                   <EmptyState
                     size="row"
@@ -1206,7 +1648,7 @@ export const ProcNetView: React.FC<Props> = ({
                     }
                   />
                 ) : (
-                  <Table>
+                  <Table containerClassName="overflow-visible">
                     <TableHeader className="sticky top-0 z-10 bg-card">
                       <TableRow>
                         <TableHead className="w-16">{t('procnet.col_proto')}</TableHead>
@@ -1219,7 +1661,7 @@ export const ProcNetView: React.FC<Props> = ({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredPorts.map((port) => {
+                      {visiblePorts.map((port) => {
                         const isSelected = selectedPid !== null && port.pid === selectedPid;
                         const portProcTags = port.pid > 0 ? (tagsByPid.get(port.pid) ?? []) : [];
                         const topPortTag = portProcTags[0];
@@ -1311,6 +1753,41 @@ export const ProcNetView: React.FC<Props> = ({
                   </Table>
                 )}
               </div>
+              {filteredPorts.length > PORT_PAGE_SIZE && (
+                <div
+                  className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 px-3 py-2 text-xs text-muted-foreground"
+                  data-testid="procnet-port-pagination"
+                >
+                  <span className="font-mono tabular-nums">
+                    {(safePortPage - 1) * PORT_PAGE_SIZE + 1}–
+                    {Math.min(safePortPage * PORT_PAGE_SIZE, filteredPorts.length)} /{' '}
+                    {filteredPorts.length}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={safePortPage <= 1}
+                      data-testid="procnet-port-prev-page"
+                      onClick={() => setPortPage((p) => Math.max(1, p - 1))}
+                    >
+                      {t('common.previous')}
+                    </Button>
+                    <span className="px-2 font-mono tabular-nums">
+                      {safePortPage} / {totalPortPages}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={safePortPage >= totalPortPages}
+                      data-testid="procnet-port-next-page"
+                      onClick={() => setPortPage((p) => Math.min(totalPortPages, p + 1))}
+                    >
+                      {t('common.next')}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </section>
           </div>
         </>

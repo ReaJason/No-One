@@ -32,7 +32,6 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/mcpserver"
-	"noone/internal/secrets"
 )
 
 type bearerRoundTripper struct {
@@ -49,13 +48,8 @@ func (b bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 func openTestApp(t *testing.T) *app.Service {
 	t.Helper()
 	wsDir := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(wsDir, "keyring"))
-	if err != nil {
-		t.Fatalf("new file secret store: %v", err)
-	}
 	svc, err := app.Open(app.Options{
 		WorkspaceDir:   wsDir,
-		SecretStore:    sec,
 		PingTimeout:    2 * time.Second,
 		CollectTimeout: 5 * time.Second,
 		FileTimeout:    5 * time.Second,
@@ -394,7 +388,7 @@ func TestSinglePlatformKeyAndSitePluginAuthorization(t *testing.T) {
 		t.Fatalf("new rotated key should work: %v", err)
 	}
 
-	// 9. Export DB via VACUUM INTO must NOT contain plaintext Platform MCP Keys!
+	// 9. Export DB via VACUUM INTO preserves the active Platform MCP Key in SQLite.
 	exportPath := filepath.Join(t.TempDir(), "export.db")
 	outPath, err := svc.ExportDatabase(ctx, exportPath)
 	if err != nil {
@@ -404,10 +398,8 @@ func TestSinglePlatformKeyAndSitePluginAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read exported db: %v", err)
 	}
-	for _, tok := range []string{issued1.Token, issued2.Token} {
-		if bytes.Contains(rawDB, []byte(tok)) {
-			t.Fatalf("SECURITY VIOLATION: raw Platform MCP key leaked in exported SQLite DB")
-		}
+	if !bytes.Contains(rawDB, []byte(issued2.Token)) {
+		t.Fatalf("expected active Platform MCP key %q persisted in exported SQLite DB", issued2.Token)
 	}
 }
 
@@ -453,8 +445,8 @@ func TestMCPTrafficGateClosedLoop(t *testing.T) {
 		t.Fatalf("create_site failed: err=%v text=%s", err, extractText(createRes))
 	}
 	createText := extractText(createRes)
-	if strings.Contains(createText, "initial-hdr") || strings.Contains(createText, "initial-qry") {
-		t.Fatalf("create_site response must not leak secret header/query values: %s", createText)
+	if !strings.Contains(createText, "initial-hdr") || !strings.Contains(createText, "initial-qry") {
+		t.Fatalf("create_site response omitted plaintext header/query values: %s", createText)
 	}
 	var createPayload struct {
 		Site struct {
@@ -740,7 +732,7 @@ s.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + s.address().port 
 
 func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 	ctx := context.Background()
-	svc, sec := openTestAppWithSecrets(t)
+	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
 	if err != nil {
@@ -758,10 +750,7 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get: %v", err)
-	}
+	psk := mustDecodePSK(t, site.PSKHex)
 
 	var mu sync.Mutex
 	files := map[string][]byte{
@@ -957,7 +946,7 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 
 func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 	ctx := context.Background()
-	svc, sec := openTestAppWithSecrets(t)
+	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
 		t.Fatalf("RotateMCPKey: %v", err)
@@ -1010,11 +999,11 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 
 	// 1. Empty workspace exposes full registry for initial discovery.
 	allTools := listToolNames(st.URL, "")
-	if !allTools["file_list"] || !allTools["upgrade_site_transport"] || !allTools["downgrade_site_transport"] {
+	if !allTools["file_list"] || !allTools["exec_command"] || !allTools["list_plugins"] || !allTools["upgrade_site_transport"] || !allTools["downgrade_site_transport"] {
 		t.Fatalf("empty workspace should expose full toolset, got %d tools", len(allTools))
 	}
 
-	// 2. Classic ASP-only workspace hides file_* and transport upgrade/downgrade tools.
+	// 2. Classic ASP-only workspace hides file_*, exec_command, and transport upgrade/downgrade tools.
 	aspSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "ASP-Only",
 		Runtime:  "asp",
@@ -1024,14 +1013,14 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 		t.Fatalf("CreateSite(asp): %v", err)
 	}
 	aspOnlyTools := listToolNames(st.URL, "")
-	if aspOnlyTools["file_list"] || aspOnlyTools["file_write"] || aspOnlyTools["upgrade_site_transport"] || aspOnlyTools["downgrade_site_transport"] {
+	if aspOnlyTools["file_list"] || aspOnlyTools["file_write"] || aspOnlyTools["exec_command"] || aspOnlyTools["upgrade_site_transport"] || aspOnlyTools["downgrade_site_transport"] {
 		t.Fatalf("ASP-only workspace unexpectedly exposed unsupported tools: %+v", aspOnlyTools)
 	}
-	if !aspOnlyTools["list_sites"] || !aspOnlyTools["check_connection"] || !aspOnlyTools["collect_snapshot"] {
+	if !aspOnlyTools["list_sites"] || !aspOnlyTools["check_connection"] || !aspOnlyTools["collect_snapshot"] || !aspOnlyTools["list_plugins"] {
 		t.Fatalf("ASP-only workspace missing core tools: %+v", aspOnlyTools)
 	}
 
-	// 3. Adding a PHP site exposes file_* in workspace union while keeping transport upgrade/downgrade hidden.
+	// 3. Adding a PHP site exposes file_* and exec_command in workspace union while keeping transport upgrade/downgrade hidden.
 	phpSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "PHP-Stateless",
 		Runtime:  "php",
@@ -1041,20 +1030,20 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 		t.Fatalf("CreateSite(php): %v", err)
 	}
 	mixedTools := listToolNames(st.URL, "")
-	if !mixedTools["file_list"] || !mixedTools["file_upload"] {
-		t.Fatalf("workspace with PHP site should expose file tools")
+	if !mixedTools["file_list"] || !mixedTools["file_upload"] || !mixedTools["exec_command"] {
+		t.Fatalf("workspace with PHP site should expose file and cmd_exec tools")
 	}
 	if mixedTools["upgrade_site_transport"] || mixedTools["downgrade_site_transport"] {
 		t.Fatalf("workspace without resident stream sites must hide transport tools")
 	}
 	// Explicit site_id query / header scopes strictly to the targeted site.
 	scopedASPQuery := listToolNames(st.URL+"?site_id="+aspSite.ID, "")
-	if scopedASPQuery["file_list"] || scopedASPQuery["upgrade_site_transport"] {
-		t.Fatalf("query-scoped ASP site should hide file and transport tools")
+	if scopedASPQuery["file_list"] || scopedASPQuery["exec_command"] || scopedASPQuery["upgrade_site_transport"] {
+		t.Fatalf("query-scoped ASP site should hide file, cmd_exec, and transport tools")
 	}
 	scopedASPHeader := listToolNames(st.URL, aspSite.ID)
-	if scopedASPHeader["file_list"] || scopedASPHeader["upgrade_site_transport"] {
-		t.Fatalf("header-scoped ASP site should hide file and transport tools")
+	if scopedASPHeader["file_list"] || scopedASPHeader["exec_command"] || scopedASPHeader["upgrade_site_transport"] {
+		t.Fatalf("header-scoped ASP site should hide file, cmd_exec, and transport tools")
 	}
 
 	// 4. Handshaking a resident Java site with stream capability unlocks transport tools for workspace union and that site.
@@ -1096,10 +1085,7 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite(java): %v", err)
 	}
-	javaPSK, err := sec.Get(javaSite.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get: %v", err)
-	}
+	javaPSK := mustDecodePSK(t, javaSite.PSKHex)
 	javaSiteBaseID, err := envelope.DefaultSiteBaseID(javaPSK)
 	if err != nil {
 		t.Fatalf("DefaultSiteBaseID: %v", err)
@@ -1145,5 +1131,37 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 	scopedUnknown := listToolNames(st.URL+"?site_id=site_unknown_scope", "")
 	if scopedUnknown["file_list"] || scopedUnknown["upgrade_site_transport"] || !scopedUnknown["list_sites"] {
 		t.Fatalf("unknown site_id scope should expose only base platform tools")
+	}
+}
+
+func TestMCPServerStopForcesCloseOnTimeoutAndAllowsRestart(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	mcpSrv := mcpserver.New(svc)
+
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Simulate an expired Shutdown context so Stop must fall back to Close and wait for Serve exit.
+	expiredCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	_ = mcpSrv.Stop(expiredCtx)
+
+	if got := mcpSrv.Status(); got.Running {
+		t.Fatalf("expected MCP server to be stopped after Stop, got %+v", got)
+	}
+
+	// Re-starting on the same port must succeed cleanly once Stop has finished closing the listener.
+	restarted, err := mcpSrv.Start(st.Address)
+	if err != nil {
+		t.Fatalf("Restart on %s failed: %v", st.Address, err)
+	}
+	if !restarted.Running || restarted.Address != st.Address {
+		t.Fatalf("unexpected restarted status: %+v", restarted)
+	}
+	if err := mcpSrv.Stop(ctx); err != nil {
+		t.Fatalf("final Stop: %v", err)
 	}
 }

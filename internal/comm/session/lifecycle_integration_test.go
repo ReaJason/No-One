@@ -121,6 +121,7 @@ func handshakeResponse() (map[string]any, error) {
 		BootInstanceID: "boot-plugin",
 		Runtime:        handshake.RuntimeInfo{Language: "nodejs", Version: "22.0.0", WorkerModel: "resident"},
 		Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: handshake.CacheVMContext},
+		Limits:         handshake.Limits{MaxPayloadBytes: 262144, MaxCacheBytes: 2097152, MaxCachedPlugins: 16},
 	})
 	if err != nil {
 		return nil, err
@@ -338,5 +339,30 @@ func TestPluginErrorMetadataAndConcurrentRegistration(t *testing.T) {
 	}
 	if old.instances == newSession.instances {
 		t.Fatal("replacement must not retain the old instance cache")
+	}
+}
+
+func TestPluginListFallbacksFromPluginsAndHandshakeLimits(t *testing.T) {
+	srv := newPluginTestServer(t)
+	srv.respond("plugin_list", map[string]any{
+		"status":      "ok",
+		"cache_mode":  "collectible_loader",
+		"cache_bytes": int32(57753),
+		"plugins":     []any{"diag.sys_info@1.0.0", "cmd.exec@1.0.0"},
+	})
+	sess := srv.session(t)
+	ctx := context.Background()
+	if _, err := sess.Handshake(ctx); err != nil {
+		t.Fatalf("handshake failed: %v", err)
+	}
+	listed, err := sess.PluginList(ctx)
+	if err != nil {
+		t.Fatalf("PluginList failed: %v", err)
+	}
+	if listed.CacheCount != 2 || listed.CacheCap != 16 || listed.CacheBytes != 57753 || listed.CacheMaxBytes != 2097152 || listed.MaxPayloadBytes != 262144 {
+		t.Fatalf("unexpected fallback metrics: %+v", listed)
+	}
+	if len(listed.Plugins) != 2 || listed.Plugins[0].PluginID != "diag.sys_info" || listed.Plugins[1].PluginID != "cmd.exec" {
+		t.Fatalf("unexpected plugins: %+v", listed.Plugins)
 	}
 }

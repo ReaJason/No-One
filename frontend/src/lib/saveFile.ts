@@ -1,4 +1,4 @@
-import { api, isDesktopRuntime } from '@/api';
+import { api, isDesktopRuntime } from '../api.ts';
 
 export interface SaveFilePayload {
   filename: string;

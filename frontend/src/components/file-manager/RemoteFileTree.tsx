@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  ArrowShrink01Icon,
   Database01Icon,
+  Gps01Icon,
   HardDriveIcon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons';
@@ -12,14 +14,16 @@ import { cn } from 'cn';
 import type { AppError } from '@/api';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
-import type { QuickPathBookmark } from '@/components/SiteWorkspaceWindow';
 import { FolderIcon, FolderOpenIcon } from '@/components/file-manager/FileIcons';
 import {
   getPathAncestors,
   getPathBaseName,
   getRootPath,
+  isSameRemotePath,
   normalizeRemotePath,
 } from '@/components/file-manager/pathUtils';
+import { isQuickPathActive, type QuickPathBookmark } from '@/components/file-manager/quickPaths';
+import { computeTreeScrollTarget } from '@/components/file-manager/treeScroll';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
@@ -42,6 +46,7 @@ interface Props {
   busy: boolean;
   offlineCachedMode?: boolean;
   quickPaths?: QuickPathBookmark[];
+  resolvedPathAliases?: Record<string, string>;
   cachedDirs?: Array<{ path: string; cachedAt: string }>;
   treeError?: AppError | null;
   onRetryTree?: () => void;
@@ -110,6 +115,7 @@ export const RemoteFileTree: React.FC<Props> = ({
   busy,
   offlineCachedMode = false,
   quickPaths = [],
+  resolvedPathAliases,
   cachedDirs = [],
   treeError = null,
   onRetryTree,
@@ -119,12 +125,21 @@ export const RemoteFileTree: React.FC<Props> = ({
   const { t } = useI18n();
   const [treeData, setTreeData] = useState<TreeNode[]>([]);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
+  const [scrollRequestNonce, setScrollRequestNonce] = useState(0);
+  const treeScrollRef = useRef<HTMLDivElement | null>(null);
+  const selectedRowRef = useRef<HTMLDivElement | null>(null);
+  const hasAutoScrolledRef = useRef(false);
+  const pendingScrollRef = useRef(false);
+  const pendingForceAlignRef = useRef<string | null>(null);
   const showTreeSpin = useDelayedLoading(busy);
 
   // Reset tree when switching site
   useEffect(() => {
     setTreeData([]);
     setExpandedPaths(new Set());
+    hasAutoScrolledRef.current = false;
+    pendingScrollRef.current = false;
+    pendingForceAlignRef.current = null;
   }, [siteId]);
 
   const normalizedCurrent = useMemo(
@@ -132,18 +147,13 @@ export const RemoteFileTree: React.FC<Props> = ({
     [currentPath]
   );
 
-  // Ensure root & ancestor chain for current path + quick bookmark roots
+  // Ensure root & ancestor chain for current path and collapse unrelated previous branches
   useEffect(() => {
     if (!normalizedCurrent) return;
     const chain = getPathAncestors(normalizedCurrent);
     setTreeData((prev) => upsertPathChain(prev, chain));
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      for (const ancestor of chain.slice(0, -1)) {
-        next.add(ancestor);
-      }
-      return next;
-    });
+    setExpandedPaths(new Set(chain.slice(0, -1)));
+    pendingScrollRef.current = true;
   }, [normalizedCurrent]);
 
   // Incrementally merge directory children whenever a new listing arrives
@@ -189,17 +199,85 @@ export const RemoteFileTree: React.FC<Props> = ({
       });
     });
 
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      for (const ancestor of chain.slice(0, -1)) {
-        next.add(ancestor);
+    if (!normalizedCurrent || isSameRemotePath(dirPath, normalizedCurrent)) {
+      setExpandedPaths(() => {
+        const next = new Set(chain.slice(0, -1));
+        if (subDirs.length > 0) {
+          next.add(dirPath);
+        }
+        return next;
+      });
+      pendingScrollRef.current = true;
+    }
+  }, [listing, normalizedCurrent]);
+
+  // Keep the selected directory row scrolled into view inside the tree container when location changes
+  useEffect(() => {
+    if (!pendingScrollRef.current || !normalizedCurrent) return;
+    const container = treeScrollRef.current;
+    const row = selectedRowRef.current;
+    if (!container || !row) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      const currentContainer = treeScrollRef.current;
+      const currentRow = selectedRowRef.current;
+      if (!currentContainer || !currentRow) return;
+
+      pendingScrollRef.current = false;
+      const pendingTarget = pendingForceAlignRef.current;
+      const matchesPending = Boolean(
+        pendingTarget && isQuickPathActive(normalizedCurrent, pendingTarget, resolvedPathAliases)
+      );
+      const listingMatchesCurrent = Boolean(
+        listing?.resolved_path && isSameRemotePath(listing.resolved_path, normalizedCurrent)
+      );
+      if (matchesPending && listingMatchesCurrent) {
+        pendingForceAlignRef.current = null;
       }
-      if (subDirs.length > 0) {
-        next.add(dirPath);
+
+      const containerRect = currentContainer.getBoundingClientRect();
+      const rowRect = currentRow.getBoundingClientRect();
+      const scaleY =
+        currentContainer.clientHeight > 0
+          ? containerRect.height / currentContainer.clientHeight
+          : 1;
+      const safeScale = Number.isFinite(scaleY) && scaleY > 0 ? scaleY : 1;
+      const rowOffsetTop =
+        (rowRect.top - containerRect.top) / safeScale + currentContainer.scrollTop;
+      const rowHeight = rowRect.height / safeScale;
+
+      const targetTop = computeTreeScrollTarget({
+        containerScrollTop: currentContainer.scrollTop,
+        containerClientHeight: currentContainer.clientHeight,
+        containerScrollHeight: currentContainer.scrollHeight,
+        rowOffsetTop,
+        rowHeight,
+        forceAlign: matchesPending,
+      });
+      if (targetTop !== null) {
+        const reduceMotion =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const behavior: ScrollBehavior =
+          !hasAutoScrolledRef.current || reduceMotion ? 'auto' : 'smooth';
+        if (typeof currentContainer.scrollTo === 'function') {
+          currentContainer.scrollTo({ top: targetTop, behavior });
+        } else {
+          currentContainer.scrollTop = targetTop;
+        }
       }
-      return next;
+      hasAutoScrolledRef.current = true;
     });
-  }, [listing]);
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    normalizedCurrent,
+    listing,
+    expandedPaths,
+    treeData,
+    resolvedPathAliases,
+    scrollRequestNonce,
+  ]);
 
   function handleToggleNode(node: TreeNode) {
     const isExpanded = expandedPaths.has(node.path);
@@ -221,6 +299,38 @@ export const RemoteFileTree: React.FC<Props> = ({
     }
   }
 
+  function handleCollapseAll() {
+    setExpandedPaths(new Set());
+  }
+
+  function handleLocateCurrent() {
+    if (!normalizedCurrent) return;
+    const chain = getPathAncestors(normalizedCurrent);
+    setTreeData((prev) => upsertPathChain(prev, chain));
+    setExpandedPaths(new Set(chain));
+    pendingForceAlignRef.current = normalizedCurrent;
+    pendingScrollRef.current = true;
+    setScrollRequestNonce((n) => n + 1);
+  }
+
+  function handleNavigateLocation(targetPath: string) {
+    pendingForceAlignRef.current = targetPath;
+    pendingScrollRef.current = true;
+    if (isQuickPathActive(normalizedCurrent, targetPath, resolvedPathAliases)) {
+      const chain = getPathAncestors(normalizedCurrent);
+      setTreeData((prev) => upsertPathChain(prev, chain));
+      setExpandedPaths((prev) => {
+        const next = new Set(prev);
+        for (const ancestor of chain.slice(0, -1)) {
+          next.add(ancestor);
+        }
+        return next;
+      });
+      setScrollRequestNonce((n) => n + 1);
+    }
+    onNavigate(targetPath);
+  }
+
   function handleReloadTree() {
     const root = normalizedCurrent ? getRootPath(normalizedCurrent) : '/';
     const existingRoot = findNode(treeData, root);
@@ -240,7 +350,7 @@ export const RemoteFileTree: React.FC<Props> = ({
 
   function renderTreeNode(node: TreeNode, depth: number) {
     const isExpanded = expandedPaths.has(node.path);
-    const isSelected = normalizedCurrent === node.path;
+    const isSelected = isSameRemotePath(normalizedCurrent, node.path);
     const isRoot = depth === 0;
     const hasChildren = Boolean(node.children && node.children.length > 0);
     const canExpand = !node.loaded || hasChildren;
@@ -252,6 +362,8 @@ export const RemoteFileTree: React.FC<Props> = ({
         data-testid={`fs-tree-node-${node.path}`}
       >
         <div
+          ref={isSelected ? selectedRowRef : undefined}
+          data-selected={isSelected ? 'true' : 'false'}
           className={cn(
             'flex h-7 items-center gap-1 rounded-md pr-2 text-xs transition-colors',
             'hover:bg-muted/70 hover:text-foreground',
@@ -332,25 +444,54 @@ export const RemoteFileTree: React.FC<Props> = ({
           <span className="truncate text-xs font-medium text-muted-foreground">
             {t('fm.directories')}
           </span>
-          <TooltipLabel content={t('fm.reload_tree')} side="bottom">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={t('fm.reload_tree')}
-              data-testid="fs-tree-reload-btn"
-              disabled={busy}
-              onClick={handleReloadTree}
-            >
-              <HugeiconsIcon
-                icon={RefreshIcon}
-                strokeWidth={2}
-                className={cn('size-3.5', showTreeSpin && 'animate-spin')}
-              />
-            </Button>
-          </TooltipLabel>
+          <div className="flex items-center gap-1">
+            <TooltipLabel content={t('fm.locate_current_dir')} side="bottom">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={t('fm.locate_current_dir')}
+                data-testid="fs-tree-locate-btn"
+                disabled={!normalizedCurrent}
+                onClick={handleLocateCurrent}
+              >
+                <HugeiconsIcon icon={Gps01Icon} strokeWidth={2} className="size-3.5" />
+              </Button>
+            </TooltipLabel>
+            <TooltipLabel content={t('fm.collapse_all_dirs')} side="bottom">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={t('fm.collapse_all_dirs')}
+                data-testid="fs-tree-collapse-all-btn"
+                onClick={handleCollapseAll}
+              >
+                <HugeiconsIcon icon={ArrowShrink01Icon} strokeWidth={2} className="size-3.5" />
+              </Button>
+            </TooltipLabel>
+            <TooltipLabel content={t('fm.reload_tree')} side="bottom">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={t('fm.reload_tree')}
+                data-testid="fs-tree-reload-btn"
+                disabled={busy}
+                onClick={handleReloadTree}
+              >
+                <HugeiconsIcon
+                  icon={RefreshIcon}
+                  strokeWidth={2}
+                  className={cn('size-3.5', showTreeSpin && 'animate-spin')}
+                />
+              </Button>
+            </TooltipLabel>
+          </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto py-1">
+        <div
+          ref={treeScrollRef}
+          data-testid="fs-tree-scroll"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto py-1"
+        >
           {treeData.length === 0 ? (
             busy ? (
               <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true">
@@ -388,15 +529,18 @@ export const RemoteFileTree: React.FC<Props> = ({
             </div>
             <div className="flex flex-col gap-1">
               {quickPaths.map((qp) => {
-                const active = normalizedCurrent === normalizeRemotePath(qp.path);
+                const active = isQuickPathActive(normalizedCurrent, qp.path, resolvedPathAliases);
                 return (
-                  <TooltipLabel key={qp.path} content={qp.path} side="right">
+                  <TooltipLabel key={`${qp.id}:${qp.path}`} content={qp.path} side="right">
                     <button
                       type="button"
-                      onClick={() => onNavigate(qp.path)}
+                      data-testid={`fs-quick-path-${qp.id}`}
+                      data-active={active ? 'true' : 'false'}
+                      aria-current={active ? 'location' : undefined}
+                      onClick={() => handleNavigateLocation(qp.path)}
                       className={cn(
                         'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted',
-                        active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
+                        active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-2">
@@ -424,7 +568,7 @@ export const RemoteFileTree: React.FC<Props> = ({
             </div>
             <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
               {cachedDirs.map((cd) => {
-                const active = normalizedCurrent === normalizeRemotePath(cd.path);
+                const active = isSameRemotePath(normalizedCurrent, cd.path);
                 return (
                   <TooltipLabel
                     key={cd.path}
@@ -433,10 +577,12 @@ export const RemoteFileTree: React.FC<Props> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onNavigate(cd.path)}
+                      data-active={active ? 'true' : 'false'}
+                      aria-current={active ? 'location' : undefined}
+                      onClick={() => handleNavigateLocation(cd.path)}
                       className={cn(
                         'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
-                        active && 'bg-sidebar-primary/10 font-medium text-sidebar-primary'
+                        active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
                       )}
                     >
                       {cd.path}

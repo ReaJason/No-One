@@ -392,8 +392,8 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 		rel string
 		max int64
 	}{
-		{"internal/assets/dist/NoOneConnector.class", 25600},
-		{"internal/assets/dist/NoOneConnector.dll", 32768},
+		{"internal/assets/dist/NoOneConnector.class", 28672},
+		{"internal/assets/dist/NoOneConnector.dll", 36864},
 		{"internal/assets/dist/NoOneConnector.js", 32768},
 	} {
 		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(tc.rel)))

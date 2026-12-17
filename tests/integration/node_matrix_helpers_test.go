@@ -1052,9 +1052,10 @@ func TestNodeMatrixTargetGroupingAndIsolation(t *testing.T) {
 	}
 	for _, wantVer := range []string{"16", "20", "22-alpine"} {
 		variants, ok := fullPluginTargets[wantVer]
-		if !ok || len(variants) != 5 {
-			t.Fatalf("Node %s expected 5 plugin variant assertions, got %v", wantVer, variants)
+		if !ok {
+			t.Fatalf("Node %s missing from fullPlugins targets: %v", wantVer, fullPluginTargets)
 		}
+		assertFullPluginVariantsCoverRuntime(t, "nodejs", "Node", wantVer, variants)
 	}
 	if !slices.Contains([]string{"16", "18", "20", "22", "22-alpine", "24"}, nodeTargets[0].version) {
 		t.Fatalf("unexpected first Node target: %+v", nodeTargets[0])

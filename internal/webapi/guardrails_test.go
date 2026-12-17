@@ -278,6 +278,12 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"PATCH /api/portscan/presets/{id}":                           {http.MethodPatch, "/api/portscan/presets/missing-preset", `{"name":"x","risk_level":"high","ports":[80]}`, "application/json", http.StatusNotFound, "not_found"},
 		"DELETE /api/portscan/presets/{id}":                          {http.MethodDelete, "/api/portscan/presets/missing-preset", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/procnet":                               {http.MethodPost, "/api/sites/missing-site/procnet", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/http-repeater":                         {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/http-repeater/preview":                 {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/http-repeater/history":                  {http.MethodGet, "/api/sites/missing-site/http-repeater/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-repeater/history":                 {http.MethodPost, "/api/sites/missing-site/http-repeater/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/sites/{id}/http-repeater/history/{entryId}":     {http.MethodDelete, "/api/sites/missing-site/http-repeater/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/http-repeater/history":               {http.MethodDelete, "/api/sites/missing-site/http-repeater/history", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/snapshots/{runId}":                      {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/list":                             {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/read":                             {http.MethodGet, "/api/sites/missing-site/files/read?path=/etc/hosts", "", "", http.StatusNotFound, "not_found"},
@@ -299,6 +305,8 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/sites/{id}/files/transfers/{taskId}/artifact":      {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task/artifact", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/files/transfers/{taskId}/save-desktop": {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/save-desktop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/cmd/exec":                              {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/cmd/history":                            {http.MethodGet, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/cmd/history":                         {http.MethodDelete, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins":                                {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/plugins/load":                          {http.MethodPost, "/api/sites/missing-site/plugins/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/logs/tail":                              {http.MethodGet, "/api/sites/missing-site/logs/tail", "", "", http.StatusBadRequest, "invalid_input"},
@@ -638,6 +646,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/procnet": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/procnet", []byte(`{"mode":"all"}`), "application/json")
 		},
+		"POST /api/sites/{id}/http-repeater": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-repeater", []byte(`{"method":"GET","url":"http://127.0.0.1:8080/health"}`), "application/json")
+		},
 		"GET /api/sites/{id}/logs/tail": func() {
 			_ = send(http.MethodGet, "/api/sites/"+siteID+"/logs/tail?path=/var/log/app.log", nil, "")
 		},
@@ -750,6 +761,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"DELETE /api/portscan/presets/{id}",
 		"POST /api/portscan/presets/reset",
 		"POST /api/sites/{id}/procnet",
+		"POST /api/sites/{id}/http-repeater",
 		"GET /api/sites/{id}/logs/tail",
 		"GET /api/sites/{id}/plugins",
 		"POST /api/sites/{id}/plugins/load",
@@ -815,6 +827,7 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"fs conflict", &fsmanager.Error{Code: "dir_not_empty", Message: "not empty"}, http.StatusConflict, "dir_not_empty"},
 		{"fs too large", &fsmanager.Error{Code: "payload_too_large", Message: "big"}, http.StatusRequestEntityTooLarge, "payload_too_large"},
 		{"fs io error", &fsmanager.Error{Code: "io_error", Message: "disk failed"}, http.StatusInternalServerError, "io_error"},
+		{"cmd invalid encoding", &cmdexec.Error{Code: "invalid_encoding", Message: "bad encoding"}, http.StatusBadRequest, "invalid_encoding"},
 		{"cmd disabled", &cmdexec.Error{Code: "exec_disabled", Message: "disabled"}, http.StatusForbidden, "exec_disabled"},
 		{"cmd unsupported runtime", &cmdexec.Error{Code: "unsupported_runtime", Message: "unsupported"}, http.StatusForbidden, "unsupported_runtime"},
 		{"cmd timeout", &cmdexec.Error{Code: "exec_timeout", Message: "timeout"}, http.StatusGatewayTimeout, "exec_timeout"},

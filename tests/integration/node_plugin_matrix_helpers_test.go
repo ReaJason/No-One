@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +24,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -52,7 +55,7 @@ func runNodeMatrixFullPluginsSuite(
 
 	runNodeFullPluginsSuite(
 		t, ctx, env, actor, site.ID, ctr.baseURL+nodeMatrixBusinessPath,
-		target, 8080,
+		target, 8080, nodeMatrixBusinessPath,
 		func(name, command string) bool {
 			return strings.Contains(strings.ToLower(name), "node") || strings.Contains(strings.ToLower(command), "worker.cjs")
 		},
@@ -69,6 +72,7 @@ func runNodeFullPluginsSuite(
 	endpoint string,
 	target nodeMatrixTarget,
 	openPort int,
+	businessPath string,
 	matchesProcess func(name, command string) bool,
 	containerLogs func() string,
 ) {
@@ -95,6 +99,9 @@ func runNodeFullPluginsSuite(
 	})
 	t.Run("sys_proc_net", func(t *testing.T) {
 		assertNodeMatrixProcNetAllModes(t, ctx, env, actor, siteID, openPort, matchesProcess)
+	})
+	t.Run("net_http_repeater", func(t *testing.T) {
+		assertNodeMatrixHTTPRepeaterAllActions(t, ctx, env, actor, siteID, openPort, businessPath)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertNodeMatrixPluginLifecycle(t, ctx, env, actor, siteID, target.expectedPluginVariants, openPort)
@@ -944,6 +951,169 @@ func assertNodeMatrixProcNetAllModes(
 	}
 }
 
+func assertNodeMatrixHTTPRepeaterAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	openPort int,
+	businessPath string,
+) {
+	t.Helper()
+	wantBackend := "http"
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", openPort)
+	targetURL := baseURL + businessPath
+	isBusinessJSON := businessPath == nodeMatrixBusinessPath
+
+	// 1. GET with enabled/disabled query params, custom headers, and API key auth
+	getRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method: "GET",
+		URL:    targetURL,
+		QueryParams: []httprepeater.KeyValue{
+			{Key: "active", Value: "yes", Enabled: true},
+			{Key: "ignored", Value: "no", Enabled: false},
+		},
+		Headers: []httprepeater.KeyValue{
+			{Key: "X-NoOne-Probe", Value: "node-matrix", Enabled: true},
+		},
+		Auth: httprepeater.AuthConfig{
+			Type:  "api_key",
+			Key:   "X-API-Key",
+			Value: "node-repeater-key",
+			In:    "header",
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(GET): %v", err)
+	}
+	if getRes.StatusCode != http.StatusOK || getRes.Backend != wantBackend || len(getRes.Headers) == 0 {
+		t.Fatalf("SendHTTPRequest(GET) status=%d backend=%q headers=%d, want 200/%q", getRes.StatusCode, getRes.Backend, len(getRes.Headers), wantBackend)
+	}
+	if isBusinessJSON {
+		if !strings.Contains(getRes.BodyText, `"business_ok":true`) || !strings.Contains(getRes.BodyText, "active=yes") || strings.Contains(getRes.BodyText, "ignored=no") {
+			t.Fatalf("SendHTTPRequest(GET) business JSON mismatch: %q", getRes.BodyText)
+		}
+	} else if !strings.Contains(getRes.BodyText, "_next/static") {
+		t.Fatalf("SendHTTPRequest(GET) Next.js body missing _next/static: len=%d", len(getRes.BodyText))
+	}
+	if !strings.Contains(getRes.RawRequest, "X-API-Key: node-repeater-key") || !strings.Contains(getRes.RawResponse, "HTTP/1.") {
+		t.Fatalf("SendHTTPRequest(GET) raw transcript mismatch:\nREQ:\n%s\nRESP:\n%s", getRes.RawRequest, getRes.RawResponse)
+	}
+
+	// 2. Method/body verification (Node worker echoes SHA-256 of POST body; Next.js verifies 404 route)
+	if isBusinessJSON {
+		jsonPayload := `{"probe":"node-repeater","n":42}`
+		sum := sha256.Sum256([]byte(jsonPayload))
+		wantSHA := hex.EncodeToString(sum[:])
+
+		postJSON, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+			Method:       "POST",
+			URL:          targetURL,
+			BodyType:     "json",
+			BodyText:     jsonPayload,
+			TimeoutMS:    5000,
+			InsecureTLS:  new(false),
+			MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+		})
+		if err != nil {
+			t.Fatalf("SendHTTPRequest(POST json): %v", err)
+		}
+		if postJSON.StatusCode != http.StatusOK || !strings.Contains(postJSON.BodyText, `"method":"POST"`) || !strings.Contains(postJSON.BodyText, wantSHA) {
+			t.Fatalf("SendHTTPRequest(POST json) mismatch: status=%d body=%q wantSHA=%s", postJSON.StatusCode, postJSON.BodyText, wantSHA)
+		}
+
+		postForm, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+			Method:   "POST",
+			URL:      targetURL,
+			BodyType: "form_data",
+			FormData: []httprepeater.FormDataItem{
+				{Key: "field", Type: "text", Value: "ok", Enabled: true},
+				{Key: "upload", Type: "file", FileName: "probe.txt", ContentType: "text/plain", ContentBase64: base64.StdEncoding.EncodeToString([]byte("node-file-data")), Enabled: true},
+			},
+			TimeoutMS:    5000,
+			InsecureTLS:  new(false),
+			MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+		})
+		if err != nil {
+			t.Fatalf("SendHTTPRequest(POST form_data): %v", err)
+		}
+		if postForm.StatusCode != http.StatusOK || !strings.Contains(postForm.BodyText, `"business_ok":true`) || !strings.Contains(postForm.RawRequest, "multipart/form-data") {
+			t.Fatalf("SendHTTPRequest(POST form_data) mismatch: status=%d body=%q", postForm.StatusCode, postForm.BodyText)
+		}
+	} else {
+		notFoundRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+			Method:       "GET",
+			URL:          baseURL + "/noone-repeater-missing-404",
+			TimeoutMS:    5000,
+			InsecureTLS:  new(false),
+			MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+		})
+		if err != nil {
+			t.Fatalf("SendHTTPRequest(404): %v", err)
+		}
+		if notFoundRes.StatusCode != http.StatusNotFound {
+			t.Fatalf("SendHTTPRequest(404) status=%d, want 404", notFoundRes.StatusCode)
+		}
+	}
+
+	// 3. HEAD returns 200 with empty body
+	headRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "HEAD",
+		URL:          targetURL,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(HEAD): %v", err)
+	}
+	if headRes.StatusCode != http.StatusOK || headRes.BodySize != 0 {
+		t.Fatalf("SendHTTPRequest(HEAD) status=%d body_size=%d, want 200/0", headRes.StatusCode, headRes.BodySize)
+	}
+
+	// 4. Async plugin (net.http_repeater) execution over an active WebSocket MuxSession
+	if upRes, err := env.svc.UpgradeSiteTransport(ctx, actor, siteID, string(handshake.TransportWebSocket)); err != nil || upRes.ActiveTransport != string(handshake.TransportWebSocket) {
+		t.Fatalf("UpgradeSiteTransport(websocket) for http_repeater failed: res=%+v err=%v", upRes, err)
+	}
+	defer func() {
+		if env.svc.ActiveTransportForSite(siteID) != string(handshake.TransportUnaryHTTP) {
+			downCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, _ = env.svc.DowngradeSiteTransport(downCtx, actor, siteID)
+		}
+	}()
+	wsRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          targetURL,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil || wsRes.StatusCode != http.StatusOK {
+		t.Fatalf("SendHTTPRequest over active WebSocket MuxSession failed: res=%+v err=%v", wsRes, err)
+	}
+	if downRes, err := env.svc.DowngradeSiteTransport(ctx, actor, siteID); err != nil || downRes.ActiveTransport != string(handshake.TransportUnaryHTTP) {
+		t.Fatalf("DowngradeSiteTransport after http_repeater failed: res=%+v err=%v", downRes, err)
+	}
+
+	// 5. Unreachable local port maps to structured httprepeater.Error
+	_, err = env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          "http://127.0.0.1:1/",
+		TimeoutMS:    2000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	var repErr *httprepeater.Error
+	if !errors.As(err, &repErr) || repErr.Code == "" {
+		t.Fatalf("SendHTTPRequest(closed port) got %v, want *httprepeater.Error", err)
+	}
+}
+
 func assertNodeMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -969,6 +1139,7 @@ func assertNodeMatrixPluginLifecycle(
 		assets.PluginIDCmdExec,
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
+		assets.PluginIDHttpRepeater,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

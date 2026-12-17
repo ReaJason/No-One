@@ -1,0 +1,342 @@
+package guardrails
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"noone/internal/assets"
+)
+
+type pluginMatrixSpec struct {
+	runtime          string
+	variantMapFile   string
+	variantMapNames  []string
+	suiteFile        string
+	suiteFunc        string
+	lifecycleFunc    string
+	apcuEdgeFile     string
+	apcuEdgeFunc     string
+	apcuHelperPrefix string
+}
+
+var fullPluginMatrixSpecs = []pluginMatrixSpec{
+	{
+		runtime:         "java",
+		variantMapFile:  "tests/integration/tomcat_matrix_integration_test.go",
+		variantMapNames: []string{"java5PluginVariants", "java8LinuxPluginVariants", "java11LinuxPluginVariants"},
+		suiteFile:       "tests/integration/java_plugin_matrix_helpers_test.go",
+		suiteFunc:       "runJavaMatrixFullPluginsSuite",
+		lifecycleFunc:   "assertJavaMatrixPluginLifecycle",
+	},
+	{
+		runtime:         "dotnet",
+		variantMapFile:  "tests/integration/dotnet_matrix_helpers_test.go",
+		variantMapNames: []string{"dotnet35PluginVariants", "dotnet8LinuxPluginVariants"},
+		suiteFile:       "tests/integration/dotnet_plugin_matrix_helpers_test.go",
+		suiteFunc:       "runDotNetMatrixFullPluginsSuite",
+		lifecycleFunc:   "assertDotNetMatrixPluginLifecycle",
+	},
+	{
+		runtime:         "nodejs",
+		variantMapFile:  "tests/integration/node_matrix_integration_test.go",
+		variantMapNames: []string{"node16PluginVariants", "node20LinuxPluginVariants"},
+		suiteFile:       "tests/integration/node_plugin_matrix_helpers_test.go",
+		suiteFunc:       "runNodeFullPluginsSuite",
+		lifecycleFunc:   "assertNodeMatrixPluginLifecycle",
+	},
+	{
+		runtime:          "php",
+		variantMapFile:   "tests/integration/php_matrix_helpers_test.go",
+		variantMapNames:  []string{"php53PluginVariants", "php80LinuxPluginVariants"},
+		suiteFile:        "tests/integration/php_plugin_matrix_helpers_test.go",
+		suiteFunc:        "runPHPMatrixFullPluginsSuite",
+		lifecycleFunc:    "assertPHPMatrixPluginLifecycle",
+		apcuEdgeFile:     "tests/integration/php_sapi_matrix_integration_test.go",
+		apcuEdgeFunc:     "runPHPEdgeAPCuSharedCache",
+		apcuHelperPrefix: "assertPHPMatrix",
+	},
+}
+
+// TestBuiltinPluginsCoveredByFullPluginIntegrationSuites enforces the repository rule
+// that every builtin plugin registered in internal/assets/variants.go must be added to
+// every supported runtime's full-plugin integration test suite (variant maps, action
+// subtest in run*FullPluginsSuite, remote cache check in assert*PluginLifecycle, and
+// PHP APCu shared-cache coverage).
+func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
+	root := repoRoot(t)
+	pluginConstToID := parseAssetsPluginIDConstants(t, filepath.Join(root, "internal", "assets", "variants.go"))
+
+	pluginsByRuntime := make(map[string]map[string]map[string]bool)
+	for _, spec := range assets.AllPluginVariants() {
+		if pluginsByRuntime[spec.Runtime] == nil {
+			pluginsByRuntime[spec.Runtime] = make(map[string]map[string]bool)
+		}
+		if pluginsByRuntime[spec.Runtime][spec.PluginID] == nil {
+			pluginsByRuntime[spec.Runtime][spec.PluginID] = make(map[string]bool)
+		}
+		pluginsByRuntime[spec.Runtime][spec.PluginID][spec.VariantID] = true
+	}
+
+	for _, matrix := range fullPluginMatrixSpecs {
+		t.Run(matrix.runtime, func(t *testing.T) {
+			supported := pluginsByRuntime[matrix.runtime]
+			if len(supported) == 0 {
+				t.Fatalf("no builtin plugins registered for runtime %q", matrix.runtime)
+			}
+			expectedPluginIDs := sortedMapKeys(supported)
+
+			// 1. Every expectedPluginVariants map covers every builtin plugin for this runtime with a valid variant ID.
+			variantFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(matrix.variantMapFile)))
+			for _, mapName := range matrix.variantMapNames {
+				gotMap := extractStringMapLiteral(t, variantFile, mapName, pluginConstToID)
+				for _, pluginID := range expectedPluginIDs {
+					variantID, ok := gotMap[pluginID]
+					if !ok {
+						t.Errorf("%s: %s is missing builtin plugin %q", matrix.variantMapFile, mapName, pluginID)
+						continue
+					}
+					if !supported[pluginID][variantID] {
+						t.Errorf("%s: %s[%q] = %q is not a registered variant for runtime %q", matrix.variantMapFile, mapName, pluginID, variantID, matrix.runtime)
+					}
+				}
+				for pluginID := range gotMap {
+					if _, ok := supported[pluginID]; !ok {
+						t.Errorf("%s: %s references unknown plugin %q for runtime %q", matrix.variantMapFile, mapName, pluginID, matrix.runtime)
+					}
+				}
+			}
+
+			// 2. run*FullPluginsSuite registers t.Run("<plugin_subtest>", ...) for every non-diag.sys_info plugin.
+			suiteFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(matrix.suiteFile)))
+			suiteFn := findFuncDecl(t, suiteFile, matrix.suiteFunc, matrix.suiteFile)
+			subtests := collectSubtestNames(suiteFn)
+			for _, pluginID := range expectedPluginIDs {
+				if pluginID == assets.PluginIDDiagSysInfo {
+					continue
+				}
+				wantSubtest := strings.ReplaceAll(pluginID, ".", "_")
+				if !subtests[wantSubtest] {
+					t.Errorf("%s: %s is missing t.Run(%q, ...) full-plugin test case for builtin plugin %q", matrix.suiteFile, matrix.suiteFunc, wantSubtest, pluginID)
+				}
+			}
+
+			// 3. assert*PluginLifecycle checks every builtin plugin in the remote cache after suite execution.
+			lifecycleFn := findFuncDecl(t, suiteFile, matrix.lifecycleFunc, matrix.suiteFile)
+			referencedPlugins := collectReferencedPluginIDs(lifecycleFn, pluginConstToID)
+			for _, pluginID := range expectedPluginIDs {
+				if !referencedPlugins[pluginID] {
+					t.Errorf("%s: %s does not verify remote cache lifecycle for builtin plugin %q", matrix.suiteFile, matrix.lifecycleFunc, pluginID)
+				}
+			}
+
+			// 4. PHP APCu shared-cache scenario exercises the exact same assertPHPMatrix* action helpers as the full suite.
+			if matrix.apcuEdgeFile != "" {
+				suiteHelpers := collectCalledFuncNamesWithPrefix(suiteFn, matrix.apcuHelperPrefix)
+				edgeFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(matrix.apcuEdgeFile)))
+				edgeFn := findFuncDecl(t, edgeFile, matrix.apcuEdgeFunc, matrix.apcuEdgeFile)
+				edgeHelpers := collectCalledFuncNamesWithPrefix(edgeFn, matrix.apcuHelperPrefix)
+				for _, helper := range suiteHelpers {
+					if helper == "assertPHPMatrixPluginDiag" {
+						continue
+					}
+					if !slices.Contains(edgeHelpers, helper) {
+						t.Errorf("%s: %s is missing call to %s (required to cover all builtin plugins in APCu cache)", matrix.apcuEdgeFile, matrix.apcuEdgeFunc, helper)
+					}
+				}
+			}
+		})
+	}
+}
+
+func parseGoFile(t *testing.T, path string) *ast.File {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return file
+}
+
+func parseAssetsPluginIDConstants(t *testing.T, variantsPath string) map[string]string {
+	t.Helper()
+	file := parseGoFile(t, variantsPath)
+	out := make(map[string]string)
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if !strings.HasPrefix(name.Name, "PluginID") || i >= len(vs.Values) {
+					continue
+				}
+				if val, ok := unquoteStringExpr(vs.Values[i]); ok {
+					out[name.Name] = val
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("no PluginID* constants found in %s", variantsPath)
+	}
+	return out
+}
+
+func extractStringMapLiteral(t *testing.T, file *ast.File, varName string, pluginConstToID map[string]string) map[string]string {
+	t.Helper()
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if name.Name != varName || i >= len(vs.Values) {
+					continue
+				}
+				comp, ok := vs.Values[i].(*ast.CompositeLit)
+				if !ok {
+					t.Fatalf("var %s is not a composite literal", varName)
+				}
+				res := make(map[string]string, len(comp.Elts))
+				for _, elt := range comp.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					key, ok := resolvePluginIDExpr(kv.Key, pluginConstToID)
+					if !ok {
+						continue
+					}
+					val, ok := unquoteStringExpr(kv.Value)
+					if !ok {
+						continue
+					}
+					res[key] = val
+				}
+				return res
+			}
+		}
+	}
+	t.Fatalf("map var %q not found", varName)
+	return nil
+}
+
+func findFuncDecl(t *testing.T, file *ast.File, funcName, relPath string) *ast.FuncDecl {
+	t.Helper()
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok && fn.Name.Name == funcName {
+			return fn
+		}
+	}
+	t.Fatalf("func %s not found in %s", funcName, relPath)
+	return nil
+}
+
+func collectSubtestNames(fn *ast.FuncDecl) map[string]bool {
+	names := make(map[string]bool)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) < 1 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Run" {
+			return true
+		}
+		if name, ok := unquoteStringExpr(call.Args[0]); ok {
+			names[name] = true
+		}
+		return true
+	})
+	return names
+}
+
+func collectReferencedPluginIDs(fn *ast.FuncDecl, pluginConstToID map[string]string) map[string]bool {
+	refs := make(map[string]bool)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		expr, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if id, ok := resolvePluginIDExpr(expr, pluginConstToID); ok {
+			refs[id] = true
+		}
+		return true
+	})
+	return refs
+}
+
+func collectCalledFuncNamesWithPrefix(fn *ast.FuncDecl, prefix string) []string {
+	seen := make(map[string]bool)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := call.Fun.(*ast.Ident)
+		if ok && strings.HasPrefix(ident.Name, prefix) {
+			seen[ident.Name] = true
+		}
+		return true
+	})
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func resolvePluginIDExpr(expr ast.Expr, pluginConstToID map[string]string) (string, bool) {
+	if s, ok := unquoteStringExpr(expr); ok {
+		return s, true
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		if pkgIdent, ok := sel.X.(*ast.Ident); ok && pkgIdent.Name == "assets" {
+			if id, exists := pluginConstToID[sel.Sel.Name]; exists {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+func unquoteStringExpr(expr ast.Expr) (string, bool) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

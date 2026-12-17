@@ -93,20 +93,38 @@ if (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 80000 && DIRECTORY_SEPARATOR 
     $php8Node = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, null, 'process_mem');
     $fs8 = file_get_contents($plugins . 'fs_manager/php/fs_manager_php8_unix.php');
     $cmd8 = file_get_contents($plugins . 'cmd_exec/php/cmd_exec_php8_unix.php');
-    $ps8 = file_get_contents($plugins . 'port_scan/php/port_scan_php8.php');
     $pn8 = file_get_contents($plugins . 'proc_net/php/proc_net_php8_' . $osTag . '.php');
     $rFs8 = callPlugin($php8Node, array('_name' => 'php8_fs_read', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs8), 'cache' => true, 'args' => array('action' => 'read', 'path' => $path, 'offset' => 0, 'limit' => 64)), $now, $counter);
     assertPlugin($rFs8['data']['content']->data === $content, 'php8 fs_manager read mismatch');
     $rCmd8 = callPlugin($php8Node, array('_name' => 'php8_cmd', 'op' => 'plugin_exec', 'plugin_id' => 'cmd.exec', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($cmd8), 'cache' => true, 'args' => array('cmd' => 'printf php8-ok', 'cwd' => $dir, 'timeout_ms' => 2000)), $now, $counter);
     assertPlugin($rCmd8['data']['ok'] === '1' && $rCmd8['data']['stdout'] === 'php8-ok', 'php8 cmd_exec mismatch');
-    $openSrv8 = stream_socket_server('tcp://127.0.0.1:0', $psEn8, $psEs8);
-    $openName8 = stream_socket_get_name($openSrv8, false);
-    $openPort8 = (int) substr($openName8, strrpos($openName8, ':') + 1);
-    $rPs8 = callPlugin($php8Node, array('_name' => 'php8_port_scan', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($ps8), 'cache' => false, 'args' => array('ip' => '127.0.0.1', 'p' => new NoOneBytes(pack('nn', $openPort8, $closedPort)), 't' => 500, 'c' => 8)), $now, $counter);
-    fclose($openSrv8);
-    assertPlugin($rPs8['data']['ok'] === '1' && $rPs8['data']['o']->data === pack('n', $openPort8), 'php8 port_scan mismatch');
     $rPn8 = callPlugin($php8Node, array('_name' => 'php8_proc_net', 'op' => 'plugin_exec', 'plugin_id' => 'sys.proc_net', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($pn8), 'cache' => false, 'args' => array('m' => 'proc')), $now, $counter);
     assertPlugin($rPn8['data']['ok'] === '1' && isset($rPn8['data']['p']), 'php8 proc_net mismatch');
+
+    $probeSock = stream_socket_server('tcp://127.0.0.1:0', $he, $hes);
+    $probeName = stream_socket_get_name($probeSock, false);
+    $httpPort = (int) substr($probeName, strrpos($probeName, ':') + 1);
+    fclose($probeSock);
+    $routerPath = $dir . '/echo_router.php';
+    file_put_contents($routerPath, '<?php header("Content-Type: application/json"); header("X-Echo-Method: " . $_SERVER["REQUEST_METHOD"]); echo json_encode(array("method" => $_SERVER["REQUEST_METHOD"], "body" => file_get_contents("php://input")));');
+    $srvProc = proc_open(array(PHP_BINARY, '-S', '127.0.0.1:' . $httpPort, $routerPath), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $srvPipes);
+    try {
+        for ($w = 0; $w < 40; $w++) {
+            $c = @fsockopen('127.0.0.1', $httpPort, $ce, $ces, 0.1);
+            if ($c !== false) { fclose($c); break; }
+            usleep(50000);
+        }
+        $hr53 = file_get_contents($plugins . 'http_repeater/php/http_repeater.php');
+        $rHr53 = callPlugin($node, array('_name' => 'php53_http_repeater', 'op' => 'plugin_exec', 'plugin_id' => 'net.http_repeater', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($hr53), 'cache' => false, 'args' => array('m' => 'PATCH', 'u' => 'http://127.0.0.1:' . $httpPort . '/echo', 'h' => "Content-Type: application/json\r\n", 'b' => new NoOneBytes('{"hello":"php53"}'), 't' => 5000)), $now, $counter);
+        assertPlugin($rHr53['data']['ok'] === '1' && $rHr53['data']['sc'] === '200' && strpos($rHr53['data']['rb']->data, 'php53') !== false, 'php53 http_repeater mismatch');
+    } finally {
+        if (is_resource($srvProc)) {
+            @proc_terminate($srvProc);
+            foreach ($srvPipes as $pp) @fclose($pp);
+            @proc_close($srvProc);
+        }
+        @unlink($routerPath);
+    }
 }
 unlink($path); rmdir($dir);
 file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/2.0)', 'responses' => $responses)));

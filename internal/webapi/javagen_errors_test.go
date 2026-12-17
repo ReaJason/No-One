@@ -11,16 +11,11 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/mcpserver"
-	"noone/internal/secrets"
 )
 
 func TestPreviewAndScriptEndpointsReturn503WhenJavaGenUnavailable(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := app.Open(app.Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := app.Open(app.Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
 	}

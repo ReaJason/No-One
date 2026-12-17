@@ -8,17 +8,13 @@ export interface SiteGroupTreeNode {
   group: SiteGroup;
   depth: number;
   children: SiteGroupTreeNode[];
-  directSites: Site[];
   totalSiteCount: number;
   descendantGroupCount: number;
 }
 
 export interface GroupSelectOption {
   id: string;
-  label: string;
   pathLabel: string;
-  depth: number;
-  isDefault: boolean;
 }
 
 function compareGroups(a: SiteGroup, b: SiteGroup): number {
@@ -35,12 +31,10 @@ export function buildGroupTree(groups: SiteGroup[], sites: Site[]): SiteGroupTre
     byId.set(g.id, g);
   }
 
-  const sitesByGroup = new Map<string, Site[]>();
+  const directSiteCountByGroup = new Map<string, number>();
   for (const st of sites) {
     const gid = st.group_id && byId.has(st.group_id) ? st.group_id : DEFAULT_GROUP_ID;
-    const list = sitesByGroup.get(gid) || [];
-    list.push(st);
-    sitesByGroup.set(gid, list);
+    directSiteCountByGroup.set(gid, (directSiteCountByGroup.get(gid) || 0) + 1);
   }
 
   const childrenMap = new Map<string | null, SiteGroup[]>();
@@ -60,8 +54,7 @@ export function buildGroupTree(groups: SiteGroup[], sites: Site[]): SiteGroupTre
     visited.add(group.id);
     const childGroups = (childrenMap.get(group.id) || []).filter((c) => !visited.has(c.id));
     const children = childGroups.map((c) => buildNode(c, depth + 1));
-    const directSites = sitesByGroup.get(group.id) || [];
-    let totalSiteCount = directSites.length;
+    let totalSiteCount = directSiteCountByGroup.get(group.id) || 0;
     let descendantGroupCount = children.length;
     for (const child of children) {
       totalSiteCount += child.totalSiteCount;
@@ -71,7 +64,6 @@ export function buildGroupTree(groups: SiteGroup[], sites: Site[]): SiteGroupTre
       group,
       depth,
       children,
-      directSites,
       totalSiteCount,
       descendantGroupCount,
     };
@@ -143,6 +135,37 @@ export function getGroupPathLabel(
   return trail.map((g) => getGroupDisplayName(g, defaultLabel)).join(' / ');
 }
 
+export function buildGroupPathMap(groups: SiteGroup[], defaultLabel: string): Map<string, string> {
+  const byId = new Map<string, SiteGroup>();
+  for (const g of groups) {
+    byId.set(g.id, g);
+  }
+  const memo = new Map<string, string>();
+
+  function resolvePath(id: string, visiting: Set<string>): string {
+    const cached = memo.get(id);
+    if (cached !== undefined) return cached;
+    const g = byId.get(id);
+    if (!g) return defaultLabel;
+    const selfLabel = getGroupDisplayName(g, defaultLabel);
+    if (!g.parent_id || !byId.has(g.parent_id) || visiting.has(g.parent_id)) {
+      memo.set(id, selfLabel);
+      return selfLabel;
+    }
+    visiting.add(id);
+    const parentLabel = resolvePath(g.parent_id, visiting);
+    visiting.delete(id);
+    const full = `${parentLabel} / ${selfLabel}`;
+    memo.set(id, full);
+    return full;
+  }
+
+  for (const g of groups) {
+    resolvePath(g.id, new Set<string>());
+  }
+  return memo;
+}
+
 export function flattenGroupOptions(
   groups: SiteGroup[],
   options: {
@@ -173,13 +196,9 @@ export function flattenGroupOptions(
       }
       const displayName = getGroupDisplayName(g, defaultLabel);
       const nextPath = [...parentPath, displayName];
-      const indent = node.depth > 1 ? `${'\u00A0\u00A0'.repeat(node.depth - 1)}└ ` : '';
       out.push({
         id: g.id,
-        label: `${indent}${displayName}`,
         pathLabel: nextPath.join(' / '),
-        depth: node.depth,
-        isDefault: isDefaultGroup(g),
       });
       walk(node.children, nextPath);
     }

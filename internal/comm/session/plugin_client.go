@@ -319,14 +319,35 @@ func (s *endpointSession) PluginList(ctx context.Context) (*PluginListResponse, 
 		return nil, err
 	}
 	s.observeEndpoint(respHdr.EndpointID, stringField(respMap, "boot_instance_id"), s.mgr.nowFunc())
+	cacheCount := int(intField(respMap, "cache_count"))
+	if _, ok := respMap["cache_count"]; !ok {
+		cacheCount = len(plugins)
+	}
+	cacheCap := int(intField(respMap, "cache_cap"))
+	cacheMaxBytes := intField(respMap, "cache_max_bytes")
+	maxPayloadBytes := intField(respMap, "max_payload_bytes")
+	s.mu.Lock()
+	caps := s.caps.Clone()
+	s.mu.Unlock()
+	if caps != nil {
+		if cacheCap == 0 && caps.Limits.MaxCachedPlugins > 0 {
+			cacheCap = caps.Limits.MaxCachedPlugins
+		}
+		if cacheMaxBytes == 0 && caps.Limits.MaxCacheBytes > 0 {
+			cacheMaxBytes = int64(caps.Limits.MaxCacheBytes)
+		}
+		if maxPayloadBytes == 0 && caps.Limits.MaxPayloadBytes > 0 {
+			maxPayloadBytes = int64(caps.Limits.MaxPayloadBytes)
+		}
+	}
 	return &PluginListResponse{
 		Runtime:         stringField(respMap, "runtime"),
 		CacheMode:       stringField(respMap, "cache_mode"),
-		CacheCount:      int(intField(respMap, "cache_count")),
-		CacheCap:        int(intField(respMap, "cache_cap")),
+		CacheCount:      cacheCount,
+		CacheCap:        cacheCap,
 		CacheBytes:      intField(respMap, "cache_bytes"),
-		CacheMaxBytes:   intField(respMap, "cache_max_bytes"),
-		MaxPayloadBytes: intField(respMap, "max_payload_bytes"),
+		CacheMaxBytes:   cacheMaxBytes,
+		MaxPayloadBytes: maxPayloadBytes,
 		Plugins:         plugins,
 	}, nil
 }

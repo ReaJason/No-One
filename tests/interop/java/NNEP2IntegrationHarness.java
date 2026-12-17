@@ -461,6 +461,19 @@ public final class NNEP2IntegrationHarness {
         data = (Map) response.get("data");
         if (((byte[]) data.get("content")).length != 128 || !sha256.equals(data.get("sha256"))) throw new RuntimeException("fs.stat_read read/hash contract mismatch");
 
+        Map listArgs = new LinkedHashMap();
+        listArgs.put("action", "list");
+        listArgs.put("page", new Integer(1));
+        listArgs.put("page_size", new Integer(5));
+        request.put("args", listArgs);
+        response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
+        data = (Map) response.get("data");
+        String defaultWorkDir = new File(System.getProperty("user.dir", ".")).getAbsolutePath();
+        String actualDefaultPath = String.valueOf(data.get("resolved_path"));
+        if (!"ok".equals(response.get("status")) || !defaultWorkDir.equals(actualDefaultPath) || actualDefaultPath.endsWith(File.separator + ".")) {
+            throw new RuntimeException("fs.stat_read default list cwd mismatch: expected=" + defaultWorkDir + " actual=" + actualDefaultPath);
+        }
+
         request = new LinkedHashMap();
         request.put("op", "api.call");
         request.put("method", "sys.env_probe");

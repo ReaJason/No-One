@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"noone/internal/cmdexec"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -51,6 +54,9 @@ func runDotNetMatrixFullPluginsSuite(
 	})
 	t.Run("sys_proc_net", func(t *testing.T) {
 		assertDotNetMatrixProcNetAllModes(t, ctx, env, actor, siteID, expect.processName, expect.expectPIDCorrelation)
+	})
+	t.Run("net_http_repeater", func(t *testing.T) {
+		assertDotNetMatrixHTTPRepeaterAllActions(t, ctx, env, actor, siteID, expect)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertDotNetMatrixPluginLifecycle(t, ctx, env, actor, siteID, expect.expectedPluginVariants)
@@ -814,6 +820,163 @@ func assertDotNetMatrixProcNetAllModes(
 	}
 }
 
+func assertDotNetMatrixHTTPRepeaterAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	expect dotnetMatrixExpectation,
+) {
+	t.Helper()
+	wantBackend := "httpwebrequest"
+	if expect.expectedPluginVariants[assets.PluginIDHttpRepeater] == "net8-universal" {
+		wantBackend = "httpclient_net8"
+	}
+	businessURL := "http://127.0.0.1:8080" + dotnetMatrixBusinessPath
+
+	// 1. GET with enabled/disabled query params, custom headers, and Basic auth
+	getRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method: "GET",
+		URL:    businessURL,
+		QueryParams: []httprepeater.KeyValue{
+			{Key: "active", Value: "yes", Enabled: true},
+			{Key: "ignored", Value: "no", Enabled: false},
+		},
+		Headers: []httprepeater.KeyValue{
+			{Key: "X-NoOne-Probe", Value: "dotnet-matrix", Enabled: true},
+		},
+		Auth: httprepeater.AuthConfig{
+			Type:     "basic",
+			Username: "alice",
+			Password: "secret",
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(GET): %v", err)
+	}
+	if getRes.StatusCode != http.StatusOK || getRes.Backend != wantBackend {
+		t.Fatalf("SendHTTPRequest(GET) status=%d backend=%q, want 200/%q", getRes.StatusCode, getRes.Backend, wantBackend)
+	}
+	if !strings.Contains(getRes.BodyText, `"business_ok":true`) || len(getRes.Headers) == 0 {
+		t.Fatalf("SendHTTPRequest(GET) unexpected response: body=%q headers=%d", getRes.BodyText, len(getRes.Headers))
+	}
+	if !strings.Contains(getRes.RawRequest, "active=yes") || strings.Contains(getRes.RawRequest, "ignored=no") ||
+		!strings.Contains(getRes.RawRequest, "Authorization: Basic ") ||
+		!strings.Contains(getRes.RawResponse, "HTTP/1.") {
+		t.Fatalf("SendHTTPRequest(GET) raw transcript mismatch:\nREQ:\n%s\nRESP:\n%s", getRes.RawRequest, getRes.RawResponse)
+	}
+
+	// 2. POST with JSON body
+	postJSON, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "POST",
+		URL:          businessURL,
+		BodyType:     "json",
+		BodyText:     `{"probe":"dotnet-repeater"}`,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(POST json): %v", err)
+	}
+	if postJSON.StatusCode != http.StatusOK || !strings.Contains(postJSON.BodyText, `"business_ok":true`) {
+		t.Fatalf("SendHTTPRequest(POST json) unexpected response: status=%d body=%q", postJSON.StatusCode, postJSON.BodyText)
+	}
+	if expect.isCore && !strings.Contains(postJSON.BodyText, `"method":"POST"`) {
+		t.Fatalf("SendHTTPRequest(POST json) expected method=POST echo on ASP.NET Core, got %q", postJSON.BodyText)
+	}
+
+	// 3. PUT with x-www-form-urlencoded body
+	putForm, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:   "PUT",
+		URL:      businessURL,
+		BodyType: "urlencoded",
+		URLEncoded: []httprepeater.KeyValue{
+			{Key: "k", Value: "v", Enabled: true},
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(PUT urlencoded): %v", err)
+	}
+	if putForm.StatusCode != http.StatusOK || (expect.isCore && !strings.Contains(putForm.BodyText, `"method":"PUT"`)) {
+		t.Fatalf("SendHTTPRequest(PUT urlencoded) unexpected response: status=%d body=%q", putForm.StatusCode, putForm.BodyText)
+	}
+
+	// 4. POST with multipart/form-data (text + file)
+	postMulti, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:   "POST",
+		URL:      businessURL,
+		BodyType: "form_data",
+		FormData: []httprepeater.FormDataItem{
+			{Key: "field", Type: "text", Value: "ok", Enabled: true},
+			{Key: "upload", Type: "file", FileName: "probe.txt", ContentType: "text/plain", ContentBase64: base64.StdEncoding.EncodeToString([]byte("dotnet-file-data")), Enabled: true},
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(POST form_data): %v", err)
+	}
+	if postMulti.StatusCode != http.StatusOK || !strings.Contains(postMulti.RawRequest, "multipart/form-data") {
+		t.Fatalf("SendHTTPRequest(POST form_data) unexpected response: status=%d", postMulti.StatusCode)
+	}
+
+	// 5. HEAD returns 200 with empty body
+	headRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "HEAD",
+		URL:          businessURL,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(HEAD): %v", err)
+	}
+	if headRes.StatusCode != http.StatusOK || headRes.BodySize != 0 {
+		t.Fatalf("SendHTTPRequest(HEAD) status=%d body_size=%d, want 200/0", headRes.StatusCode, headRes.BodySize)
+	}
+
+	// 6. Alternate route check: Mono returns 404, ASP.NET Core MapFallback echoes path with 200
+	altRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          "http://127.0.0.1:8080/noone-repeater-missing-404",
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(alt route): %v", err)
+	}
+	if expect.isCore {
+		if altRes.StatusCode != http.StatusOK || !strings.Contains(altRes.BodyText, `"/noone-repeater-missing-404"`) {
+			t.Fatalf("SendHTTPRequest(alt route ASP.NET Core) status=%d body=%q", altRes.StatusCode, altRes.BodyText)
+		}
+	} else if altRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("SendHTTPRequest(alt route Mono) status=%d, want 404", altRes.StatusCode)
+	}
+
+	// 7. Unreachable local port maps to structured httprepeater.Error
+	_, err = env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          "http://127.0.0.1:1/",
+		TimeoutMS:    2000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	var repErr *httprepeater.Error
+	if !errors.As(err, &repErr) || repErr.Code == "" {
+		t.Fatalf("SendHTTPRequest(closed port) got %v, want *httprepeater.Error", err)
+	}
+}
+
 func assertDotNetMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -838,6 +1001,7 @@ func assertDotNetMatrixPluginLifecycle(
 		assets.PluginIDCmdExec,
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
+		assets.PluginIDHttpRepeater,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

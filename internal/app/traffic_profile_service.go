@@ -40,7 +40,7 @@ func (s *Service) CreateTrafficProfile(ctx context.Context, profile traffic.Traf
 	if strings.TrimSpace(profile.Name) == "" {
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
-	if err := profile.ValidateForStorage(); err != nil {
+	if err := profile.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if strings.TrimSpace(profile.ID) == "" {
@@ -76,7 +76,7 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 	if strings.TrimSpace(profile.Name) == "" {
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
-	if err := profile.ValidateForStorage(); err != nil {
+	if err := profile.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	withHash, err := profile.WithHash()

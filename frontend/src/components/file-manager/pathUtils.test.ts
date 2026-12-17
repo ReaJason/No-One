@@ -9,10 +9,12 @@ import {
   getPathBaseName,
   getRemoteBaseName,
   getRootPath,
+  isSameRemotePath,
   isWindowsPath,
   joinRemotePath,
   normalizeRemotePath,
   orderEntriesDirectoriesFirst,
+  remotePathKey,
   splitBreadcrumbs,
 } from './pathUtils.ts';
 
@@ -22,9 +24,19 @@ test('normalizes POSIX and Windows paths, roots, ancestors, and breadcrumbs', ()
   assert.equal(isWindowsPath('/var/www'), false);
 
   assert.equal(normalizeRemotePath('  /var//www/html/ '), '/var/www/html');
+  assert.equal(normalizeRemotePath('/usr/local/tomcat/.'), '/usr/local/tomcat');
+  assert.equal(normalizeRemotePath('/usr/local/tomcat/bin/..'), '/usr/local/tomcat');
   assert.equal(normalizeRemotePath('///'), '/');
   assert.equal(normalizeRemotePath('c:/inetpub//wwwroot/'), 'C:\\inetpub\\wwwroot');
+  assert.equal(normalizeRemotePath('c:/inetpub/wwwroot/.'), 'C:\\inetpub\\wwwroot');
   assert.equal(normalizeRemotePath('c:'), 'C:\\');
+
+  assert.equal(remotePathKey('C:/Inetpub/WWWRoot/'), 'c:\\inetpub\\wwwroot');
+  assert.equal(remotePathKey('/Var/App/.'), '/Var/App');
+  assert.equal(isSameRemotePath('c:/inetpub/wwwroot/', 'C:\\Inetpub\\WWWRoot'), true);
+  assert.equal(isSameRemotePath('/usr/local/tomcat/.', '/usr/local/tomcat/'), true);
+  assert.equal(isSameRemotePath('/Var/App', '/var/app'), false);
+  assert.equal(isSameRemotePath('', '/'), false);
 
   assert.equal(getRootPath('/var/www/html'), '/');
   assert.equal(getRootPath('d:\\srv\\app'), 'D:\\');

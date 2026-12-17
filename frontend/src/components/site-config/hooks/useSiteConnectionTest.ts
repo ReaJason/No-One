@@ -7,6 +7,7 @@ import {
   type KeyValueRow,
 } from '@/components/site-config/KeyValueListEditor';
 import { useI18n } from '@/lib/i18n';
+import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
   type GeneratedScript,
@@ -44,7 +45,7 @@ interface UseSiteConnectionTestParams {
   scriptProfile: string;
   setScript: (script: GeneratedScript | null) => void;
   setError: (err: string) => void;
-  onUpdated?: (site: Site) => Promise<void> | void;
+  onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
 }
 
 export function useSiteConnectionTest({
@@ -131,6 +132,7 @@ export function useSiteConnectionTest({
     const customQueryRec = keyValueRowsToRecord(queryParamRows);
     const queryDirty = JSON.stringify(customQueryRec) !== initialQueryParamsJSON;
     const started = Date.now();
+    let checkedSiteId: string | null = null;
 
     try {
       if (isEdit && localSite) {
@@ -180,6 +182,7 @@ export function useSiteConnectionTest({
             return;
           }
         }
+        checkedSiteId = targetSite.id;
         const res = await api.checkConnection(targetSite.id, ctrl.signal);
         setLocalSite(res.site);
         await onUpdated?.(res.site);
@@ -239,6 +242,15 @@ export function useSiteConnectionTest({
       if (ctrl.signal.aborted) {
         setTestState({ status: 'idle', elapsedMs: 0 });
         return;
+      }
+      if (checkedSiteId) {
+        try {
+          const latest = await api.getSite(checkedSiteId);
+          setLocalSite(latest.site);
+          await onUpdated?.(latest.site, { skipAutoProbe: true });
+        } catch {
+          postSyncMessage({ type: 'sites-changed', siteId: checkedSiteId });
+        }
       }
       setTestState({
         status: 'error',

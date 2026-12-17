@@ -1,17 +1,12 @@
-import React, { useState } from 'react';
-import { HugeiconsIcon } from '@hugeicons/react';
-import { EyeIcon, ViewOffSlashIcon } from '@hugeicons/core-free-icons';
+import React from 'react';
 
 import {
   KeyValueListEditor,
   type KeyValuePreset,
 } from '@/components/site-config/KeyValueListEditor';
+import { ProxyUrlField } from '@/components/site-config/ProxyUrlField';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
-import { Button } from '@/components/ui/button';
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
-import { Input } from '@/components/ui/input';
-import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 
 export const HEADER_PRESETS: KeyValuePreset[] = [
@@ -26,59 +21,23 @@ export const HEADER_PRESETS: KeyValuePreset[] = [
 
 interface Props {
   controller: SiteConfigController;
+  onOpenProxyPresetsSettings?: () => void;
 }
 
-export const AdvancedOptionsFields: React.FC<Props> = ({ controller: c }) => {
+export const AdvancedOptionsFields: React.FC<Props> = ({
+  controller: c,
+  onOpenProxyPresetsSettings,
+}) => {
   const { t } = useI18n();
-  const [revealProxyAuth, setRevealProxyAuth] = useState(false);
-  const proxyHasInlineAuth = c.proxyUrl.includes('@');
 
   return (
     <div className="flex flex-col gap-3" data-testid="advanced-options-content">
-      <Field>
-        <FieldLabel htmlFor="create-site-proxy-input">{t('modal.proxy')}</FieldLabel>
-        <div className="relative flex items-center">
-          <Input
-            id="create-site-proxy-input"
-            type={proxyHasInlineAuth && !revealProxyAuth ? 'password' : 'text'}
-            className={proxyHasInlineAuth ? 'pr-8 font-mono' : 'font-mono'}
-            data-testid="create-site-proxy"
-            value={c.proxyUrl}
-            onChange={(e) => {
-              const next = e.target.value;
-              c.setProxyUrl(next);
-              if (!next.includes('@')) {
-                setRevealProxyAuth(false);
-              }
-            }}
-            placeholder={t('modal.proxy_placeholder')}
-          />
-          {proxyHasInlineAuth && (
-            <TooltipLabel
-              content={revealProxyAuth ? t('modal.hide_secret') : t('modal.reveal_secret')}
-            >
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                className="absolute right-1"
-                data-testid="toggle-proxy-visibility-btn"
-                aria-label={revealProxyAuth ? t('modal.hide_secret') : t('modal.reveal_secret')}
-                onClick={() => setRevealProxyAuth((v) => !v)}
-              >
-                <HugeiconsIcon
-                  icon={revealProxyAuth ? ViewOffSlashIcon : EyeIcon}
-                  strokeWidth={2}
-                  className="size-3.5"
-                />
-              </Button>
-            </TooltipLabel>
-          )}
-        </div>
-        {c.isEdit && c.localSite?.proxy_has_auth && (
-          <FieldDescription>{t('modal.proxy_auth_stored')}</FieldDescription>
-        )}
-      </Field>
+      <ProxyUrlField
+        inputId="create-site-proxy-input"
+        value={c.proxyUrl}
+        onChange={c.setProxyUrl}
+        onManagePresets={onOpenProxyPresetsSettings}
+      />
 
       <TlsOptionsSection
         expanded={c.showAdvancedTLS}
@@ -113,7 +72,6 @@ export const AdvancedOptionsFields: React.FC<Props> = ({ controller: c }) => {
         }
         onRemoveRow={(id) => c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))}
         emptyTitle={t('empty.kv_headers')}
-        helperNote={t('modal.headers_secret_hint')}
         namePlaceholder={t('modal.header_name_placeholder')}
         valuePlaceholder={t('modal.header_value_placeholder')}
         removeAriaLabel={t('common.delete')}

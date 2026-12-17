@@ -32,9 +32,13 @@ func parseOptionalBoolParam(raw string) (*bool, error) {
 	}
 }
 
-func resolveTransferOptionsJSON(chunkSize int, checksumAlgoRaw string, verify *bool) (fsmanager.TransferOptions, error) {
+func resolveTransferOptionsJSON(chunkSize int, checksumAlgoRaw string, verify *bool, chunkMaxRetries *int) (fsmanager.TransferOptions, error) {
 	if chunkSize == 0 {
 		chunkSize = fsmanager.DefaultChunkSize
+	}
+	retries := fsmanager.DefaultChunkMaxRetries
+	if chunkMaxRetries != nil {
+		retries = *chunkMaxRetries
 	}
 	algo, err := fsmanager.ParseChecksumAlgorithm(checksumAlgoRaw, verify)
 	if err != nil {
@@ -42,6 +46,7 @@ func resolveTransferOptionsJSON(chunkSize int, checksumAlgoRaw string, verify *b
 	}
 	opts := fsmanager.TransferOptions{
 		ChunkSize:         chunkSize,
+		ChunkMaxRetries:   retries,
 		ChecksumAlgorithm: algo,
 	}
 	if err := fsmanager.ValidateTransferOptions(opts); err != nil {
@@ -50,7 +55,7 @@ func resolveTransferOptionsJSON(chunkSize int, checksumAlgoRaw string, verify *b
 	return opts, nil
 }
 
-func parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw string) (fsmanager.TransferOptions, error) {
+func parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw, chunkMaxRetriesRaw string) (fsmanager.TransferOptions, error) {
 	chunkSize := fsmanager.DefaultChunkSize
 	if clean := strings.TrimSpace(chunkSizeRaw); clean != "" {
 		cs, err := strconv.Atoi(clean)
@@ -59,11 +64,19 @@ func parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw string) (
 		}
 		chunkSize = cs
 	}
+	var chunkMaxRetries *int
+	if clean := strings.TrimSpace(chunkMaxRetriesRaw); clean != "" {
+		r, err := strconv.Atoi(clean)
+		if err != nil {
+			return fsmanager.TransferOptions{}, errors.New("chunk_max_retries must be an integer")
+		}
+		chunkMaxRetries = &r
+	}
 	verify, err := parseOptionalBoolParam(verifyRaw)
 	if err != nil {
 		return fsmanager.TransferOptions{}, fmt.Errorf("verify_checksum: %w", err)
 	}
-	return resolveTransferOptionsJSON(chunkSize, checksumAlgoRaw, verify)
+	return resolveTransferOptionsJSON(chunkSize, checksumAlgoRaw, verify, chunkMaxRetries)
 }
 
 func (s *Server) handleListFileTransfers(w http.ResponseWriter, r *http.Request) {
@@ -115,16 +128,17 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 	}
 
 	var (
-		remotePath      string
-		createParents   = true
-		overwrite       = true
-		chunkSizeRaw    string
-		checksumAlgoRaw string
-		verifyRaw       string
-		fileName        string
-		stagedPath      string
-		stagedSize      int64
-		hasFile         bool
+		remotePath         string
+		createParents      = true
+		overwrite          = true
+		chunkSizeRaw       string
+		chunkMaxRetriesRaw string
+		checksumAlgoRaw    string
+		verifyRaw          string
+		fileName           string
+		stagedPath         string
+		stagedSize         int64
+		hasFile            bool
 	)
 	cleanupStaged := true
 	defer func() {
@@ -211,6 +225,8 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 			}
 		case "chunk_size":
 			chunkSizeRaw = val
+		case "chunk_max_retries":
+			chunkMaxRetriesRaw = val
 		case "checksum_algorithm":
 			checksumAlgoRaw = val
 		case "verify_checksum":
@@ -226,13 +242,14 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	opts, err := parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw)
+	opts, err := parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw, chunkMaxRetriesRaw)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
 
 	cleanupStaged = false
+	retries := opts.ChunkMaxRetries
 	task, err := s.app.StartFileUploadTransfer(r.Context(), app.AdminActor(), siteID, app.StartUploadTransferInput{
 		RemotePath:        remotePath,
 		FileName:          fileName,
@@ -241,6 +258,7 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 		CreateParents:     createParents,
 		Overwrite:         overwrite,
 		ChunkSize:         opts.ChunkSize,
+		ChunkMaxRetries:   &retries,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm,
 	})
 	if err != nil {
@@ -256,6 +274,7 @@ func (s *Server) handleStartFileDownloadTransfer(w http.ResponseWriter, r *http.
 		Destination       string `json:"destination"`
 		SaveAs            string `json:"save_as"`
 		ChunkSize         int    `json:"chunk_size"`
+		ChunkMaxRetries   *int   `json:"chunk_max_retries"`
 		ChecksumAlgorithm string `json:"checksum_algorithm"`
 		VerifyChecksum    *bool  `json:"verify_checksum"`
 	}
@@ -276,16 +295,18 @@ func (s *Server) handleStartFileDownloadTransfer(w http.ResponseWriter, r *http.
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "destination must be workspace or browser")
 		return
 	}
-	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum)
+	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum, body.ChunkMaxRetries)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
+	retries := opts.ChunkMaxRetries
 	task, err := s.app.StartFileDownloadTransfer(r.Context(), app.AdminActor(), r.PathValue("id"), app.StartDownloadTransferInput{
 		RemotePath:        remotePath,
 		Destination:       dest,
 		SaveAs:            body.SaveAs,
 		ChunkSize:         opts.ChunkSize,
+		ChunkMaxRetries:   &retries,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm,
 	})
 	if err != nil {
@@ -307,16 +328,22 @@ func (s *Server) handleCancelFileTransfer(w http.ResponseWriter, r *http.Request
 func (s *Server) handleRetryFileTransfer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ChunkSize         *int    `json:"chunk_size"`
+		ChunkMaxRetries   *int    `json:"chunk_max_retries"`
 		ChecksumAlgorithm *string `json:"checksum_algorithm"`
 		VerifyChecksum    *bool   `json:"verify_checksum"`
+		Restart           bool    `json:"restart"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
 	var retryIn app.RetryTransferInput
+	retryIn.Restart = body.Restart
 	if body.ChunkSize != nil {
 		retryIn.ChunkSize = body.ChunkSize
+	}
+	if body.ChunkMaxRetries != nil {
+		retryIn.ChunkMaxRetries = body.ChunkMaxRetries
 	}
 	if body.ChecksumAlgorithm != nil || body.VerifyChecksum != nil {
 		rawAlgo := ""

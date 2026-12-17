@@ -1,98 +1,20 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync, spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
 
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { wizardNext } from './helpers/siteWizard';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-
-let serverProc: ChildProcess | null = null;
-let workspaceDir = '';
+let server: HeadlessServerHandle | null = null;
 let baseURL = '';
 
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close();
-        reject(new Error('failed to allocate free port'));
-        return;
-      }
-      const { port } = addr;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForServer(url: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${url}/api/workspace`);
-      if (r.ok) return;
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((res) => setTimeout(res, 150));
-  }
-  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
-  throw new Error(`Timed out waiting for NoOne server at ${url}${suffix}`);
-}
-
 test.beforeAll(async () => {
-  const binPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
-  if (!fs.existsSync(binPath)) {
-    execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, CGO_ENABLED: '0' },
-      stdio: 'inherit',
-    });
-  }
-
-  const httpPort = await getFreePort();
-  const mcpPort = await getFreePort();
-  baseURL = `http://127.0.0.1:${httpPort}`;
-
-  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-groups-'));
-  serverProc = spawn(
-    binPath,
-    [
-      '-headless',
-      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
-      '-workspace', workspaceDir,
-      '-http-addr', `127.0.0.1:${httpPort}`,
-      '-mcp-addr', `127.0.0.1:${mcpPort}`,
-      '-secret-mode', 'file',
-    ],
-    { cwd: REPO_ROOT, stdio: 'pipe' }
-  );
-  await waitForServer(baseURL);
+  server = await startHeadlessServer('noone-e2e-groups-');
+  baseURL = server.baseURL;
 });
 
 test.afterAll(async () => {
-  if (serverProc) {
-    const proc = serverProc;
-    serverProc = null;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 2000);
-      proc.once('exit', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      proc.kill('SIGTERM');
-    });
-  }
-  if (workspaceDir) {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
-  }
+  await server?.stop();
+  server = null;
 });
 
 test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites, rename & safe cascade delete', async ({ page }) => {
@@ -367,4 +289,227 @@ test('Toast renders on the topmost layer above modal dialogs (e.g. New Site)', a
   await page.mouse.move(0, 0);
   await expect(toastContainer.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 6000 });
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
+});
+
+test('Bulk selection clears across groups, warns on filter-hidden targets, preserves search across groups, and handles partial failures', async ({ page }) => {
+  await page.goto(baseURL);
+  const sessionToken = await page.evaluate(
+    () => document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || ''
+  );
+  expect(sessionToken).not.toBe('');
+  const authHeaders = {
+    'X-NoOne-Token': sessionToken,
+    'Content-Type': 'application/json',
+  };
+
+  const createGroup = async (name: string) => {
+    const r = await page.request.post(`${baseURL}/api/groups`, {
+      headers: authHeaders,
+      data: { name },
+    });
+    expect(r.ok()).toBeTruthy();
+    return ((await r.json()) as { group: { id: string } }).group.id;
+  };
+  const createSite = async (name: string, groupId: string, runtime: string) => {
+    const r = await page.request.post(`${baseURL}/api/sites`, {
+      headers: authHeaders,
+      data: { name, group_id: groupId, runtime },
+    });
+    expect(r.ok()).toBeTruthy();
+    return ((await r.json()) as { site: { id: string } }).site.id;
+  };
+
+  const grpAlpha = await createGroup('Alpha Bulk Group');
+  const grpBeta = await createGroup('Beta Bulk Group');
+  const alphaPhp = await createSite('Alpha PHP Target', grpAlpha, 'php');
+  const alphaNode = await createSite('Alpha Node Target', grpAlpha, 'nodejs');
+  const betaUnique = await createSite('Beta Unique Beacon', grpBeta, 'php');
+
+  await page.reload();
+  await expect(page.getByTestId(`group-select-${grpAlpha}`)).toBeVisible();
+
+  // Select a site in Alpha, switch to Beta -> selection must clear so Alpha site cannot be deleted blindly
+  await page.getByTestId(`group-select-${grpAlpha}`).click();
+  await page.getByTestId(`site-select-${alphaPhp}`).click();
+  await expect(page.getByTestId('sites-bulk-toolbar')).toBeVisible();
+
+  await page.getByTestId(`group-select-${grpBeta}`).click();
+  await expect(page.getByTestId('sites-bulk-toolbar')).toHaveCount(0);
+
+  // Search for a Beta site while inside Alpha -> "Search all sites" preserves query and displays matching site
+  await page.getByTestId(`group-select-${grpAlpha}`).click();
+  await page.getByTestId('sites-search-input').fill('Beta Unique Beacon');
+  await expect(page.getByTestId('empty-filtered-sites-hint')).toBeVisible();
+  await page.getByTestId('empty-filtered-sites-hint').getByRole('button', { name: /Search all sites|在全部站点中搜索/ }).click();
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.getByTestId('sites-search-input')).toHaveValue('Beta Unique Beacon');
+  await expect(page.getByTestId(`site-row-${betaUnique}`)).toBeVisible();
+
+  // Return to Alpha, select both sites, filter to hide alphaNode -> bulk bar and delete modal must warn about hidden selection
+  await page.getByTestId(`group-select-${grpAlpha}`).click();
+  await page.getByTestId(`site-select-${alphaPhp}`).click();
+  await page.getByTestId(`site-select-${alphaNode}`).click();
+  await page.getByTestId('sites-runtime-filter').selectOption('php');
+  await expect(page.getByTestId('sites-bulk-hidden-count')).toContainText('1');
+
+  await page.getByTestId('sites-bulk-toolbar').getByRole('button', { name: /Delete|删除/ }).click();
+  await expect(page.getByTestId('bulk-delete-sites-modal')).toBeVisible();
+  await expect(page.getByTestId('bulk-delete-hidden-warning')).toContainText('1');
+  await expect(page.getByTestId('bulk-delete-target-list')).toContainText('Alpha PHP Target');
+  await expect(page.getByTestId('bulk-delete-target-list')).toContainText('Alpha Node Target');
+  await page.getByTestId('bulk-delete-sites-modal').getByRole('button', { name: /Cancel|取消/ }).click();
+
+  // Remove hidden selection leaves only visible item selected
+  await page.getByTestId('sites-bulk-clear-hidden').click();
+  await expect(page.getByTestId('sites-bulk-hidden-count')).toHaveCount(0);
+  await expect(page.getByTestId('sites-bulk-toolbar')).toContainText('1');
+
+  // Re-select both in Alpha, delete alphaNode directly via API to force a real 404 partial failure during bulk archive
+  await page.getByTestId('sites-runtime-filter').selectOption('');
+  await page.getByTestId(`site-select-${alphaNode}`).click();
+  const delRes = await page.request.delete(`${baseURL}/api/sites/${alphaNode}`, {
+    headers: authHeaders,
+  });
+  expect(delRes.ok()).toBeTruthy();
+
+  await page.getByTestId('sites-bulk-toolbar').getByRole('button', { name: /Archive|归档/ }).click();
+  await expect(page.getByTestId('sites-bulk-error-banner')).toBeVisible();
+  await expect(page.getByTestId('sites-bulk-error-banner')).toContainText('Alpha Node Target');
+  await expect(page.getByTestId(`site-status-${alphaPhp}`)).toContainText(/Archived|已归档/);
+});
+
+test('LocalDataView cancels stale request-id debounce when filters change rapidly and matches exported audit records', async ({ page }) => {
+  await page.goto(baseURL);
+  // Seed at least one admin allow activity entry via Settings -> Local Data so the audit table is populated independently of test order
+  await page.getByTestId('nav-settings').click();
+  await expect(page.getByTestId('settings-view')).toBeVisible();
+  await page.getByTestId('settings-tab-workspace').click();
+  await page.getByTestId('settings-export-db-btn').click();
+  await page.getByTestId('nav-local').click();
+  await expect(page.getByTestId('local-data-view')).toBeVisible();
+  await expect(page.getByTestId('activity-table')).toBeVisible();
+
+  // Type into debounced request-id input and immediately change actor filter before the 250ms timer fires
+  const requestIdInput = page.getByTestId('activity-request-id-filter');
+  await requestIdInput.fill('nonexistent-req-token-xyz');
+  await page.getByTestId('activity-actor-admin').click();
+  await requestIdInput.fill('');
+  await page.getByTestId('activity-decision-allow').click();
+
+  // Wait past the 250ms debounce window and verify the table reflects the latest filters (not the stale nonexistent query)
+  await page.waitForTimeout(400);
+  await expect(page.getByTestId('activity-table').locator('tbody tr')).not.toHaveCount(0);
+
+  // Trigger audit JSON export and confirm downloaded payload matches the latest filtered query
+  const exportRespPromise = page.waitForResponse(
+    (r) => r.url().includes('/api/activity/export') && r.request().method() === 'GET'
+  );
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByTestId('activity-export-btn').click();
+  await page.getByRole('menuitem', { name: /JSON/ }).click();
+  const [exportResp, download] = await Promise.all([exportRespPromise, downloadPromise]);
+  expect(exportResp.ok()).toBeTruthy();
+  expect(download.suggestedFilename()).toMatch(/^noone-audit-.*\.json$/);
+  const exportUrl = new URL(exportResp.url());
+  expect(exportUrl.searchParams.get('actor')).toBe('admin');
+  expect(exportUrl.searchParams.get('decision')).toBe('allow');
+  expect(exportUrl.searchParams.get('q')).toBeNull();
+
+  const downloadPath = await download.path();
+  expect(downloadPath).toBeTruthy();
+  const exportedDoc = JSON.parse(fs.readFileSync(downloadPath!, 'utf8')) as {
+    exported_at: string;
+    filters: Record<string, string>;
+    total: number;
+    exported_count: number;
+    truncated: boolean;
+    items: Array<{ actor_type: string; decision: string }>;
+  };
+  expect(exportedDoc.exported_at).toBeTruthy();
+  expect(exportedDoc.exported_count).toBeGreaterThan(0);
+  expect(exportedDoc.items.length).toBe(exportedDoc.exported_count);
+  expect(exportedDoc.total).toBeGreaterThanOrEqual(exportedDoc.exported_count);
+  expect(exportedDoc.truncated).toBe(false);
+  expect(exportedDoc.filters.actor).toBe('admin');
+  expect(exportedDoc.filters.decision).toBe('allow');
+  expect(Number(exportResp.headers()['x-export-count'])).toBe(exportedDoc.exported_count);
+  for (const row of exportedDoc.items) {
+    expect(row.actor_type).toBe('admin');
+    expect(row.decision).toBe('allow');
+  }
+});
+
+test('MCP site plugin authorization displays endpoint URLs in table and dialogs to distinguish same-named sites', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (e) => consoleErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error') consoleErrors.push(m.text());
+  });
+
+  await page.goto(baseURL);
+  const sessionToken = await page.evaluate(
+    () => document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || ''
+  );
+  expect(sessionToken).not.toBe('');
+  const authHeaders = {
+    'X-NoOne-Token': sessionToken,
+    'Content-Type': 'application/json',
+  };
+
+  const createSite = async (name: string, endpoint: string) => {
+    const r = await page.request.post(`${baseURL}/api/sites`, {
+      headers: authHeaders,
+      data: { name, runtime: 'php', endpoint },
+    });
+    expect(r.ok()).toBeTruthy();
+    return ((await r.json()) as { site: { id: string } }).site.id;
+  };
+
+  const endpointA = 'https://edge-a.internal:8443/api/v1/health';
+  const endpointB = 'https://edge-b.internal:9443/gateway/status';
+  const siteA = await createSite('Duplicate Portal', endpointA);
+  const siteB = await createSite('Duplicate Portal', endpointB);
+
+  await page.reload();
+  await page.getByTestId('nav-mcp').click();
+  await expect(page.getByTestId('mcp-site-perms-table')).toBeVisible();
+
+  await expect(page.getByTestId(`mcp-site-endpoint-${siteA}`)).toHaveText(endpointA);
+  await expect(page.getByTestId(`mcp-site-endpoint-${siteB}`)).toHaveText(endpointB);
+
+  await page.getByTestId(`edit-mcp-site-perm-${siteA}`).click();
+  await expect(page.getByTestId('mcp-site-perm-modal')).toBeVisible();
+  await expect(page.getByTestId('mcp-site-perm-modal-endpoint')).toHaveText(endpointA);
+  await page.getByTestId('mcp-scope-diag:read').check();
+  await page.getByTestId('mcp-scope-cmd:exec').check();
+  await expect(page.getByTestId('cmd-exec-risk-warning')).toBeVisible();
+  await page.getByTestId('mcp-scope-plugin:manage').check();
+  await expect(page.getByTestId('plugin-manage-risk-warning')).toBeVisible();
+  await page.getByTestId('mcp-scope-file:read').check();
+  await page.getByTestId('mcp-site-allowed-roots').fill('/var/www');
+  await page.getByTestId('mcp-site-perm-submit').click();
+  await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('diag:read');
+  await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('cmd:exec');
+  await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('plugin:manage');
+  await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('file:read');
+
+  // Verify full-plugin tool groups are visible in the catalog
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
+  await page.getByTestId('mcp-tools-catalog-toggle').click();
+  await expect(page.getByTestId('mcp-tools-group-diag:read')).toContainText('collect_snapshot');
+  await expect(page.getByTestId('mcp-tools-group-port:scan')).toContainText('scan_risk_ports');
+  await expect(page.getByTestId('mcp-tools-group-proc:read')).toContainText('inspect_process_ports');
+  await expect(page.getByTestId('mcp-tools-group-http:send')).toContainText('send_http_request');
+  await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toContainText('exec_command');
+  await expect(page.getByTestId('mcp-tools-group-plugin:manage')).toContainText('list_plugins');
+
+  await page.getByTestId(`revoke-mcp-site-perm-${siteA}`).click();
+  await expect(page.getByTestId('mcp-revoke-site-perm-dialog')).toBeVisible();
+  await expect(page.getByTestId('mcp-revoke-site-perm-endpoint')).toHaveText(endpointA);
+  await page.getByTestId('mcp-confirm-revoke-site-perm-btn').click();
+  await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('Denied');
+
+  expect(consoleErrors).toEqual([]);
 });

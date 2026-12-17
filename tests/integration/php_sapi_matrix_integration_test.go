@@ -129,6 +129,9 @@ func startPHPCLIServerMatrixContainer(t *testing.T, ctx context.Context, target 
 		prependGlobalDst: prependDst,
 		files:            files,
 		extraOpts: []testcontainers.ContainerCustomizer{
+			testcontainers.WithEnv(map[string]string{
+				"PHP_CLI_SERVER_WORKERS": "4",
+			}),
 			testcontainers.WithCmd("php", "-d", "auto_prepend_file="+prependDst, "-S", "0.0.0.0:8080", "-t", phpCLIServerWebRoot),
 		},
 	})
@@ -671,11 +674,12 @@ func runPHPEdgeAPCuSharedCache(t *testing.T, ctx context.Context, target phpMatr
 		t.Fatalf("expected diag capabilities.shared_memory=apcu, got %+v", snap.Capabilities.SharedMemory)
 	}
 
-	// Exercise all 5 builtin plugins and assert full APCu cache lifecycle (cached -> unload -> reload -> exec).
+	// Exercise all 6 builtin plugins and assert full APCu cache lifecycle (cached -> unload -> reload -> exec).
 	assertPHPMatrixPluginDispatch(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
 	assertPHPMatrixFSManagerAllActions(t, ctx, env, actor, site.ID, target)
 	assertPHPMatrixCmdExecAllActions(t, ctx, env, actor, site.ID, target)
 	assertPHPMatrixPortScanAllActions(t, ctx, env, actor, site.ID, target.portScanTargetPort)
 	assertPHPMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target)
+	assertPHPMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, target)
 	assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
 }

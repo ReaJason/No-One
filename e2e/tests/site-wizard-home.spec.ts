@@ -70,8 +70,6 @@ test.beforeAll(async () => {
     binPath,
     [
       '-headless',
-      '-secret-mode',
-      'file',
       '-workspace',
       workspaceDir,
       '-http-addr',
@@ -278,10 +276,21 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
   await expect(page.getByTestId('toggle-advanced-options-btn')).toHaveCount(0);
   await expect(page.getByTestId('create-site-proxy')).toBeVisible();
+  await expect(page.getByTestId('proxy-presets')).toBeVisible();
   await expect(page.getByTestId('toggle-tls-options-btn')).toBeVisible();
   await expect(page.getByTestId('toggle-custom-headers-btn')).toBeVisible();
   await expect(page.getByTestId('toggle-custom-query-params-btn')).toBeVisible();
-  await page.getByTestId('create-site-proxy').fill('http://127.0.0.1:8888');
+  await page.getByTestId('proxy-preset-burp').click();
+  await expect(page.getByTestId('create-site-proxy')).toHaveValue('http://127.0.0.1:8080');
+  await expect(page.getByTestId('proxy-preset-burp')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('proxy-preset-proxyman').click();
+  await expect(page.getByTestId('create-site-proxy')).toHaveValue('http://127.0.0.1:9090');
+  await expect(page.getByTestId('proxy-preset-proxyman')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('proxy-preset-burp')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('clear-site-proxy-btn').click();
+  await expect(page.getByTestId('create-site-proxy')).toHaveValue('');
+  await page.getByTestId('proxy-preset-charles').click();
+  await expect(page.getByTestId('create-site-proxy')).toHaveValue('http://127.0.0.1:8888');
 
   // 4. Step 4: Review & jump back to modify preserves state
   await wizardNext(page);
@@ -326,6 +335,24 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('site-inspector-sheet')).toContainText('http://127.0.0.1:8888');
   await page.getByTestId('inspector-edit-site-btn').click();
   await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+  await expect(page.getByTestId('proxy-presets')).toBeVisible();
+  await expect(page.getByTestId('proxy-preset-charles')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('proxy-preset-proxyman').click();
+  await expect(page.getByTestId('create-site-proxy')).toHaveValue('http://127.0.0.1:9090');
+  const updateRespPromise = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/sites/${createdSiteId}`) && r.request().method() === 'PATCH'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const updateResp = await updateRespPromise;
+  expect(updateResp.ok()).toBeTruthy();
+  await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
+  await page.getByTestId(`site-row-${createdSiteId}`).click();
+  await expect(page.getByTestId('site-inspector-sheet')).toBeVisible();
+  await expect(page.getByTestId('site-inspector-sheet')).toContainText('http://127.0.0.1:9090');
+  await page.getByTestId('inspector-edit-site-btn').click();
+  await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+  await expect(page.getByTestId('proxy-preset-proxyman')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('manage-proxy-presets-btn')).toBeVisible();
   await switchEditSiteTab(page, 'transport');
   await expect(page.getByTestId('toggle-tls-options-btn')).toBeVisible();
   await switchEditSiteTab(page, 'script');

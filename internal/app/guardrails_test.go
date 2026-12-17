@@ -3,38 +3,30 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"noone/internal/comm/traffic"
-	"noone/internal/secrets"
 )
 
-func TestCredentialsNeverPersistedInSQLiteOrExport(t *testing.T) {
+func TestCredentialsPersistedPlaintextInSQLiteAndExport(t *testing.T) {
 	ctx := context.Background()
 	ws := t.TempDir()
-	secStore, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: secStore})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer svc.Close()
 
-	// Create a custom traffic profile with non-sensitive gate metadata and bind it to the site alongside secret credentials.
 	customTP, err := svc.CreateTrafficProfile(ctx, traffic.TrafficProfile{
 		Name: "Canary Custom JSON",
 		Request: traffic.RequestSpec{
 			Method:      "POST",
 			ContentType: "application/json",
-			Headers:     map[string]string{"X-Channel": "canary"},
-			Cookies:     map[string]string{"locale": "en-US"},
+			Headers:     map[string]string{"Authorization": "Bearer profile-token-canary", "X-Channel": "canary"},
+			Cookies:     map[string]string{"session_id": "sid-canary"},
 			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Channel", Op: "exact", Value: "canary"}},
 			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
 			Encoding:    traffic.EncodingBase64URL,
@@ -51,98 +43,69 @@ func TestCredentialsNeverPersistedInSQLiteOrExport(t *testing.T) {
 	}
 
 	headerSecretCanary := "Bearer super-secret-gateway-canary-987654321"
+	proxyCanary := "socks5://proxyuser:proxypass@127.0.0.1:1080"
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
-		Name:             "Canary Site",
-		Runtime:          "php",
-		Endpoint:         "http://127.0.0.1:18080/noone.php",
-		TrafficProfileID: customTP.ID,
-		CustomHeaders: map[string]string{
-			"Authorization": headerSecretCanary,
-			"User-Agent":    "NoOne-Test-UA",
-		},
+		Name:              "Canary Site",
+		Runtime:           "php",
+		Endpoint:          "http://127.0.0.1:18080/noone.php",
+		ProxyURL:          proxyCanary,
+		TrafficProfileID:  customTP.ID,
+		CustomHeaders:     map[string]string{"Authorization": headerSecretCanary, "User-Agent": "NoOne-Test-UA"},
+		CustomQueryParams: map[string]string{"token": "query-canary-123"},
 	})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	rawPSK, err := secStore.Get(site.CredentialRef)
-	if err != nil {
-		t.Fatalf("secStore.Get: %v", err)
+	if len(site.PSKHex) != 64 {
+		t.Fatalf("expected 64-hex PSK stored directly on site, got %q", site.PSKHex)
 	}
-	pskCanary := hex.EncodeToString(rawPSK)
-	if len(site.CustomHeaderNames) != 2 {
-		t.Fatalf("expected 2 non-secret custom header names persisted, got %v", site.CustomHeaderNames)
+	if site.ProxyURL != proxyCanary {
+		t.Fatalf("site.ProxyURL = %q, want %q", site.ProxyURL, proxyCanary)
 	}
 	loadedHeaders, err := svc.GetSiteCustomHeaders(ctx, site.ID)
 	if err != nil || loadedHeaders["Authorization"] != headerSecretCanary {
 		t.Fatalf("GetSiteCustomHeaders mismatch: %+v err=%v", loadedHeaders, err)
 	}
-	if _, err := svc.GenerateScript(ctx, site.ID); err != nil {
+
+	gen, err := svc.GenerateScript(ctx, site.ID)
+	if err != nil {
 		t.Fatalf("GenerateScript: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(gen.Content), site.PSKHex) {
+		t.Fatalf("generated script missing raw PSK")
 	}
 
 	if _, err := svc.RotateSiteKey(ctx, site.ID); err != nil {
 		t.Fatalf("RotateSiteKey: %v", err)
 	}
-	rotatedPSK, err := secStore.Get(site.CredentialRef)
+	rotatedSite, err := svc.GetSite(ctx, site.ID)
 	if err != nil {
-		t.Fatalf("secStore.Get rotated: %v", err)
+		t.Fatalf("GetSite after rotate: %v", err)
 	}
-	rotatedPSKCanary := hex.EncodeToString(rotatedPSK)
+	if rotatedSite.PSKHex == "" || rotatedSite.PSKHex == site.PSKHex {
+		t.Fatalf("expected rotated PSK persisted in SQLite, got %q", rotatedSite.PSKHex)
+	}
 
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
 		t.Fatalf("RotateMCPKey: %v", err)
 	}
-	mcpCanary := issued.Token
-	if len(mcpCanary) < 16 {
-		t.Fatalf("unexpected short MCP token: %q", mcpCanary)
+	mcpCfg, err := svc.GetMCPConfig(ctx)
+	if err != nil || mcpCfg.Token != issued.Token {
+		t.Fatalf("GetMCPConfig plaintext token = %q (err=%v), want %q", mcpCfg.Token, err, issued.Token)
 	}
 
 	exportPath := filepath.Join(ws, "exported.db")
 	if _, err := svc.ExportDatabase(ctx, exportPath); err != nil {
 		t.Fatalf("ExportDatabase: %v", err)
 	}
-
-	// Check raw SQLite files (main DB, WAL, and VACUUM INTO export) for zero plaintext secrets.
-	canaries := []struct {
-		name  string
-		value []byte
-	}{
-		{"site PSK", []byte(pskCanary)},
-		{"site PSK uppercase", []byte(strings.ToUpper(pskCanary))},
-		{"rotated site PSK", []byte(rotatedPSKCanary)},
-		{"rotated site PSK uppercase", []byte(strings.ToUpper(rotatedPSKCanary))},
-		{"platform MCP key", []byte(mcpCanary)},
-		{"custom header secret", []byte(headerSecretCanary)},
-	}
-	for _, f := range []string{svc.DBPath(), svc.DBPath() + "-wal", exportPath} {
-		data, err := os.ReadFile(f)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, c := range canaries {
-			if bytes.Contains(data, c.value) {
-				t.Errorf("%s leaked plaintext %s", filepath.Base(f), c.name)
-			}
-		}
-	}
-
-	// Verify activity_log entries (including structured details) contain zero plaintext secrets.
-	entries, err := svc.ListActivity(ctx, 200)
+	exportedBytes, err := os.ReadFile(exportPath)
 	if err != nil {
-		t.Fatalf("ListActivity: %v", err)
+		t.Fatalf("read exported db: %v", err)
 	}
-	for _, e := range entries {
-		rawEntry, err := json.Marshal(e)
-		if err != nil {
-			t.Fatalf("marshal activity entry: %v", err)
-		}
-		lower := strings.ToLower(string(rawEntry))
-		if strings.Contains(lower, pskCanary) || strings.Contains(lower, rotatedPSKCanary) || strings.Contains(string(rawEntry), mcpCanary) || strings.Contains(string(rawEntry), headerSecretCanary) {
-			t.Errorf("activity_log entry %s leaked plaintext credential", e.ID)
+	for _, want := range []string{rotatedSite.PSKHex, issued.Token, headerSecretCanary, proxyCanary, "query-canary-123"} {
+		if !bytes.Contains(exportedBytes, []byte(want)) {
+			t.Errorf("exported database missing plaintext value %q", want)
 		}
 	}
 }

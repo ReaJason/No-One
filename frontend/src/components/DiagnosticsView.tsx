@@ -447,14 +447,14 @@ const ProcessWidget = memo(function ProcessWidget({
               </>
             )}
           </div>
-          <div className="font-mono text-xs wrap-anywhere text-foreground">
+          <div className="font-mono text-xs wrap-anywhere text-foreground select-text">
             {fmtText(fs.app_root, t)}
           </div>
         </div>
 
         <div className="min-w-0">
           <div className="text-[11px] text-muted-foreground">{t('diag.staging_fingerprint')}</div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs wrap-anywhere text-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs wrap-anywhere text-foreground select-text">
             <span>
               <span className="font-sans text-[11px] text-muted-foreground">
                 {t('diag.field_load_mode')}:{' '}
@@ -490,7 +490,7 @@ const ProcessWidget = memo(function ProcessWidget({
         {configPaths && configPaths.length > 0 && (
           <div className="min-w-0 md:col-span-2">
             <div className="text-[11px] text-muted-foreground">{t('diag.config_paths')}</div>
-            <div className="font-mono text-xs wrap-anywhere text-foreground">
+            <div className="font-mono text-xs wrap-anywhere text-foreground select-text">
               {configPaths.join('  |  ')}
             </div>
           </div>
@@ -2012,9 +2012,6 @@ export const DiagnosticsView: React.FC<Props> = ({
                   data={runtimeProps}
                   emptyText={t('diag.empty_props')}
                   noMatchKey="empty.kv_no_match_props"
-                  enableSecretMask={Boolean(
-                    parsedBody.properties && Object.keys(parsedBody.properties).length > 0
-                  )}
                 />
               </TabsContent>
 
@@ -2024,7 +2021,6 @@ export const DiagnosticsView: React.FC<Props> = ({
                   emptyText={t('diag.empty_env')}
                   noMatchKey="empty.kv_no_match_env"
                   testId="snap-env-tags"
-                  enableSecretMask
                 />
               </TabsContent>
 

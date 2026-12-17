@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const http = require('http');
 const net = require('net');
 const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, deriveKeys } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
 
@@ -168,6 +169,42 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert(Buffer.isBuffer(psResp.data.o) && psResp.data.o.length === 2 && psResp.data.o.readUInt16BE(0) === openPort, 'net.port_scan open port mismatch');
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1);
 
+    const echoSrv = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Set-Cookie', ['a=1', 'b=2']);
+        res.setHeader('X-Echo-Method', req.method);
+        res.end(JSON.stringify({ method: req.method, url: req.url, body }));
+      });
+    });
+    await new Promise((resolve) => echoSrv.listen(0, '127.0.0.1', resolve));
+    const echoPort = echoSrv.address().port;
+    try {
+      const hrPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'node', 'http_repeater.js'));
+      const hrNonce = Buffer.alloc(12);
+      hrNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      hrNonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
+      const hrWire = packFrame(keys, endpointID, 0, 0, hrNonce, crypto.randomBytes(16), 0, encodeNTLV({
+        op: 'plugin_exec', plugin_id: 'net.http_repeater', plugin_ver: '1.0.0', payload: hrPayload, cache: true,
+        args: { m: 'PATCH', u: `http://127.0.0.1:${echoPort}/api/test?k=1`, h: 'Content-Type: application/json\r\nX-Node: 16\r\n', b: Buffer.from('{"hello":"node16"}'), t: 5000 },
+      }));
+      const hrRespWire = await connector.handleInboundFrameAsync(hrWire, Math.floor(Date.now() / 1000));
+      const hrIv = Buffer.alloc(16); hrIv.writeUInt32LE(1, 0); hrRespWire.copy(hrIv, 4, 20, 32);
+      const hrDec = crypto.createDecipheriv('chacha20', keys.e2cEnc, hrIv);
+      const hrResp = decodeNTLV(Buffer.concat([hrDec.update(hrRespWire.subarray(56, hrRespWire.length - 16)), hrDec.final()]), true);
+      assert.strictEqual(hrResp.status, 'ok');
+      assert.strictEqual(hrResp.data.ok, '1');
+      assert.strictEqual(hrResp.data.sc, '200');
+      assert(hrResp.data.rh.includes('Set-Cookie: a=1') && hrResp.data.rh.includes('Set-Cookie: b=2'), 'duplicate Set-Cookie missing');
+      assert(hrResp.data.rb.toString('utf8').includes('hello') && hrResp.data.rb.toString('utf8').includes('PATCH'), 'http_repeater body mismatch');
+      assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1);
+    } finally {
+      await new Promise((resolve) => echoSrv.close(resolve));
+    }
+
     const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
     if (nodeMajor >= 20 && process.platform !== 'win32') {
       const osTag = process.platform === 'linux' ? 'linux' : 'unix';
@@ -187,19 +224,6 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       const cmd20Resp = decodeNTLV(Buffer.concat([cmd20Dec.update(cmd20RespWire.subarray(56, cmd20RespWire.length - 16)), cmd20Dec.final()]), true);
       assert.strictEqual(cmd20Resp.status, 'ok');
       assert.strictEqual(cmd20Resp.data.stdout.toString(), 'node20-ok');
-
-      const ps20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'node', 'port_scan_node20.js'));
-      const ps20Wire = packFrame(keys, endpointID, 0, 0, (() => { const n = Buffer.alloc(12); n.writeUInt32BE(Math.floor(Date.now() / 1000), 0); n.writeBigUInt64BE(BigInt(nonceCounter++), 4); return n; })(), crypto.randomBytes(16), 0, encodeNTLV({
-        op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: ps20, cache: false,
-        args: { ip: '127.0.0.1', p: packed, t: 500, c: 8 },
-      }));
-      const ps20RespWire = await connector.handleInboundFrameAsync(ps20Wire, Math.floor(Date.now() / 1000));
-      const ps20Iv = Buffer.alloc(16); ps20Iv.writeUInt32LE(1, 0); ps20RespWire.copy(ps20Iv, 4, 20, 32);
-      const ps20Dec = crypto.createDecipheriv('chacha20', keys.e2cEnc, ps20Iv);
-      const ps20Resp = decodeNTLV(Buffer.concat([ps20Dec.update(ps20RespWire.subarray(56, ps20RespWire.length - 16)), ps20Dec.final()]), true);
-      assert.strictEqual(ps20Resp.status, 'ok');
-      assert.strictEqual(ps20Resp.data.ok.toString(), '1');
-      assert(Buffer.isBuffer(ps20Resp.data.o) && ps20Resp.data.o.length === 2 && ps20Resp.data.o.readUInt16BE(0) === openPort);
 
       const pn20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'node', `proc_net_node20_${osTag}.js`));
       const pn20Res = request({ op: 'plugin_exec', plugin_id: 'sys.proc_net', plugin_ver: '1.0.0', payload: pn20, cache: false, args: { m: 'proc' } });

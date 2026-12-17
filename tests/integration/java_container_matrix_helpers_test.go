@@ -1100,9 +1100,10 @@ func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
 	}
 	for _, wantVer := range []string{"5.5", "8", "11.0"} {
 		variants, ok := fullPluginTargets[wantVer]
-		if !ok || len(variants) != 5 {
-			t.Fatalf("Tomcat %s expected 5 plugin variant assertions, got %v", wantVer, variants)
+		if !ok {
+			t.Fatalf("Tomcat %s missing from fullPlugins targets: %v", wantVer, fullPluginTargets)
 		}
+		assertFullPluginVariantsCoverRuntime(t, "java", "Tomcat", wantVer, variants)
 	}
 }
 

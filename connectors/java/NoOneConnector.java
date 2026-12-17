@@ -479,11 +479,33 @@ public final class NoOneConnector extends ClassLoader {
     private Map handlePluginCache(Map req) {
         String op = stringValue(req.get("op"));
         if ("plugin_list".equals(op)) {
+            List ids = new ArrayList();
+            List details = new ArrayList();
+            int totalBytes;
+            synchronized (pluginCache) {
+                totalBytes = cacheBytes;
+                for (Iterator it = pluginCache.values().iterator(); it.hasNext();) {
+                    Object[] entry = (Object[]) it.next();
+                    ids.add(entry[0] + "@" + entry[1]);
+                    Map item = new LinkedHashMap();
+                    item.put("plugin_id", entry[0]);
+                    item.put("plugin_ver", entry[1]);
+                    item.put("size", entry[5]);
+                    item.put("hits", new Long(((long[]) entry[6])[0]));
+                    item.put("sha256", hexEncode((byte[]) entry[2]));
+                    details.add(item);
+                }
+            }
             Map response = successResp();
-            response.put("plugins", cachedPluginList());
+            response.put("runtime", "java " + System.getProperty("java.version", "1.5"));
             response.put("cache_mode", "collectible_loader");
-            response.put("cache_bytes", new Integer(cacheBytes));
+            response.put("cache_count", new Integer(details.size()));
             response.put("cache_cap", new Integer(16));
+            response.put("cache_bytes", new Integer(totalBytes));
+            response.put("cache_max_bytes", new Integer(2097152));
+            response.put("max_payload_bytes", new Integer(262144));
+            response.put("plugins", ids);
+            response.put("plugin_details", details);
             return response;
         }
         if ("plugin_unload".equals(op)) {
@@ -598,6 +620,11 @@ public final class NoOneConnector extends ClassLoader {
             if (ephemeral) closePlugin(entry[3]);
         }
         if (!ok) return errorResp("abi_mismatch", "plugin exec ABI rejected request");
+        if (!ephemeral) {
+            synchronized (pluginCache) {
+                ((long[]) entry[6])[0]++;
+            }
+        }
         Map response = successResp();
         response.put("data", out);
         response.put("plugin_id", id);
@@ -619,12 +646,12 @@ public final class NoOneConnector extends ClassLoader {
 
     private Object[] loadPlugin(String id, String ver, byte[] payload) throws Exception {
         if (installedCollector != null && "diag.sys_info".equals(id)) {
-            return new Object[]{id, ver, sha256(payload), installedCollector, null, new Integer(payload.length)};
+            return new Object[]{id, ver, sha256(payload), installedCollector, null, new Integer(payload.length), new long[1]};
         }
         ClassLoader parent = Thread.currentThread().getContextClassLoader();
         if (parent == null) parent = getClass().getClassLoader();
         NoOneConnector loader = new NoOneConnector(parent);
-        return new Object[]{id, ver, sha256(payload), loader.definePluginClass(payload).newInstance(), loader, new Integer(payload.length)};
+        return new Object[]{id, ver, sha256(payload), loader.definePluginClass(payload).newInstance(), loader, new Integer(payload.length), new long[1]};
     }
 
     private void putCacheEntry(String id, Object[] entry) {
@@ -838,7 +865,7 @@ public final class NoOneConnector extends ClassLoader {
         String raw = stringValue(args.get("path"));
         String action = stringValue(args.get("action"));
         if (action.length() == 0) action = "read";
-        if (raw.length() == 0 && !tail && "list".equals(action)) raw = ".";
+        if (raw.length() == 0 && !tail && "list".equals(action)) raw = System.getProperty("user.dir", ".");
         if (raw.length() == 0) return errorResp("invalid_argument", "path is required");
         File target = new File(raw).getAbsoluteFile();
         if (!isAllowed(target, allowedRootsValue(args.get("allowed_roots")))) return errorResp("permission_denied", "path outside allowed_roots");

@@ -219,29 +219,29 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
 
-	// 1. Site creation and update reject traffic profiles containing sensitive credential headers or cookies with 400
-	sensitiveHeaderProfile := traffic.DefaultTrafficProfile()
-	sensitiveHeaderProfile.Hash = ""
-	sensitiveHeaderProfile.Request.Headers = map[string]string{"Authorization": "Bearer secret-should-reject"}
+	// 1. Site creation accepts traffic profiles containing Authorization headers and session cookies.
+	headerProfile := traffic.DefaultTrafficProfile()
+	headerProfile.Hash = ""
+	headerProfile.Request.Headers = map[string]string{"Authorization": "Bearer direct-token"}
 	rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
-		"name":            "Bad Header Site",
+		"name":            "Auth Header Site",
 		"runtime":         "nodejs",
-		"traffic_profile": sensitiveHeaderProfile,
+		"traffic_profile": headerProfile,
 	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("POST site with sensitive header profile = %d, want 400: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST site with Authorization header profile = %d, want 201: %s", rec.Code, rec.Body.String())
 	}
 
-	sensitiveCookieProfile := traffic.DefaultTrafficProfile()
-	sensitiveCookieProfile.Hash = ""
-	sensitiveCookieProfile.Request.Cookies = map[string]string{"session_id": "secret-session"}
+	cookieProfile := traffic.DefaultTrafficProfile()
+	cookieProfile.Hash = ""
+	cookieProfile.Request.Cookies = map[string]string{"session_id": "direct-session"}
 	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
-		"name":            "Bad Cookie Site",
+		"name":            "Cookie Site",
 		"runtime":         "nodejs",
-		"traffic_profile": sensitiveCookieProfile,
+		"traffic_profile": cookieProfile,
 	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("POST site with sensitive cookie profile = %d, want 400: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST site with session cookie profile = %d, want 201: %s", rec.Code, rec.Body.String())
 	}
 
 	// 2. Preview endpoint rejects invalid profile with 400
@@ -269,7 +269,6 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 		DraftID string `json:"draft_id"`
 		Script  struct {
 			Content            string `json:"content"`
-			PreviewContent     string `json:"preview_content"`
 			TrafficProfileID   string `json:"traffic_profile_id"`
 			TrafficProfileHash string `json:"traffic_profile_hash"`
 		} `json:"script"`
@@ -285,9 +284,6 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 	pskHex := reInlineHex64.FindString(scriptPreviewRes.Script.Content)
 	if len(pskHex) != 64 {
 		t.Fatalf("expected 64-hex inlined PSK in generated nodejs script")
-	}
-	if strings.Contains(scriptPreviewRes.Script.PreviewContent, pskHex) {
-		t.Fatalf("preview_content must redact inlined PSK")
 	}
 	pskRaw, _ := hex.DecodeString(pskHex)
 	baseID, err := envelope.DefaultSiteBaseID(pskRaw)

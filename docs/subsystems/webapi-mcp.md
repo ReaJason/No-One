@@ -8,19 +8,18 @@ NoOne 对本机前端提供基于 Go 标准库 `net/http` 的回环 WebAPI，对
 | --- | --- | --- |
 | WebAPI 路由注册表 | 单一声明式路由清单（`RouteSpec`），集中定义路径、类别、鉴权级别（`RouteAuth`）与审计动作（`RouteAudit`） | [`routes.go`](../../internal/webapi/routes.go) |
 | WebAPI 中间件与处理器 | 回环 Host/Origin 校验、会话令牌认证（`X-NoOne-Token` 或 Cookie）、开发态浏览器会话换票、结构化错误响应、异步文件传输路由、SSE 日志流（`GET /api/sites/{id}/logs/tail`）与活动分页导出 | [`webapi.go`](../../internal/webapi/webapi.go)、[`transfers.go`](../../internal/webapi/transfers.go)、[`logs_tail.go`](../../internal/webapi/logs_tail.go)、[`activity.go`](../../internal/webapi/activity.go) |
-| 端点输出脱敏与隔离 | 确定性敏感凭据掩码与 Prompt 注入特征隔离，应用于诊断摘要、日志流与 MCP 响应 | [`sanitize.go`](../../internal/wasmhost/sanitize.go)、[`comm_features.go`](../../internal/app/comm_features.go) |
 | MCP 服务端生命周期 | 回环地址绑定（`127.0.0.1` / `localhost` / `::1`）、`Start`/`Stop`/`Status` 控制、Host/Origin 拦截与 Bearer API Key 校验 | [`mcpserver.go`](../../internal/mcpserver/mcpserver.go) |
-| MCP 工具集与权限矩阵 | 23 个受控 MCP 工具注册、按站点作用域（`site_onboarding`、`diagnostics`、`file_read`、`file_write`）与 `allowed_roots` 白名单鉴权、响应密钥脱敏 | [`tools.go`](../../internal/mcpserver/tools.go) |
-| 控制面审计与权限存储 | 活动日志写入与敏感字段脱敏、站点归档态拦截、异步分片文件传输任务管理、MCP 密钥轮换与站点权限管理 | [`app.go`](../../internal/app/app.go)、[`transfers.go`](../../internal/app/transfers.go)、[`activity_details.go`](../../internal/app/activity_details.go) |
+| MCP 工具集与权限矩阵 | 29 个受控 MCP 工具注册、全插件站点级作用域（`diag:read`、`port:scan`、`proc:read`、`http:send`、`file:read`、`file:write`、`cmd:exec`、`plugin:manage`）与 `allowed_roots` 白名单鉴权、原样返回站点与端点数据 | [`tools.go`](../../internal/mcpserver/tools.go) |
+| 控制面审计与权限存储 | 活动日志写入、站点归档态拦截、异步分片文件传输任务管理、MCP 密钥轮换与站点权限管理 | [`app.go`](../../internal/app/app.go)、[`transfers.go`](../../internal/app/transfers.go)、[`activity_details.go`](../../internal/app/activity_details.go) |
 | 应用端点会话 | 按站点注册和复用 NNEP/2.0 `EndpointSession`，向连接检测、诊断、文件、命令和插件操作提供统一会话；站点失效时撤销会话 | [`app.go`](../../internal/app/app.go)、[`manager.go`](../../internal/comm/session/manager.go) |
 
 ## 主运行路径与状态流转
 
 ### 1. WebAPI 鉴权与路由边界
 
-- **路由注册机制**：`Server.Routes()` 是全部 HTTP 路由的唯一注册表，覆盖工作区、活动日志、桌面窗口/主题/保存、站点分组、流量模板、站点与脚本生成、诊断快照、风险端口检测与分类预设管理（`GET /api/portscan/catalog`、`GET/POST /api/portscan/presets`、`PATCH/DELETE /api/portscan/presets/{id}`、`POST /api/portscan/presets/reset`、`POST /api/sites/{id}/portscan`）、进程与端口关联采集（`POST /api/sites/{id}/procnet`）、日志流、文件管理与异步分片传输（`/api/sites/{id}/files/transfers*`）、终端命令、插件管理与 MCP 管理共 83 条路由。
-- **异步文件传输管理**：`POST /api/sites/{id}/files/transfers/upload`（上限 `512 MiB`）与 `POST /api/sites/{id}/files/transfers/download` 立即返回 `202 Accepted`，同步 `POST /api/sites/{id}/files/upload` 上限 `32 MiB`，超限请求统一返回 `413 payload_too_large`；下载响应头统一使用 RFC 5987 `filename*` 编码非 ASCII 文件名并兼容 Windows 远端路径基名。后台由 `internal/app/transfers.go` 按站点并发上限执行分片传输（入队与重试前校验非 Body `TrafficProfile` 载体编码上限、同路径 `workspace` 下载互斥串行、支持 `chunk_size` / `checksum_algorithm` / `verify_checksum` / `overwrite` 参数、取消与等待在途协程退出后的安全重试/删除、站点归档自动取消与删除等待清理、历史清理与产物导出/桌面原生保存 `FilePathSaver`）。
-- **传输升降级与日志追踪路由**：`POST /api/sites/{id}/transport/upgrade` 接收可选 `preferred`，调用 `Service.UpgradeSiteTransport` 完成按需 Stage、协议协商并持久化 `preferred_stream_mode`；`POST /api/sites/{id}/transport/downgrade` 调用 `Service.DowngradeSiteTransport` 关闭 Mux、卸载目标端扩展并清空 `preferred_stream_mode`。两者均要求会话鉴权、站点未归档，返回站点、`active_transport` 与 `candidate_transports`，分别记录 `site.transport.upgrade`、`site.transport.downgrade` 审计。`GET /api/sites/{id}/logs/tail`（鉴权 `RouteAuthSession`、审计 `log.tail`）接收查询参数 `path`、`offset`、`limit`（默认 `16 KiB`、上限 `64 KiB`）与 `follow`，以 SSE 推送 `LogTailChunk` JSON；已手动升级持久流时优先调用 `OpenStream("log.tail")`，否则自动回退为每秒轮询声明式 `CallAPI("log.tail")`，每块输出均经 `SanitizeEndpointText` 脱敏。
+- **路由注册机制**：`Server.Routes()` 是全部 HTTP 路由的唯一注册表，覆盖工作区、活动日志、桌面窗口/主题/保存、站点分组、流量模板、站点与脚本生成、诊断快照、风险端口检测与分类预设管理（`GET /api/portscan/catalog`、`GET/POST /api/portscan/presets`、`PATCH/DELETE /api/portscan/presets/{id}`、`POST /api/portscan/presets/reset`、`POST /api/sites/{id}/portscan`）、进程与端口关联采集（`POST /api/sites/{id}/procnet`）、HTTP 调试器（`POST /api/sites/{id}/http-repeater`，请求体上限 `12 MiB`，经 `handleHTTPRepeater` / `resolveHTTPRepeaterRequest` 收口默认 `GET`、`http://` 协议补全、超时与响应上限钳制及缺省 `insecure_tls=true` 后再传入内部显式校验层 `httprepeater.SendRequest`）、日志流、文件管理与异步分片传输（`/api/sites/{id}/files/transfers*`）、终端命令与持久化历史（`POST /api/sites/{id}/cmd/exec`、`GET/DELETE /api/sites/{id}/cmd/history`）、插件管理与 MCP 管理共 92 条路由。
+- **异步文件传输管理**：`POST /api/sites/{id}/files/transfers/upload`（上限 `512 MiB`）与 `POST /api/sites/{id}/files/transfers/download` 立即返回 `202 Accepted`，同步 `POST /api/sites/{id}/files/upload` 上限 `32 MiB`，超限请求统一返回 `413 payload_too_large`；下载响应头统一使用 RFC 5987 `filename*` 编码非 ASCII 文件名并兼容 Windows 远端路径基名。后台由 `internal/app/transfers.go` 按站点并发上限执行分片传输（入队与重试前校验非 Body `TrafficProfile` 载体编码上限、同路径 `workspace` 下载互斥串行、支持 `chunk_size` / `chunk_max_retries`（`0–10`，默认 `3`）/ `checksum_algorithm` / `verify_checksum` / `overwrite` 参数、单分片瞬时故障自动退避重试与 `retry_count` 统计、中途失败保留断点与 `resumable` / `resume_offset` 状态以便 `POST /api/sites/{id}/files/transfers/{taskId}/retry` 默认从失败分片续传或通过 `restart=true` 丢弃断点从头重传、取消/删除/清理/历史裁剪时同步回收本地 `.part` 与远端残留临时分片、站点归档自动取消与删除等待清理及产物导出/桌面原生保存 `FilePathSaver`）。
+- **传输升降级与日志追踪路由**：`POST /api/sites/{id}/transport/upgrade` 接收可选 `preferred`，调用 `Service.UpgradeSiteTransport` 完成按需 Stage、协议协商并持久化 `preferred_stream_mode`；`POST /api/sites/{id}/transport/downgrade` 调用 `Service.DowngradeSiteTransport` 关闭 Mux、卸载目标端扩展并清空 `preferred_stream_mode`。两者均要求会话鉴权、站点未归档，返回站点、`active_transport` 与 `candidate_transports`，分别记录 `site.transport.upgrade`、`site.transport.downgrade` 审计。`GET /api/sites/{id}/logs/tail`（鉴权 `RouteAuthSession`、审计 `log.tail`）接收查询参数 `path`、`offset`、`limit`（默认 `16 KiB`、上限 `64 KiB`）与 `follow`，以 SSE 推送 `LogTailChunk` JSON；已手动升级持久流时优先调用 `OpenStream("log.tail")`，否则自动回退为每秒轮询声明式 `CallAPI("log.tail")`，原始日志分块直接原样透传。
 - **三级鉴权模型（`RouteAuth`）**：
   - `RouteAuthPublic`：仅限 `GET /api/workspace`。
   - `RouteAuthDevOrigin`：仅限 `POST /api/dev/session`，且仅在启用 `-dev-url` 时开放，要求请求 `Origin` 匹配配置的回环开发地址并携带 `X-NoOne-Dev-Entry` 头。
@@ -35,24 +34,32 @@ NoOne 对本机前端提供基于 Go 标准库 `net/http` 的回环 WebAPI，对
 
 - **启动与配置**：默认监听 `127.0.0.1:18765`（可通过 `-mcp-addr` 覆盖，`-mcp-auto-start` 默认为 `true`），亦可通过 WebAPI `POST /api/mcp/start` 与 `/api/mcp/stop` 启停。`Status()` 返回实际运行地址、`configured_addr` 与已注册工具元数据。
 - **工具分类与作用域**：
-  - 站点接入（`site_onboarding`）：`list_sites`、`get_site`、`create_site`、`update_site`、`download_script`、`confirm_deployment`。
-  - 流量模板（`traffic_profile`）：`list_traffic_profiles`、`preview_traffic_profile`。
-  - 诊断（`diagnostics`）：`connect_site`、`check_connection`、`collect_snapshot`、`scan_risk_ports`、`inspect_process_ports`、`list_snapshots`、`get_snapshot`、`upgrade_site_transport`（可选 `preferred`）、`downgrade_site_transport`。
-  - 文件只读（`file_read`）：`file_list`、`file_read`、`file_download`。
-  - 文件写入（`file_write`）：`file_write`、`file_upload`（要求 `local_path` 与 `content_base64` 二选一且互斥，支持 `overwrite` 控制与 `2 MiB` 内联载荷上限，匹配 MCP HTTP `4 MiB` 请求体限制）、`file_delete`。
-- **工具调用前校验、动态裁剪与站点能力投影**：按序校验回环 Host/Origin、MCP API Key 启用状态、目标站点存在性、站点未归档、站点级作用域授权与文件 `allowed_roots` 路径边界（以及本地下载 `save_as` 边界）。`tools/list` 按站点能力动态裁剪工具集：空工作区返回全量注册表以支持初始 Schema 发现；存在活跃站点时默认按所有未归档站点的能力并集过滤，请求通过 `?site_id=<id>` 查询参数或 `X-NoOne-Site-ID` 请求头指定单站点作用域时按该站点能力精确过滤（Classic ASP 隐藏全部 `file_*` 工具，非驻留、无候选流或原生 WebSocket 站点隐藏 `upgrade_site_transport` 与 `downgrade_site_transport`，未知或已归档站点仅暴露基础平台工具）；`tools/call` 仍保留全量注册表以维持未知/归档站点一致拒绝护栏并由业务层执行运行时与流能力校验。`formatMCPSite` 通过 `projectedToolsForSite` 输出 `active_transport`、`candidate_transports`、`preferred_stream_mode`、`supported_tools`、`capabilities` 与 `runtime_context`（`os`/`arch`/`work_dir`/`path_sep`/`container`/`worker_model`/`reactive`）。
-- **端点输出脱敏与 Prompt 注入隔离**：`internal/wasmhost` 的 `SanitizeText` / `SanitizeValue`（由 `Service.SanitizeEndpointText` / `SanitizeEndpointValue` 封装）对私钥块、连接 URI、JDBC 密码、Bearer Token、JWT、API Key 与敏感 KV 替换为 `[REDACTED_SECRET]`，并对三类 Prompt 注入特征（`override_instructions`、`role_hijack`、`delimiter_escape`）中和控制标签并包裹 `[UNTRUSTED_ENDPOINT_DATA_BEGIN/END]`，应用于诊断摘要入库、`TailLogs` 及 MCP `get_snapshot` / `inspect_process_ports` / `scan_risk_ports` / 文件工具响应。
+  - 基础工作流（持有平台密钥生效）：
+    - 站点接入（`site_onboarding`）：`list_sites`、`get_site`、`create_site`、`update_site`、`download_script`、`confirm_deployment`。
+    - 流量模板（`traffic_profile`）：`list_traffic_profiles`、`preview_traffic_profile`。
+    - 连接与历史快照（`diagnostics`）：`connect_site`、`check_connection`、`list_snapshots`、`get_snapshot`、`upgrade_site_transport`（可选 `preferred`）、`downgrade_site_transport`。
+  - 站点级插件授权（全部远端插件默认拒绝，须按站点显式授予对应 scope）：
+    - 系统诊断（`diag_sys_info`，需 `diag:read`）：`collect_snapshot`。
+    - 风险端口检测（`port_scan`，需 `port:scan`）：`scan_risk_ports`。
+    - 进程端口采集（`proc_net`，需 `proc:read`）：`inspect_process_ports`。
+    - HTTP 调试器（`http_repeater`，需 `http:send`）：`send_http_request`（面向 5 语言 `net.http_repeater` 插件，在 MCP 边界收口默认 `GET`、`http://` 协议补全、超时/响应上限钳制与缺省 `insecure_tls=true` 后调用内部显式校验层）。
+    - 文件只读（`file_read`，需 `file:read` 与 `allowed_roots`）：`file_list`、`file_read`、`file_download`。
+    - 文件写入（`file_write`，需 `file:write` 与 `allowed_roots`）：`file_write`、`file_upload`（要求 `local_path` 与 `content_base64` 二选一且互斥，支持 `overwrite` 控制与 `2 MiB` 内联载荷上限，匹配 MCP HTTP `4 MiB` 请求体限制）、`file_delete`。
+    - 命令执行（`cmd_exec`，需 `cmd:exec`）：`exec_command`（面向 4 语言 `cmd.exec` 插件，Classic ASP 隐藏）。
+    - 远端插件管理（`plugin_manage`，需 `plugin:manage`）：`list_plugins`、`load_plugin`、`exec_plugin`、`unload_plugin`。
+- **工具调用前校验、动态裁剪与站点能力投影**：按序校验回环 Host/Origin、MCP API Key 启用状态、目标站点存在性、站点未归档、站点级作用域授权与文件 `allowed_roots` 路径边界（以及本地下载 `save_as` 边界）。`tools/list` 按站点能力动态裁剪工具集：空工作区返回全量注册表以支持初始 Schema 发现；存在活跃站点时默认按所有未归档站点的能力并集过滤，请求通过 `?site_id=<id>` 查询参数或 `X-NoOne-Site-ID` 请求头指定单站点作用域时按该站点能力精确过滤（Classic ASP 隐藏全部 `file_*` 与 `exec_command` 工具，非驻留、无候选流或原生 WebSocket 站点隐藏 `upgrade_site_transport` 与 `downgrade_site_transport`，未知或已归档站点仅暴露基础平台工具）；`tools/call` 仍保留全量注册表以维持未知/归档站点一致拒绝护栏并由业务层执行运行时与流能力校验。`formatMCPSite` 通过 `projectedToolsForSite` 输出 `active_transport`、`candidate_transports`、`preferred_stream_mode`、`supported_tools`、`capabilities` 与 `runtime_context`（`os`/`arch`/`work_dir`/`path_sep`/`container`/`worker_model`/`reactive`）。
+- **全量明文输出**：诊断摘要、`TailLogs`、`formatMCPSite` 及 MCP 工具（`get_snapshot`、`inspect_process_ports`、`scan_risk_ports`、`send_http_request`、文件工具等）均原样返回完整站点配置与端点输出，不执行正则脱敏、掩码替换或 Prompt 注入包裹。
 
 ### 4. 结构化错误与审计日志
 
-- WebAPI 统一通过 `writeErr` / `writeErrCode` 输出包含稳定 `error_code` 的结构化错误响应。
-- 全部标记为 `RouteAuditRecorded` 的 WebAPI 路由与全部受控 MCP 工具调用均记录活动日志（含操作者、动作、资源 ID、结果码与脱敏详情，不包含原始凭据或敏感载荷）。
+- WebAPI 统一通过 `writeErr` / `writeErrCode` 输出包含稳定 `error_code` 的结构化错误响应；`staticHandler` 对缺失的静态资源路径（`/assets/*` 及常见静态文件扩展名）返回 `404` 而不回退为 SPA HTML，`handleOpenSiteWindow` 白名单覆盖全部前端 `SiteTab`（含 `portscan`、`procnet`、`http_repeater` 及兼容别名 `transfers`）。
+- 全部标记为 `RouteAuditRecorded` 的 WebAPI 路由与全部受控 MCP 工具调用均记录活动日志（含操作者、动作、资源 ID、结果码与原始请求详情）。
 
 ## 约束与失败行为
 
 1. **禁止第三方路由框架**：WebAPI 仅使用标准库 `net/http` `ServeMux`，由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestNoThirdPartyHTTPRouter` 强制约束。
 2. **路由与审计护栏全覆盖**：[`webapi/guardrails_test.go`](../../internal/webapi/guardrails_test.go) 的 `TestRouteRegistryIntegrity`、`TestAllAPIRoutesRequireSessionTokenExceptWorkspace`、`TestAllAPIRoutesReturnStructuredErrorCodes` 与 `TestAllAuditedAPIRoutesRecordActivity` 强制新路由登记鉴权与审计声明。
-3. **MCP 回环、脱敏与拒绝一致性**：`Server.Start` 拒绝绑定非回环地址；未知站点与无权限站点返回一致拒绝结果，避免枚举泄漏；`enrichMCPSite` 与工具返回体禁止透出 PSK 与敏感凭据。上述约束由 [`mcpserver/guardrails_test.go`](../../internal/mcpserver/guardrails_test.go) 全量测试覆盖。
+3. **MCP 回环、停止生命周期、拒绝一致性、内置插件覆盖与明文透传**：`Server.Start` 拒绝绑定非回环地址；`Server.Stop` 进入停止中状态并在 `Shutdown` 超时/取消时强制 `Close` 且等待 `Serve` 退出完毕后再允许重启；未知站点与无权限站点返回一致拒绝结果，避免枚举泄漏；每个注册在 `internal/assets/variants.go` 的内置插件必须同时完成 `capability_registry` 登记、MCP 工具注册（含站点级作用域）与 `projectedToolsForSite` 运行时投影；`formatMCPSite` 与工具返回体完整输出原始站点字段与端点载荷。上述约束由 [`mcpserver/guardrails_test.go`](../../internal/mcpserver/guardrails_test.go)（含 `TestBuiltinPluginsCoveredByMCPTools`）全量测试覆盖。
 
 ## 验证命令
 

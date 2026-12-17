@@ -18,6 +18,7 @@ import (
 type UnaryHTTPCarrier struct {
 	cfg           EndpointConfig
 	client        *http.Client
+	timeout       time.Duration
 	profile       traffic.TrafficProfile
 	customHeaders map[string]string
 	customQuery   map[string]string
@@ -46,13 +47,15 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	client, err := buildHTTPClient(cfg, true, timeout)
+	// Timeout is enforced per call via context so reused sessions respect each caller's deadline.
+	client, err := buildHTTPClient(cfg, true, 0)
 	if err != nil {
 		return nil, err
 	}
 	return &UnaryHTTPCarrier{
 		cfg:           cfg,
 		client:        client,
+		timeout:       timeout,
 		profile:       profile,
 		customHeaders: headers,
 		customQuery:   query,
@@ -64,7 +67,13 @@ func (c *UnaryHTTPCarrier) CloseIdleConnections() {
 }
 
 func (c *UnaryHTTPCarrier) Exchange(ctx context.Context, wire []byte) ([]byte, error) {
-	return exchangeWithBootstrap(ctx, c.cfg, c.profile, wire, c.exchangeOnce)
+	opCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		opCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	return exchangeWithBootstrap(opCtx, c.cfg, c.profile, wire, c.exchangeOnce)
 }
 
 func isBootstrapChallenge(wire, respWire []byte) (envelope.Header, bool) {

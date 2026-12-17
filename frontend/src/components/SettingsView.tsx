@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowDataTransferHorizontalIcon,
-  ArrowRight01Icon,
   ArrowUpRight01Icon,
   ComputerIcon,
   Copy01Icon,
   Download01Icon,
   GithubIcon,
+  Globe02Icon,
   HardDriveIcon,
   InformationCircleIcon,
   Moon02Icon,
@@ -20,8 +20,9 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, formatErrorHint, type SessionSource } from '@/api';
+import type { SessionSource } from '@/api';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
+import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
 import { RiskPortPresetsSettings } from '@/components/settings/RiskPortPresetsSettings';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -62,12 +63,18 @@ import {
 } from '@/lib/appearanceSettings';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type I18nKey } from '@/lib/i18n';
+import type { SettingsTab } from '@/lib/settingsTabs';
+import { exportWorkspaceDatabase } from '@/lib/workspaceExport';
 import {
+  CHUNK_MAX_RETRIES_PRESETS,
   CHUNK_SIZE_PRESETS_KIB,
   DEFAULT_TRANSFER_SETTINGS,
+  MAX_CHUNK_MAX_RETRIES,
   MAX_CHUNK_SIZE_KIB,
+  MIN_CHUNK_MAX_RETRIES,
   MIN_CHUNK_SIZE_KIB,
   TRANSFER_SETTINGS_STORAGE_KEY,
+  clampChunkMaxRetries,
   clampChunkSizeKiB,
   effectiveChecksumAlgorithm,
   formatChunkSize,
@@ -80,14 +87,6 @@ import type { FileTransferSettings, WorkspaceInfo } from '@/types';
 const APP_VERSION = '0.1.0';
 const GITHUB_REPO_URL = 'https://github.com/ReaJason/No-One';
 const GITHUB_ISSUES_URL = 'https://github.com/ReaJason/No-One/issues';
-
-export type SettingsTab =
-  | 'appearance'
-  | 'transfers'
-  | 'process_tags'
-  | 'portscan'
-  | 'workspace'
-  | 'about';
 
 const ACCENT_LABEL_KEYS: Record<AccentPresetId, I18nKey> = {
   blue: 'settings.accent_blue',
@@ -107,11 +106,9 @@ interface Props {
   onResetAppearance: () => void;
   workspace: WorkspaceInfo | null;
   sessionSource: SessionSource;
-  mcpHost: string;
-  onOpenMcpAccess: () => void;
-  onOpenLocalData: () => void;
   onRefreshWorkspace?: () => Promise<void>;
-  initialTab?: SettingsTab;
+  activeTab: SettingsTab;
+  onChangeTab: (tab: SettingsTab) => void;
 }
 
 function SettingRow({
@@ -207,14 +204,21 @@ function RangeSliderControl({
 function CustomAccentPicker({
   value,
   onSelect,
+  triggerButtonRef,
+  onRadioKeyDown,
+  tabIndex,
 }: {
   value: AccentColorId;
   onSelect: (hex: CustomHexColor) => void;
+  triggerButtonRef?: (el: HTMLButtonElement | null) => void;
+  onRadioKeyDown?: (e: React.KeyboardEvent<HTMLButtonElement>) => void;
+  tabIndex?: number;
 }) {
   const { t } = useI18n();
   const customSelected = isCustomAccent(value);
   const currentHex = customSelected ? value : '';
   const [open, setOpen] = useState(false);
+  const [openAbove, setOpenAbove] = useState(false);
   const [hexDraft, setHexDraft] = useState<string>(currentHex || '#');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -224,6 +228,11 @@ function CustomAccentPicker({
   useEffect(() => {
     if (!open) return;
     setHexDraft(currentHex || '#');
+    if (triggerRef.current && typeof window !== 'undefined') {
+      const rect = triggerRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      setOpenAbove(spaceBelow < 240 && rect.top > spaceBelow);
+    }
     const onPointerDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -280,9 +289,13 @@ function CustomAccentPicker({
         disabled={open}
       >
         <button
-          ref={triggerRef}
+          ref={(el) => {
+            triggerRef.current = el;
+            triggerButtonRef?.(el);
+          }}
           type="button"
           role="radio"
+          tabIndex={tabIndex}
           aria-checked={customSelected}
           aria-label={t('settings.accent_custom')}
           aria-haspopup="dialog"
@@ -290,6 +303,7 @@ function CustomAccentPicker({
           data-testid="accent-option-custom"
           style={customSelected ? { backgroundColor: currentHex } : undefined}
           onClick={() => setOpen((v) => !v)}
+          onKeyDown={onRadioKeyDown}
           className={cn(
             'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
             customSelected
@@ -308,7 +322,10 @@ function CustomAccentPicker({
           role="dialog"
           aria-label={t('settings.accent_custom')}
           data-testid="accent-color-popover"
-          className="absolute top-full right-0 z-30 mt-2 flex flex-col gap-2 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+          className={cn(
+            'absolute right-0 z-30 flex max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-x-auto rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg',
+            openAbove ? 'bottom-full mb-2' : 'top-full mt-2'
+          )}
         >
           <div className="grid grid-cols-[repeat(13,16px)] gap-1">
             {CUSTOM_COLOR_PALETTE.map((hex, idx) => {
@@ -508,7 +525,10 @@ function WorkspacePathRow({
     <SettingRow
       title={label}
       description={
-        <span className="font-mono text-xs wrap-anywhere text-foreground" data-testid={testId}>
+        <span
+          className="font-mono text-xs wrap-anywhere text-foreground select-text"
+          data-testid={testId}
+        >
           {value}
         </span>
       }
@@ -539,25 +559,32 @@ export const SettingsView: React.FC<Props> = ({
   onResetAppearance,
   workspace,
   sessionSource,
-  mcpHost,
-  onOpenMcpAccess,
-  onOpenLocalData,
   onRefreshWorkspace,
-  initialTab,
+  activeTab,
+  onChangeTab,
 }) => {
-  const { t, locale, setLocale } = useI18n();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? 'appearance');
-
-  useEffect(() => {
-    if (initialTab) {
-      setActiveTab(initialTab);
-    }
-  }, [initialTab]);
+  const { t, locale, localePreference, setLocale } = useI18n();
   const [transferSettings, setTransferSettings] =
     useState<FileTransferSettings>(loadTransferSettings);
   const [exportingDb, setExportingDb] = useState(false);
   const showExportSpinner = useDelayedLoading(exportingDb);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const accentRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  function handleAccentRadioKeyDown(index: number, e: React.KeyboardEvent<HTMLButtonElement>) {
+    const total = ACCENT_OPTIONS.length + 1;
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIndex = (index + 1) % total;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIndex = (index - 1 + total) % total;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = total - 1;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    accentRadioRefs.current[nextIndex]?.focus();
+    if (nextIndex < ACCENT_OPTIONS.length) {
+      onUpdateAppearance({ accent: ACCENT_OPTIONS[nextIndex].id });
+    }
+  }
 
   useEffect(() => {
     if (bodyRef.current) {
@@ -584,6 +611,10 @@ export const SettingsView: React.FC<Props> = ({
           patch.chunkSizeKiB !== undefined
             ? clampChunkSizeKiB(patch.chunkSizeKiB)
             : prev.chunkSizeKiB,
+        chunkMaxRetries:
+          patch.chunkMaxRetries !== undefined
+            ? clampChunkMaxRetries(patch.chunkMaxRetries)
+            : prev.chunkMaxRetries,
       };
       saveTransferSettings(next);
       return next;
@@ -606,25 +637,7 @@ export const SettingsView: React.FC<Props> = ({
   async function handleExportDb() {
     setExportingDb(true);
     try {
-      const res = await api.exportDatabase();
-      pushToast(
-        t('local.toast_exported', {
-          path: res.path,
-          bytes: res.size_bytes,
-          notice: res.notice,
-        }),
-        'success',
-        6000,
-        {
-          label: t('common.copy_path'),
-          onClick: () => void handleCopyPath(t('local.export_path_label'), res.path),
-        }
-      );
-      if (onRefreshWorkspace) {
-        await onRefreshWorkspace();
-      }
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      await exportWorkspaceDatabase(t, onRefreshWorkspace);
     } finally {
       setExportingDb(false);
     }
@@ -637,6 +650,7 @@ export const SettingsView: React.FC<Props> = ({
       label: t('settings.tab_transfers'),
       icon: ArrowDataTransferHorizontalIcon,
     },
+    { id: 'proxy_presets', label: t('settings.tab_proxy_presets'), icon: Globe02Icon },
     { id: 'process_tags', label: t('settings.tab_process_tags'), icon: Tag01Icon },
     { id: 'portscan', label: t('settings.tab_portscan'), icon: Radar01Icon },
     { id: 'workspace', label: t('settings.tab_workspace'), icon: HardDriveIcon },
@@ -645,8 +659,12 @@ export const SettingsView: React.FC<Props> = ({
 
   const checksumMode = effectiveChecksumAlgorithm(transferSettings);
   const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === transferSettings.chunkSizeKiB);
+  const matchedRetryPreset = CHUNK_MAX_RETRIES_PRESETS.find(
+    (p) => p === transferSettings.chunkMaxRetries
+  );
   const isDefaultTransfers =
     transferSettings.chunkSizeKiB === DEFAULT_TRANSFER_SETTINGS.chunkSizeKiB &&
+    transferSettings.chunkMaxRetries === DEFAULT_TRANSFER_SETTINGS.chunkMaxRetries &&
     transferSettings.verifyChecksum === DEFAULT_TRANSFER_SETTINGS.verifyChecksum &&
     transferSettings.checksumAlgorithm === DEFAULT_TRANSFER_SETTINGS.checksumAlgorithm &&
     transferSettings.createParents === DEFAULT_TRANSFER_SETTINGS.createParents &&
@@ -659,8 +677,6 @@ export const SettingsView: React.FC<Props> = ({
     : sessionSource === 'dev_browser' || workspace?.dev_mode
       ? t('settings.about_mode_dev')
       : t('settings.about_mode_browser');
-
-  const mcpStatus = workspace?.mcp_status;
 
   return (
     <div
@@ -681,7 +697,7 @@ export const SettingsView: React.FC<Props> = ({
               data-settings-tab={item.id}
               data-testid={`settings-tab-${item.id}`}
               aria-current={active ? 'true' : undefined}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => onChangeTab(item.id)}
               className={cn(
                 'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-full',
                 active
@@ -718,15 +734,20 @@ export const SettingsView: React.FC<Props> = ({
                 control={
                   <SegmentedControl
                     size="sm"
-                    value={locale}
+                    value={localePreference}
                     onValueChange={(next) => {
-                      if (next === 'en' || next === 'zh') setLocale(next);
+                      if (next === 'system' || next === 'en' || next === 'zh') setLocale(next);
                     }}
                     aria-labelledby="settings-lang-label"
                     aria-label={t('nav.language_aria')}
                     data-testid="locale-switcher"
                     data-locale={locale}
+                    data-locale-mode={localePreference}
                   >
+                    <SegmentedControlItem value="system" data-testid="locale-option-system">
+                      <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-3.5" />
+                      <span>{t('settings.language_system')}</span>
+                    </SegmentedControlItem>
                     <SegmentedControlItem value="en" data-testid="locale-option-en">
                       {t('settings.language_en')}
                     </SegmentedControlItem>
@@ -825,19 +846,27 @@ export const SettingsView: React.FC<Props> = ({
                     data-testid="appearance-accent-group"
                     className="flex items-center gap-3 py-1"
                   >
-                    {ACCENT_OPTIONS.map((opt) => {
+                    {ACCENT_OPTIONS.map((opt, idx) => {
                       const checked = appearance.accent === opt.id;
                       const label = t(ACCENT_LABEL_KEYS[opt.id]);
+                      const hasSelection =
+                        ACCENT_OPTIONS.some((o) => o.id === appearance.accent) ||
+                        isCustomAccent(appearance.accent);
                       return (
                         <TooltipLabel key={opt.id} content={label} side="top">
                           <button
+                            ref={(el) => {
+                              accentRadioRefs.current[idx] = el;
+                            }}
                             type="button"
                             role="radio"
+                            tabIndex={checked || (!hasSelection && idx === 0) ? 0 : -1}
                             aria-checked={checked}
                             aria-label={label}
                             data-testid={`accent-option-${opt.id}`}
                             style={{ backgroundColor: opt.swatch }}
                             onClick={() => onUpdateAppearance({ accent: opt.id })}
+                            onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
                             className={cn(
                               'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
                               checked &&
@@ -850,6 +879,11 @@ export const SettingsView: React.FC<Props> = ({
                     <CustomAccentPicker
                       value={appearance.accent}
                       onSelect={(hex) => onUpdateAppearance({ accent: hex })}
+                      tabIndex={isCustomAccent(appearance.accent) ? 0 : -1}
+                      triggerButtonRef={(el) => {
+                        accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
+                      }}
+                      onRadioKeyDown={(e) => handleAccentRadioKeyDown(ACCENT_OPTIONS.length, e)}
                     />
                   </div>
                 }
@@ -1071,6 +1105,69 @@ export const SettingsView: React.FC<Props> = ({
                 </div>
               </div>
 
+              <div className="flex flex-col gap-3 border-b border-border/70 pb-4">
+                <div className="flex flex-col gap-1">
+                  <div
+                    id="settings-xfer-retries-label"
+                    className="text-xs font-semibold text-foreground"
+                  >
+                    {t('fm.chunk_max_retries_label')}
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t('fm.chunk_max_retries_hint')}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <SegmentedToggleGroup
+                    size="xs"
+                    aria-labelledby="settings-xfer-retries-label"
+                    value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
+                    onValueChange={(next) => {
+                      const picked = next[0];
+                      if (picked !== undefined) {
+                        updateTransferSettings({
+                          chunkMaxRetries: clampChunkMaxRetries(Number(picked)),
+                        });
+                      }
+                    }}
+                  >
+                    {CHUNK_MAX_RETRIES_PRESETS.map((preset) => (
+                      <SegmentedToggleItem
+                        key={preset}
+                        value={String(preset)}
+                        data-testid={`settings-xfer-retries-preset-${preset}`}
+                      >
+                        {preset === 0 ? t('fm.chunk_max_retries_off') : String(preset)}
+                      </SegmentedToggleItem>
+                    ))}
+                  </SegmentedToggleGroup>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="settings-xfer-retries-input"
+                      type="number"
+                      min={MIN_CHUNK_MAX_RETRIES}
+                      max={MAX_CHUNK_MAX_RETRIES}
+                      step={1}
+                      data-testid="settings-xfer-retries-input"
+                      aria-label={t('fm.chunk_max_retries_custom')}
+                      className="h-7 w-20 font-mono text-xs tabular-nums"
+                      value={transferSettings.chunkMaxRetries}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        if (raw === '') return;
+                        const n = Number(raw);
+                        if (Number.isFinite(n) && n >= MIN_CHUNK_MAX_RETRIES) {
+                          updateTransferSettings({ chunkMaxRetries: clampChunkMaxRetries(n) });
+                        }
+                      }}
+                    />
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {t('fm.chunk_max_retries_unit')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
               <SettingRow
                 id="settings-xfer-checksum-label"
                 title={t('fm.verify_checksum_label')}
@@ -1166,6 +1263,8 @@ export const SettingsView: React.FC<Props> = ({
           </section>
         )}
 
+        {activeTab === 'proxy_presets' && <ProxyPresetsPane />}
+
         {activeTab === 'process_tags' && <ProcessTagRulesPane />}
 
         {activeTab === 'portscan' && (
@@ -1215,6 +1314,7 @@ export const SettingsView: React.FC<Props> = ({
               <SettingRow
                 title={t('settings.workspace_export_title')}
                 description={t('local.restore_hint')}
+                border={false}
                 control={
                   <Button
                     type="button"
@@ -1234,56 +1334,6 @@ export const SettingsView: React.FC<Props> = ({
                       />
                     )}
                     {showExportSpinner ? t('local.exporting') : t('local.export_db')}
-                  </Button>
-                }
-              />
-
-              <SettingRow
-                title={t('nav.mcp')}
-                description={
-                  <span className="inline-flex items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'size-2 shrink-0 rounded-full',
-                        mcpStatus?.running ? 'bg-status-ok' : 'bg-muted-foreground/40'
-                      )}
-                    />
-                    <span className="font-mono text-xs tabular-nums">
-                      {mcpStatus?.running
-                        ? mcpStatus.url || (mcpHost ? `MCP ${mcpHost}` : t('nav.mcp_running'))
-                        : t('nav.mcp_stopped')}
-                    </span>
-                  </span>
-                }
-                control={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="settings-open-mcp-btn"
-                    onClick={onOpenMcpAccess}
-                  >
-                    {t('settings.workspace_manage')}
-                    <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
-                  </Button>
-                }
-              />
-
-              <SettingRow
-                title={t('local.audit_log')}
-                description={t('settings.workspace_audit_desc')}
-                border={false}
-                control={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="settings-open-local-btn"
-                    onClick={onOpenLocalData}
-                  >
-                    {t('settings.workspace_open_audit')}
-                    <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
                   </Button>
                 }
               />

@@ -248,3 +248,103 @@ func TestSitePreferredStreamModePersistenceAndMigration(t *testing.T) {
 		t.Fatalf("GetSite after reopen set: site=%+v err=%v", got, err)
 	}
 }
+
+func TestMCPSitePermissionCorruptJSONFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "mcp_perm_corrupt.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	if err := s.CreateSite(ctx, Site{
+		ID:            "s-perm",
+		Name:          "Perm Site",
+		Runtime:       "php",
+		CredentialRef: "noone:site:s-perm",
+		CreatedAt:     "2026-12-16T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	// Valid explicit empty array preserves unrestricted roots semantics.
+	if err := s.UpsertMCPSitePermission(ctx, MCPSitePermission{
+		SiteID:       "s-perm",
+		Scopes:       []string{"file:read"},
+		AllowedRoots: []string{},
+		UpdatedAt:    "2026-12-16T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("UpsertMCPSitePermission: %v", err)
+	}
+	got, err := s.GetMCPSitePermission(ctx, "s-perm")
+	if err != nil {
+		t.Fatalf("GetMCPSitePermission valid empty roots: %v", err)
+	}
+	if got.AllowedRoots == nil || len(got.AllowedRoots) != 0 {
+		t.Fatalf("expected non-nil empty AllowedRoots, got %#v", got.AllowedRoots)
+	}
+
+	// Corrupt allowed_roots_json must fail closed instead of degenerating to unrestricted [].
+	for _, bad := range []string{"{broken", "null", `"not-an-array"`} {
+		if _, err := s.db.Exec(`UPDATE mcp_site_permissions SET allowed_roots_json = ? WHERE site_id = 's-perm'`, bad); err != nil {
+			t.Fatalf("corrupt update (%s): %v", bad, err)
+		}
+		if _, err := s.GetMCPSitePermission(ctx, "s-perm"); err == nil {
+			t.Fatalf("GetMCPSitePermission accepted corrupt allowed_roots_json=%q", bad)
+		}
+		if _, err := s.ListMCPSitePermissions(ctx); err == nil {
+			t.Fatalf("ListMCPSitePermissions accepted corrupt allowed_roots_json=%q", bad)
+		}
+	}
+
+	// Restore valid roots and corrupt scopes_json.
+	if _, err := s.db.Exec(`UPDATE mcp_site_permissions SET allowed_roots_json = '["/srv"]', scopes_json = '{broken' WHERE site_id = 's-perm'`); err != nil {
+		t.Fatalf("corrupt scopes update: %v", err)
+	}
+	if _, err := s.GetMCPSitePermission(ctx, "s-perm"); err == nil {
+		t.Fatal("GetMCPSitePermission accepted corrupt scopes_json")
+	}
+}
+
+func TestAppendActivityAtomicWithCausalAudit(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "atomic_audit.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	if _, err := s.db.Exec(`
+		CREATE TRIGGER fail_causal_audit_insert
+		BEFORE INSERT ON causal_audit_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated causal audit failure');
+		END;
+	`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	err = s.AppendActivity(ctx, ActivityEntry{
+		ID:         "act-atomic-1",
+		CreatedAt:  "2026-12-16T00:00:00Z",
+		ActorType:  "admin",
+		RequestID:  "req-atomic-1",
+		Action:     "site.create",
+		Decision:   "allow",
+		ResultCode: "ok",
+	})
+	if err == nil {
+		t.Fatal("expected AppendActivity to fail when causal_audit_logs insert fails")
+	}
+
+	var actCount, auditCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM activity_log`).Scan(&actCount); err != nil {
+		t.Fatalf("count activity_log: %v", err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM causal_audit_logs`).Scan(&auditCount); err != nil {
+		t.Fatalf("count causal_audit_logs: %v", err)
+	}
+	if actCount != 0 || auditCount != 0 {
+		t.Fatalf("expected rollback to keep both tables empty, got activity_log=%d causal_audit_logs=%d", actCount, auditCount)
+	}
+}

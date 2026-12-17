@@ -18,28 +18,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
-	"noone/internal/secrets"
 )
-
-func TestSanitizeEndpointValueRedactsNestedSecrets(t *testing.T) {
-	ctx := context.Background()
-	input := map[string]any{
-		"dsn": "postgres://admin:TopSecret123!@10.0.0.5:5432/prod",
-	}
-
-	svc := &Service{}
-	sanitized, err := svc.SanitizeEndpointValue(ctx, input)
-	if err != nil {
-		t.Fatalf("SanitizeEndpointValue: %v", err)
-	}
-	outMap, ok := sanitized.(map[string]any)
-	if !ok {
-		t.Fatalf("sanitized type = %T, want map[string]any", sanitized)
-	}
-	if got, _ := outMap["dsn"].(string); strings.Contains(got, "TopSecret123!") {
-		t.Fatalf("secret leaked: %q", got)
-	}
-}
 
 type appTestWSFrameTransport struct {
 	conn *websocket.Conn
@@ -234,17 +213,12 @@ func startResidentHTTPStreamTestEndpoint(t *testing.T, psk []byte) *residentHTTP
 func TestUpgradeStreamStatePersistsAndAutoUpgradesOnReentry(t *testing.T) {
 	ctx := context.Background()
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(ws)
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
 	actor := AdminActor()
 
 	openSvc := func() *Service {
 		t.Helper()
 		svc, err := Open(Options{
 			WorkspaceDir: ws,
-			SecretStore:  sec,
 			SkipLock:     true,
 			PingTimeout:  5 * time.Second,
 		})
@@ -255,7 +229,7 @@ func TestUpgradeStreamStatePersistsAndAutoUpgradesOnReentry(t *testing.T) {
 	}
 
 	svc := openSvc()
-	psk, err := secrets.GeneratePSK()
+	psk, err := generatePSK()
 	if err != nil {
 		t.Fatal(err)
 	}

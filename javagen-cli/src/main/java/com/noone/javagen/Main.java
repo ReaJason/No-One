@@ -25,8 +25,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class Main {
 
@@ -34,8 +32,6 @@ public class Main {
     private static final String CONNECTOR_RESOURCE = "/META-INF/noone/NoOneConnector.class";
     private static final String CONNECTOR_SHA256_RESOURCE = "/META-INF/noone/connector.sha256";
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-    private static final Pattern PSK_FIELD_PATTERN = Pattern.compile("(\"psk_hex\"\\s*:\\s*\")([^\"\\r\\n]*)");
-    private static final Pattern HEX64_PATTERN = Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])");
 
     public static void main(String[] args) {
         // Disable external plugin directory scanning in memshell-party
@@ -58,24 +54,19 @@ public class Main {
             }
             return;
         }
-        String inputJson = null;
-        String pskHex = null;
         try {
             byte[] inputBytes = readAll(System.in, 1024 * 1024);
-            inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();
+            String inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();
             if (inputJson.isEmpty()) {
                 fail("empty stdin request");
                 return;
             }
             CliRequest req = GSON.fromJson(inputJson, CliRequest.class);
-            if (req != null && req.pskHex != null) {
-                pskHex = req.pskHex;
-            }
             CliResponse resp = generate(req);
             System.out.println(GSON.toJson(resp));
         } catch (Throwable t) {
             String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-            fail(redactSecrets(msg, pskHex, inputJson));
+            fail(msg);
         }
     }
 
@@ -809,9 +800,13 @@ public class Main {
     private static String normalizeUrlPattern(String component, String urlPattern) {
         String comp = canonicalComponent(component);
         String pat = urlPattern == null ? "" : urlPattern.trim();
-        if ("servlet".equals(comp) || "jakarta_servlet".equals(comp)
-                || "spring_controller".equals(comp) || "spring_jakarta_controller".equals(comp)
-                || "spring_webflux_handler_method".equals(comp) || "spring_webflux_handler_function".equals(comp)
+        if (isStandaloneComponent(comp)) {
+            if (pat.isEmpty() || "/*".equals(pat)) {
+                throw new IllegalArgumentException("url_pattern is required and cannot be /* for standalone component " + comp);
+            }
+            return pat.startsWith("/") ? pat : "/" + pat;
+        }
+        if ("spring_webflux_handler_method".equals(comp) || "spring_webflux_handler_function".equals(comp)
                 || "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp)) {
             if (pat.isEmpty() || "/*".equals(pat)) {
                 return isRawWebSocketComponent(comp) ? "/ws" : "/noone";
@@ -1216,37 +1211,6 @@ public class Main {
             sb.append(Character.forDigit(b & 0xF, 16));
         }
         return sb.toString();
-    }
-
-    static String redactSecrets(String message, String pskHex, String rawInput) {
-        if (message == null || message.isEmpty()) {
-            return "";
-        }
-        String sanitized = replaceIgnoreCase(message, pskHex, "[REDACTED]");
-        if (rawInput != null && !rawInput.isEmpty()) {
-            Matcher fieldMatcher = PSK_FIELD_PATTERN.matcher(rawInput);
-            while (fieldMatcher.find()) {
-                String extracted = fieldMatcher.group(2);
-                if (extracted != null && !extracted.isEmpty()) {
-                    sanitized = replaceIgnoreCase(sanitized, extracted, "[REDACTED]");
-                }
-            }
-            Matcher hexMatcher = HEX64_PATTERN.matcher(rawInput);
-            while (hexMatcher.find()) {
-                sanitized = replaceIgnoreCase(sanitized, hexMatcher.group(), "[REDACTED]");
-            }
-        }
-        sanitized = PSK_FIELD_PATTERN.matcher(sanitized).replaceAll("$1[REDACTED]");
-        return sanitized;
-    }
-
-    private static String replaceIgnoreCase(String text, String secret, String replacement) {
-        if (text == null || secret == null || secret.isEmpty()) {
-            return text;
-        }
-        return Pattern.compile(Pattern.quote(secret), Pattern.CASE_INSENSITIVE)
-                .matcher(text)
-                .replaceAll(Matcher.quoteReplacement(replacement));
     }
 
     private static void fail(String message) {

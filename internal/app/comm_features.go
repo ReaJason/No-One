@@ -11,7 +11,6 @@ import (
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/store"
-	"noone/internal/wasmhost"
 )
 
 var ErrSiteRevoked = errors.New("site is revoked")
@@ -128,20 +127,12 @@ func (s *Service) completeTransportChange(ctx context.Context, actor Actor, site
 		return TransportStatusResult{}, err
 	}
 	s.logActivity(ctx, actor, action, siteID, "", "allow", "ok")
+	s.notifySiteChanged(siteID)
 	return TransportStatusResult{
 		Site:                site,
 		ActiveTransport:     s.ActiveTransportForSite(siteID),
 		CandidateTransports: CandidateTransportsForSite(site),
 	}, nil
-}
-
-func (s *Service) SanitizeEndpointText(_ context.Context, text string) (wasmhost.SanitizeResult, error) {
-	return wasmhost.SanitizeText(text), nil
-}
-
-func (s *Service) SanitizeEndpointValue(_ context.Context, v any) (any, error) {
-	out, _, _ := wasmhost.SanitizeValue(v)
-	return out, nil
 }
 
 // RevokeSite transitions a site to revoked status and immediately terminates all active streams.
@@ -152,6 +143,7 @@ func (s *Service) RevokeSite(ctx context.Context, actor Actor, siteID string) er
 	}
 	s.invalidateSiteCache(siteID, true)
 	s.logActivity(ctx, actor, "site.revoke", siteID, "", "allow", "ok")
+	s.notifySiteChanged(siteID)
 	return nil
 }
 
@@ -205,13 +197,9 @@ func (s *Service) TailLogs(
 			for {
 				n, rErr := st.Read(buf)
 				if n > 0 {
-					san, sanErr := s.SanitizeEndpointText(ctx, string(buf[:n]))
-					if sanErr != nil {
-						return sanErr
-					}
 					curOff += int64(n)
 					if cbErr := onChunk(LogTailChunk{
-						Content:   san.Output,
+						Content:   string(buf[:n]),
 						Offset:    curOff,
 						Transport: tr,
 					}); cbErr != nil {
@@ -249,12 +237,8 @@ func (s *Service) TailLogs(
 		}
 		eof, _ := ntlv.GetBool(res, "eof")
 		if rawContent != "" || !follow {
-			san, sanErr := s.SanitizeEndpointText(ctx, rawContent)
-			if sanErr != nil {
-				return sanErr
-			}
 			if cbErr := onChunk(LogTailChunk{
-				Content:   san.Output,
+				Content:   rawContent,
 				Offset:    curOff,
 				EOF:       eof || !follow,
 				Transport: string(handshake.TransportUnaryHTTP),

@@ -4,15 +4,14 @@ import {
   Alert02Icon,
   AlertCircleIcon,
   CheckmarkCircle02Icon,
-  EyeIcon,
   Link01Icon,
-  ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
 import { ConnectionTestBar } from '@/components/site-config/ConnectionTestBar';
 import { HEADER_PRESETS } from '@/components/site-config/AdvancedOptionsAccordion';
 import { KeyValueListEditor } from '@/components/site-config/KeyValueListEditor';
+import { ProxyUrlField } from '@/components/site-config/ProxyUrlField';
 import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel';
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
@@ -36,7 +35,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { pushToast } from '@/components/ui/toast';
-import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
@@ -53,20 +52,17 @@ import type { RuntimeType } from '@/types';
 type EditSiteTab = 'connection' | 'transport' | 'script' | 'maintenance';
 
 export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
-  const { open, onOpenChange, onOpenTrafficProfilesLibrary } = props;
+  const { open, onOpenChange, onOpenTrafficProfilesLibrary, onOpenProxyPresetsSettings } = props;
   const { t } = useI18n();
   const c = useSiteConfigController(props);
   const showSavingSpinner = useDelayedAction(c.savingMode, 'none');
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
 
   const [activeTab, setActiveTab] = useState<EditSiteTab>('connection');
-  const [revealProxyAuth, setRevealProxyAuth] = useState(false);
-  const proxyHasInlineAuth = c.proxyUrl.includes('@');
 
   useEffect(() => {
     if (!open) {
       setActiveTab('connection');
-      setRevealProxyAuth(false);
     }
   }, [open]);
 
@@ -267,52 +263,16 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     {c.endpointError && <FieldError>{c.endpointError}</FieldError>}
                   </Field>
 
-                  <Field>
-                    <FieldLabel htmlFor="edit-site-proxy-input">{t('modal.proxy')}</FieldLabel>
-                    <div className="relative flex items-center">
-                      <Input
-                        id="edit-site-proxy-input"
-                        type={proxyHasInlineAuth && !revealProxyAuth ? 'password' : 'text'}
-                        className={proxyHasInlineAuth ? 'pr-8 font-mono' : 'font-mono'}
-                        data-testid="create-site-proxy"
-                        value={c.proxyUrl}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          c.setProxyUrl(next);
-                          if (!next.includes('@')) setRevealProxyAuth(false);
-                        }}
-                        placeholder={t('modal.proxy_placeholder')}
-                      />
-                      {proxyHasInlineAuth && (
-                        <TooltipLabel
-                          content={
-                            revealProxyAuth ? t('modal.hide_secret') : t('modal.reveal_secret')
-                          }
-                        >
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            className="absolute right-1"
-                            data-testid="toggle-proxy-visibility-btn"
-                            aria-label={
-                              revealProxyAuth ? t('modal.hide_secret') : t('modal.reveal_secret')
-                            }
-                            onClick={() => setRevealProxyAuth((v) => !v)}
-                          >
-                            <HugeiconsIcon
-                              icon={revealProxyAuth ? ViewOffSlashIcon : EyeIcon}
-                              strokeWidth={2}
-                              className="size-3.5"
-                            />
-                          </Button>
-                        </TooltipLabel>
-                      )}
-                    </div>
-                    {c.localSite?.proxy_has_auth && (
-                      <FieldDescription>{t('modal.proxy_auth_stored')}</FieldDescription>
-                    )}
-                  </Field>
+                  <ProxyUrlField
+                    inputId="edit-site-proxy-input"
+                    value={c.proxyUrl}
+                    onChange={c.setProxyUrl}
+                    onManagePresets={
+                      onOpenProxyPresetsSettings
+                        ? () => c.requestClose(onOpenProxyPresetsSettings)
+                        : undefined
+                    }
+                  />
                 </FieldGroup>
 
                 <div className="rounded-2xl border border-border bg-card p-4">
@@ -374,7 +334,6 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   }
                   onRemoveRow={(id) => c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))}
                   emptyTitle={t('empty.kv_headers')}
-                  helperNote={t('modal.headers_secret_hint')}
                   namePlaceholder={t('modal.header_name_placeholder')}
                   valuePlaceholder={t('modal.header_value_placeholder')}
                   removeAriaLabel={t('common.delete')}

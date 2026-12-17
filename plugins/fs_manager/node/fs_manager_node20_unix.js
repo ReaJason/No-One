@@ -423,6 +423,18 @@ function handleUpload(args, allowedRoots) {
     if (!isSymlinkPath(tmpPath)) safeUnlink(tmpPath);
     return { ok: '1', aborted: '1' };
   }
+  if (argStr(args, 'probe', '0') === '1') {
+    if (isSymlinkPath(tmpPath)) return errOut('permission_denied', 'refusing symlink temp file');
+    try {
+      const st = fs.lstatSync(tmpPath);
+      if (st.isSymbolicLink()) return errOut('permission_denied', 'refusing symlink temp file');
+      if (!st.isFile()) return errOut('io_error', 'upload temp path is not a regular file');
+      return { ok: '1', exists: '1', received_bytes: String(st.size) };
+    } catch (e) {
+      if (e && e.code === 'ENOENT') return { ok: '1', exists: '0', received_bytes: '0' };
+      return mapFsErr(e);
+    }
+  }
 
   const offset = argInt(args, 'offset', -1);
   const isLast = argStr(args, 'is_last', '0') === '1';

@@ -232,7 +232,7 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 		t.Fatalf("conflict upload = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Invalid chunk_size rejected with 400 invalid_input
+	// 2. Invalid chunk_size or chunk_max_retries rejected with 400 invalid_input
 	body, ct = makeMultipart(map[string]string{
 		"path":       "/sandbox/bad_chunk.bin",
 		"chunk_size": "256",
@@ -240,6 +240,15 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 	rec = doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", body, ct)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid chunk_size = %d body=%s", rec.Code, rec.Body.String())
+	}
+	body, ct = makeMultipart(map[string]string{
+		"path":              "/sandbox/bad_retries.bin",
+		"chunk_size":        "2048",
+		"chunk_max_retries": "99",
+	}, "bad.bin", []byte("x"))
+	rec = doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", body, ct)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid chunk_max_retries = %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 3. Async upload with custom chunk_size=2048 and MD5 verification
@@ -322,5 +331,157 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 	}
 	if len(gotChunkSizes) != 4 || gotChunkSizes[0] != 1500 {
 		t.Fatalf("expected plugin download chunk_size=1500 x4, got %v", gotChunkSizes)
+	}
+}
+
+func TestAsyncFileTransferAPIRetryResumeAndRestart(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	var mu sync.Mutex
+	files := map[string][]byte{}
+	staging := map[string][]byte{}
+	var seenUploadOffsets []int
+	failUploadAt := 2048
+
+	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ envelope.DerivedKeys, _ envelope.Header, req map[string][]byte) (map[string][]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if string(req["op"]) == session.OpPluginLoad {
+			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
+		}
+		args, _ := ntlv.DecodeLegacyMap(req["args"])
+		action := string(args["action"])
+		target := string(args["path"])
+		var res map[string][]byte
+		switch action {
+		case "upload":
+			uid := string(args["upload_id"])
+			switch {
+			case string(args["abort"]) == "1":
+				delete(staging, uid)
+				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
+			case string(args["probe"]) == "1":
+				if buf, ok := staging[uid]; ok {
+					res = map[string][]byte{"ok": []byte("1"), "exists": []byte("1"), "received_bytes": []byte(strconv.Itoa(len(buf)))}
+				} else {
+					res = map[string][]byte{"ok": []byte("1"), "exists": []byte("0"), "received_bytes": []byte("0")}
+				}
+			default:
+				off, _ := strconv.Atoi(string(args["offset"]))
+				seenUploadOffsets = append(seenUploadOffsets, off)
+				if failUploadAt >= 0 && off == failUploadAt {
+					failUploadAt = -1
+					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("simulated chunk failure")}
+				} else {
+					if off == 0 {
+						staging[uid] = append([]byte(nil), args["chunk"]...)
+					} else {
+						cur, ok := staging[uid]
+						if !ok || len(cur) != off {
+							res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_range"), "error_message": []byte("offset mismatch")}
+							break
+						}
+						staging[uid] = append(cur, args["chunk"]...)
+					}
+					if string(args["is_last"]) == "1" {
+						data := append([]byte(nil), staging[uid]...)
+						delete(staging, uid)
+						files[target] = data
+						sum := sha256.Sum256(data)
+						got := hex.EncodeToString(sum[:])
+						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
+					} else {
+						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "received_bytes": []byte(strconv.Itoa(len(staging[uid])))}
+					}
+				}
+			}
+		default:
+			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+		}
+		resBytes, _ := ntlv.EncodeLegacyMap(res)
+		return map[string][]byte{
+			"status":      []byte("ok"),
+			"runtime":     []byte("node"),
+			"plugin_id":   []byte(fsmanager.PluginID),
+			"plugin_ver":  []byte(fsmanager.PluginVer),
+			"cache_mode":  []byte(session.CacheModeVMContext),
+			"duration_ms": []byte("2"),
+			"result":      resBytes,
+		}, nil
+	})
+
+	doReq := func(method, path string, body []byte, ct string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, bytes.NewReader(body))
+		req.Header.Set("X-NoOne-Token", token)
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	waitDone := func(taskID string) app.FileTransferTask {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := doReq(http.MethodGet, "/api/sites/"+siteID+"/files/transfers/"+taskID, nil, "")
+			var resp struct {
+				Transfer app.FileTransferTask `json:"transfer"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			if resp.Transfer.Status == app.TransferStatusCompleted || resp.Transfer.Status == app.TransferStatusFailed || resp.Transfer.Status == app.TransferStatusCanceled {
+				return resp.Transfer
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for transfer %s", taskID)
+		return app.FileTransferTask{}
+	}
+
+	payload := bytes.Repeat([]byte("webapi-resume-payload!"), 240) // 5280 bytes
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("path", "/sandbox/webapi_resume.bin")
+	_ = mw.WriteField("chunk_size", "1024")
+	_ = mw.WriteField("chunk_max_retries", "0")
+	_ = mw.WriteField("checksum_algorithm", "sha256")
+	fw, _ := mw.CreateFormFile("file", "webapi_resume.bin")
+	_, _ = fw.Write(payload)
+	_ = mw.Close()
+
+	rec := doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", buf.Bytes(), mw.FormDataContentType())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST upload = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var startResp struct {
+		Transfer app.FileTransferTask `json:"transfer"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &startResp)
+	if startResp.Transfer.ChunkMaxRetries != 0 {
+		t.Fatalf("expected ChunkMaxRetries=0, got %d", startResp.Transfer.ChunkMaxRetries)
+	}
+	failed := waitDone(startResp.Transfer.ID)
+	if failed.Status != app.TransferStatusFailed || !failed.Resumable || failed.ResumeOffset != 2048 || failed.RetryCount != 0 {
+		t.Fatalf("expected resumable failed upload at 2048 with 0 retries, got %+v", failed)
+	}
+
+	mu.Lock()
+	seenUploadOffsets = nil
+	mu.Unlock()
+	retryRec := doReq(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/"+failed.ID+"/retry", []byte(`{"chunk_size":1024,"chunk_max_retries":5,"checksum_algorithm":"sha256"}`), "application/json")
+	if retryRec.Code != http.StatusAccepted {
+		t.Fatalf("POST retry = %d body=%s", retryRec.Code, retryRec.Body.String())
+	}
+	done := waitDone(failed.ID)
+	if done.Status != app.TransferStatusCompleted || done.Resumable || done.ChunkMaxRetries != 5 {
+		t.Fatalf("expected resumed upload completed with ChunkMaxRetries=5, got %+v", done)
+	}
+	mu.Lock()
+	gotOffsets := append([]int(nil), seenUploadOffsets...)
+	mu.Unlock()
+	if len(gotOffsets) == 0 || gotOffsets[0] != 2048 {
+		t.Fatalf("expected WebAPI retry to resume from offset 2048, got %v", gotOffsets)
 	}
 }

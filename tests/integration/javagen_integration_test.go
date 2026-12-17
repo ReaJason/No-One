@@ -34,7 +34,6 @@ import (
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
 	"noone/internal/scriptgen"
-	"noone/internal/secrets"
 	"noone/internal/webapi"
 )
 
@@ -69,7 +68,6 @@ func requireRealJavaGenDir(t *testing.T) string {
 
 type testEnv struct {
 	ws     string
-	sec    *secrets.FileStore
 	svc    *app.Service
 	mcpSrv *mcpserver.Server
 	ts     *httptest.Server
@@ -79,13 +77,8 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
 	svc, err := app.Open(app.Options{
 		WorkspaceDir: ws,
-		SecretStore:  sec,
 	})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -99,7 +92,6 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Cleanup(ts.Close)
 	return &testEnv{
 		ws:     ws,
-		sec:    sec,
 		svc:    svc,
 		mcpSrv: mcpSrv,
 		ts:     ts,
@@ -428,11 +420,7 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSite(%s): %v", created.Site.ID, err)
 	}
-	boundPSKBytes, err := env.sec.Get(boundSite.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get bound site PSK: %v", err)
-	}
-	boundPSKHex := hex.EncodeToString(boundPSKBytes)
+	boundPSKHex := boundSite.PSKHex
 	if sameGen.ConnectorSHA256 != prev.Script.ConnectorSHA256 {
 		t.Fatalf("site script ConnectorSHA256 = %s, want preview ConnectorSHA256 %s", sameGen.ConnectorSHA256, prev.Script.ConnectorSHA256)
 	}
@@ -618,10 +606,7 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 		t.Fatalf("CreateSite: %v", err)
 	}
 
-	origPSKBytes, err := env.sec.Get(site.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get before: %v", err)
-	}
+	origPSKHex := site.PSKHex
 	origScript, err := env.svc.GenerateScript(ctx, site.ID)
 	if err != nil {
 		t.Fatalf("GenerateScript before: %v", err)
@@ -632,12 +617,12 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 
 	assertOldPSKIntact := func(stage string) {
 		t.Helper()
-		curPSKBytes, gerr := env.sec.Get(site.CredentialRef)
+		curSite, gerr := env.svc.GetSite(ctx, site.ID)
 		if gerr != nil {
-			t.Fatalf("%s: sec.Get failed: %v", stage, gerr)
+			t.Fatalf("%s: GetSite failed: %v", stage, gerr)
 		}
-		if !bytes.Equal(curPSKBytes, origPSKBytes) {
-			t.Fatalf("%s: PSK was mutated on failed rotation: got %x want %x", stage, curPSKBytes, origPSKBytes)
+		if curSite.PSKHex != origPSKHex {
+			t.Fatalf("%s: PSK was mutated on failed rotation: got %s want %s", stage, curSite.PSKHex, origPSKHex)
 		}
 		curScript, serr := env.svc.GenerateScript(ctx, site.ID)
 		if serr != nil {
@@ -875,7 +860,6 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 	// Verify persistence across reopening app.Service on the same workspace
 	reopened, err := app.Open(app.Options{
 		WorkspaceDir: env.ws,
-		SecretStore:  env.sec,
 		SkipLock:     true,
 	})
 	if err != nil {
@@ -1206,11 +1190,7 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetSite: %v", err)
 			}
-			pskBytes, err := env.sec.Get(storedSite.CredentialRef)
-			if err != nil {
-				t.Fatalf("sec.Get: %v", err)
-			}
-			mockSrv := newMockNNEPPingServer(t, hex.EncodeToString(pskBytes), tc.gateCheck)
+			mockSrv := newMockNNEPPingServer(t, storedSite.PSKHex, tc.gateCheck)
 
 			// 2. download_script -> artifact saved on disk + connection_patch returned
 			dlOut, isErr, raw := callToolJSON(t, "download_script", map[string]any{

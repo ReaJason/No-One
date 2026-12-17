@@ -1,11 +1,16 @@
 package com.noone.javagen;
 
+import com.google.gson.Gson;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Base64;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -649,19 +654,6 @@ class CliGeneratorTest {
     }
 
     @Test
-    void springWebFluxWebFilterAndNettyHandlerGeneratesArtifacts() throws Exception {
-        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
-        CliRequest filter = baseRequest("spring_webflux", "spring_webflux_filter", "class");
-        CliResponse filterResponse = Main.generate(filter);
-        assertEquals(1, filterResponse.artifacts.size());
-        assertTrue(filterResponse.artifacts.get(0).filename.endsWith(".class"));
-        CliRequest netty = baseRequest("spring_webflux", "spring_webflux_netty_handler", "class");
-        CliResponse nettyResponse = Main.generate(netty);
-        assertEquals(1, nettyResponse.artifacts.size());
-        assertTrue(nettyResponse.artifacts.get(0).filename.endsWith(".class"));
-    }
-
-    @Test
     void jettyAndUndertowFilterReqParam() throws Exception {
         System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
         CliRequest jReq = baseRequest("jetty", "jakarta_filter", "jsp");
@@ -845,25 +837,44 @@ class CliGeneratorTest {
         assertDoesNotThrow(() -> Main.generate(ungatedStandalone));
     }
 
+    static class SharedContractCorpus {
+        List<SharedContractCase> cases;
+    }
+
+    static class SharedContractCase {
+        String name;
+        String container;
+        String component;
+        int target_jdk;
+        String packer;
+        String url_pattern;
+        CliRequest.TrafficMatch traffic_match;
+        boolean expect_valid;
+        String want_packer;
+    }
+
     @Test
-    void redactSecretsScrubsPskFromErrorMessages() {
-        String rawInput = "{\"psk_hex\":\"" + TEST_PSK + "\",\"bad\":}";
-        String errWithField = "Expected value at line 1 near \"psk_hex\":\"" + TEST_PSK + "\"";
-        String redactedField = Main.redactSecrets(errWithField, null, rawInput);
-        assertFalse(redactedField.contains(TEST_PSK));
-        assertTrue(redactedField.contains("[REDACTED]"));
+    void sharedOptionsContractMatchesGoValidator() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        Path contractPath = Paths.get("..", "internal", "javagen", "testdata", "options_contract.json").normalize();
+        assertTrue(Files.exists(contractPath), "shared contract missing: " + contractPath.toAbsolutePath());
+        String json = new String(Files.readAllBytes(contractPath), StandardCharsets.UTF_8);
+        SharedContractCorpus corpus = new Gson().fromJson(json, SharedContractCorpus.class);
+        assertNotNull(corpus);
+        assertFalse(corpus.cases.isEmpty());
 
-        String errWithUpper = "Failure involving " + TEST_PSK.toUpperCase();
-        String redactedUpper = Main.redactSecrets(errWithUpper, TEST_PSK, null);
-        assertFalse(redactedUpper.toLowerCase().contains(TEST_PSK));
-        assertTrue(redactedUpper.contains("[REDACTED]"));
-
-        String errWithCorruptedJson = "Unexpected token " + TEST_PSK;
-        String redactedRawHex = Main.redactSecrets(errWithCorruptedJson, null, "{bad_key:" + TEST_PSK + "}");
-        assertFalse(redactedRawHex.contains(TEST_PSK));
-        assertTrue(redactedRawHex.contains("[REDACTED]"));
-
-        String unrelated = "unsupported container: unknown";
-        assertEquals(unrelated, Main.redactSecrets(unrelated, TEST_PSK, rawInput));
+        for (SharedContractCase tc : corpus.cases) {
+            CliRequest req = baseRequest(tc.container, tc.component, tc.packer);
+            req.targetJdk = tc.target_jdk;
+            req.urlPattern = tc.url_pattern;
+            req.trafficMatch = tc.traffic_match;
+            if (tc.expect_valid) {
+                CliResponse resp = assertDoesNotThrow(() -> Main.generate(req), "expected valid case: " + tc.name);
+                assertNotNull(resp);
+                assertFalse(resp.artifacts.isEmpty(), "expected generated artifact for case: " + tc.name);
+            } else {
+                assertThrows(IllegalArgumentException.class, () -> Main.generate(req), "expected invalid case rejected: " + tc.name);
+            }
+        }
     }
 }

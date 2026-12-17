@@ -134,6 +134,25 @@ public static class PluginLifecycleHarness
         var response = RoundTrip(new Dictionary<string, object> { { "op", "plugin_list" } });
         var keys = new List<string>();
         foreach (object key in (List<object>)response["plugins"]) keys.Add((string)key);
+        if (Convert.ToInt32(response["cache_count"]) != keys.Count)
+            throw new InvalidOperationException("plugin_list cache_count mismatch: " + response["cache_count"] + " vs " + keys.Count);
+        if (Convert.ToInt32(response["cache_cap"]) != 16 || Convert.ToInt32(response["cache_max_bytes"]) != 2097152 || Convert.ToInt32(response["max_payload_bytes"]) != 262144)
+            throw new InvalidOperationException("plugin_list limits mismatch");
+        var details = (List<object>)response["plugin_details"];
+        if (details.Count != keys.Count)
+            throw new InvalidOperationException("plugin_list plugin_details count mismatch");
+        long sumSize = 0;
+        foreach (object raw in details)
+        {
+            var entry = (Dictionary<string, object>)raw;
+            int size = Convert.ToInt32(entry["size"]);
+            string sha = (string)entry["sha256"];
+            if (string.IsNullOrEmpty((string)entry["plugin_id"]) || string.IsNullOrEmpty((string)entry["plugin_ver"]) || size <= 0 || sha == null || sha.Length != 64 || Convert.ToInt64(entry["hits"]) < 0)
+                throw new InvalidOperationException("plugin_list detail entry malformed");
+            sumSize += size;
+        }
+        if (Convert.ToInt64(response["cache_bytes"]) != sumSize)
+            throw new InvalidOperationException("plugin_list cache_bytes mismatch: " + response["cache_bytes"] + " vs " + sumSize);
         return keys;
     }
 

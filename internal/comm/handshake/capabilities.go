@@ -68,6 +68,20 @@ type EndpointCapabilities struct {
 	BuiltinAPIs    []string     `json:"builtin_apis"`
 }
 
+func (ec *EndpointCapabilities) Clone() *EndpointCapabilities {
+	if ec == nil {
+		return nil
+	}
+	cp := *ec
+	if ec.CachedPlugins != nil {
+		cp.CachedPlugins = append([]string(nil), ec.CachedPlugins...)
+	}
+	if ec.BuiltinAPIs != nil {
+		cp.BuiltinAPIs = append([]string(nil), ec.BuiltinAPIs...)
+	}
+	return &cp
+}
+
 func EncodeRequest() ([]byte, error) {
 	return ntlv.EncodeMap(map[string]any{
 		"ver": int32(envelope.ProtocolVer),

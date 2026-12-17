@@ -313,7 +313,7 @@ func (s *endpointSession) Capabilities(ctx context.Context) (*handshake.Endpoint
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
 	s.mu.Lock()
-	cached := s.caps
+	cached := s.caps.Clone()
 	s.mu.Unlock()
 	if cached != nil {
 		return cached, nil
@@ -373,9 +373,10 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 
 	s.mu.Lock()
 	s.endpointID = respHdr.EndpointID
-	s.caps = ec
+	s.caps = ec.Clone()
+	snap := s.caps.Clone()
 	s.mu.Unlock()
-	return ec, nil
+	return snap, nil
 }
 
 func (s *endpointSession) OpenStream(ctx context.Context, target string, args map[string]any) (*mux.Stream, error) {
@@ -654,6 +655,12 @@ func (s *endpointSession) stageStreamExtensionLocked(ctx context.Context, caps *
 	s.instances.SetStreamStaged(respHdr.EndpointID, true, now)
 	s.mu.Lock()
 	s.endpointID = respHdr.EndpointID
+	if s.caps == nil {
+		s.caps = caps.Clone()
+	}
+	if s.caps == nil {
+		s.caps = &handshake.EndpointCapabilities{}
+	}
 	s.caps.Capabilities.StreamStaged = true
 	if rawCaps, ok := ntlv.GetMap(response, "capabilities"); ok {
 		s.caps.Capabilities.WebSocketUpgrade, _ = ntlv.GetBool(rawCaps, "websocket_upgrade")
@@ -661,7 +668,7 @@ func (s *endpointSession) stageStreamExtensionLocked(ctx context.Context, caps *
 		s.caps.Capabilities.ChunkedStreaming, _ = ntlv.GetBool(rawCaps, "chunked_streaming")
 		s.caps.Capabilities.HostTrack, _ = ntlv.GetString(rawCaps, "host_track")
 	}
-	updated := s.caps
+	updated := s.caps.Clone()
 	s.mu.Unlock()
 	return updated, nil
 }

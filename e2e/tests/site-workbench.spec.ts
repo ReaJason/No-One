@@ -13,6 +13,42 @@ import {
 } from './helpers/server';
 import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
 
+async function expectNoOuterPageScrollbar(page: import('@playwright/test').Page) {
+  const metrics = await page.evaluate(() => {
+    const docEl = document.documentElement;
+    const inset = document.querySelector<HTMLElement>('[data-testid="site-workspace-window"]');
+    return {
+      docScrollHeight: docEl.scrollHeight,
+      docClientHeight: docEl.clientHeight,
+      insetScrollHeight: inset?.scrollHeight ?? 0,
+      insetClientHeight: inset?.clientHeight ?? 0,
+      insetOverflowY: inset ? getComputedStyle(inset).overflowY : '',
+    };
+  });
+  expect(metrics.docScrollHeight).toBeLessThanOrEqual(metrics.docClientHeight + 1);
+  expect(metrics.insetOverflowY).toBe('hidden');
+  expect(metrics.insetScrollHeight).toBeLessThanOrEqual(metrics.insetClientHeight + 1);
+}
+
+async function expectInternalScrollContainer(
+  page: import('@playwright/test').Page,
+  testId: string
+) {
+  const info = await page.getByTestId(testId).evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return {
+      overflowY: style.overflowY,
+      bottom: rect.bottom,
+      height: rect.height,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  expect(info.overflowY).toBe('auto');
+  expect(info.height).toBeGreaterThan(0);
+  expect(info.bottom).toBeLessThanOrEqual(info.viewportHeight + 1);
+}
+
 test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation', () => {
   let server: HeadlessServerHandle;
   let nodeProc: ChildProcess | null = null;
@@ -39,10 +75,13 @@ test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation',
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     }
     await page.addInitScript(() => {
-      const state = { lastCopied: '' };
+      const state = { lastCopied: '', failWrites: false };
       (window as unknown as { __copiedSpy: typeof state }).__copiedSpy = state;
       const origClipboard = navigator.clipboard;
       const writeText = async (text: string) => {
+        if (state.failWrites) {
+          throw new DOMException('Clipboard write denied', 'NotAllowedError');
+        }
         state.lastCopied = text;
         if (origClipboard?.writeText) {
           try {
@@ -97,6 +136,31 @@ test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation',
       `const http = require('node:http');
 const mw = require(${JSON.stringify(mwPath)});
 http.createServer((req, res) => mw(req, res, () => {
+  if (req.url && req.url.startsWith('/repeater-echo')) {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      let parsed = null;
+      try { parsed = JSON.parse(raw); } catch (_) {}
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('X-Repeater-Echo', 'ok');
+      res.setHeader('Set-Cookie', ['s1=a', 's2=b']);
+      res.end(JSON.stringify({
+        method: req.method,
+        url: req.url,
+        auth: req.headers['authorization'] || '',
+        custom: req.headers['x-custom'] || '',
+        body: parsed || raw,
+      }));
+    });
+    return;
+  }
+  if (req.url && req.url.startsWith('/repeater-xml')) {
+    res.writeHead(200, { 'Content-Type': 'application/xml' });
+    res.end('<response><status>xml-ok</status><method>' + req.method + '</method></response>');
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('ok');
 })).listen(${nodePort}, '127.0.0.1');
@@ -180,13 +244,90 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('plugins-view')).toContainText('cmd.exec');
     await expect(page.getByTestId('plugins-view')).toContainText('net.port_scan');
     await expect(page.getByTestId('plugins-view')).toContainText('sys.proc_net');
+    await expect(page.getByTestId('plugins-view')).toContainText('net.http_repeater');
     await expect(page.getByTestId('plugins-view')).toContainText('node16-universal');
     await expect(page.getByTestId('plugins-view')).toContainText('node20-unix');
-    await expect(page.getByTestId('plugins-view')).toContainText('node20-universal');
 
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();
     await expect(page.getByTestId('terminal-entry')).toHaveCount(5);
+
+    // 3a. Non-UTF-8 (GBK/CP936) raw byte output auto-detection & explicit encoding override
+    const gbkHexCmd =
+      "node -e \"process.stdout.write(Buffer.from('c7fdb6afc6f7204320d6d0b5c4beedc3bbd3d0b1eac7a9a1a3','hex'))\"";
+    await expect(page.getByTestId('terminal-encoding-select')).toHaveValue('auto');
+    await page.getByTestId('terminal-cmd-input').fill(gbkHexCmd);
+    await page.getByTestId('terminal-run-btn').click();
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(6, { timeout: 15_000 });
+    const autoEntry = page.getByTestId('terminal-entry').nth(5);
+    await expect(autoEntry).toContainText('驱动器 C 中的卷没有标签。');
+    await expect(autoEntry.getByTestId('terminal-entry-encoding')).toHaveText('GBK');
+
+    await page.getByTestId('terminal-encoding-select').selectOption('gbk');
+    await page.getByTestId('terminal-cmd-input').fill(gbkHexCmd);
+    await page.getByTestId('terminal-run-btn').click();
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(7, { timeout: 15_000 });
+    const gbkEntry = page.getByTestId('terminal-entry').nth(6);
+    await expect(gbkEntry).toContainText('驱动器 C 中的卷没有标签。');
+    await expect(gbkEntry.getByTestId('terminal-entry-encoding')).toHaveText('GBK');
+
+    await page.getByTestId('site-nav-plugins').click();
+    await expect(page.getByTestId('plugins-view')).toBeVisible();
+    await page.getByTestId('site-nav-terminal').click();
+    await expect(page.getByTestId('terminal-encoding-select')).toHaveValue('gbk');
+    await page.getByTestId('terminal-encoding-select').selectOption('auto');
+
+    // 3aa. Bash-style Ctrl+L clears current viewport while preserving scrollback history
+    await page.getByTestId('terminal-cmd-input').focus();
+    await page.keyboard.press('Control+l');
+    await expect(page.getByTestId('terminal-current-screen')).toBeVisible();
+    await expect(page.getByTestId('terminal-clear-divider')).toBeVisible();
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(7);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const transcript = document.querySelector('[data-testid="terminal-transcript"]');
+          const firstEntry = document.querySelector('[data-testid="terminal-entry"]');
+          if (!transcript || !firstEntry) return null;
+          const tRect = transcript.getBoundingClientRect();
+          const eRect = firstEntry.getBoundingClientRect();
+          return {
+            scrollTop: transcript.scrollTop,
+            firstAboveViewport: eRect.bottom <= tRect.top + 2,
+          };
+        })
+      )
+      .toEqual(expect.objectContaining({ firstAboveViewport: true }));
+
+    // Scrolling back up reveals earlier history intact
+    await page.evaluate(() => {
+      const transcript = document.querySelector('[data-testid="terminal-transcript"]');
+      if (transcript) transcript.scrollTop = 0;
+    });
+    await expect(page.getByTestId('terminal-entry').first()).toContainText('uid=');
+
+    // Running a new command after Ctrl+L appends inside current screen
+    await page.getByTestId('terminal-cmd-input').fill('echo after-ctrl-l');
+    await page.getByTestId('terminal-run-btn').click();
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(8, { timeout: 15_000 });
+    await expect(page.getByTestId('terminal-current-screen')).toContainText('after-ctrl-l');
+
+    // Reloading the site workbench restores persisted command history automatically
+    await page.reload();
+    await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(8, { timeout: 15_000 });
+    await expect(page.getByTestId('terminal-transcript')).toContainText('驱动器 C 中的卷没有标签。');
+    await expect(page.getByTestId('terminal-transcript')).toContainText('after-ctrl-l');
+    await page.getByTestId('terminal-cmd-input').focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('echo after-ctrl-l');
+
+    // Explicit Clear History removes persisted entries across reload
+    await page.getByTestId('terminal-clear-btn').click();
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(0, { timeout: 10_000 });
+    await page.reload();
+    await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('terminal-entry')).toHaveCount(0);
 
     // 3b. Risk Port Scan: scan live open target port and guaranteed-closed port via net.port_scan
     const closedPort = await allocateFreePort();
@@ -200,6 +341,8 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('portscan-open-count')).toHaveText('1');
     await expect(page.getByTestId(`portscan-finding-${nodePort}`)).toBeVisible();
     await expect(page.getByTestId(`portscan-finding-${closedPort}`)).toHaveCount(0);
+    await expectNoOuterPageScrollbar(page);
+    await expectInternalScrollContainer(page, 'portscan-results-scroll');
 
     // 3c. Process & Port Correlation: entering sidebar auto-scans, renders independent panels, and links bidirectionally by PID
     const targetPid = nodeProc?.pid;
@@ -218,6 +361,9 @@ http.createServer((req, res) => mw(req, res, () => {
     const targetPortRow = page.getByTestId(`procnet-port-row-${nodePort}-${targetPid}`).first();
     await expect(targetProcRow).toBeVisible({ timeout: 15_000 });
     await expect(targetPortRow).toBeVisible({ timeout: 15_000 });
+    await expectNoOuterPageScrollbar(page);
+    await expectInternalScrollContainer(page, 'procnet-proc-scroll');
+    await expectInternalScrollContainer(page, 'procnet-port-scroll');
 
     // Inline copy button copies full command line (>256 bytes) without toggling row selection
     await page.getByTestId(`procnet-copy-cmd-${targetPid}`).click();
@@ -234,6 +380,9 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(targetPortRow).toHaveAttribute('data-selected', 'true');
     await expect(page.getByTestId('procnet-selected-proc-card')).toBeVisible();
     await expect(page.getByTestId('procnet-selected-command')).toContainText(longProcArg);
+    await expectNoOuterPageScrollbar(page);
+    await expectInternalScrollContainer(page, 'procnet-proc-scroll');
+    await expectInternalScrollContainer(page, 'procnet-port-scroll');
 
     await page.evaluate(() => {
       (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied = '';
@@ -254,6 +403,9 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(targetPortRow).toHaveAttribute('data-selected', 'true');
     await expect(page.getByTestId('procnet-selected-proc-card')).toBeVisible();
     await expect(page.getByTestId('procnet-selected-command')).toContainText(longProcArg);
+    await expectNoOuterPageScrollbar(page);
+    await expectInternalScrollContainer(page, 'procnet-proc-scroll');
+    await expectInternalScrollContainer(page, 'procnet-port-scroll');
 
     // Independent process refresh keeps port panel intact
     const refreshProcPromise = page.waitForResponse(
@@ -263,6 +415,200 @@ http.createServer((req, res) => mw(req, res, () => {
     const refreshProcRes = await refreshProcPromise;
     expect(refreshProcRes.ok()).toBeTruthy();
     await expect(targetPortRow).toBeVisible();
+
+    // 3d. HTTP Repeater: import cURL + toggle query param + send PATCH JSON + inspect JSON Tree/Headers/Raw + import Burp Raw XML + search & restore history
+    await page.getByTestId('site-nav-http-repeater').click();
+    await expect(page.getByTestId('http-repeater-view')).toBeVisible();
+
+    await page.getByTestId('http-repeater-import-btn').click();
+    await expect(page.getByTestId('http-repeater-import-dialog')).toBeVisible();
+    const importDialogBox = await page.getByTestId('http-repeater-import-dialog').boundingBox();
+    expect(importDialogBox?.width ?? 0).toBeGreaterThanOrEqual(600);
+    await page
+      .getByTestId('http-repeater-import-textarea')
+      .fill(
+        `curl -X PATCH 'http://127.0.0.1:${nodePort}/repeater-echo?env=lab&skip=0' -H 'Authorization: Bearer e2e-tok-99' -H 'X-Custom: repeater-e2e' -H 'Content-Type: application/json' -d '{"hello":"repeater","l1":{"l2":{"l3":{"deepKey":"deep-needle-42"}}}}'`
+      );
+    await page.getByTestId('http-repeater-import-confirm-btn').click();
+    await expect(page.getByTestId('http-repeater-method-select')).toHaveValue('PATCH');
+
+    // Disable second query param (skip=0) and verify URL reflects only env=lab and table headers stay properly sized
+    await page.getByTestId('http-repeater-tab-params').click();
+    const paramsHeaderWidths = await page
+      .getByTestId('http-repeater-params-panel')
+      .locator('thead th')
+      .evaluateAll((ths) => ths.map((th) => th.getBoundingClientRect().width));
+    expect(paramsHeaderWidths.length).toBe(4);
+    expect(paramsHeaderWidths[1]).toBeGreaterThan(100);
+    expect(paramsHeaderWidths[2]).toBeGreaterThan(120);
+    await page.getByTestId('http-repeater-param-toggle-1').click();
+    await expect(page.getByTestId('http-repeater-url-input')).toHaveValue(
+      `http://127.0.0.1:${nodePort}/repeater-echo?env=lab`
+    );
+
+    const repeaterJsonPromise = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(`/api/sites/${siteId}/http-repeater`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('http-repeater-send-btn').click();
+    const repeaterJsonRes = await repeaterJsonPromise;
+    expect(repeaterJsonRes.ok()).toBeTruthy();
+
+    await expect(page.getByTestId('http-repeater-status-badge')).toContainText('200');
+    await expect(page.getByTestId('http-repeater-json-tree')).toContainText('repeater');
+    await expect(page.getByTestId('http-repeater-json-tree')).toContainText('Bearer e2e-tok-99');
+    await expectNoOuterPageScrollbar(page);
+    await expectInternalScrollContainer(page, 'http-repeater-history-scroll');
+
+    // Split handle adjusts request/response height ratio while keeping viewport locked
+    const splitHandle = page.getByTestId('http-repeater-split-handle');
+    await expect(splitHandle).toBeVisible();
+    const beforeReqBox = await page.getByTestId('http-repeater-request-panel').boundingBox();
+    await splitHandle.focus();
+    await page.keyboard.press('ArrowDown');
+    const afterReqBox = await page.getByTestId('http-repeater-request-panel').boundingBox();
+    expect(afterReqBox?.height ?? 0).toBeGreaterThan(beforeReqBox?.height ?? 0);
+    await splitHandle.dblclick();
+    await expectNoOuterPageScrollbar(page);
+
+    // Deep JSON tree (>3 levels): collapsed by default, auto-expands on deep search, expands/collapses all on explicit buttons
+    await expect(page.getByTestId('http-repeater-json-tree')).not.toContainText('deep-needle-42');
+    await page.getByTestId('http-repeater-resp-search').fill('deep-needle-42');
+    await expect(page.getByTestId('http-repeater-json-tree')).toContainText('deep-needle-42');
+    await page.getByTestId('http-repeater-resp-search').fill('');
+    await expect(page.getByTestId('http-repeater-json-tree')).not.toContainText('deep-needle-42');
+    await page.getByTestId('http-repeater-json-expand-all').click();
+    await expect(page.getByTestId('http-repeater-json-tree')).toContainText('deep-needle-42');
+    await page.getByTestId('http-repeater-json-collapse-all').click();
+    await expect(page.getByTestId('http-repeater-json-tree')).not.toContainText('deep-needle-42');
+    await page.getByTestId('http-repeater-json-expand-all').click();
+
+    // Clipboard failure surfaces error toast instead of false success toast
+    await page.evaluate(() => {
+      (window as unknown as { __copiedSpy: { failWrites: boolean } }).__copiedSpy.failWrites = true;
+    });
+    await page.getByTestId('http-repeater-resp-body-copy-btn').click();
+    await expect(page.getByTestId('toast-container')).toContainText(
+      /Failed to copy|复制到剪贴板失败/
+    );
+    await page.evaluate(() => {
+      (window as unknown as { __copiedSpy: { failWrites: boolean } }).__copiedSpy.failWrites =
+        false;
+    });
+
+    await page.getByTestId('http-repeater-resp-tab-headers').click();
+    await expect(page.getByTestId('http-repeater-resp-headers')).toContainText('X-Repeater-Echo');
+    await expect(page.getByTestId('http-repeater-resp-headers')).toContainText('s1=a');
+    await expect(page.getByTestId('http-repeater-resp-headers')).toContainText('s2=b');
+
+    await page.getByTestId('http-repeater-resp-tab-raw').click();
+    await expect(page.getByTestId('http-repeater-resp-raw')).toContainText('HTTP/1.1 200');
+    await page.getByTestId('http-repeater-raw-request-btn').click();
+    await expect(page.getByTestId('http-repeater-resp-raw')).toContainText(
+      'PATCH /repeater-echo?env=lab HTTP/1.1'
+    );
+
+    // Rejecting unsupported methods in cURL and Burp imports shows error alert and preserves existing PATCH draft
+    await page.getByTestId('http-repeater-import-btn').click();
+    await expect(page.getByTestId('http-repeater-import-dialog')).toBeVisible();
+    await page
+      .getByTestId('http-repeater-import-textarea')
+      .fill(`curl -X PROPFIND http://127.0.0.1:${nodePort}/repeater-echo`);
+    await page.getByTestId('http-repeater-import-confirm-btn').click();
+    await expect(page.getByTestId('http-repeater-import-error')).toContainText('PROPFIND');
+    await expect(page.getByTestId('http-repeater-import-dialog')).toBeVisible();
+
+    await page.getByTestId('import-mode-burp').click();
+    await page
+      .getByTestId('http-repeater-import-textarea')
+      .fill(`TRACE /repeater-xml HTTP/1.1\nHost: 127.0.0.1:${nodePort}\n\n`);
+    await page.getByTestId('http-repeater-import-confirm-btn').click();
+    await expect(page.getByTestId('http-repeater-import-error')).toContainText('TRACE');
+    await expect(page.getByTestId('http-repeater-import-dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('http-repeater-import-dialog')).toBeHidden();
+    await expect(page.getByTestId('http-repeater-method-select')).toHaveValue('PATCH');
+    await expect(page.getByTestId('http-repeater-url-input')).toHaveValue(
+      `http://127.0.0.1:${nodePort}/repeater-echo?env=lab`
+    );
+
+    // Import Burp Raw HTTP request targeting XML endpoint
+    await page.getByTestId('http-repeater-import-btn').click();
+    await page.getByTestId('import-mode-burp').click();
+    await page
+      .getByTestId('http-repeater-import-textarea')
+      .fill(`GET /repeater-xml HTTP/1.1\nHost: 127.0.0.1:${nodePort}\nAccept: application/xml\n\n`);
+    await page.getByTestId('http-repeater-import-confirm-btn').click();
+
+    const repeaterXmlPromise = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(`/api/sites/${siteId}/http-repeater`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('http-repeater-send-btn').click();
+    expect((await repeaterXmlPromise).ok()).toBeTruthy();
+    await page.getByTestId('http-repeater-resp-tab-body').click();
+    await expect(page.getByTestId('http-repeater-resp-body')).toContainText('xml-ok');
+
+    // History records both requests, supports keyword search, and restores on click
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(2);
+    await page.getByTestId('http-repeater-history-search').fill('repeater-xml');
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(1);
+    await page.getByTestId('http-repeater-history-search').fill('');
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(2);
+    await page.getByTestId('http-repeater-history-item').nth(1).locator('button').first().click();
+    await expect(page.getByTestId('http-repeater-method-select')).toHaveValue('PATCH');
+    await expect(page.getByTestId('http-repeater-url-input')).toHaveValue(
+      `http://127.0.0.1:${nodePort}/repeater-echo?env=lab`
+    );
+
+    // Fail SQLite history append once -> new entry is explicitly marked session-only while persisted entries survive reload
+    const historyApiUrl = `**/api/sites/${siteId}/http-repeater/history`;
+    await page.route(historyApiUrl, async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error_code: 'internal_error', error_message: 'history write failed' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    const failedSaveSendPromise = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(`/api/sites/${siteId}/http-repeater`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('http-repeater-send-btn').click();
+    expect((await failedSaveSendPromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(3);
+    await expect(page.getByTestId('http-repeater-history-memory-badge')).toHaveCount(1);
+    await expect(page.getByTestId('http-repeater-history-persistence-summary')).toBeVisible();
+    await page.unroute(historyApiUrl);
+
+    // Reloading confirms only the 2 SQLite-persisted entries remain
+    await page.reload();
+    await page.getByTestId('site-nav-http-repeater').click();
+    await expect(page.getByTestId('http-repeater-view')).toBeVisible();
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(2);
+    await expect(page.getByTestId('http-repeater-history-memory-badge')).toHaveCount(0);
+
+    // Clear resets SQLite history cleanly
+    const clearHistoryPromise = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(`/api/sites/${siteId}/http-repeater/history`) &&
+        r.request().method() === 'DELETE'
+    );
+    await page.getByTestId('http-repeater-history-clear-btn').click();
+    expect((await clearHistoryPromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(0);
+
+    // Return to procnet tab and wait for its auto-collection to settle before locale sync checks
+    const returnProcPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('site-nav-procnet').click();
+    await returnProcPromise;
+    await expect(page.getByTestId('procnet-refresh-all-btn')).toBeVisible();
 
     // Syncing locale changes from another window updates UI labels without re-collecting procnet data or re-probing the site
     let unexpectedProcNetRequests = 0;
@@ -297,20 +643,43 @@ http.createServer((req, res) => mw(req, res, () => {
       await settingsPage.close();
     }
 
-    // 3d. Built-in process regex tag highlights Node.js process and supports custom regex rules in Settings
+    // 3d. Built-in process regex tag & software signature highlight Node.js process and support custom rules in Settings
     await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toBeVisible();
+    await expect(page.getByTestId(`procnet-proc-software-${targetPid}`)).toContainText('Node.js');
     await expect(page.getByTestId('procnet-tag-filter-bar')).toBeVisible();
     await page.getByTestId('procnet-tag-filter-builtin-nodejs').click();
     await expect(targetProcRow).toBeVisible();
     await page.getByTestId('procnet-tag-filter-builtin-nodejs').click();
 
+    // Selecting the Node.js process displays its built-in software fingerprint details
+    await targetProcRow.click();
+    await expect(page.getByTestId('procnet-selected-fingerprint')).toContainText('Node.js');
+    await page.getByTestId('procnet-selected-close-btn').click();
+
     // Navigate directly from ProcNetView to Settings -> Process Tags
     await page.getByTestId('procnet-tag-settings-btn').click();
     await expect(page.getByTestId('settings-pane-process_tags')).toBeVisible({ timeout: 15_000 });
 
-    // Live regex tester matches built-in HIDS rule
+    // Live tester matches built-in HIDS rule, Tasklist software fingerprints, and heuristic spoofing alerts
     await page.getByTestId('proc-tags-tester-input').fill('/usr/local/aegis/AliYunDun');
     await expect(page.getByTestId('proc-tags-tester-result')).toContainText('HIDS / EDR');
+    await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText('Alibaba Cloud');
+
+    await page.getByTestId('proc-tags-tester-input').fill('cyserver.exe');
+    await expect(page.getByTestId('proc-tags-tester-result')).toContainText('HIDS / EDR');
+    await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText(
+      'Palo Alto Cortex XDR'
+    );
+
+    await page.getByTestId('proc-tags-tester-input').fill('svch0st.exe');
+    await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText('svchost');
+
+    // Category filter narrows built-in presets cleanly
+    await page.getByTestId('proc-tags-cat-filter-service').click();
+    await expect(page.getByTestId('proc-tag-rule-builtin-database')).toBeVisible();
+    await expect(page.getByTestId('proc-tag-rule-builtin-hids')).toHaveCount(0);
+    await page.getByTestId('proc-tags-cat-filter-all').click();
+    await expect(page.getByTestId('proc-tag-rule-builtin-hids')).toBeVisible();
 
     // Add a custom danger rule matching the live target process's command line
     await page.getByTestId('proc-tags-add-btn').click();
@@ -523,6 +892,220 @@ http.createServer((req, res) => mw(req, res, () => {
       if (persistServer) await persistServer.stop();
       await stopChildProcess(targetProc);
       fs.rmSync(persistWsDir, { recursive: true, force: true });
+      fs.rmSync(targetTmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('locked viewport internal scrollbars: portscan, procnet, and http repeater never spawn outer page scrollbar under overflow', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const scrollServer = await startHeadlessServer('noone-scroll-lock-');
+    const targetTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-scroll-node-'));
+    const extraListeners: import('node:net').Server[] = [];
+    let targetProc: ChildProcess | null = null;
+
+    try {
+      const net = await import('node:net');
+      const openPorts: number[] = [];
+      for (let i = 0; i < 18; i++) {
+        const srv = net.createServer((sock) => sock.destroy());
+        await new Promise<void>((resolve, reject) => {
+          srv.once('error', reject);
+          srv.listen(0, '127.0.0.1', () => resolve());
+        });
+        const addr = srv.address();
+        if (addr && typeof addr !== 'string') {
+          openPorts.push(addr.port);
+        }
+        extraListeners.push(srv);
+      }
+
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto(scrollServer.baseURL);
+      await expect(page.getByTestId('empty-sites-hint')).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId('open-create-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+
+      await selectWizardRuntime(page, 'nodejs');
+      await page.getByTestId('create-site-name').fill('Scroll-Lock-Site');
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+      const previewPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('builtin-generate-btn').click();
+      const previewRes = await previewPromise;
+      expect(previewRes.ok()).toBeTruthy();
+      const previewBody = (await previewRes.json()) as { script: { content: string } };
+      const nodePort = await allocateFreePort();
+      const endpoint = `http://127.0.0.1:${nodePort}/`;
+      const mwPath = path.join(targetTmpDir, 'noone-middleware.js');
+      const srvPath = path.join(targetTmpDir, 'server.js');
+      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
+      fs.writeFileSync(
+        srvPath,
+        [
+          "const http = require('node:http');",
+          `const mw = require(${JSON.stringify(mwPath)});`,
+          'http.createServer((req, res) => mw(req, res, () => {',
+          '  if (req.url && req.url.startsWith("/large-json")) {',
+          '    const items = Array.from({ length: 120 }, (_, idx) => ({ id: idx + 1, key: `entry-${idx + 1}`, payload: "x".repeat(48) }));',
+          '    for (let i = 0; i < 24; i++) res.setHeader(`X-Scroll-Header-${i + 1}`, `value-${i + 1}-${"h".repeat(24)}`);',
+          '    res.writeHead(200, { "Content-Type": "application/json" });',
+          '    res.end(JSON.stringify({ ok: true, count: items.length, items }));',
+          '    return;',
+          '  }',
+          '  res.writeHead(200); res.end("ok");',
+          `})).listen(${nodePort}, '127.0.0.1');`,
+        ].join('\n'),
+        'utf8'
+      );
+      targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
+      await waitForHTTPReady(endpoint);
+
+      await wizardNext(page);
+      await page.getByTestId('create-site-endpoint').fill(endpoint);
+      await page.getByTestId('create-site-test-btn').click();
+      await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
+      await wizardNext(page);
+      const createPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('create-site-submit').click();
+      const createRes = await createPromise;
+      expect(createRes.status()).toBe(201);
+      const siteId = ((await createRes.json()) as { site: { id: string } }).site.id;
+
+      await page.goto(`${scrollServer.baseURL}/sites/${siteId}`);
+      await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+
+      const assertScrollableInside = async (locator: import('@playwright/test').Locator) => {
+        const state = await locator.evaluate((el) => {
+          const before = el.scrollTop;
+          el.scrollTop = 120;
+          const after = el.scrollTop;
+          el.scrollTop = before;
+          return {
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+            after,
+            windowScrollY: window.scrollY,
+          };
+        });
+        expect(state.scrollHeight).toBeGreaterThan(state.clientHeight);
+        expect(state.after).toBeGreaterThan(0);
+        expect(state.windowScrollY).toBe(0);
+      };
+
+      // 1. Risk Port Scan with 18 open ports: results table scrolls internally with sticky header, no outer scrollbar
+      await page.getByTestId('site-nav-portscan').click();
+      await expect(page.getByTestId('portscan-view')).toBeVisible();
+      await page.getByTestId('portscan-ip-input').fill('127.0.0.1');
+      await page.getByTestId('portscan-include-common').click();
+      await page.getByTestId('portscan-ports-input').fill(openPorts.join(', '));
+      await page.getByTestId('portscan-start-btn').click();
+      await expect(page.getByTestId('portscan-open-count')).toHaveText(String(openPorts.length), {
+        timeout: 15_000,
+      });
+
+      for (const vp of [
+        { width: 1280, height: 720 },
+        { width: 1024, height: 680 },
+      ]) {
+        await page.setViewportSize(vp);
+        await expectNoOuterPageScrollbar(page);
+        await expectInternalScrollContainer(page, 'portscan-results-scroll');
+        await assertScrollableInside(page.getByTestId('portscan-results-scroll'));
+      }
+
+      // 2. Process & Port Correlation: both panels scroll independently in wide & narrow viewports, even with detail card expanded
+      await page.setViewportSize({ width: 1280, height: 720 });
+      const procNetPromise = page.waitForResponse(
+        (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
+      );
+      await page.getByTestId('site-nav-procnet').click();
+      expect((await procNetPromise).ok()).toBeTruthy();
+      const targetPid = targetProc.pid;
+      expect(targetPid).toBeTruthy();
+      await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible({
+        timeout: 15_000,
+      });
+      await page.getByTestId(`procnet-proc-link-${targetPid}`).click();
+      await expect(page.getByTestId('procnet-selected-proc-card')).toBeVisible();
+
+      for (const vp of [
+        { width: 1280, height: 720 },
+        { width: 1024, height: 680 },
+      ]) {
+        await page.setViewportSize(vp);
+        await expectNoOuterPageScrollbar(page);
+        await expectInternalScrollContainer(page, 'procnet-proc-scroll');
+        await expectInternalScrollContainer(page, 'procnet-port-scroll');
+        await assertScrollableInside(page.getByTestId('procnet-proc-scroll'));
+      }
+
+      // 3. HTTP Repeater: overflow in params, JSON tree, response headers, and raw response all stay internal
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.getByTestId('site-nav-http-repeater').click();
+      await expect(page.getByTestId('http-repeater-view')).toBeVisible();
+
+      const queryStr = Array.from({ length: 14 }, (_, i) => `p${i + 1}=val${i + 1}`).join('&');
+      await page
+        .getByTestId('http-repeater-url-input')
+        .fill(`http://127.0.0.1:${nodePort}/large-json?${queryStr}`);
+
+      const sendPromise = page.waitForResponse(
+        (r) =>
+          r.url().endsWith(`/api/sites/${siteId}/http-repeater`) && r.request().method() === 'POST'
+      );
+      await page.getByTestId('http-repeater-send-btn').click();
+      expect((await sendPromise).ok()).toBeTruthy();
+      await expect(page.getByTestId('http-repeater-status-badge')).toContainText('200');
+      await page.getByTestId('http-repeater-json-expand-all').click();
+
+      for (const vp of [
+        { width: 1280, height: 720 },
+        { width: 1024, height: 680 },
+      ]) {
+        await page.setViewportSize(vp);
+        await expectNoOuterPageScrollbar(page);
+        await expectInternalScrollContainer(page, 'http-repeater-history-scroll');
+        await expect(page.getByTestId('http-repeater-add-param-btn')).toBeVisible();
+        await assertScrollableInside(
+          page.getByTestId('http-repeater-params-panel').locator('.overflow-auto').first()
+        );
+        await assertScrollableInside(
+          page.getByTestId('http-repeater-json-tree').locator('.overflow-auto').first()
+        );
+
+        await page.getByTestId('http-repeater-resp-tab-headers').click();
+        await expectNoOuterPageScrollbar(page);
+        await assertScrollableInside(
+          page.getByTestId('http-repeater-resp-headers').locator('.overflow-auto').first()
+        );
+
+        await page.getByTestId('http-repeater-resp-tab-raw').click();
+        await expectNoOuterPageScrollbar(page);
+        await assertScrollableInside(page.getByTestId('http-repeater-resp-raw').locator('pre'));
+
+        await page.getByTestId('http-repeater-resp-tab-body').click();
+      }
+
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      for (const srv of extraListeners) {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+      await stopChildProcess(targetProc);
+      await scrollServer.stop();
       fs.rmSync(targetTmpDir, { recursive: true, force: true });
     }
   });

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +24,6 @@ import (
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
-	"noone/internal/secrets"
 )
 
 func decodeJSONProfileRequest(body []byte, profile traffic.TrafficProfile) ([]byte, error) {
@@ -222,11 +220,7 @@ func newBurpLikeForwardProxy(t *testing.T, throttleSSE *atomic.Bool) *httptest.S
 
 func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -255,7 +249,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
+	psk, err := decodeSitePSK(site)
 	if err != nil {
 		t.Fatalf("get psk: %v", err)
 	}

@@ -36,13 +36,25 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		"site_onboarding": true,
 		"traffic_profile": true,
 		"diagnostics":     true,
+		"diag_sys_info":   true,
+		"port_scan":       true,
+		"proc_net":        true,
+		"http_repeater":   true,
 		"file_read":       true,
 		"file_write":      true,
+		"cmd_exec":        true,
+		"plugin_manage":   true,
 	}
 	validScopes := map[string]bool{
-		"":                 true,
-		app.ScopeFileRead:  true,
-		app.ScopeFileWrite: true,
+		"":                    true,
+		app.ScopeDiagRead:     true,
+		app.ScopePortScan:     true,
+		app.ScopeProcNet:      true,
+		app.ScopeHTTPRepeater: true,
+		app.ScopeFileRead:     true,
+		app.ScopeFileWrite:    true,
+		app.ScopeCmdExec:      true,
+		app.ScopePluginManage: true,
 	}
 
 	seen := make(map[string]bool, len(specs))
@@ -95,8 +107,8 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		t.Fatalf("ToolMetadata len = %d, Tools len = %d", len(meta), len(specs))
 	}
 	for i, m := range meta {
-		if m.Name != specs[i].Name || m.Description != specs[i].Description {
-			t.Errorf("ToolMetadata[%d] = %+v, want {%s %s}", i, m, specs[i].Name, specs[i].Description)
+		if m.Name != specs[i].Name || m.Description != specs[i].Description || m.Category != specs[i].Category || m.RequiredScope != specs[i].RequiredScope {
+			t.Errorf("ToolMetadata[%d] = %+v, want {%s %s %s %s}", i, m, specs[i].Name, specs[i].Description, specs[i].Category, specs[i].RequiredScope)
 		}
 	}
 
@@ -319,9 +331,6 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"check_connection":         {args: map[string]any{"site_id": siteID}, wantError: true},
 		"upgrade_site_transport":   {args: map[string]any{"site_id": siteID}, wantError: true},
 		"downgrade_site_transport": {args: map[string]any{"site_id": siteID}, wantError: true},
-		"collect_snapshot":         {args: map[string]any{"site_id": siteID}, wantError: true},
-		"scan_risk_ports":          {args: map[string]any{"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22, 80}}, wantError: true},
-		"inspect_process_ports":    {args: map[string]any{"site_id": siteID, "mode": "all"}, wantError: true},
 		"list_snapshots":           {args: map[string]any{"site_id": siteID}},
 		"get_snapshot":             {args: map[string]any{"site_id": siteID}, wantError: true},
 	}
@@ -338,12 +347,21 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 
 	// 2. Every plugin tool (RequiredScope != "") must deny by default and emit mcp.<tool> audit log.
 	pluginArgs := map[string]map[string]any{
-		"file_list":     {"site_id": siteID, "path": "/tmp"},
-		"file_read":     {"site_id": siteID, "path": "/tmp/a.txt"},
-		"file_download": {"site_id": siteID, "path": "/tmp/a.txt"},
-		"file_write":    {"site_id": siteID, "path": "/tmp/a.txt", "content": "x"},
-		"file_upload":   {"site_id": siteID, "path": "/tmp/a.txt", "content_base64": "aGk="},
-		"file_delete":   {"site_id": siteID, "path": "/tmp/a.txt"},
+		"collect_snapshot":      {"site_id": siteID},
+		"scan_risk_ports":       {"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22, 80}},
+		"inspect_process_ports": {"site_id": siteID, "mode": "all"},
+		"send_http_request":     {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
+		"file_list":             {"site_id": siteID, "path": "/tmp"},
+		"file_read":             {"site_id": siteID, "path": "/tmp/a.txt"},
+		"file_download":         {"site_id": siteID, "path": "/tmp/a.txt"},
+		"file_write":            {"site_id": siteID, "path": "/tmp/a.txt", "content": "x"},
+		"file_upload":           {"site_id": siteID, "path": "/tmp/a.txt", "content_base64": "aGk="},
+		"file_delete":           {"site_id": siteID, "path": "/tmp/a.txt"},
+		"exec_command":          {"site_id": siteID, "cmd": "id"},
+		"list_plugins":          {"site_id": siteID},
+		"load_plugin":           {"site_id": siteID, "builtin_id": "diag.sys_info"},
+		"exec_plugin":           {"site_id": siteID, "plugin_id": "custom.probe"},
+		"unload_plugin":         {"site_id": siteID, "plugin_id": "custom.probe"},
 	}
 
 	for _, spec := range specs {

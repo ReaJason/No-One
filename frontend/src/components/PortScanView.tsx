@@ -310,8 +310,8 @@ export const PortScanView: React.FC<Props> = ({
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" data-testid="portscan-view">
+      <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
             <HugeiconsIcon icon={Radar01Icon} size={18} strokeWidth={2} className="text-primary" />
@@ -335,7 +335,7 @@ export const PortScanView: React.FC<Props> = ({
 
       <form
         onSubmit={(ev) => void handleScan(ev)}
-        className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+        className="flex shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4"
         data-testid="portscan-form"
       >
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
@@ -454,7 +454,10 @@ export const PortScanView: React.FC<Props> = ({
         </div>
 
         {!catalogLoading && (catalog.length > 0 || presets.length > 0) && (
-          <div className="flex flex-wrap items-center gap-2" data-testid="portscan-presets-bar">
+          <div
+            className="flex max-h-20 flex-wrap items-center gap-2 overflow-y-auto"
+            data-testid="portscan-presets-bar"
+          >
             {catalog.length > 0 && (
               <Button
                 type="button"
@@ -511,32 +514,41 @@ export const PortScanView: React.FC<Props> = ({
         )}
       </form>
 
-      {error && <ErrorFeedbackPanel error={error} />}
+      {error && (
+        <div className="shrink-0">
+          <ErrorFeedbackPanel error={error} />
+        </div>
+      )}
 
       {scanning && !result && (
-        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden rounded-xl border border-border bg-card p-4">
+          <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
           </div>
-          <Skeleton className="h-32 w-full rounded-lg" />
+          <Skeleton className="min-h-0 w-full flex-1 rounded-lg" />
         </div>
       )}
 
       {!scanning && !result && !error && (
-        <EmptyState
-          size="card"
-          picture={<DiagnosticsWireframe accent locked={false} />}
-          title={t('portscan.empty_title')}
-          description={t('portscan.empty_desc')}
-        />
+        <div className="min-h-0 flex-1 overflow-auto">
+          <EmptyState
+            size="card"
+            picture={<DiagnosticsWireframe accent locked={false} />}
+            title={t('portscan.empty_title')}
+            description={t('portscan.empty_desc')}
+          />
+        </div>
       )}
 
       {result && (
-        <div className="flex flex-col gap-4" data-testid="portscan-results">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden"
+          data-testid="portscan-results"
+        >
+          <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
             <div className="rounded-lg border border-border bg-card p-3">
               <div className="text-[11px] text-muted-foreground">{t('portscan.summary_open')}</div>
               <div
@@ -591,7 +603,7 @@ export const PortScanView: React.FC<Props> = ({
           </div>
 
           {result.truncated && (
-            <Alert>
+            <Alert className="shrink-0">
               <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
               <AlertDescription>
                 {t('portscan.truncated_banner', {
@@ -603,7 +615,7 @@ export const PortScanView: React.FC<Props> = ({
           )}
 
           {result.findings.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card py-8 text-center">
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto rounded-xl border border-border bg-card py-8 text-center">
               <HugeiconsIcon
                 icon={ShieldCheckIcon}
                 size={28}
@@ -621,50 +633,52 @@ export const PortScanView: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-24">{t('portscan.col_port')}</TableHead>
-                    <TableHead>{t('portscan.col_service')}</TableHead>
-                    <TableHead>{t('portscan.col_category')}</TableHead>
-                    <TableHead className="w-28">{t('portscan.col_risk')}</TableHead>
-                    <TableHead className="w-32">{t('portscan.col_source')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {result.findings.map((finding) => (
-                    <TableRow key={finding.port} data-testid={`portscan-finding-${finding.port}`}>
-                      <TableCell className="font-mono font-semibold text-foreground">
-                        {finding.port}
-                      </TableCell>
-                      <TableCell className="font-medium text-foreground">
-                        {finding.service}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {CATEGORY_LABEL_KEY[finding.category]
-                          ? t(CATEGORY_LABEL_KEY[finding.category])
-                          : presetById.has(finding.category)
-                            ? formatPresetDisplayName(presetById.get(finding.category)!, t)
-                            : t('portscan.cat_custom')}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant="outline"
-                          className={cn('text-[11px]', riskBadgeClass(finding.risk_level))}
-                        >
-                          {t(RISK_LABEL_KEY[finding.risk_level])}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {finding.common_risk
-                          ? t('portscan.source_common')
-                          : t('portscan.source_custom')}
-                      </TableCell>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
+              <div className="min-h-0 flex-1 overflow-auto" data-testid="portscan-results-scroll">
+                <Table containerClassName="overflow-visible">
+                  <TableHeader className="sticky top-0 z-10 bg-card">
+                    <TableRow>
+                      <TableHead className="w-24">{t('portscan.col_port')}</TableHead>
+                      <TableHead>{t('portscan.col_service')}</TableHead>
+                      <TableHead>{t('portscan.col_category')}</TableHead>
+                      <TableHead className="w-28">{t('portscan.col_risk')}</TableHead>
+                      <TableHead className="w-32">{t('portscan.col_source')}</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {result.findings.map((finding) => (
+                      <TableRow key={finding.port} data-testid={`portscan-finding-${finding.port}`}>
+                        <TableCell className="font-mono font-semibold text-foreground">
+                          {finding.port}
+                        </TableCell>
+                        <TableCell className="font-medium text-foreground">
+                          {finding.service}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {CATEGORY_LABEL_KEY[finding.category]
+                            ? t(CATEGORY_LABEL_KEY[finding.category])
+                            : presetById.has(finding.category)
+                              ? formatPresetDisplayName(presetById.get(finding.category)!, t)
+                              : t('portscan.cat_custom')}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant="outline"
+                            className={cn('text-[11px]', riskBadgeClass(finding.risk_level))}
+                          >
+                            {t(RISK_LABEL_KEY[finding.risk_level])}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {finding.common_risk
+                            ? t('portscan.source_common')
+                            : t('portscan.source_custom')}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             </div>
           )}
         </div>

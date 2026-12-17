@@ -176,6 +176,7 @@ public final class CmdExecPlugin {
                 out.put("stderr", errBuf.toByteArray());
                 putStr(out, "cwd", resolvedCwd);
                 putStr(out, "backend", "ProcessBuilder");
+                putNativeCharset(out);
                 putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
                 putStr(out, "truncated", truncated ? "1" : "0");
                 return;
@@ -187,6 +188,7 @@ public final class CmdExecPlugin {
             out.put("stderr", errBuf.toByteArray());
             putStr(out, "cwd", resolvedCwd);
             putStr(out, "backend", "ProcessBuilder");
+            putNativeCharset(out);
             putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
             putStr(out, "truncated", truncated ? "1" : "0");
         } catch (Throwable t) {
@@ -310,6 +312,13 @@ public final class CmdExecPlugin {
         String s = argStr(args, key, "").trim();
         if (s.length() == 0) return def;
         try { return Integer.parseInt(s); } catch (Throwable ignored) { return def; }
+    }
+
+    private static void putNativeCharset(Hashtable out) {
+        String cs = System.getProperty("native.encoding", "");
+        if (cs == null || cs.length() == 0) cs = System.getProperty("sun.jnu.encoding", "");
+        if (cs == null || cs.length() == 0) cs = System.getProperty("file.encoding", "");
+        if (cs != null && cs.length() > 0) putStr(out, "charset", cs);
     }
 
     private static void putStr(Hashtable out, String key, String val) {

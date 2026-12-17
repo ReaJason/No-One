@@ -144,6 +144,10 @@ export const TrafficProfileSection: React.FC<Props> = ({
       const res = await api.previewTrafficProfile({ traffic_profile: currentProfile });
       setPreview(res);
       onError('');
+      pushToast(
+        t('tp.toast_preview_ready', { hash: shortContractHash(res.contract_hash) }),
+        'success'
+      );
     } catch (err) {
       onError(formatErrorHint(err));
     } finally {

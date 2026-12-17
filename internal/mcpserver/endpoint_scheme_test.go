@@ -3,13 +3,12 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"noone/internal/mcpserver"
 )
 
-func TestMCPSiteSupportsWSAndWSSEndpointsAndRedaction(t *testing.T) {
+func TestMCPSiteSupportsWSAndWSSEndpointsVerbatim(t *testing.T) {
 	ctx := context.Background()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
@@ -51,11 +50,8 @@ func TestMCPSiteSupportsWSAndWSSEndpointsAndRedaction(t *testing.T) {
 	if err := json.Unmarshal([]byte(wsText), &wsCreated); err != nil {
 		t.Fatalf("decode ws create_site: %v (%s)", err, wsText)
 	}
-	if wsCreated.Site.Endpoint != "ws://127.0.0.1:8080/ws" {
-		t.Fatalf("ws endpoint = %q, want %q", wsCreated.Site.Endpoint, "ws://127.0.0.1:8080/ws")
-	}
-	if strings.Contains(wsText, "secretfrag") {
-		t.Fatalf("fragment leaked in create_site response: %s", wsText)
+	if wsCreated.Site.Endpoint != "ws://127.0.0.1:8080/ws#secretfrag" {
+		t.Fatalf("ws endpoint = %q, want %q", wsCreated.Site.Endpoint, "ws://127.0.0.1:8080/ws#secretfrag")
 	}
 
 	wssText := callToolOK(t, ctx, sess, "update_site", map[string]any{
@@ -71,10 +67,7 @@ func TestMCPSiteSupportsWSAndWSSEndpointsAndRedaction(t *testing.T) {
 	if err := json.Unmarshal([]byte(wssText), &wssUpdated); err != nil {
 		t.Fatalf("decode wss update_site: %v (%s)", err, wssText)
 	}
-	if wssUpdated.Site.Endpoint != "wss://127.0.0.1:8443/ws" {
-		t.Fatalf("wss endpoint = %q, want %q", wssUpdated.Site.Endpoint, "wss://127.0.0.1:8443/ws")
-	}
-	if strings.Contains(wssText, "anotherfrag") {
-		t.Fatalf("fragment leaked in update_site response: %s", wssText)
+	if wssUpdated.Site.Endpoint != "wss://127.0.0.1:8443/ws#anotherfrag" {
+		t.Fatalf("wss endpoint = %q, want %q", wssUpdated.Site.Endpoint, "wss://127.0.0.1:8443/ws#anotherfrag")
 	}
 }

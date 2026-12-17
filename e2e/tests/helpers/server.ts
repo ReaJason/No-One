@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -8,9 +8,19 @@ export const REPO_ROOT = path.resolve(__dirname, '../../..');
 export const DESKTOP_BIN = path.join(REPO_ROOT, 'bin', 'noone-desktop');
 export const FRONTEND_DIST_DIR = path.join(REPO_ROOT, 'frontend', 'dist');
 
+export function ensureDesktopBinary(binPath = DESKTOP_BIN): void {
+  if (fs.existsSync(binPath)) return;
+  execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, CGO_ENABLED: '0' },
+    stdio: 'inherit',
+  });
+}
+
 export async function allocateFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
+    srv.unref();
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
       if (!addr || typeof addr === 'string') {
@@ -25,18 +35,28 @@ export async function allocateFreePort(): Promise<number> {
   });
 }
 
-export async function waitForHTTPReady(url: string, timeoutMs = 15_000): Promise<void> {
+export async function waitForHTTPReady(
+  url: string,
+  timeoutMs = 15_000,
+  isAborted?: () => boolean
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
   while (Date.now() < deadline) {
+    if (isAborted?.()) {
+      throw new Error(`Process exited before ${url} became ready`);
+    }
     try {
       const res = await fetch(url);
-      if (res.status > 0) return;
-    } catch {
-      // retry until ready
+      if (res.ok) return;
+      lastError = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastError = err;
     }
     await new Promise((r) => setTimeout(r, 120));
   }
-  throw new Error(`Timed out waiting for ${url}`);
+  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
+  throw new Error(`Timed out waiting for ${url}${suffix}`);
 }
 
 export async function stopChildProcess(proc: ChildProcess | null, timeoutMs = 3_000): Promise<void> {
@@ -80,6 +100,7 @@ export async function startHeadlessServer(
   prefix = 'noone-e2e-',
   options: StartHeadlessServerOptions = {}
 ): Promise<HeadlessServerHandle> {
+  ensureDesktopBinary();
   const ownsWorkspace = !options.workspaceDir;
   const workspaceDir = options.workspaceDir ?? fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const httpPort = await allocateFreePort();
@@ -92,8 +113,6 @@ export async function startHeadlessServer(
     DESKTOP_BIN,
     [
       '-headless',
-      '-secret-mode',
-      'file',
       '-workspace',
       workspaceDir,
       '-static-dir',
@@ -103,12 +122,12 @@ export async function startHeadlessServer(
       '-mcp-addr',
       mcpAddr,
     ],
-    { stdio: 'pipe' }
+    { cwd: REPO_ROOT, stdio: 'pipe' }
   );
   proc.stderr?.on('data', (chunk) => stderrChunks.push(String(chunk)));
 
   try {
-    await waitForHTTPReady(`${baseURL}/api/workspace`);
+    await waitForHTTPReady(`${baseURL}/api/workspace`, 15_000, () => proc.exitCode !== null);
   } catch (err) {
     await stopChildProcess(proc);
     if (ownsWorkspace && !options.keepWorkspaceOnStop) {

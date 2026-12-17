@@ -61,7 +61,7 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 }
 
 func (r *Runner) readServerCatalog(ctx context.Context, javaBin, jarPath string) ([]ServerCatalogEntry, error) {
-	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli server catalog", maxServerCatalogBytes, nil, "", serverCatalogFlag)
+	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli server catalog", maxServerCatalogBytes, nil, serverCatalogFlag)
 	if err != nil {
 		return nil, err
 	}

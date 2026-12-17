@@ -99,13 +99,17 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         data-size="row"
         data-testid={testId}
         className={cn(
-          'noone-empty-enter flex min-h-9 items-center justify-between gap-3 px-3 py-2 text-xs text-muted-foreground',
+          'noone-empty-enter flex min-h-9 items-start justify-between gap-3 px-3 py-2 text-xs text-muted-foreground',
           className
         )}
       >
-        <span className="min-w-0 break-words" {...liveProps}>
-          {title}
-        </span>
+        <div className="min-w-0 flex-1 break-words" {...liveProps}>
+          <div>{title}</div>
+          {description && (
+            <div className="mt-1 text-xs/relaxed text-muted-foreground">{description}</div>
+          )}
+          {children}
+        </div>
         {actions && (
           <span className="flex shrink-0 items-center gap-2">
             {actions.map((action) => (
@@ -123,22 +127,23 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         data-slot="empty-state"
         data-size="card"
         data-testid={testId}
-        className={cn('noone-empty-enter flex items-center gap-3 p-4', className)}
+        className={cn('noone-empty-enter flex items-start gap-3 p-4', className)}
       >
-        {icon && (
+        {(picture || icon) && (
           <span
             aria-hidden="true"
             className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted"
           >
-            <EmptyIcon name={icon.name} tone={icon.tone} size={22} />
+            {picture ?? (icon && <EmptyIcon name={icon.name} tone={icon.tone} size={22} />)}
           </span>
         )}
-        <span
-          className="min-w-0 flex-1 break-words text-xs font-medium text-foreground"
-          {...liveProps}
-        >
-          {title}
-        </span>
+        <div className="min-w-0 flex-1 break-words" {...liveProps}>
+          <div className="text-xs font-medium text-foreground">{title}</div>
+          {description && (
+            <div className="mt-1 text-xs/relaxed text-muted-foreground">{description}</div>
+          )}
+          {children}
+        </div>
         {actions && (
           <span className="flex shrink-0 items-center gap-2">
             {actions.map((action) => (

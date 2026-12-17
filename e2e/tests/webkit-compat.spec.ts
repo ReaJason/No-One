@@ -1,102 +1,27 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync, spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import {
   closeScriptPreviewDrawer,
   openScriptPreviewDrawer,
   wizardNext,
 } from './helpers/siteWizard';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-
-let serverProc: ChildProcess | null = null;
+let server: HeadlessServerHandle | null = null;
 let workspaceDir = '';
 let baseURL = '';
 
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close();
-        reject(new Error('failed to allocate free port'));
-        return;
-      }
-      const { port } = addr;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForServer(url: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${url}/api/workspace`);
-      if (r.ok) return;
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((res) => setTimeout(res, 150));
-  }
-  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
-  throw new Error(`Timed out waiting for NoOne server at ${url}${suffix}`);
-}
-
 test.beforeAll(async () => {
-  const binPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
-  if (!fs.existsSync(binPath)) {
-    execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, CGO_ENABLED: '0' },
-      stdio: 'inherit',
-    });
-  }
-
-  const httpPort = await getFreePort();
-  const mcpPort = await getFreePort();
-  baseURL = `http://127.0.0.1:${httpPort}`;
-
-  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-webkit-'));
-  serverProc = spawn(
-    binPath,
-    [
-      '-headless',
-      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
-      '-workspace', workspaceDir,
-      '-http-addr', `127.0.0.1:${httpPort}`,
-      '-mcp-addr', `127.0.0.1:${mcpPort}`,
-      '-secret-mode', 'file',
-    ],
-    { cwd: REPO_ROOT, stdio: 'pipe' }
-  );
-  await waitForServer(baseURL);
+  server = await startHeadlessServer('noone-e2e-webkit-');
+  baseURL = server.baseURL;
+  workspaceDir = server.workspaceDir;
 });
 
 test.afterAll(async () => {
-  if (serverProc) {
-    const proc = serverProc;
-    serverProc = null;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 2000);
-      proc.once('exit', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      proc.kill('SIGTERM');
-    });
-  }
-  if (workspaceDir) {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
-  }
+  await server?.stop();
+  server = null;
 });
 
 test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script preview, theme switcher, and persistent app.log', async ({ page }) => {
@@ -135,14 +60,40 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await page.getByTestId('site-config-discard-btn').click();
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
-  // 2. Open and close Quick Switcher modal
+  // 2. Quick Switcher: keyboard navigation (ArrowDown/ArrowUp/Enter), mouse click selection, and Escape close
   await page.getByTestId('quick-switcher-trigger').click();
   await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
-  await expect(page.getByTestId('quick-switcher-input')).toBeVisible();
+  const quickInput = page.getByTestId('quick-switcher-input');
+  await expect(quickInput).toBeVisible();
+  await expect(quickInput).toHaveAttribute('aria-activedescendant', 'quick-switcher-option-nav:home');
+  await quickInput.press('ArrowDown');
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-nav:traffic-profiles'
+  );
+  await quickInput.press('ArrowDown');
+  await expect(quickInput).toHaveAttribute('aria-activedescendant', 'quick-switcher-option-nav:mcp');
+  await quickInput.press('ArrowUp');
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-nav:traffic-profiles'
+  );
+  await quickInput.press('Enter');
+  await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+  await page.getByTestId('quick-switcher-trigger').click();
+  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
+  await page.locator('#quick-switcher-option-nav\\:mcp').click();
+  await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
+  await expect(page.getByTestId('mcp-view')).toBeVisible();
+
+  await page.getByTestId('quick-switcher-trigger').click();
+  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
 
-  // 3. Navigate through sidebar views (Traffic Profiles -> MCP Access -> Local Data -> back to Default group)
+  // 3. Navigate through sidebar views (Traffic Profiles -> MCP Access -> Audit Log -> back to Default group)
   await page.getByTestId('nav-traffic-profiles').click();
   await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
   await expect(page.locator('[data-testid^="traffic-profile-card-"]').first()).toBeVisible();
@@ -357,4 +308,87 @@ test('WKWebView sidebar click recovery: inverted up->down tap, dropped click, mi
     await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
   });
   await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+});
+
+test('Desktop surface drag guard: blocks unintended chrome/selection drag while preserving selectable data and site row drag', async ({ page }) => {
+  await page.goto(baseURL);
+  await expect(page.getByTestId('home-view')).toBeVisible();
+
+  // 1. Verify root chrome disables accidental selection and overscroll, while inputs & code remain selectable
+  const surfaceStyles = await page.evaluate(() => {
+    const bodyStyle = getComputedStyle(document.body);
+    const bodySelect = bodyStyle.userSelect || bodyStyle.webkitUserSelect;
+    const probeInput = document.createElement('input');
+    const probePre = document.createElement('pre');
+    document.body.append(probeInput, probePre);
+    const inputStyle = getComputedStyle(probeInput);
+    const preStyle = getComputedStyle(probePre);
+    const inputSelect = inputStyle.userSelect || inputStyle.webkitUserSelect;
+    const preSelect = preStyle.userSelect || preStyle.webkitUserSelect;
+    probeInput.remove();
+    probePre.remove();
+    return {
+      bodySelect,
+      overscroll: bodyStyle.overscrollBehavior,
+      inputSelect,
+      preSelect,
+    };
+  });
+  expect(surfaceStyles).toEqual({
+    bodySelect: 'none',
+    overscroll: 'none',
+    inputSelect: 'text',
+    preSelect: 'text',
+  });
+
+  // 2. Native dragstart on UI chrome, links, and selectable pre text must be prevented
+  const guardResults = await page.evaluate(() => {
+    const dispatchDragStart = (el: Node) => {
+      const event = new Event('dragstart', { bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    const mainInset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')!;
+    const headerTitle = document.querySelector<HTMLElement>('[data-testid="hub-page-title"]')!;
+
+    const probeLink = document.createElement('a');
+    probeLink.href = 'https://example.com';
+    probeLink.textContent = 'External';
+    const probePre = document.createElement('pre');
+    const preText = document.createTextNode('selectable output');
+    probePre.appendChild(preText);
+
+    const probeDraggableRow = document.createElement('div');
+    probeDraggableRow.setAttribute('draggable', 'true');
+    const rowCell = document.createElement('span');
+    rowCell.textContent = 'Site row cell';
+    const rowButton = document.createElement('button');
+    rowButton.type = 'button';
+    rowButton.textContent = 'Enter';
+    probeDraggableRow.append(rowCell, rowButton);
+
+    document.body.append(probeLink, probePre, probeDraggableRow);
+    const results = {
+      mainChromeBlocked: dispatchDragStart(mainInset),
+      headerTitleBlocked: dispatchDragStart(headerTitle),
+      linkBlocked: dispatchDragStart(probeLink),
+      preTextBlocked: dispatchDragStart(preText),
+      draggableCellAllowed: !dispatchDragStart(rowCell),
+      draggableInnerButtonBlocked: dispatchDragStart(rowButton),
+    };
+    probeLink.remove();
+    probePre.remove();
+    probeDraggableRow.remove();
+    return results;
+  });
+
+  expect(guardResults).toEqual({
+    mainChromeBlocked: true,
+    headerTitleBlocked: true,
+    linkBlocked: true,
+    preTextBlocked: true,
+    draggableCellAllowed: true,
+    draggableInnerButtonBlocked: true,
+  });
 });

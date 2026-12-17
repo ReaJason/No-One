@@ -6,11 +6,11 @@
 
 | 组件 | 职责 | 源码与配置入口 |
 | --- | --- | --- |
-| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、存储敏感项黑名单（`ValidateForStorage`）、`HTTPFrameCodec`、6 个内置预设（`BuiltinTrafficProfiles`）与报文预览（`PreviewHTTPExchange`） | [`profile.go`](../../internal/comm/traffic/profile.go) |
+| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、`HTTPFrameCodec`、6 个内置预设（`BuiltinTrafficProfiles`）与报文预览（`PreviewHTTPExchange`） | [`profile.go`](../../internal/comm/traffic/profile.go) |
 | NNEP/2.0 Unary HTTP 载体 | 应用流量契约、校验与合并站点自定义 Header/Query（`ValidateCustomHeaders` / `ValidateCustomQueryParams`）及 Cookie、执行 gzip 解压与容量限制 | [`carrier.go`](../../internal/comm/carrier/carrier.go)、[`http_unary.go`](../../internal/comm/carrier/http_unary.go)、[`http_profile_request.go`](../../internal/comm/carrier/http_profile_request.go)、[`helpers.go`](../../internal/comm/carrier/helpers.go) |
 | NNEP/2.0 HTTPDuplex 载体 | 带内认证控制帧、TrafficProfile 双向请求、SSE 下行解析与上行 ACK 校验 | [`http_duplex.go`](../../internal/comm/carrier/http_duplex.go) |
 | 多语言适配器生成 | 为 PHP、Node.js、Java JSP、.NET、Classic ASP 生成与 Go 一致的门控、编解码、载体与 Fallback 逻辑；Java 高级组件通过 CLI 注入 | [`hooks`](../../internal/builder/hooks)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp)、[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java) |
-| 控制面服务与持久化 | 模板库 CRUD、Schema 8 站点三态 Hash 列与备份迁移、凭据隔离 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go)、[`secrets.go`](../../internal/secrets/secrets.go) |
+| 控制面服务与持久化 | 模板库 CRUD、Schema 9 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
 | 外部接口 | WebAPI 模板库/预览/脚本生成/部署确认路由与 MCP 工具定义 | [`routes.go`](../../internal/webapi/routes.go)、[`tools.go`](../../internal/mcpserver/tools.go) |
 
 ## 主运行路径与状态流转
@@ -48,7 +48,7 @@
 
 ### 3. 站点三态 Hash 生命周期与接口映射
 
-SQLite Schema 8 在 `sites` 表维护三个独立哈希字段（迁移前自动生成带时间戳的可读备份并在事务失败时回滚）：
+SQLite Schema 9 在 `sites` 表维护三个独立哈希字段（迁移前自动生成带时间戳的可读备份并在事务失败时回滚）：
 
 | 字段 | 语义 | 更新时机 |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ SQLite Schema 8 在 `sites` 表维护三个独立哈希字段（迁移前自动�
 
 ## 约束与失败行为
 
-1. **凭据隔离边界（`ValidateForStorage`）**：`TrafficProfile` 仅保存非敏感流量结构与静态门控值，持久化至 SQLite。`Request.Headers`、`Request.QueryParams`、`Request.Cookies` 与 `MatchRule` 的字段名均受 `IsSensitiveTrafficName` 黑名单检查（拦截 `authorization`、`proxy-authorization`、`x-api-key`、`x-auth-token`、`cookie`、`set-cookie`、`session`、`sessionid`、`jsessionid`、`phpsessid`、`token`、`auth`、`csrf`、`secret`、`sid`、`jwt`、`asp.net_sessionid`、`connect.sid`），规则值包含 `{{secret` 或 `{{site_secret` 时拒绝存储。站点 PSK、敏感 Header 与敏感 Query 仅存 `internal/secrets` 加密存储，发包时在传输层合并，不进入 SQLite、数据库导出与审计日志。`ValidateCustomHeaders` 与 `ValidateCustomQueryParams` 限制自定义 Header 与 Query 参数各不超过 32 项（Query 单值上限 4 KiB），且禁止站点自定义 Header 覆写 `X-NNEP-*`、`Content-Type`、`Content-Length` 与 `Transfer-Encoding`。
+1. **协议保留头与数量边界（`Validate`）**：`TrafficProfile` 允许保存任意自定义请求头、Cookie、Query 参数与门控规则，直接持久化至 SQLite，不设置敏感字段名黑名单。`ValidateCustomHeaders` 与 `ValidateCustomQueryParams` 限制站点自定义 Header 与 Query 参数各不超过 32 项（Query 单值上限 4 KiB），且禁止站点自定义 Header 覆写 `X-NNEP-*`、`Content-Type`、`Content-Length` 与 `Transfer-Encoding`。
 2. **载体容量边界**：线级帧上限 `MaxWireFrameBytes = 5 MiB`；非 Body 载体（`header`、`cookie`、`query`）请求与响应统一上限 `MaxNonBodyCarrierBytes = 4 KiB`。超限时 `UnaryHTTPCarrier` 在发包前直接返回 `payload_exceeds_carrier_limit` 且不发出远端请求。4 KiB 载体适用于 `ping`、轻量状态查询、`plugin_list`、`plugin_unload` 与目标站点预装插件，不支持动态 `plugin_stage` 或大文件传输。
 3. **压缩与预消费兼容**：`UnaryHTTPCarrier` 显式发送 `Accept-Encoding: identity`，并对远端强制返回的 gzip 响应执行透明解压与解压后体积上限保护。服务端生成代码处理各运行时请求体预消费路径（如 PHP-FPM `enable_post_data_reading=On` 下的 form/multipart 回退、Spring 拦截器/控制器的 `getParameter` 与反射读取已解析 Part/MultipartFile，且 Query 门控/载体始终解析 `getQueryString` 以避免误消费 Body）。
 4. **Java 能力校验同步**：Java CLI 与 Go Runner 共享同一套 `TrafficProfile` 校验边界，详细生成流程与进程隔离见 [脚本生成与 JavaGen CLI](scriptgen-javagen.md)。

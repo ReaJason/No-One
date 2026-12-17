@@ -169,6 +169,10 @@ public final class CmdExecPlugin_j11_unix implements Runnable {
         out.put("stderr", err);
         putStr(out, "cwd", cwd);
         putStr(out, "backend", backend);
+        String cs = System.getProperty("native.encoding", "");
+        if (cs == null || cs.isEmpty()) cs = System.getProperty("sun.jnu.encoding", "");
+        if (cs == null || cs.isEmpty()) cs = System.getProperty("file.encoding", "");
+        if (cs != null && !cs.isEmpty()) putStr(out, "charset", cs);
         putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
         putStr(out, "truncated", trunc ? "1" : "0");
     }

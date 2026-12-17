@@ -11,6 +11,7 @@ import {
   Delete02Icon,
   Download01Icon,
   FolderOpenIcon,
+  PlayIcon,
   RefreshIcon,
   Search01Icon,
   SlidersHorizontalIcon,
@@ -372,9 +373,13 @@ export const FileTransfersView: React.FC<Props> = ({
     }
   }
 
+  const retriesSummary =
+    transfers.settings.chunkMaxRetries > 0
+      ? t('xfer.config_retries_badge', { count: transfers.settings.chunkMaxRetries })
+      : t('xfer.config_retries_off');
   const activeConfigSummary = `${formatChunkSize(
     transfers.settings.chunkSizeKiB * 1024
-  )} · ${checksumLabel(effectiveChecksumAlgorithm(transfers.settings), t)}`;
+  )} · ${checksumLabel(effectiveChecksumAlgorithm(transfers.settings), t)} · ${retriesSummary}`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="file-transfers-view">
@@ -765,6 +770,27 @@ export const FileTransfersView: React.FC<Props> = ({
                                 task.total_chunks > 0 ? task.total_chunks : task.completed_chunks,
                             })}
                           </span>
+                          {task.status === 'failed' &&
+                            task.resumable &&
+                            (task.resume_offset || 0) > 0 && (
+                              <span
+                                className="text-primary"
+                                data-testid={`xfer-resumable-${task.id}`}
+                              >
+                                ·{' '}
+                                {t('xfer.resumable_badge', {
+                                  offset: fmtSize(task.resume_offset || 0, false),
+                                })}
+                              </span>
+                            )}
+                          {(task.retry_count || 0) > 0 && (
+                            <span
+                              className="text-status-warn"
+                              data-testid={`xfer-retries-${task.id}`}
+                            >
+                              · {t('xfer.chunk_retries', { count: task.retry_count || 0 })}
+                            </span>
+                          )}
                           {task.speed_bytes_per_sec > 0 && (
                             <span>· {formatTransferSpeed(task.speed_bytes_per_sec)}</span>
                           )}
@@ -809,22 +835,44 @@ export const FileTransfersView: React.FC<Props> = ({
                           </TooltipLabel>
                         )}
                         {!isActive && task.can_retry && task.status !== 'completed' && (
-                          <TooltipLabel content={t('xfer.action_retry_tooltip')}>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              data-testid={`xfer-retry-${task.id}`}
-                              disabled={!readyForTransfers}
-                              onClick={() => void transfers.retryTask(task.id, true)}
+                          <>
+                            <TooltipLabel
+                              content={
+                                task.resumable
+                                  ? t('xfer.action_resume_tooltip')
+                                  : t('xfer.action_retry_tooltip')
+                              }
                             >
-                              <HugeiconsIcon
-                                icon={RefreshIcon}
-                                strokeWidth={2}
-                                data-icon="inline-start"
-                              />
-                              {t('xfer.action_retry')}
-                            </Button>
-                          </TooltipLabel>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                data-testid={`xfer-retry-${task.id}`}
+                                disabled={!readyForTransfers}
+                                onClick={() => void transfers.retryTask(task.id, true, false)}
+                              >
+                                <HugeiconsIcon
+                                  icon={task.resumable ? PlayIcon : RefreshIcon}
+                                  strokeWidth={2}
+                                  data-icon="inline-start"
+                                />
+                                {task.resumable ? t('xfer.action_resume') : t('xfer.action_retry')}
+                              </Button>
+                            </TooltipLabel>
+                            {task.resumable && (
+                              <TooltipLabel content={t('xfer.action_restart_tooltip')}>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={t('xfer.action_restart')}
+                                  data-testid={`xfer-restart-${task.id}`}
+                                  disabled={!readyForTransfers}
+                                  onClick={() => void transfers.retryTask(task.id, true, true)}
+                                >
+                                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
+                                </Button>
+                              </TooltipLabel>
+                            )}
+                          </>
                         )}
                         {task.direction === 'download' &&
                           task.status === 'completed' &&

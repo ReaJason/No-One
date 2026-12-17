@@ -39,18 +39,20 @@ const (
 
 var (
 	dotnet35PluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "net35-universal",
-		assets.PluginIDFsManager:   "net35-universal",
-		assets.PluginIDCmdExec:     "net35-universal",
-		assets.PluginIDPortScan:    "net35-universal",
-		assets.PluginIDProcNet:     "net35-universal",
+		assets.PluginIDDiagSysInfo:  "net35-universal",
+		assets.PluginIDFsManager:    "net35-universal",
+		assets.PluginIDCmdExec:      "net35-universal",
+		assets.PluginIDPortScan:     "net35-universal",
+		assets.PluginIDProcNet:      "net35-universal",
+		assets.PluginIDHttpRepeater: "net35-universal",
 	}
 	dotnet8LinuxPluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "net35-universal",
-		assets.PluginIDFsManager:   "net8-unix",
-		assets.PluginIDCmdExec:     "net8-unix",
-		assets.PluginIDPortScan:    "net8-universal",
-		assets.PluginIDProcNet:     "net8-linux",
+		assets.PluginIDDiagSysInfo:  "net35-universal",
+		assets.PluginIDFsManager:    "net8-unix",
+		assets.PluginIDCmdExec:      "net8-unix",
+		assets.PluginIDPortScan:     "net8-universal",
+		assets.PluginIDProcNet:      "net8-linux",
+		assets.PluginIDHttpRepeater: "net8-universal",
 	}
 )
 

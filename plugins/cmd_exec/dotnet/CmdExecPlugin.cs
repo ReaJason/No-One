@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 /// <summary>
 /// NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
@@ -12,34 +13,49 @@ public sealed class NoOnePlugin
 {
     private const int DefaultTimeoutMs = 10000;
     private const int MaxTimeoutMs = 25000;
-    private const int MaxStdoutChars = 256 * 1024;
-    private const int MaxStderrChars = 128 * 1024;
+    private const int MaxStdoutBytes = 256 * 1024;
+    private const int MaxStderrBytes = 128 * 1024;
 
-    private sealed class BoundedCollector
+    private sealed class StreamDrain
     {
-        private readonly object _lock = new object();
-        private readonly StringBuilder _sb = new StringBuilder();
+        private readonly Stream _src;
+        private readonly MemoryStream _dst = new MemoryStream();
         private readonly int _cap;
-        public bool Truncated;
+        public volatile bool Truncated;
 
-        public BoundedCollector(int cap) { _cap = cap; }
-
-        public void OnData(object sender, DataReceivedEventArgs e)
+        public StreamDrain(Stream src, int cap)
         {
-            if (e.Data == null) return;
-            lock (_lock)
-            {
-                if (_sb.Length >= _cap) { Truncated = true; return; }
-                string line = e.Data + "\n";
-                int rem = _cap - _sb.Length;
-                if (line.Length <= rem) _sb.Append(line);
-                else { _sb.Append(line.Substring(0, rem)); Truncated = true; }
-            }
+            _src = src;
+            _cap = cap;
         }
 
-        public string GetText()
+        public void Run()
         {
-            lock (_lock) { return _sb.ToString(); }
+            byte[] buf = new byte[4096];
+            try
+            {
+                int n;
+                while ((n = _src.Read(buf, 0, buf.Length)) > 0)
+                {
+                    int rem = _cap - (int)_dst.Length;
+                    if (rem > 0)
+                    {
+                        int w = n <= rem ? n : rem;
+                        _dst.Write(buf, 0, w);
+                        if (n > rem) Truncated = true;
+                    }
+                    else
+                    {
+                        Truncated = true;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public byte[] ToArray()
+        {
+            return _dst.ToArray();
         }
     }
 
@@ -76,6 +92,7 @@ public sealed class NoOnePlugin
             {
                 if (pair.Key == "exit_code" || pair.Key == "duration_ms") nestedOutput[pair.Key] = ToLong(pair.Value);
                 else if (pair.Key == "truncated") nestedOutput[pair.Key] = Encoding.UTF8.GetString(pair.Value) == "1";
+                else if (pair.Key == "stdout" || pair.Key == "stderr") nestedOutput[pair.Key] = pair.Value;
                 else nestedOutput[pair.Key] = Encoding.UTF8.GetString(pair.Value);
             }
             return true;
@@ -186,49 +203,57 @@ public sealed class NoOnePlugin
             psi.RedirectStandardError = true;
             psi.CreateNoWindow = true;
 
-            BoundedCollector stdCol = new BoundedCollector(MaxStdoutChars);
-            BoundedCollector errCol = new BoundedCollector(MaxStderrChars);
-
             proc = new Process();
             proc.StartInfo = psi;
-            proc.OutputDataReceived += stdCol.OnData;
-            proc.ErrorDataReceived += errCol.OnData;
 
             if (!proc.Start())
             {
                 SetErr(output, "exec_failed", "failed to start process");
                 return;
             }
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
+            StreamDrain stdDrain = new StreamDrain(proc.StandardOutput.BaseStream, MaxStdoutBytes);
+            StreamDrain errDrain = new StreamDrain(proc.StandardError.BaseStream, MaxStderrBytes);
+            Thread tOut = new Thread(stdDrain.Run);
+            tOut.IsBackground = true;
+            tOut.Start();
+            Thread tErr = new Thread(errDrain.Run);
+            tErr.IsBackground = true;
+            tErr.Start();
 
             bool exited = proc.WaitForExit(timeoutMs);
             if (!exited)
             {
                 try { proc.Kill(); } catch { }
                 try { proc.WaitForExit(1000); } catch { }
+                try { proc.StandardOutput.Close(); } catch { }
+                try { proc.StandardError.Close(); } catch { }
+                tOut.Join(200);
+                tErr.Join(200);
                 PutStr(output, "ok", "0");
                 PutStr(output, "error_code", "exec_timeout");
                 PutStr(output, "error_message", "command exceeded timeout (" + timeoutMs + " ms)");
-                PutStr(output, "stdout", stdCol.GetText());
-                PutStr(output, "stderr", errCol.GetText());
+                output["stdout"] = stdDrain.ToArray();
+                output["stderr"] = errDrain.ToArray();
                 PutStr(output, "cwd", cwd);
                 PutStr(output, "backend", "Diagnostics.Process");
+                PutNativeCharset(output);
                 PutStr(output, "duration_ms", sw.ElapsedMilliseconds.ToString());
-                PutStr(output, "truncated", (stdCol.Truncated || errCol.Truncated) ? "1" : "0");
+                PutStr(output, "truncated", (stdDrain.Truncated || errDrain.Truncated) ? "1" : "0");
                 return;
             }
-            // Flush async event buffers
             proc.WaitForExit();
+            tOut.Join(500);
+            tErr.Join(500);
 
             PutStr(output, "ok", "1");
             PutStr(output, "exit_code", proc.ExitCode.ToString());
-            PutStr(output, "stdout", stdCol.GetText());
-            PutStr(output, "stderr", errCol.GetText());
+            output["stdout"] = stdDrain.ToArray();
+            output["stderr"] = errDrain.ToArray();
             PutStr(output, "cwd", cwd);
             PutStr(output, "backend", "Diagnostics.Process");
+            PutNativeCharset(output);
             PutStr(output, "duration_ms", sw.ElapsedMilliseconds.ToString());
-            PutStr(output, "truncated", (stdCol.Truncated || errCol.Truncated) ? "1" : "0");
+            PutStr(output, "truncated", (stdDrain.Truncated || errDrain.Truncated) ? "1" : "0");
         }
         catch (Exception ex)
         {
@@ -293,6 +318,16 @@ public sealed class NoOnePlugin
         string s = ArgStr(args, key, "").Trim();
         int n;
         return int.TryParse(s, out n) ? n : def;
+    }
+
+    private static void PutNativeCharset(Dictionary<string, byte[]> output)
+    {
+        try
+        {
+            string webName = Encoding.Default.WebName;
+            if (!string.IsNullOrEmpty(webName)) PutStr(output, "charset", webName);
+        }
+        catch { }
     }
 
     private static void PutStr(Dictionary<string, byte[]> output, string key, string val)

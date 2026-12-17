@@ -3,6 +3,7 @@ package webapi_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -24,8 +25,16 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/sessiontest"
 	"noone/internal/javaclass"
-	"noone/internal/secrets"
 )
+
+func generateTestPSK(t *testing.T) []byte {
+	t.Helper()
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return b
+}
 
 func newSiteWithLocalNNEPServer(
 	t *testing.T,
@@ -33,10 +42,7 @@ func newSiteWithLocalNNEPServer(
 	handler func(keys envelope.DerivedKeys, hdr envelope.Header, req map[string][]byte) (map[string][]byte, error),
 ) (string, string) {
 	t.Helper()
-	psk, err := secrets.GeneratePSK()
-	if err != nil {
-		t.Fatalf("GeneratePSK: %v", err)
-	}
+	psk := generateTestPSK(t)
 	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, request map[string]any) map[string]any {
 		req := make(map[string][]byte, len(request))
 		for key, value := range request {
@@ -257,10 +263,7 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 	var receivedClasses []string
 	var receivedSHAs []string
 
-	psk, err := secrets.GeneratePSK()
-	if err != nil {
-		t.Fatalf("GeneratePSK: %v", err)
-	}
+	psk := generateTestPSK(t)
 
 	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
 		switch ntlv.ScalarString(req["op"]) {
@@ -326,8 +329,8 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 		t.Fatalf("reload = %d body=%s", reloadRec.Code, reloadRec.Body.String())
 	}
 
-	// 3. Load diag.sys_info, cmd.exec, net.port_scan, and sys.proc_net -> also randomized *Plugin FQCNs
-	for _, bid := range []string{"diag.sys_info", "cmd.exec", "net.port_scan", "sys.proc_net"} {
+	// 3. Load diag.sys_info, cmd.exec, net.port_scan, sys.proc_net, and net.http_repeater -> also randomized *Plugin FQCNs
+	for _, bid := range []string{"diag.sys_info", "cmd.exec", "net.port_scan", "sys.proc_net", "net.http_repeater"} {
 		rec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/load", map[string]any{"builtin_id": bid})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("load %s = %d body=%s", bid, rec.Code, rec.Body.String())
@@ -336,14 +339,14 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(receivedClasses) != 7 {
-		t.Fatalf("received %d plugin loads, want 7", len(receivedClasses))
+	if len(receivedClasses) != 8 {
+		t.Fatalf("received %d plugin loads, want 8", len(receivedClasses))
 	}
 	for i, cls := range receivedClasses {
 		if !strings.HasSuffix(cls, "Plugin") || !strings.Contains(cls, ".") {
 			t.Fatalf("load[%d] class = %q, want randomized *Plugin FQCN", i, cls)
 		}
-		if cls == "FsManagerPlugin" || cls == "DiagSysInfoPlugin" || cls == "CmdExecPlugin" || cls == "PortScanPlugin" || cls == "ProcNetPlugin" {
+		if cls == "FsManagerPlugin" || cls == "DiagSysInfoPlugin" || cls == "CmdExecPlugin" || cls == "PortScanPlugin" || cls == "ProcNetPlugin" || cls == "HttpRepeaterPlugin" {
 			t.Fatalf("load[%d] retained fixed class name %q", i, cls)
 		}
 	}
@@ -398,10 +401,11 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 			},
 			expectations: []variantExpectation{
 				{pluginID: "diag.sys_info", wantVariant: "java5-universal", wantJavaMajor: 49},
-				{pluginID: "fs.manager", wantVariant: "java11-unix", wantJavaMajor: 55},
+				{pluginID: "fs.manager", wantVariant: "java8-unix", wantJavaMajor: 52},
 				{pluginID: "cmd.exec", wantVariant: "java11-unix", wantJavaMajor: 55},
-				{pluginID: "net.port_scan", wantVariant: "java11-universal", wantJavaMajor: 55},
+				{pluginID: "net.port_scan", wantVariant: "java5-universal", wantJavaMajor: 49},
 				{pluginID: "sys.proc_net", wantVariant: "java11-linux", wantJavaMajor: 55},
+				{pluginID: "net.http_repeater", wantVariant: "java8-universal", wantJavaMajor: 52},
 			},
 		},
 		{
@@ -433,6 +437,7 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 				{pluginID: "cmd.exec", wantVariant: "net8-windows"},
 				{pluginID: "net.port_scan", wantVariant: "net8-universal"},
 				{pluginID: "sys.proc_net", wantVariant: "net8-windows"},
+				{pluginID: "net.http_repeater", wantVariant: "net8-universal"},
 			},
 		},
 		{
@@ -448,8 +453,9 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 				{pluginID: "diag.sys_info", wantVariant: "php53-universal"},
 				{pluginID: "fs.manager", wantVariant: "php80-unix"},
 				{pluginID: "cmd.exec", wantVariant: "php80-unix"},
-				{pluginID: "net.port_scan", wantVariant: "php80-universal"},
+				{pluginID: "net.port_scan", wantVariant: "php53-universal"},
 				{pluginID: "sys.proc_net", wantVariant: "php80-linux"},
+				{pluginID: "net.http_repeater", wantVariant: "php53-universal"},
 			},
 		},
 		{
@@ -465,8 +471,9 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 				{pluginID: "diag.sys_info", wantVariant: "node16-universal"},
 				{pluginID: "fs.manager", wantVariant: "node20-unix"},
 				{pluginID: "cmd.exec", wantVariant: "node20-unix"},
-				{pluginID: "net.port_scan", wantVariant: "node20-universal"},
+				{pluginID: "net.port_scan", wantVariant: "node16-universal"},
 				{pluginID: "sys.proc_net", wantVariant: "node20-linux"},
+				{pluginID: "net.http_repeater", wantVariant: "node16-universal"},
 			},
 		},
 		{
@@ -482,16 +489,14 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 				{pluginID: "diag.sys_info", wantVariant: "asp-universal"},
 				{pluginID: "net.port_scan", wantVariant: "jscript58-windows"},
 				{pluginID: "sys.proc_net", wantVariant: "jscript58-windows"},
+				{pluginID: "net.http_repeater", wantVariant: "asp-universal"},
 			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			psk, err := secrets.GeneratePSK()
-			if err != nil {
-				t.Fatalf("GeneratePSK: %v", err)
-			}
+			psk := generateTestPSK(t)
 			baseID, err := envelope.DefaultSiteBaseID(psk)
 			if err != nil {
 				t.Fatalf("DefaultSiteBaseID: %v", err)

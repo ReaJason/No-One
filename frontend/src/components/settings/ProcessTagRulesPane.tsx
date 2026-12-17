@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Alert02Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
   PencilEdit01Icon,
   PlusSignIcon,
   RefreshIcon,
+  Search01Icon,
   Tag01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -21,6 +23,19 @@ import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n, type I18nKey } from '@/lib/i18n';
+import {
+  PROCESS_SIGNATURES,
+  formatProcessHeuristic,
+  formatSignatureMatchType,
+  identifyProcess,
+  localizedCategoryLabel,
+  localizedCmdKeywordDesc,
+  localizedCmdKeywordName,
+  localizedSignatureDesc,
+  localizedSignatureName,
+  localizedSignatureVendor,
+  signatureCategoryTone,
+} from '@/lib/processSignatures';
 import {
   PROCESS_TAG_CATEGORIES,
   PROCESS_TAG_TONES,
@@ -40,7 +55,11 @@ import { useSyncedProcessTagRules } from '@/lib/windowSync';
 
 const CATEGORY_LABEL_KEYS: Record<ProcessTagCategory, I18nKey> = {
   hids: 'settings.proc_tags_cat_hids',
+  tool: 'settings.proc_tags_cat_tool',
   suspicious: 'settings.proc_tags_cat_suspicious',
+  remote: 'settings.proc_tags_cat_remote',
+  service: 'settings.proc_tags_cat_service',
+  ops: 'settings.proc_tags_cat_ops',
   runtime: 'settings.proc_tags_cat_runtime',
   custom: 'settings.proc_tags_cat_custom',
 };
@@ -53,6 +72,8 @@ const TONE_LABEL_KEYS: Record<ProcessTagTone, I18nKey> = {
   purple: 'settings.proc_tags_tone_purple',
   neutral: 'settings.proc_tags_tone_neutral',
 };
+
+type CategoryFilter = 'all' | ProcessTagCategory;
 
 interface RuleDraft {
   id: string | null;
@@ -78,13 +99,40 @@ function emptyDraft(): RuleDraft {
 }
 
 export const ProcessTagRulesPane: React.FC = () => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { rules, setRules, resetRules } = useSyncedProcessTagRules();
   const [draft, setDraft] = useState<RuleDraft | null>(null);
   const [testInput, setTestInput] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const isDefault = useMemo(() => isDefaultProcessTagRules(rules), [rules]);
   const compiledEnabled = useMemo(() => compileProcessTagRules(rules), [rules]);
+  const enabledCount = useMemo(() => rules.filter((r) => r.enabled).length, [rules]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<ProcessTagCategory, number>();
+    for (const rule of rules) {
+      counts.set(rule.category, (counts.get(rule.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [rules]);
+
+  const filteredRules = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rules.filter((rule) => {
+      if (categoryFilter !== 'all' && rule.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const displayLabel = formatProcessTagRuleLabel(rule, t).toLowerCase();
+      return (
+        displayLabel.includes(q) ||
+        rule.label.toLowerCase().includes(q) ||
+        rule.pattern.toLowerCase().includes(q)
+      );
+    });
+  }, [categoryFilter, rules, searchQuery, t]);
 
   const draftValidation = useMemo(() => {
     if (!draft) return null;
@@ -97,6 +145,12 @@ export const ProcessTagRulesPane: React.FC = () => {
     if (!line) return [];
     return matchProcessTags({ command: line }, compiledEnabled);
   }, [compiledEnabled, testInput]);
+
+  const testIdentification = useMemo(() => {
+    const line = testInput.trim();
+    if (!line) return null;
+    return identifyProcess({ command: line });
+  }, [testInput]);
 
   const draftTestHit = useMemo(() => {
     if (!draft || !testInput.trim() || !draftValidation || !draftValidation.valid) return null;
@@ -185,18 +239,31 @@ export const ProcessTagRulesPane: React.FC = () => {
   function handleResetDefaults() {
     resetRules();
     setDraft(null);
+    setCategoryFilter('all');
+    setSearchQuery('');
     pushToast(t('settings.proc_tags_reset_toast'), 'info');
   }
 
+  const hasTestSignature = Boolean(testIdentification?.signature);
+  const hasTestCmdTools = Boolean(testIdentification && testIdentification.cmdKeywords.length > 0);
+  const hasTestHeuristics = Boolean(testIdentification && testIdentification.heuristics.length > 0);
+
   return (
-    <section data-testid="settings-pane-process_tags" className="flex max-w-[720px] flex-col gap-6">
+    <section data-testid="settings-pane-process_tags" className="flex max-w-[760px] flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
             <ZhHeadingText>{t('settings.tab_process_tags')}</ZhHeadingText>
           </h2>
           <p className="text-xs leading-relaxed text-muted-foreground">
             {t('settings.proc_tags_desc')}
+          </p>
+          <p className="font-mono text-[11px] text-muted-foreground/90">
+            {t('settings.proc_tags_summary', {
+              enabled: enabledCount,
+              total: rules.length,
+              sigs: PROCESS_SIGNATURES.length,
+            })}
           </p>
         </div>
 
@@ -219,8 +286,8 @@ export const ProcessTagRulesPane: React.FC = () => {
         </div>
       </div>
 
-      {/* 实时正则测试栏 */}
-      <div className="flex flex-col gap-2 rounded-xl border border-border/80 bg-muted/25 p-4">
+      {/* 实时指纹与正则测试栏 */}
+      <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-muted/25 p-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">
             {t('settings.proc_tags_tester_title')}
@@ -252,6 +319,91 @@ export const ProcessTagRulesPane: React.FC = () => {
                 <span>{formatProcessTagRuleLabel(rule, t)}</span>
               </Badge>
             ))}
+          </div>
+        )}
+        {testIdentification && (hasTestSignature || hasTestCmdTools || hasTestHeuristics) && (
+          <div
+            className="flex flex-col gap-2 rounded-lg border border-border/70 bg-background/80 p-3 text-xs"
+            data-testid="proc-tags-tester-fingerprint"
+          >
+            {testIdentification.signature && (
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    {t('settings.proc_tags_tester_signature')}
+                  </span>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      'text-[11px] font-medium',
+                      processTagBadgeClass(signatureCategoryTone(testIdentification.signature.cat))
+                    )}
+                  >
+                    {localizedSignatureName(testIdentification.signature, locale)}
+                  </Badge>
+                  <Badge variant="secondary" className="text-[10px]">
+                    {localizedCategoryLabel(testIdentification.signature.cat, locale)}
+                  </Badge>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {localizedSignatureVendor(testIdentification.signature, locale)}
+                  </span>
+                  {testIdentification.matchType && (
+                    <span className="font-mono text-[10px] text-muted-foreground/80">
+                      {formatSignatureMatchType(testIdentification.matchType, t)}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {localizedSignatureDesc(testIdentification.signature, locale)}
+                </p>
+              </div>
+            )}
+
+            {hasTestCmdTools && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {t('settings.proc_tags_tester_cmd_tool')}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {testIdentification.cmdKeywords.map((kw) => (
+                    <Badge
+                      key={kw.name}
+                      variant="outline"
+                      className={cn('text-[11px] font-medium', processTagBadgeClass('warn'))}
+                      title={localizedCmdKeywordDesc(kw, locale)}
+                    >
+                      <span>{localizedCmdKeywordName(kw, locale)}</span>
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {hasTestHeuristics && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-destructive">
+                  {t('settings.proc_tags_tester_heuristics')}
+                </span>
+                <div className="flex flex-col gap-1">
+                  {testIdentification.heuristics.map((flag, idx) => (
+                    <div
+                      key={`${flag.code}-${idx}`}
+                      className={cn(
+                        'flex items-center gap-2 text-[11px]',
+                        flag.severity === 'high' ? 'text-destructive' : 'text-status-warn'
+                      )}
+                    >
+                      <HugeiconsIcon
+                        icon={Alert02Icon}
+                        strokeWidth={2}
+                        className="size-3.5 shrink-0"
+                      />
+                      <span>{formatProcessHeuristic(flag, t)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -426,6 +578,60 @@ export const ProcessTagRulesPane: React.FC = () => {
         </form>
       )}
 
+      {/* 分类筛选与搜索栏 */}
+      {rules.length > 0 && (
+        <div className="flex flex-col gap-3">
+          <div className="relative">
+            <HugeiconsIcon
+              icon={Search01Icon}
+              size={13}
+              strokeWidth={2}
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('settings.proc_tags_search_placeholder')}
+              className="h-8 pl-8 text-xs"
+              data-testid="proc-tags-search-input"
+            />
+          </div>
+
+          <div
+            className="flex flex-wrap items-center gap-2"
+            data-testid="proc-tags-category-filter"
+          >
+            <Button
+              type="button"
+              size="xs"
+              variant={categoryFilter === 'all' ? 'secondary' : 'ghost'}
+              onClick={() => setCategoryFilter('all')}
+              data-testid="proc-tags-cat-filter-all"
+            >
+              <span>{t('settings.proc_tags_cat_all')}</span>
+              <span className="font-mono text-[10px] opacity-75">{rules.length}</span>
+            </Button>
+            {PROCESS_TAG_CATEGORIES.map((cat) => {
+              const count = categoryCounts.get(cat) ?? 0;
+              if (count === 0) return null;
+              return (
+                <Button
+                  key={cat}
+                  type="button"
+                  size="xs"
+                  variant={categoryFilter === cat ? 'secondary' : 'ghost'}
+                  onClick={() => setCategoryFilter(cat)}
+                  data-testid={`proc-tags-cat-filter-${cat}`}
+                >
+                  <span>{t(CATEGORY_LABEL_KEYS[cat])}</span>
+                  <span className="font-mono text-[10px] opacity-75">{count}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 规则清单 */}
       <div className="flex flex-col divide-y divide-border/70 rounded-xl border border-border bg-card">
         {rules.length === 0 ? (
@@ -440,8 +646,23 @@ export const ProcessTagRulesPane: React.FC = () => {
               },
             ]}
           />
+        ) : filteredRules.length === 0 ? (
+          <EmptyState
+            size="row"
+            title={t('settings.proc_tags_filter_empty')}
+            actions={[
+              {
+                label: t('settings.proc_tags_clear_filter'),
+                onClick: () => {
+                  setCategoryFilter('all');
+                  setSearchQuery('');
+                },
+                variant: 'ghost',
+              },
+            ]}
+          />
         ) : (
-          rules.map((rule) => {
+          filteredRules.map((rule) => {
             const displayLabel = formatProcessTagRuleLabel(rule, t);
             return (
               <div

@@ -25,6 +25,24 @@ test('validateEndpointUrl rejects unsupported schemes and malformed URLs', () =>
   for (const invalid of ['ws://', 'wss:///ws', 'http://[invalid']) {
     assert.equal(validateEndpointUrl(invalid), 'invalid', `expected invalid URL error: ${invalid}`);
   }
+  for (const withCreds of [
+    'ws://user:pass@127.0.0.1:8080/ws',
+    'http://admin@127.0.0.1:8080/noone.jsp',
+    'https://:secret@example.local/api',
+    'http://@127.0.0.1/api',
+  ]) {
+    assert.equal(
+      validateEndpointUrl(withCreds),
+      'credentials',
+      `expected credentials error: ${withCreds}`
+    );
+  }
+  for (const withQuery of [
+    'wss://127.0.0.1:8443/ws?gate=1',
+    'http://127.0.0.1:8080/noone.jsp?token=1',
+  ]) {
+    assert.equal(validateEndpointUrl(withQuery), 'query', `expected query error: ${withQuery}`);
+  }
 });
 
 test('isTlsEndpointUrl matches https and wss schemes case-insensitively', () => {

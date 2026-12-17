@@ -43,6 +43,8 @@ public sealed class NoOneConnector
         public object Instance;
         public object LoadContext;
         public int SizeBytes;
+        public string Sha256Hex;
+        public long Hits;
         public LinkedListNode<string> LruNode;
     }
 
@@ -283,7 +285,7 @@ public sealed class NoOneConnector
         if (op == "transport_unstage") return UnstageTransport();
         if (op == "plugin_load") return HandlePluginLoad(req);
         if (op == "plugin_exec") return HandlePluginExec(req);
-        if (op == "plugin_list") return Success(Map().A("plugins", CachedPluginList()).A("cache_mode", AlcType != null ? "collectible_alc" : "appdomain_mem"));
+        if (op == "plugin_list") return HandlePluginList();
         if (op == "plugin_unload")
         {
             return Success(Map().A("unloaded", UnloadPlugins(GetString(req, "plugin_id"))));
@@ -499,14 +501,15 @@ public sealed class NoOneConnector
 
     private Dictionary<string, object> HandleFileAPI(string method, Dictionary<string, object> args)
     {
+        string action = GetString(args, "action");
+        if (action.Length == 0) action = "read";
         string path = GetString(args, "path");
+        if (path.Length == 0 && method == "fs.stat_read" && action == "list") path = Environment.CurrentDirectory;
         if (path.Length == 0) return Error("invalid_argument", "path is required");
         if (!IsAllowedPath(path, GetString(args, "allowed_roots"))) return Error("permission_denied", "path outside allowed_roots");
         try
         {
             path = Path.GetFullPath(path);
-            string action = GetString(args, "action");
-            if (action.Length == 0) action = "read";
             if (method == "fs.stat_read" && (action == "stat" || action == "hash"))
             {
                 FileSystemInfo statInfo = FileSystemEntry(path);
@@ -699,7 +702,43 @@ public sealed class NoOneConnector
         }
         catch (Exception ex) { return Error("exec_failed", DescribeError(ex)); }
         finally { if (ephemeral) DisposeEntry(entry); }
+        if (!ephemeral) System.Threading.Interlocked.Increment(ref entry.Hits);
         return Success(Map().A("data", o).A("plugin_id", entry.Id).A("plugin_ver", entry.Version).A("duration_ms", sw.ElapsedMilliseconds));
+    }
+
+    private Dictionary<string, object> HandlePluginList()
+    {
+        List<object> ids = new List<object>();
+        List<object> details = new List<object>();
+        int totalBytes;
+        lock (_cacheLock)
+        {
+            totalBytes = _cacheBytes;
+            foreach (string key in _lru)
+            {
+                ids.Add(key);
+                PluginEntry item;
+                if (_cache.TryGetValue(key, out item))
+                {
+                    details.Add(Map()
+                        .A("plugin_id", item.Id)
+                        .A("plugin_ver", item.Version)
+                        .A("size", item.SizeBytes)
+                        .A("hits", System.Threading.Interlocked.Read(ref item.Hits))
+                        .A("sha256", item.Sha256Hex ?? ""));
+                }
+            }
+        }
+        return Success(Map()
+            .A("runtime", "dotnet " + Environment.Version)
+            .A("cache_mode", AlcType != null ? "collectible_alc" : "appdomain_mem")
+            .A("cache_count", details.Count)
+            .A("cache_cap", MaxCachedPlugins)
+            .A("cache_bytes", totalBytes)
+            .A("cache_max_bytes", MaxCacheBytes)
+            .A("max_payload_bytes", MaxPayloadBytes)
+            .A("plugins", ids)
+            .A("plugin_details", details));
     }
 
     private string LoadOrFetchPlugin(Dictionary<string, object> req, bool cache, out PluginEntry entry)
@@ -714,6 +753,7 @@ public sealed class NoOneConnector
         if (expected != null && expected.Length > 0 && (expected.Length != 32 || !ConstantTimeEquals(sha, expected))) return "payload sha256 mismatch";
         try { entry = InstantiatePlugin(id, ver, payload, GetString(req, "entry")); }
         catch (Exception ex) { return DescribeError(ex); }
+        entry.Sha256Hex = HexEncode(sha);
         if (!cache) return null;
         List<PluginEntry> dispose = new List<PluginEntry>();
         lock (_cacheLock) PutPlugin(entry, dispose);

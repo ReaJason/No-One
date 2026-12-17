@@ -92,6 +92,8 @@ export function useSiteFormState({
   const endpointError = useMemo(() => {
     const err = validateEndpointUrl(endpoint);
     if (err === 'protocol') return t('modal.endpoint_protocol_error');
+    if (err === 'credentials') return t('modal.endpoint_credentials_error');
+    if (err === 'query') return t('modal.endpoint_query_error');
     if (err === 'invalid') return t('modal.endpoint_invalid_error');
     return '';
   }, [endpoint, t]);
@@ -125,10 +127,7 @@ export function useSiteFormState({
       return [
         {
           id: DEFAULT_GROUP_ID,
-          label: defaultGroupLabel,
           pathLabel: defaultGroupLabel,
-          depth: 1,
-          isDefault: true,
         },
       ];
     }

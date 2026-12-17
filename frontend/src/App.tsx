@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   AppWindowIcon,
   ArrowRight01Icon,
-  Database01Icon,
+  Audit02Icon,
   Key01Icon,
   McpServerIcon,
   RefreshIcon,
@@ -29,18 +29,12 @@ import {
 } from '@/api';
 import { FailedState } from '@/components/empty/FailedState';
 import { GroupModal } from '@/components/GroupModal';
-import { HomeView } from '@/components/HomeView';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
-import { LocalDataView } from '@/components/LocalDataView';
-import { MCPView } from '@/components/MCPView';
 import { QuickSwitcher } from '@/components/QuickSwitcher';
-import { SettingsView, type SettingsTab } from '@/components/SettingsView';
+import { MobileSidebarAutoClose, RouteErrorBoundary } from '@/components/RouteErrorBoundary';
 import { SiteGroupTree } from '@/components/SiteGroupTree';
-import { SiteWorkspaceWindow } from '@/components/SiteWorkspaceWindow';
-import { SitesView } from '@/components/SitesView';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
-import { TrafficProfilesView } from '@/components/TrafficProfilesView';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -91,6 +85,8 @@ import {
   type SiteGroupTreeNode,
 } from '@/lib/siteGroups';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { buildHubRouteUrl, parseHubRoute, type HubTab } from '@/lib/hubRoute';
+import { isSettingsTab, type SettingsTab } from '@/lib/settingsTabs';
 import {
   openSiteInNewTab,
   openSiteManagementWindow,
@@ -108,6 +104,49 @@ import {
 } from '@/types';
 
 const EXPANDED_GROUPS_KEY = 'noone-expanded-groups';
+
+const loadHomeView = () => import('@/components/HomeView');
+const HomeView = lazy(() => loadHomeView().then((module) => ({ default: module.HomeView })));
+const SitesView = lazy(() =>
+  import('@/components/SitesView').then((module) => ({ default: module.SitesView }))
+);
+const TrafficProfilesView = lazy(() =>
+  import('@/components/TrafficProfilesView').then((module) => ({
+    default: module.TrafficProfilesView,
+  }))
+);
+const MCPView = lazy(() =>
+  import('@/components/MCPView').then((module) => ({ default: module.MCPView }))
+);
+const LocalDataView = lazy(() =>
+  import('@/components/LocalDataView').then((module) => ({ default: module.LocalDataView }))
+);
+const SettingsView = lazy(() =>
+  import('@/components/SettingsView').then((module) => ({ default: module.SettingsView }))
+);
+const SiteWorkspaceWindow = lazy(() =>
+  import('@/components/SiteWorkspaceWindow').then((module) => ({
+    default: module.SiteWorkspaceWindow,
+  }))
+);
+
+function HubViewLoading() {
+  return (
+    <div className="flex flex-1 flex-col gap-4" aria-hidden="true">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-24 w-full rounded-2xl" />
+      <Skeleton className="h-64 w-full rounded-2xl" />
+    </div>
+  );
+}
+
+function RouteLoading() {
+  return (
+    <div className="flex min-h-screen items-center justify-center" aria-hidden="true">
+      <Spinner />
+    </div>
+  );
+}
 
 function loadExpandedGroups(): Set<string> {
   try {
@@ -131,7 +170,7 @@ function saveExpandedGroups(ids: Set<string>) {
   }
 }
 
-export type HubTab = 'home' | 'sites' | 'traffic-profiles' | 'mcp' | 'local' | 'settings';
+export type { HubTab };
 
 function parseSiteRoute(pathname: string): string | null {
   const match = pathname.match(/^\/sites\/([^/]+)\/?$/);
@@ -219,9 +258,7 @@ function DevSessionFooterControl({
             data-sidebar-lamp-text="true"
             className="min-w-0 truncate tabular-nums group-data-[collapsible=icon]:hidden"
           >
-            {apiHost
-              ? t('auth.dev_footer_label', { host: apiHost })
-              : t('auth.dev_footer_fallback')}
+            {apiHost ? `DEV ${apiHost}` : 'DEV'}
           </span>
         </button>
       </TooltipLabel>
@@ -290,25 +327,6 @@ function DevSessionFooterControl({
   );
 }
 
-function parseInitialHubRoute(): { tab: HubTab; settingsTab?: SettingsTab } {
-  const params = new URLSearchParams(window.location.search);
-  const rawTab = params.get('tab');
-  const rawSettingsTab = params.get('settingsTab');
-  const validSettingsTab: SettingsTab | undefined =
-    rawSettingsTab === 'appearance' ||
-    rawSettingsTab === 'transfers' ||
-    rawSettingsTab === 'process_tags' ||
-    rawSettingsTab === 'portscan' ||
-    rawSettingsTab === 'workspace' ||
-    rawSettingsTab === 'about'
-      ? rawSettingsTab
-      : undefined;
-  if (rawTab === 'settings') {
-    return { tab: 'settings', settingsTab: validSettingsTab };
-  }
-  return { tab: 'home' };
-}
-
 function MainControlWindow({
   onUnauthorized,
   onLeaveDevSession,
@@ -316,14 +334,15 @@ function MainControlWindow({
   onUnauthorized?: () => void;
   onLeaveDevSession?: () => void;
 }) {
-  const initialHubRoute = useRef(parseInitialHubRoute());
+  const initialHubRoute = useRef(parseHubRoute(window.location.search));
   const [tab, setTab] = useState<HubTab>(initialHubRoute.current.tab);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(
-    initialHubRoute.current.settingsTab
-  );
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialHubRoute.current.settingsTab);
   const [sites, setSites] = useState<Site[]>([]);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(
+    initialHubRoute.current.groupId
+  );
+  const initialGroupExpandedRef = useRef(false);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(loadExpandedGroups);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<SiteGroup | null>(null);
@@ -339,12 +358,21 @@ function MainControlWindow({
   const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set());
   const [quickOpen, setQuickOpen] = useState(false);
   const [pendingCreateSite, setPendingCreateSite] = useState(false);
+  const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
+    query: string;
+    nonce: number;
+  } | null>(null);
   const [windowsMenuOpen, setWindowsMenuOpen] = useState(false);
+  const isMacPlatform = useMemo(
+    () =>
+      typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent),
+    []
+  );
   const pingNonceRef = useRef(0);
   const pingRepliesRef = useRef<Set<string>>(new Set());
   const pingTimerRef = useRef<number | null>(null);
   const desktopModeRef = useRef(false);
-  const lastFocusRefreshAtRef = useRef(0);
+  const lastRefreshAtRef = useRef(0);
 
   const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
   const { appearance, updateAppearance, resetAppearance } = useSyncedAppearance(resolvedDark);
@@ -410,12 +438,20 @@ function MainControlWindow({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [switchHubTab]);
 
+  const refreshSeqRef = useRef(0);
+
   const refreshAll = useCallback(async (broadcastSiteId?: string) => {
+    const seq = ++refreshSeqRef.current;
     const [sRes, gRes, wRes] = await Promise.all([
       api.listSites(true),
       api.listGroups(),
       api.getWorkspace(),
     ]);
+    if (broadcastSiteId !== undefined) {
+      postSyncMessage({ type: 'sites-changed', siteId: broadcastSiteId || undefined });
+    }
+    if (seq !== refreshSeqRef.current) return;
+    lastRefreshAtRef.current = Date.now();
     const nextSites = sRes.sites || [];
     const nextGroups = gRes.groups || [];
     setSites(nextSites);
@@ -437,9 +473,6 @@ function MainControlWindow({
         return changed ? next : prev;
       });
     }
-    if (broadcastSiteId !== undefined) {
-      postSyncMessage({ type: 'sites-changed', siteId: broadcastSiteId || undefined });
-    }
   }, []);
 
   const refreshDesktopWindows = useCallback(async () => {
@@ -458,6 +491,25 @@ function MainControlWindow({
       setTab('home');
     }
   }, [tab, selectedGroupId]);
+
+  useEffect(() => {
+    const nextUrl = buildHubRouteUrl(
+      {
+        tab,
+        groupId: tab === 'sites' ? selectedGroupId : null,
+        settingsTab,
+      },
+      { hash: window.location.hash }
+    );
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentUrl !== nextUrl) {
+      try {
+        window.history.replaceState(null, '', nextUrl);
+      } catch {
+        // ignore history API errors
+      }
+    }
+  }, [tab, selectedGroupId, settingsTab]);
 
   const initialError: AppError | null = useMemo(
     () => (initialErrorRaw ? classifyError(initialErrorRaw, locale) : null),
@@ -491,6 +543,9 @@ function MainControlWindow({
   useDocumentTitleWithNotifications('NoOne');
 
   useEffect(() => {
+    if (initialHubRoute.current.tab === 'home') {
+      loadHomeView().catch(() => {});
+    }
     void loadInitialWorkspace(false);
     postSyncMessage({ type: 'site-window-query' });
   }, [loadInitialWorkspace]);
@@ -518,14 +573,7 @@ function MainControlWindow({
       } else if (msg.type === 'navigate-control-hub') {
         setWindowsMenuOpen(false);
         setTab(msg.tab);
-        if (
-          msg.settingsTab === 'appearance' ||
-          msg.settingsTab === 'transfers' ||
-          msg.settingsTab === 'process_tags' ||
-          msg.settingsTab === 'portscan' ||
-          msg.settingsTab === 'workspace' ||
-          msg.settingsTab === 'about'
-        ) {
+        if (isSettingsTab(msg.settingsTab)) {
           setSettingsTab(msg.settingsTab);
         }
       } else if (msg.type === 'site-window-bye' || msg.type === 'site-deleted') {
@@ -541,18 +589,21 @@ function MainControlWindow({
       }
     });
 
+    const refreshIfStale = () => {
+      if (Date.now() - lastRefreshAtRef.current < 500) return;
+      refreshAll().catch(() => {});
+    };
     const onWindowsChanged = () => {
       void refreshDesktopWindows();
+      refreshAll().catch(() => {});
     };
     const onFocus = () => {
-      const now = Date.now();
-      if (now - lastFocusRefreshAtRef.current < 3000) return;
-      lastFocusRefreshAtRef.current = now;
-      refreshAll().catch(() => {});
+      refreshIfStale();
       probeBrowserSiteWindows();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
+        refreshIfStale();
         probeBrowserSiteWindows();
       }
     };
@@ -636,6 +687,29 @@ function MainControlWindow({
       });
     },
     []
+  );
+
+  useEffect(() => {
+    if (initialGroupExpandedRef.current || groups.length === 0) return;
+    initialGroupExpandedRef.current = true;
+    const initialGroupId = initialHubRoute.current.groupId;
+    if (initialGroupId && groups.some((g) => g.id === initialGroupId)) {
+      expandGroupAncestors(initialGroupId, groups);
+    }
+  }, [groups, expandGroupAncestors]);
+
+  const handleSelectGroup = useCallback(
+    (groupId: string | null) => {
+      if (groupId) {
+        switchHubTab('sites');
+        setSelectedGroupId(groupId);
+        expandGroupAncestors(groupId, groups);
+      } else {
+        switchHubTab('home');
+        setSelectedGroupId(null);
+      }
+    },
+    [switchHubTab, expandGroupAncestors, groups]
   );
 
   const handleOpenCreateGroup = useCallback((parentId?: string | null) => {
@@ -750,6 +824,7 @@ function MainControlWindow({
 
   return (
     <SidebarProvider>
+      <MobileSidebarAutoClose watchKey={`${tab}:${selectedGroupId ?? ''}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
           {!isDesktopWindow && (
@@ -821,7 +896,7 @@ function MainControlWindow({
                     data-testid="nav-local"
                     onClick={() => switchHubTab('local')}
                   >
-                    <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
+                    <HugeiconsIcon icon={Audit02Icon} strokeWidth={2} />
                     <span>{t('nav.local_data')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -928,7 +1003,7 @@ function MainControlWindow({
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-3.5" />
               <span className="hidden sm:inline">{t('nav.search')}</span>
               <span className="hidden font-mono text-[10px] text-muted-foreground sm:inline">
-                ⌘K
+                {isMacPlatform ? '⌘K' : 'Ctrl+K'}
               </span>
             </Button>
 
@@ -1047,7 +1122,7 @@ function MainControlWindow({
                 </div>
               </div>
             </div>
-          ) : initialError ? (
+          ) : initialError && tab !== 'settings' ? (
             <FailedState
               size="page"
               error={initialError}
@@ -1066,89 +1141,92 @@ function MainControlWindow({
                 isSettingsView && 'min-h-0 overflow-hidden'
               )}
             >
-              {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
-                <HomeView
-                  sites={sites}
-                  groups={groups}
-                  openSiteIds={openSiteIds}
-                  mcpStatus={mcpStatus}
-                  mcpHost={mcpHost}
-                  autoOpenCreateSite={pendingCreateSite}
-                  onConsumeAutoOpenCreateSite={() => setPendingCreateSite(false)}
-                  onEnterSite={handleEnterSite}
-                  onRefresh={refreshAll}
-                  onSelectGroup={(gid) => {
-                    if (gid) {
-                      switchHubTab('sites');
-                      setSelectedGroupId(gid);
-                      expandGroupAncestors(gid, groups);
-                    } else {
-                      switchHubTab('home');
-                      setSelectedGroupId(null);
-                    }
-                  }}
-                  onCreateGroup={handleOpenCreateGroup}
-                  onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                  onOpenMcpAccess={() => switchHubTab('mcp')}
-                  onOpenLocalData={() => switchHubTab('local')}
-                  onOpenQuickSwitcher={() => setQuickOpen(true)}
-                />
-              )}
-              {tab === 'sites' && selectedGroupId && (
-                <SitesView
-                  sites={sites}
-                  groups={groups}
-                  selectedGroupId={selectedGroupId}
-                  openSiteIds={openSiteIds}
-                  onSelectGroup={(gid) => {
-                    if (gid) {
-                      switchHubTab('sites');
-                      setSelectedGroupId(gid);
-                      expandGroupAncestors(gid, groups);
-                    } else {
-                      switchHubTab('home');
-                      setSelectedGroupId(null);
-                    }
-                  }}
-                  onCreateGroup={handleOpenCreateGroup}
-                  onEnterSite={handleEnterSite}
-                  onRefresh={refreshAll}
-                  onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                />
-              )}
-              {tab === 'traffic-profiles' && (
-                <TrafficProfilesView sites={sites} onRefreshSites={() => refreshAll()} />
-              )}
-              {tab === 'mcp' && (
-                <MCPView
-                  sites={sites}
-                  initialStatus={workspace?.mcp_status}
-                  onRefreshSites={() => refreshAll()}
-                  onCreateSite={() => {
-                    setPendingCreateSite(true);
-                    switchHubTab('home');
-                    setSelectedGroupId(null);
-                  }}
-                />
-              )}
-              {tab === 'local' && <LocalDataView sites={sites} />}
-              {tab === 'settings' && (
-                <SettingsView
-                  themeMode={themeMode}
-                  resolvedDark={resolvedDark}
-                  onChangeTheme={setThemeMode}
-                  appearance={appearance}
-                  onUpdateAppearance={updateAppearance}
-                  onResetAppearance={resetAppearance}
-                  workspace={workspace}
-                  sessionSource={sessionSource}
-                  mcpHost={mcpHost}
-                  onOpenMcpAccess={() => switchHubTab('mcp')}
-                  onOpenLocalData={() => switchHubTab('local')}
-                  onRefreshWorkspace={() => refreshAll()}
-                  initialTab={settingsTab}
-                />
-              )}
+              <RouteErrorBoundary
+                resetKey={`${tab}:${selectedGroupId ?? ''}`}
+                onGoHome={() => {
+                  switchHubTab('home');
+                  setSelectedGroupId(null);
+                }}
+              >
+                <Suspense fallback={<HubViewLoading />}>
+                  {(tab === 'home' || (tab === 'sites' && !selectedGroupId)) && (
+                    <HomeView
+                      sites={sites}
+                      groups={groups}
+                      openSiteIds={openSiteIds}
+                      mcpStatus={mcpStatus}
+                      mcpHost={mcpHost}
+                      autoOpenCreateSite={pendingCreateSite}
+                      onConsumeAutoOpenCreateSite={() => setPendingCreateSite(false)}
+                      initialSearchQuery={pendingGlobalSearch?.query}
+                      searchQuerySyncNonce={pendingGlobalSearch?.nonce ?? 0}
+                      onEnterSite={handleEnterSite}
+                      onRefresh={refreshAll}
+                      onSelectGroup={handleSelectGroup}
+                      onCreateGroup={handleOpenCreateGroup}
+                      onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                      onOpenProxyPresetsSettings={() => {
+                        setSettingsTab('proxy_presets');
+                        switchHubTab('settings');
+                      }}
+                      onOpenMcpAccess={() => switchHubTab('mcp')}
+                    />
+                  )}
+                  {tab === 'sites' && selectedGroupId && (
+                    <SitesView
+                      sites={sites}
+                      groups={groups}
+                      selectedGroupId={selectedGroupId}
+                      openSiteIds={openSiteIds}
+                      onSelectGroup={handleSelectGroup}
+                      onSearchAllSites={(query) => {
+                        setPendingGlobalSearch({ query, nonce: Date.now() });
+                        switchHubTab('home');
+                        setSelectedGroupId(null);
+                      }}
+                      onCreateGroup={handleOpenCreateGroup}
+                      onEnterSite={handleEnterSite}
+                      onRefresh={refreshAll}
+                      onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                      onOpenProxyPresetsSettings={() => {
+                        setSettingsTab('proxy_presets');
+                        switchHubTab('settings');
+                      }}
+                    />
+                  )}
+                  {tab === 'traffic-profiles' && (
+                    <TrafficProfilesView sites={sites} onRefreshSites={() => refreshAll()} />
+                  )}
+                  {tab === 'mcp' && (
+                    <MCPView
+                      sites={sites}
+                      initialStatus={workspace?.mcp_status}
+                      onRefreshSites={() => refreshAll()}
+                      onCreateSite={() => {
+                        setPendingCreateSite(true);
+                        switchHubTab('home');
+                        setSelectedGroupId(null);
+                      }}
+                    />
+                  )}
+                  {tab === 'local' && <LocalDataView sites={sites} />}
+                  {tab === 'settings' && (
+                    <SettingsView
+                      themeMode={themeMode}
+                      resolvedDark={resolvedDark}
+                      onChangeTheme={setThemeMode}
+                      appearance={appearance}
+                      onUpdateAppearance={updateAppearance}
+                      onResetAppearance={resetAppearance}
+                      workspace={workspace}
+                      sessionSource={sessionSource}
+                      onRefreshWorkspace={() => refreshAll()}
+                      activeTab={settingsTab}
+                      onChangeTab={setSettingsTab}
+                    />
+                  )}
+                </Suspense>
+              </RouteErrorBoundary>
             </div>
           )}
         </div>
@@ -1234,11 +1312,7 @@ function MainControlWindow({
         groups={groups}
         openSiteIds={openSiteIds}
         onEnterSite={handleEnterSite}
-        onSelectGroup={(gid) => {
-          switchHubTab('sites');
-          setSelectedGroupId(gid);
-          expandGroupAncestors(gid, groups);
-        }}
+        onSelectGroup={handleSelectGroup}
         onSwitchHubTab={switchHubTab}
       />
       <Toaster />
@@ -1435,8 +1509,7 @@ function SessionTokenGuide({
           <div className="flex flex-col gap-2">
             <span className="font-medium text-foreground">{t('auth.option2_title')}</span>
             <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] text-foreground">
-              ./bin/noone-desktop -headless -secret-mode file -workspace /tmp/noone-ws -static-dir
-              frontend/dist
+              ./bin/noone-desktop -headless -workspace /tmp/noone-ws -static-dir frontend/dist
             </pre>
             <p className="text-muted-foreground">{t('auth.option2_desc')}</p>
           </div>
@@ -1496,7 +1569,18 @@ export default function App() {
 
   const siteId = parseSiteRoute(window.location.pathname);
   if (siteId) {
-    return <SiteWorkspaceWindow siteId={siteId} />;
+    return (
+      <RouteErrorBoundary
+        resetKey={`site:${siteId}`}
+        onGoHome={() => {
+          window.location.assign('/');
+        }}
+      >
+        <Suspense fallback={<RouteLoading />}>
+          <SiteWorkspaceWindow siteId={siteId} />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
   }
   return (
     <MainControlWindow

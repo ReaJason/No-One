@@ -215,7 +215,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			PluginID: "cmd.exec", Version: "1.0.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string"},"shell":{"type":"string"},"encoding":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
 		},
 		{
 			PluginID: "net.port_scan", Version: "1.0.0",
@@ -228,6 +228,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"mode":{"type":"string","enum":["all","proc","net"]},"timeout_ms":{"type":"integer"}}}`,
+		},
+		{
+			PluginID: "net.http_repeater", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
 		},
 	}
 	for _, entry := range builtins {
@@ -370,7 +376,7 @@ func ComputeCausalAuditHash(prevHash, traceID, createdAt, actorType, clientID, a
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Store) AppendCausalAudit(ctx context.Context, entry CausalAuditEntry) (*CausalAuditEntry, error) {
+func appendCausalAuditTx(ctx context.Context, tx *sql.Tx, entry CausalAuditEntry) (*CausalAuditEntry, error) {
 	if entry.Stage == "" {
 		entry.Stage = "endpoint_exec"
 	}
@@ -383,15 +389,9 @@ func (s *Store) AppendCausalAudit(ctx context.Context, entry CausalAuditEntry) (
 	}
 	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	prevHash := GenesisAuditHash
 	var lastHash string
-	err = tx.QueryRowContext(ctx, `SELECT curr_hash FROM causal_audit_logs ORDER BY seq_id DESC LIMIT 1`).Scan(&lastHash)
+	err := tx.QueryRowContext(ctx, `SELECT curr_hash FROM causal_audit_logs ORDER BY seq_id DESC LIMIT 1`).Scan(&lastHash)
 	if err == nil && lastHash != "" {
 		prevHash = lastHash
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -417,10 +417,24 @@ func (s *Store) AppendCausalAudit(ctx context.Context, entry CausalAuditEntry) (
 		return nil, err
 	}
 	entry.SeqID, _ = res.LastInsertId()
+	return &entry, nil
+}
+
+func (s *Store) AppendCausalAudit(ctx context.Context, entry CausalAuditEntry) (*CausalAuditEntry, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	out, err := appendCausalAuditTx(ctx, tx, entry)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &entry, nil
+	return out, nil
 }
 
 func (s *Store) ListCausalAuditLogs(ctx context.Context, limit int) ([]CausalAuditEntry, error) {

@@ -75,22 +75,27 @@ export const FailedState: React.FC<FailedStateProps> = ({
         : ([actionList[0], actionList[1]] as const);
 
   const iconName = isOfflineError(error) ? 'offline' : 'alert';
+  const steps = error.nextSteps.slice(0, 3);
+  const description = [error.summary, reassurance].filter(Boolean).join(' ');
 
   if (size !== 'page') {
     return (
       <EmptyState
         size={size}
         title={title}
+        description={description || undefined}
         icon={{ name: iconName, tone: 'accent' }}
         actions={actions}
         className={className}
         data-testid={testId}
-      />
+      >
+        {size === 'card' && steps.length > 0 && (
+          <p className="mt-1 text-xs/relaxed text-muted-foreground">{steps[0]}</p>
+        )}
+        <ErrorDetailsDisclosure error={error} className="mt-2" />
+      </EmptyState>
     );
   }
-
-  const steps = error.nextSteps.slice(0, 3);
-  const description = [error.summary, reassurance].filter(Boolean).join(' ');
 
   return (
     <EmptyState

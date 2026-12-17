@@ -8,14 +8,19 @@ import {
   formatErrorHint,
   type AppError,
 } from '@/api';
-import { getParentRemotePath, getRemoteBaseName } from '@/components/file-manager/pathUtils';
-import { pushNotification } from '@/components/ui/notifications';
+import {
+  fmtSize,
+  getParentRemotePath,
+  getRemoteBaseName,
+} from '@/components/file-manager/pathUtils';
+import { dismissNotificationFromScreen, pushNotification } from '@/components/ui/notifications';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n, type LocaleMode, type TranslateFn } from '@/lib/i18n';
 import {
   DEFAULT_TRANSFER_SETTINGS,
   TRANSFER_SETTINGS_STORAGE_KEY,
   chunkSizeBytesFromKiB,
+  clampChunkMaxRetries,
   effectiveChecksumAlgorithm,
   loadTransferSettings,
   normalizeTransferSettings,
@@ -148,7 +153,7 @@ export interface SiteTransfersController {
     overrideSettings?: FileTransferSettings;
   }) => Promise<FileTransferTask | null>;
   cancelTask: (taskId: string) => Promise<void>;
-  retryTask: (taskId: string, useCurrentSettings?: boolean) => Promise<void>;
+  retryTask: (taskId: string, useCurrentSettings?: boolean, restart?: boolean) => Promise<void>;
   deleteTask: (taskId: string) => Promise<void>;
   clearFinished: () => Promise<void>;
   exportArtifact: (task: FileTransferTask, autoTrigger?: boolean) => Promise<void>;
@@ -271,9 +276,9 @@ export function useSiteTransfers(
     [siteId, t]
   );
 
-  const retryTaskRef = useRef<(taskId: string, useCurrentSettings?: boolean) => Promise<void>>(
-    async () => {}
-  );
+  const retryTaskRef = useRef<
+    (taskId: string, useCurrentSettings?: boolean, restart?: boolean) => Promise<void>
+  >(async () => {});
 
   const shouldUseNotification = useCallback(() => {
     const hidden = typeof document !== 'undefined' && document.hidden;
@@ -331,9 +336,9 @@ export function useSiteTransfers(
         }
         if (task.can_retry) {
           actions.push({
-            label: t('xfer.action_retry'),
+            label: task.resumable ? t('xfer.action_resume') : t('xfer.action_retry'),
             primary: true,
-            onClick: () => void retryTaskRef.current(task.id, true),
+            onClick: () => void retryTaskRef.current(task.id, true, false),
           });
         }
         pushNotification({
@@ -452,6 +457,7 @@ export function useSiteTransfers(
       }
 
       if (task.status === 'completed') {
+        dismissNotificationFromScreen(`xfer-failed-${task.id}`);
         if (task.direction === 'upload') {
           emitSingleUploadFinishedToast(task);
           return;
@@ -689,6 +695,7 @@ export function useSiteTransfers(
 
       const activeSettings = options?.overrideSettings || settingsRef.current;
       const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
+      const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
       const checksumAlgorithm = effectiveChecksumAlgorithm(activeSettings);
 
       const batchId = eligibleItems.length > 1 ? `batch-${Date.now()}-${Math.random()}` : '';
@@ -715,6 +722,7 @@ export function useSiteTransfers(
               createParents: activeSettings.createParents,
               overwrite: item.overwrite ?? true,
               chunkSize,
+              chunkMaxRetries,
               checksumAlgorithm,
               verifyChecksum: activeSettings.verifyChecksum,
             }
@@ -786,6 +794,7 @@ export function useSiteTransfers(
       if (!siteId) return null;
       const activeSettings = params.overrideSettings || settingsRef.current;
       const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
+      const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
       const checksumAlgorithm = effectiveChecksumAlgorithm(activeSettings);
 
       try {
@@ -794,6 +803,7 @@ export function useSiteTransfers(
           destination: params.destination,
           save_as: params.saveAs,
           chunk_size: chunkSize,
+          chunk_max_retries: chunkMaxRetries,
           checksum_algorithm: checksumAlgorithm,
           verify_checksum: activeSettings.verifyChecksum,
         });
@@ -832,31 +842,40 @@ export function useSiteTransfers(
   );
 
   const retryTask = useCallback(
-    async (taskId: string, useCurrentSettings = true) => {
+    async (taskId: string, useCurrentSettings = true, restart = false) => {
       if (!siteId) return;
       const activeSettings = settingsRef.current;
       const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
+      const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
       const checksumAlgorithm = effectiveChecksumAlgorithm(activeSettings);
+      const payload = useCurrentSettings
+        ? {
+            chunk_size: chunkSize,
+            chunk_max_retries: chunkMaxRetries,
+            checksum_algorithm: checksumAlgorithm,
+            verify_checksum: activeSettings.verifyChecksum,
+            ...(restart ? { restart: true } : {}),
+          }
+        : restart
+          ? { restart: true }
+          : undefined;
       try {
-        const { transfer } = await api.retryFileTransfer(
-          siteId,
-          taskId,
-          useCurrentSettings
-            ? {
-                chunk_size: chunkSize,
-                checksum_algorithm: checksumAlgorithm,
-                verify_checksum: activeSettings.verifyChecksum,
-              }
-            : undefined
-        );
+        const { transfer } = await api.retryFileTransfer(siteId, taskId, payload);
+        dismissNotificationFromScreen(`xfer-failed-${taskId}`);
         localEnqueuedRef.current.add(transfer.id);
         prevStatusRef.current.set(transfer.id, 'queued');
         autoExportedRef.current.delete(transfer.id);
         releaseStoredAutoExport(transfer.id);
+        const resumedOffset = transfer.resume_offset || 0;
         pushToast(
-          t('xfer.toast_transfer_retried_short', {
-            name: transfer.file_name,
-          }),
+          !restart && resumedOffset > 0
+            ? t('xfer.toast_transfer_resumed_short', {
+                name: transfer.file_name,
+                offset: fmtSize(resumedOffset, false),
+              })
+            : t('xfer.toast_transfer_retried_short', {
+                name: transfer.file_name,
+              }),
           'info'
         );
         postSyncMessage({ type: 'transfers-changed', siteId });
@@ -875,6 +894,7 @@ export function useSiteTransfers(
       if (!siteId) return;
       try {
         await api.deleteFileTransfer(siteId, taskId);
+        dismissNotificationFromScreen(`xfer-failed-${taskId}`);
         prevStatusRef.current.delete(taskId);
         localEnqueuedRef.current.delete(taskId);
         autoExportedRef.current.delete(taskId);

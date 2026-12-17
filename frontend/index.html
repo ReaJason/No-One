@@ -18,7 +18,29 @@
           document.documentElement.classList.toggle('dark', isDark);
           document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
           const savedLocale = localStorage.getItem('noone-locale');
-          document.documentElement.lang = savedLocale === 'zh' ? 'zh-CN' : 'en';
+          const localePref =
+            savedLocale === 'en' || savedLocale === 'zh' || savedLocale === 'system'
+              ? savedLocale
+              : 'system';
+          let resolvedLocale = localePref;
+          if (localePref === 'system') {
+            resolvedLocale = 'en';
+            const langs =
+              Array.isArray(navigator.languages) && navigator.languages.length > 0
+                ? navigator.languages
+                : navigator.language
+                  ? [navigator.language]
+                  : [];
+            for (const tag of langs) {
+              if (typeof tag !== 'string') continue;
+              const primary = tag.trim().toLowerCase().split(/[-_]/)[0];
+              if (primary === 'zh' || primary === 'en') {
+                resolvedLocale = primary;
+                break;
+              }
+            }
+          }
+          document.documentElement.lang = resolvedLocale === 'zh' ? 'zh-CN' : 'en';
           const rawApp = localStorage.getItem('noone-appearance-settings');
           if (rawApp) {
             const app = JSON.parse(rawApp);
@@ -38,13 +60,13 @@
                 typeof v === 'string' ? v.replace(/["'\\;{}<>]/g, '').trim() : '';
               const uiFont = clean(app.interfaceFont);
               if (uiFont && uiFont !== 'system') {
+                const uiFontFallback =
+                  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
                 document.documentElement.style.setProperty(
                   '--noone-ui-font',
                   uiFont === 'IBM Plex Sans'
-                    ? "'IBM Plex Sans Variable', 'IBM Plex Sans', sans-serif"
-                    : '"' +
-                        uiFont +
-                        '", \'IBM Plex Sans Variable\', -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+                    ? "'IBM Plex Sans Variable', 'IBM Plex Sans', " + uiFontFallback
+                    : '"' + uiFont + "\", 'IBM Plex Sans Variable', " + uiFontFallback
                 );
               }
               const monoFont = clean(app.monoFont);

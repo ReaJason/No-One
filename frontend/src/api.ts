@@ -9,19 +9,21 @@ import {
   type ErrorCategory,
   type ErrorInput,
   type ErrorLike,
-} from '@/lib/errors';
-import { getRemoteBaseName } from '@/components/file-manager/pathUtils';
-import { getCurrentLocale, type LocaleMode } from '@/lib/i18n';
-import { saveBlobWithPicker } from '@/lib/saveFile';
+} from './lib/errors.ts';
+import { getRemoteBaseName } from './components/file-manager/pathUtils.ts';
+import { getCurrentLocale, type LocaleMode } from './lib/locale.ts';
+import { saveBlobWithPicker } from './lib/saveFile.ts';
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
   ActivityExportFormat,
   ActivityExportResult,
+  ActivityFilterParams,
   ActivityListParams,
   ActivityListResponse,
   CheckConnectionResult,
   ChecksumAlgorithm,
+  CmdExecHistoryEntry,
   CmdExecRequest,
   CmdExecResponse,
   CollectionRun,
@@ -41,6 +43,10 @@ import type {
   FsUploadResponse,
   FsWriteResponse,
   GeneratedScript,
+  HttpRepeaterHistoryRecord,
+  HttpRepeaterPreviewResponse,
+  HttpRepeaterSendRequest,
+  HttpRepeaterSendResponse,
   IssuedMCPKey,
   JavaGenOptions,
   JavaGenStatus,
@@ -180,10 +186,11 @@ export function isDesktopSession(): boolean {
 }
 
 function getSessionToken(): string {
-  const meta = document.querySelector('meta[name="noone-token"]');
+  const meta =
+    typeof document !== 'undefined' ? document.querySelector('meta[name="noone-token"]') : null;
   return (
     meta?.getAttribute('content')?.trim() ||
-    window.__NOONE__?.token?.trim() ||
+    (typeof window !== 'undefined' ? window.__NOONE__?.token?.trim() : '') ||
     readDevBrowserSessionToken()
   );
 }
@@ -196,7 +203,7 @@ export function apiURL(path: string): string {
   if (!path.startsWith('/api/')) {
     throw new Error(`Invalid API path: ${path}`);
   }
-  const base = window.__NOONE__?.apiBaseURL || '';
+  const base = typeof window !== 'undefined' ? window.__NOONE__?.apiBaseURL || '' : '';
   return `${base}${path}`;
 }
 
@@ -244,6 +251,10 @@ function buildActivityQuery(params?: ActivityListParams): URLSearchParams {
   return q;
 }
 
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return req<T>(path, init);
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getSessionToken();
   const headers = new Headers(init?.headers);
@@ -259,10 +270,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const text = await res.text();
   let data: any = {};
+  let jsonParseFailed = false;
   if (text) {
     try {
       data = JSON.parse(text);
     } catch {
+      jsonParseFailed = true;
       data = { error_message: text };
     }
   }
@@ -272,6 +285,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       data.error_message || `HTTP ${res.status}`,
       res.status
     );
+  }
+  if (jsonParseFailed) {
+    throw new ApiError('invalid_json', `Unexpected non-JSON response from ${path}`, res.status);
   }
   return data as T;
 }
@@ -334,7 +350,7 @@ export const api = {
   },
   exportActivity: async (
     format: ActivityExportFormat,
-    params?: Omit<ActivityListParams, 'limit' | 'page' | 'page_size' | 'offset'>
+    params?: ActivityFilterParams
   ): Promise<ActivityExportResult> => {
     const q = buildActivityQuery(params);
     q.set('format', format);
@@ -683,6 +699,7 @@ export const api = {
       createParents?: boolean;
       overwrite?: boolean;
       chunkSize?: number;
+      chunkMaxRetries?: number;
       checksumAlgorithm?: ChecksumAlgorithm;
       verifyChecksum?: boolean;
     }
@@ -693,6 +710,9 @@ export const api = {
     fd.append('overwrite', options.overwrite === false ? '0' : '1');
     if (options.chunkSize !== undefined) {
       fd.append('chunk_size', String(options.chunkSize));
+    }
+    if (options.chunkMaxRetries !== undefined) {
+      fd.append('chunk_max_retries', String(options.chunkMaxRetries));
     }
     if (options.checksumAlgorithm !== undefined) {
       fd.append('checksum_algorithm', options.checksumAlgorithm);
@@ -713,6 +733,7 @@ export const api = {
       destination: Exclude<TransferDestination, 'remote'>;
       save_as?: string;
       chunk_size?: number;
+      chunk_max_retries?: number;
       checksum_algorithm?: ChecksumAlgorithm;
       verify_checksum?: boolean;
     }
@@ -731,8 +752,10 @@ export const api = {
     taskId: string,
     body?: {
       chunk_size?: number;
+      chunk_max_retries?: number;
       checksum_algorithm?: ChecksumAlgorithm;
       verify_checksum?: boolean;
+      restart?: boolean;
     }
   ) =>
     req<{ transfer: FileTransferTask }>(
@@ -786,6 +809,14 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
+  listCmdExecHistory: (siteId: string, limit?: number) =>
+    req<{ entries: CmdExecHistoryEntry[] }>(
+      sitePath(siteId, `/cmd/history${limit ? `?limit=${limit}` : ''}`)
+    ),
+  clearCmdExecHistory: (siteId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, '/cmd/history'), {
+      method: 'DELETE',
+    }),
 
   getPortScanCatalog: () => req<PortScanCatalogResponse>('/api/portscan/catalog'),
   listPortScanPresets: () => req<{ presets: RiskPortPreset[] }>('/api/portscan/presets'),
@@ -824,6 +855,38 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
+
+  sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
+    req<HttpRepeaterSendResponse>(sitePath(siteId, '/http-repeater'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  previewSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
+    req<HttpRepeaterPreviewResponse>(sitePath(siteId, '/http-repeater/preview'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  listSiteHttpRepeaterHistory: (siteId: string, limit = 50) =>
+    req<{ entries: HttpRepeaterHistoryRecord[] }>(
+      sitePath(siteId, `/http-repeater/history?limit=${limit}`)
+    ),
+  appendSiteHttpRepeaterHistory: (
+    siteId: string,
+    body: Omit<HttpRepeaterHistoryRecord, 'id' | 'site_id' | 'created_at'> & { id?: string }
+  ) =>
+    req<{ entry: HttpRepeaterHistoryRecord }>(sitePath(siteId, '/http-repeater/history'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteSiteHttpRepeaterHistory: (siteId: string, entryId: string) =>
+    req<{ ok: boolean }>(
+      sitePath(siteId, `/http-repeater/history/${encodeURIComponent(entryId)}`),
+      { method: 'DELETE' }
+    ),
+  clearSiteHttpRepeaterHistory: (siteId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, '/http-repeater/history'), { method: 'DELETE' }),
 
   listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
   loadSitePlugin: (

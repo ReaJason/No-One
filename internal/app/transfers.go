@@ -59,6 +59,7 @@ type FileTransferTask struct {
 	CreateParents      bool                        `json:"create_parents,omitempty"`
 	Overwrite          bool                        `json:"overwrite,omitempty"`
 	ChunkSize          int                         `json:"chunk_size"`
+	ChunkMaxRetries    int                         `json:"chunk_max_retries"`
 	ChecksumAlgorithm  fsmanager.ChecksumAlgorithm `json:"checksum_algorithm"`
 	VerifyChecksum     bool                        `json:"verify_checksum"`
 	Checksum           string                      `json:"checksum,omitempty"`
@@ -74,6 +75,9 @@ type FileTransferTask struct {
 	ErrorMessage       string                      `json:"error_message,omitempty"`
 	ArtifactAvailable  bool                        `json:"artifact_available"`
 	CanRetry           bool                        `json:"can_retry"`
+	Resumable          bool                        `json:"resumable"`
+	ResumeOffset       int64                       `json:"resume_offset,omitempty"`
+	RetryCount         int                         `json:"retry_count,omitempty"`
 	CreatedAt          string                      `json:"created_at"`
 	StartedAt          string                      `json:"started_at,omitempty"`
 	FinishedAt         string                      `json:"finished_at,omitempty"`
@@ -103,6 +107,7 @@ type StartUploadTransferInput struct {
 	CreateParents     bool
 	Overwrite         bool
 	ChunkSize         int
+	ChunkMaxRetries   *int
 	ChecksumAlgorithm fsmanager.ChecksumAlgorithm
 	AllowedRoots      []string
 }
@@ -112,13 +117,16 @@ type StartDownloadTransferInput struct {
 	Destination       TransferDestination
 	SaveAs            string
 	ChunkSize         int
+	ChunkMaxRetries   *int
 	ChecksumAlgorithm fsmanager.ChecksumAlgorithm
 	AllowedRoots      []string
 }
 
 type RetryTransferInput struct {
 	ChunkSize         *int
+	ChunkMaxRetries   *int
 	ChecksumAlgorithm *fsmanager.ChecksumAlgorithm
+	Restart           bool
 }
 
 type TransferArtifact struct {
@@ -137,17 +145,30 @@ const (
 )
 
 type transferEntry struct {
-	task            FileTransferTask
-	actor           Actor
-	allowedRoots    []string
-	stagedPath      string
-	targetLocalPath string
-	uploadID        string
-	cancel          context.CancelFunc
-	startedMono     time.Time
-	inFlight        bool
-	workerDone      chan struct{}
-	deleted         bool
+	task                  FileTransferTask
+	actor                 Actor
+	allowedRoots          []string
+	stagedPath            string
+	targetLocalPath       string
+	partPath              string
+	uploadID              string
+	hasRemoteUpload       bool
+	resumeOffset          int64
+	resumeCompletedChunks int
+	resumeFileSize        int64
+	resumeFileMtime       int64
+	resumedBaseBytes      int64
+	cancel                context.CancelFunc
+	startedMono           time.Time
+	inFlight              bool
+	workerDone            chan struct{}
+	deleted               bool
+}
+
+type remoteUploadAbortTarget struct {
+	siteID       string
+	uploadID     string
+	allowedRoots []string
 }
 
 type transferManager struct {
@@ -224,6 +245,37 @@ func (m *transferManager) ensureStagingDir() (string, error) {
 	return m.stagingDir, nil
 }
 
+func (m *transferManager) abortRemoteUploads(targets []remoteUploadAbortTarget) {
+	if len(targets) == 0 || m.isClosed() {
+		return
+	}
+	for _, target := range targets {
+		if strings.TrimSpace(target.uploadID) == "" || strings.TrimSpace(target.siteID) == "" {
+			continue
+		}
+		go func(t remoteUploadAbortTarget) {
+			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer abortCancel()
+			_, cli, cancelClient, err := m.svc.newFSClient(abortCtx, t.siteID)
+			if err != nil {
+				return
+			}
+			defer cancelClient()
+			_ = cli.AbortUploadContext(abortCtx, t.uploadID, t.allowedRoots)
+		}(target)
+	}
+}
+
+func resetEntryCheckpointLocked(entry *transferEntry) {
+	entry.resumeOffset = 0
+	entry.resumeCompletedChunks = 0
+	entry.resumeFileSize = -1
+	entry.resumeFileMtime = -1
+	entry.resumedBaseBytes = 0
+	entry.task.Resumable = false
+	entry.task.ResumeOffset = 0
+}
+
 func (m *transferManager) close() {
 	m.mu.Lock()
 	if m.closed {
@@ -233,9 +285,13 @@ func (m *transferManager) close() {
 	m.closed = true
 	now := nowRFC3339()
 	var cancels []context.CancelFunc
+	var removePaths []string
 	for _, entry := range m.tasks {
 		if entry.cancel != nil {
 			cancels = append(cancels, entry.cancel)
+		}
+		if entry.partPath != "" {
+			removePaths = append(removePaths, entry.partPath)
 		}
 		if entry.task.Status == TransferStatusQueued {
 			entry.task.Status = TransferStatusCanceled
@@ -244,6 +300,7 @@ func (m *transferManager) close() {
 			entry.task.FinishedAt = now
 			entry.task.UpdatedAt = now
 			entry.task.CanRetry = false
+			resetEntryCheckpointLocked(entry)
 		}
 	}
 	m.mu.Unlock()
@@ -252,6 +309,9 @@ func (m *transferManager) close() {
 		fn()
 	}
 	m.wg.Wait()
+	for _, p := range removePaths {
+		_ = os.Remove(p)
+	}
 	_ = os.RemoveAll(m.stagingDir)
 }
 
@@ -259,6 +319,8 @@ func (m *transferManager) cancelSite(siteID, reason string) {
 	m.mu.Lock()
 	now := nowRFC3339()
 	var cancels []context.CancelFunc
+	var removePaths []string
+	var abortTargets []remoteUploadAbortTarget
 	for _, entry := range m.tasks {
 		if entry == nil || entry.task.SiteID != siteID {
 			continue
@@ -274,6 +336,21 @@ func (m *transferManager) cancelSite(siteID, reason string) {
 		entry.task.SpeedBytesPerSec = 0
 		entry.task.ArtifactAvailable = false
 		entry.task.CanRetry = false
+		resetEntryCheckpointLocked(entry)
+		if !entry.inFlight {
+			if entry.partPath != "" {
+				removePaths = append(removePaths, entry.partPath)
+			}
+			if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
+				abortTargets = append(abortTargets, remoteUploadAbortTarget{
+					siteID:       entry.task.SiteID,
+					uploadID:     entry.uploadID,
+					allowedRoots: append([]string(nil), entry.allowedRoots...),
+				})
+				entry.hasRemoteUpload = false
+				entry.uploadID = ""
+			}
+		}
 		if entry.cancel != nil {
 			cancels = append(cancels, entry.cancel)
 		}
@@ -283,6 +360,10 @@ func (m *transferManager) cancelSite(siteID, reason string) {
 	for _, fn := range cancels {
 		fn()
 	}
+	for _, p := range removePaths {
+		_ = os.Remove(p)
+	}
+	m.abortRemoteUploads(abortTargets)
 }
 
 func (m *transferManager) pruneSite(siteID string) {
@@ -309,6 +390,9 @@ func (m *transferManager) pruneSite(siteID string) {
 		}
 		if entry.stagedPath != "" {
 			removePaths = append(removePaths, entry.stagedPath)
+		}
+		if entry.partPath != "" {
+			removePaths = append(removePaths, entry.partPath)
 		}
 		if entry.targetLocalPath != "" && m.activeLocalPaths[entry.targetLocalPath] == entry.task.ID {
 			delete(m.activeLocalPaths, entry.targetLocalPath)
@@ -421,8 +505,6 @@ func (m *transferManager) dispatchSiteLocked(siteID string) {
 		next.task.FinishedAt = ""
 		next.task.ErrorCode = ""
 		next.task.ErrorMessage = ""
-		next.task.TransferredBytes = 0
-		next.task.CompletedChunks = 0
 		next.task.SpeedBytesPerSec = 0
 		next.task.Checksum = ""
 		next.task.SHA256 = ""
@@ -430,15 +512,54 @@ func (m *transferManager) dispatchSiteLocked(siteID string) {
 		next.task.ChecksumVerified = false
 		next.task.ArtifactAvailable = false
 		next.task.CanRetry = false
-		if next.task.Direction == TransferDirectionUpload {
-			next.uploadID = newTransferUploadID()
-			next.task.TotalChunks = calcTransferTotalChunks(next.task.TotalBytes, next.task.ChunkSize)
+		next.task.Resumable = false
+		next.task.RetryCount = 0
+		if next.resumeOffset > 0 {
+			next.resumedBaseBytes = next.resumeOffset
+			next.task.TransferredBytes = next.resumeOffset
+			next.task.CompletedChunks = next.resumeCompletedChunks
+			next.task.ResumeOffset = next.resumeOffset
+			if next.task.Direction == TransferDirectionUpload {
+				if next.uploadID == "" {
+					next.uploadID = newTransferUploadID()
+				}
+				rem := max(next.task.TotalBytes-next.resumeOffset, 0)
+				if rem == 0 {
+					next.task.TotalChunks = max(next.resumeCompletedChunks, 1)
+				} else {
+					next.task.TotalChunks = next.resumeCompletedChunks + calcTransferTotalChunks(rem, next.task.ChunkSize)
+				}
+			} else {
+				if next.resumeFileSize > 0 {
+					next.task.TotalBytes = next.resumeFileSize
+					rem := max(next.resumeFileSize-next.resumeOffset, 0)
+					if rem == 0 {
+						next.task.TotalChunks = max(next.resumeCompletedChunks, 1)
+					} else {
+						next.task.TotalChunks = next.resumeCompletedChunks + calcTransferTotalChunks(rem, next.task.ChunkSize)
+					}
+				}
+				if next.task.Destination == TransferDestWorkspace && next.targetLocalPath != "" {
+					m.activeLocalPaths[next.targetLocalPath] = next.task.ID
+				}
+			}
 		} else {
-			next.uploadID = ""
-			next.task.TotalBytes = 0
-			next.task.TotalChunks = 0
-			if next.task.Destination == TransferDestWorkspace && next.targetLocalPath != "" {
-				m.activeLocalPaths[next.targetLocalPath] = next.task.ID
+			next.resumedBaseBytes = 0
+			next.task.TransferredBytes = 0
+			next.task.CompletedChunks = 0
+			next.task.ResumeOffset = 0
+			if next.task.Direction == TransferDirectionUpload {
+				next.uploadID = newTransferUploadID()
+				next.hasRemoteUpload = false
+				next.task.TotalChunks = calcTransferTotalChunks(next.task.TotalBytes, next.task.ChunkSize)
+			} else {
+				next.uploadID = ""
+				next.hasRemoteUpload = false
+				next.task.TotalBytes = 0
+				next.task.TotalChunks = 0
+				if next.task.Destination == TransferDestWorkspace && next.targetLocalPath != "" {
+					m.activeLocalPaths[next.targetLocalPath] = next.task.ID
+				}
 			}
 		}
 
@@ -448,7 +569,7 @@ func (m *transferManager) dispatchSiteLocked(siteID string) {
 	}
 }
 
-func (m *transferManager) pruneFinishedForSiteLocked(siteID string) []string {
+func (m *transferManager) pruneFinishedForSiteLocked(siteID string) ([]string, []remoteUploadAbortTarget) {
 	var finishedIDs []string
 	for _, id := range m.order {
 		e := m.tasks[id]
@@ -458,16 +579,27 @@ func (m *transferManager) pruneFinishedForSiteLocked(siteID string) []string {
 	}
 	excess := len(finishedIDs) - m.maxFinishedPerSite
 	if excess <= 0 {
-		return nil
+		return nil, nil
 	}
 	toDrop := make(map[string]bool, excess)
 	var removePaths []string
+	var abortTargets []remoteUploadAbortTarget
 	for i := range excess {
 		id := finishedIDs[i]
 		toDrop[id] = true
 		if e := m.tasks[id]; e != nil {
 			if e.stagedPath != "" {
 				removePaths = append(removePaths, e.stagedPath)
+			}
+			if e.partPath != "" {
+				removePaths = append(removePaths, e.partPath)
+			}
+			if e.task.Direction == TransferDirectionUpload && e.hasRemoteUpload && e.uploadID != "" {
+				abortTargets = append(abortTargets, remoteUploadAbortTarget{
+					siteID:       e.task.SiteID,
+					uploadID:     e.uploadID,
+					allowedRoots: append([]string(nil), e.allowedRoots...),
+				})
 			}
 			delete(m.tasks, id)
 		}
@@ -479,7 +611,7 @@ func (m *transferManager) pruneFinishedForSiteLocked(siteID string) []string {
 		}
 	}
 	m.order = kept
-	return removePaths
+	return removePaths, abortTargets
 }
 
 func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, doneCh chan struct{}) {
@@ -495,17 +627,56 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 	overwrite := entry.task.Overwrite
 	stagedPath := entry.stagedPath
 	targetLocalPath := entry.targetLocalPath
+	partPath := entry.partPath
 	uploadID := entry.uploadID
+	resumeOffset := entry.resumeOffset
+	resumeCompletedChunks := entry.resumeCompletedChunks
+	resumeFileSize := entry.resumeFileSize
+	resumeFileMtime := entry.resumeFileMtime
+	chunkSize := entry.task.ChunkSize
+	chunkMaxRetries := entry.task.ChunkMaxRetries
+	checksumAlgo := entry.task.ChecksumAlgorithm
 	actor := entry.actor
 	allowedRoots := append([]string(nil), entry.allowedRoots...)
-	opts := fsmanager.TransferOptions{
-		ChunkSize:         entry.task.ChunkSize,
-		ChecksumAlgorithm: entry.task.ChecksumAlgorithm,
-		UploadID:          uploadID,
-		Overwrite:         &overwrite,
-		DisableAutoAbort:  true,
-	}
 	m.mu.Unlock()
+
+	onCheckpoint := func(cp fsmanager.TransferCheckpoint) {
+		m.mu.Lock()
+		if !entry.deleted && entry.task.Status == TransferStatusRunning {
+			entry.resumeOffset = cp.Offset
+			entry.resumeCompletedChunks = cp.CompletedChunks
+			if cp.TotalBytes > 0 {
+				entry.resumeFileSize = cp.TotalBytes
+			}
+			if cp.FileMtime > 0 {
+				entry.resumeFileMtime = cp.FileMtime
+			}
+			if cp.ResolvedPath != "" {
+				entry.task.ResolvedRemotePath = sanitizePath(cp.ResolvedPath)
+			}
+			if direction == TransferDirectionUpload && cp.Offset > 0 {
+				entry.hasRemoteUpload = true
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	opts := fsmanager.TransferOptions{
+		ChunkSize:             chunkSize,
+		ChecksumAlgorithm:     checksumAlgo,
+		UploadID:              uploadID,
+		Overwrite:             &overwrite,
+		DisableAutoAbort:      true,
+		ChunkMaxRetries:       chunkMaxRetries,
+		ChunkRetryBackoff:     fsmanager.DefaultChunkRetryBackoff,
+		ResumeOffset:          resumeOffset,
+		ResumeCompletedChunks: resumeCompletedChunks,
+		PartFilePath:          partPath,
+		PreservePartOnError:   true,
+		ExpectedFileSize:      resumeFileSize,
+		ExpectedMtime:         resumeFileMtime,
+		OnCheckpoint:          onCheckpoint,
+	}
 
 	onProgress := func(p fsmanager.TransferProgress) {
 		now := nowRFC3339()
@@ -517,9 +688,16 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 			}
 			entry.task.CompletedChunks = p.CompletedChunks
 			entry.task.TotalChunks = p.TotalChunks
+			entry.task.RetryCount = p.RetryCount
+			entry.resumedBaseBytes = p.ResumedFromBytes
+			entry.task.ResumeOffset = p.ResumedFromBytes
 			elapsed := time.Since(entry.startedMono).Seconds()
-			if elapsed > 0.05 && p.TransferredBytes > 0 {
-				entry.task.SpeedBytesPerSec = int64(float64(p.TransferredBytes) / elapsed)
+			deltaBytes := p.TransferredBytes - entry.resumedBaseBytes
+			if deltaBytes < 0 {
+				deltaBytes = p.TransferredBytes
+			}
+			if elapsed > 0.05 && deltaBytes > 0 {
+				entry.task.SpeedBytesPerSec = int64(float64(deltaBytes) / elapsed)
 			}
 			entry.task.UpdatedAt = now
 		}
@@ -551,6 +729,7 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 
 	now := nowRFC3339()
 	var removeFiles []string
+	var abortTargets []remoteUploadAbortTarget
 	var shouldAbortRemote bool
 	var finalTask FileTransferTask
 	var artifactPath string
@@ -575,7 +754,10 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 		if stagedPath != "" {
 			removeFiles = append(removeFiles, stagedPath)
 		}
-		if direction == TransferDirectionUpload && cli != nil && uploadStarted && uploadID != "" && (runErr != nil || wasCanceled) {
+		if partPath != "" {
+			removeFiles = append(removeFiles, partPath)
+		}
+		if direction == TransferDirectionUpload && cli != nil && (uploadStarted || entry.hasRemoteUpload) && uploadID != "" && (runErr != nil || wasCanceled) {
 			shouldAbortRemote = true
 		}
 		m.dispatchSiteLocked(siteID)
@@ -612,11 +794,19 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 			entry.task.SHA256 = upResp.SHA256
 			entry.task.MD5 = upResp.MD5
 			entry.task.ChecksumVerified = upResp.ChecksumVerified
+			entry.task.RetryCount = upResp.ChunkRetries
 			entry.task.ArtifactAvailable = false
 			entry.task.CanRetry = false
-			if elapsed > 0.01 && upResp.ReceivedBytes > 0 {
-				entry.task.SpeedBytesPerSec = int64(float64(upResp.ReceivedBytes) / elapsed)
+			deltaBytes := upResp.ReceivedBytes - upResp.ResumedFromBytes
+			if deltaBytes <= 0 {
+				deltaBytes = upResp.ReceivedBytes
 			}
+			if elapsed > 0.01 && deltaBytes > 0 {
+				entry.task.SpeedBytesPerSec = int64(float64(deltaBytes) / elapsed)
+			}
+			entry.hasRemoteUpload = false
+			entry.uploadID = ""
+			resetEntryCheckpointLocked(entry)
 			if entry.stagedPath != "" {
 				removeFiles = append(removeFiles, entry.stagedPath)
 				entry.stagedPath = ""
@@ -632,13 +822,19 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 			entry.task.SHA256 = dlResp.SHA256
 			entry.task.MD5 = dlResp.MD5
 			entry.task.ChecksumVerified = dlResp.ChecksumVerified
+			entry.task.RetryCount = dlResp.ChunkRetries
 			entry.task.ArtifactAvailable = true
 			entry.task.CanRetry = true
+			resetEntryCheckpointLocked(entry)
 			if destination == TransferDestWorkspace {
 				entry.task.LocalPath = dlResp.LocalPath
 			}
-			if elapsed > 0.01 && dlResp.FileSize > 0 {
-				entry.task.SpeedBytesPerSec = int64(float64(dlResp.FileSize) / elapsed)
+			deltaBytes := dlResp.FileSize - dlResp.ResumedFromBytes
+			if deltaBytes <= 0 {
+				deltaBytes = dlResp.FileSize
+			}
+			if elapsed > 0.01 && deltaBytes > 0 {
+				entry.task.SpeedBytesPerSec = int64(float64(deltaBytes) / elapsed)
 			}
 		}
 	case wasCanceled:
@@ -655,11 +851,17 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 		entry.task.UpdatedAt = now
 		entry.task.SpeedBytesPerSec = 0
 		entry.task.ArtifactAvailable = false
+		resetEntryCheckpointLocked(entry)
 		if direction == TransferDirectionUpload {
 			entry.task.CanRetry = entry.stagedPath != ""
-			shouldAbortRemote = cli != nil && uploadStarted && uploadID != ""
+			shouldAbortRemote = cli != nil && (uploadStarted || entry.hasRemoteUpload) && uploadID != ""
+			entry.hasRemoteUpload = false
+			entry.uploadID = ""
 		} else {
 			entry.task.CanRetry = true
+			if entry.partPath != "" {
+				removeFiles = append(removeFiles, entry.partPath)
+			}
 			if destination == TransferDestBrowser && entry.stagedPath != "" {
 				removeFiles = append(removeFiles, entry.stagedPath)
 			}
@@ -672,20 +874,40 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 		entry.task.UpdatedAt = now
 		entry.task.SpeedBytesPerSec = 0
 		entry.task.ArtifactAvailable = false
+		keepCheckpoint := entry.resumeOffset > 0 && fsmanager.IsResumableTransferError(runErr)
 		if direction == TransferDirectionUpload {
 			entry.task.CanRetry = entry.stagedPath != ""
-			shouldAbortRemote = cli != nil && uploadStarted && uploadID != ""
+			if keepCheckpoint && entry.stagedPath != "" && uploadID != "" {
+				entry.hasRemoteUpload = true
+				entry.task.Resumable = true
+				entry.task.ResumeOffset = entry.resumeOffset
+			} else {
+				resetEntryCheckpointLocked(entry)
+				shouldAbortRemote = cli != nil && (uploadStarted || entry.hasRemoteUpload) && uploadID != ""
+				entry.hasRemoteUpload = false
+				entry.uploadID = ""
+			}
 		} else {
 			entry.task.CanRetry = true
-			if destination == TransferDestBrowser && entry.stagedPath != "" {
-				removeFiles = append(removeFiles, entry.stagedPath)
+			if keepCheckpoint && entry.partPath != "" {
+				entry.task.Resumable = true
+				entry.task.ResumeOffset = entry.resumeOffset
+			} else {
+				resetEntryCheckpointLocked(entry)
+				if entry.partPath != "" {
+					removeFiles = append(removeFiles, entry.partPath)
+				}
+				if destination == TransferDestBrowser && entry.stagedPath != "" {
+					removeFiles = append(removeFiles, entry.stagedPath)
+				}
 			}
 		}
 	}
 
 	finalTask, artifactPath = m.snapshotEntryNoStatLocked(entry)
-	pruned := m.pruneFinishedForSiteLocked(siteID)
-	removeFiles = append(removeFiles, pruned...)
+	prunedFiles, prunedAborts := m.pruneFinishedForSiteLocked(siteID)
+	removeFiles = append(removeFiles, prunedFiles...)
+	abortTargets = append(abortTargets, prunedAborts...)
 	m.dispatchSiteLocked(siteID)
 	m.mu.Unlock()
 
@@ -700,6 +922,7 @@ func (m *transferManager) runEntry(ctx context.Context, entry *transferEntry, do
 		_ = cli.AbortUploadContext(abortCtx, uploadID, allowedRoots)
 		abortCancel()
 	}
+	m.abortRemoteUploads(abortTargets)
 
 	if m.isClosed() {
 		return
@@ -725,6 +948,7 @@ func (m *transferManager) logCompletionAudit(ctx context.Context, actor Actor, s
 		"transfer_id":        task.ID,
 		"requested_path":     reqPath,
 		"chunk_size":         task.ChunkSize,
+		"chunk_max_retries":  task.ChunkMaxRetries,
 		"checksum_algorithm": string(task.ChecksumAlgorithm),
 		"verify_checksum":    task.VerifyChecksum,
 		"destination":        string(task.Destination),
@@ -819,6 +1043,10 @@ func (s *Service) TransferStagingDir() (string, error) {
 func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, siteID string, in StartUploadTransferInput) (*FileTransferTask, error) {
 	reqPath := sanitizePath(in.RemotePath)
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, in.AllowedRoots)
+	chunkMaxRetries := fsmanager.DefaultChunkMaxRetries
+	if in.ChunkMaxRetries != nil {
+		chunkMaxRetries = *in.ChunkMaxRetries
+	}
 	params := map[string]any{
 		"requested_path":     reqPath,
 		"file_name":          in.FileName,
@@ -826,6 +1054,7 @@ func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, site
 		"create_parents":     in.CreateParents,
 		"overwrite":          in.Overwrite,
 		"chunk_size":         in.ChunkSize,
+		"chunk_max_retries":  chunkMaxRetries,
 		"checksum_algorithm": string(in.ChecksumAlgorithm),
 		"verify_checksum":    in.ChecksumAlgorithm != fsmanager.ChecksumNone,
 		"async":              true,
@@ -854,6 +1083,7 @@ func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, site
 	}
 	if err := fsmanager.ValidateTransferOptions(fsmanager.TransferOptions{
 		ChunkSize:         in.ChunkSize,
+		ChunkMaxRetries:   chunkMaxRetries,
 		ChecksumAlgorithm: in.ChecksumAlgorithm,
 	}); err != nil {
 		return fail(fmt.Errorf("%w: %s", ErrInvalidInput, err.Error()), "Async file upload rejected")
@@ -909,6 +1139,7 @@ func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, site
 			CreateParents:     in.CreateParents,
 			Overwrite:         in.Overwrite,
 			ChunkSize:         in.ChunkSize,
+			ChunkMaxRetries:   chunkMaxRetries,
 			ChecksumAlgorithm: in.ChecksumAlgorithm,
 			VerifyChecksum:    in.ChecksumAlgorithm != fsmanager.ChecksumNone,
 			TotalBytes:        in.TotalBytes,
@@ -916,9 +1147,11 @@ func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, site
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		},
-		actor:        actor,
-		allowedRoots: append([]string(nil), in.AllowedRoots...),
-		stagedPath:   in.StagedFilePath,
+		actor:           actor,
+		allowedRoots:    append([]string(nil), in.AllowedRoots...),
+		stagedPath:      in.StagedFilePath,
+		resumeFileSize:  -1,
+		resumeFileMtime: -1,
 	}
 
 	s.transfers.mu.Lock()
@@ -951,11 +1184,16 @@ func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, site
 func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, siteID string, in StartDownloadTransferInput) (*FileTransferTask, error) {
 	reqPath := sanitizePath(in.RemotePath)
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, in.AllowedRoots)
+	chunkMaxRetries := fsmanager.DefaultChunkMaxRetries
+	if in.ChunkMaxRetries != nil {
+		chunkMaxRetries = *in.ChunkMaxRetries
+	}
 	params := map[string]any{
 		"requested_path":     reqPath,
 		"destination":        string(in.Destination),
 		"save_as":            filepath.Base(strings.TrimSpace(in.SaveAs)),
 		"chunk_size":         in.ChunkSize,
+		"chunk_max_retries":  chunkMaxRetries,
 		"checksum_algorithm": string(in.ChecksumAlgorithm),
 		"verify_checksum":    in.ChecksumAlgorithm != fsmanager.ChecksumNone,
 		"async":              true,
@@ -980,6 +1218,7 @@ func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, si
 	}
 	if err := fsmanager.ValidateTransferOptions(fsmanager.TransferOptions{
 		ChunkSize:         in.ChunkSize,
+		ChunkMaxRetries:   chunkMaxRetries,
 		ChecksumAlgorithm: in.ChecksumAlgorithm,
 	}); err != nil {
 		return fail(fmt.Errorf("%w: %s", ErrInvalidInput, err.Error()), "Async file download rejected")
@@ -1016,12 +1255,14 @@ func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, si
 	taskID := newID("xfer")
 	var targetLocalPath string
 	var stagedPath string
+	var partPath string
 	if in.Destination == TransferDestWorkspace {
 		safeDest, err := fsmanager.EnsureWithinLocalDir(s.downloadsDir, saveAs)
 		if err != nil {
 			return fail(err, "Async file download destination rejected")
 		}
 		targetLocalPath = safeDest
+		partPath = safeDest + ".noone-" + taskID + ".part"
 	} else {
 		saveAs = remoteBaseName(saveAs)
 		stageDir, err := s.transfers.ensureStagingDir()
@@ -1029,6 +1270,7 @@ func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, si
 			return fail(err, "Async file download staging failed")
 		}
 		stagedPath = filepath.Join(stageDir, "dl-"+taskID+".bin")
+		partPath = stagedPath + ".part"
 	}
 
 	now := nowRFC3339()
@@ -1045,6 +1287,7 @@ func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, si
 			SaveAs:            saveAs,
 			LocalPath:         targetLocalPath,
 			ChunkSize:         in.ChunkSize,
+			ChunkMaxRetries:   chunkMaxRetries,
 			ChecksumAlgorithm: in.ChecksumAlgorithm,
 			VerifyChecksum:    in.ChecksumAlgorithm != fsmanager.ChecksumNone,
 			CreatedAt:         now,
@@ -1054,6 +1297,9 @@ func (s *Service) StartFileDownloadTransfer(ctx context.Context, actor Actor, si
 		allowedRoots:    append([]string(nil), in.AllowedRoots...),
 		stagedPath:      stagedPath,
 		targetLocalPath: targetLocalPath,
+		partPath:        partPath,
+		resumeFileSize:  -1,
+		resumeFileMtime: -1,
 	}
 
 	s.transfers.mu.Lock()
@@ -1208,6 +1454,8 @@ func (s *Service) CancelFileTransfer(ctx context.Context, actor Actor, siteID, t
 	}
 
 	var cancelFn context.CancelFunc
+	var removePaths []string
+	var abortTargets []remoteUploadAbortTarget
 	now := nowRFC3339()
 	switch entry.task.Status {
 	case TransferStatusQueued:
@@ -1219,6 +1467,19 @@ func (s *Service) CancelFileTransfer(ctx context.Context, actor Actor, siteID, t
 		entry.task.SpeedBytesPerSec = 0
 		entry.task.ArtifactAvailable = false
 		entry.task.CanRetry = entry.task.Direction == TransferDirectionDownload || entry.stagedPath != ""
+		resetEntryCheckpointLocked(entry)
+		if entry.partPath != "" {
+			removePaths = append(removePaths, entry.partPath)
+		}
+		if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
+			abortTargets = append(abortTargets, remoteUploadAbortTarget{
+				siteID:       entry.task.SiteID,
+				uploadID:     entry.uploadID,
+				allowedRoots: append([]string(nil), entry.allowedRoots...),
+			})
+			entry.hasRemoteUpload = false
+			entry.uploadID = ""
+		}
 	case TransferStatusRunning:
 		entry.task.Status = TransferStatusCanceled
 		entry.task.ErrorCode = "canceled"
@@ -1228,6 +1489,7 @@ func (s *Service) CancelFileTransfer(ctx context.Context, actor Actor, siteID, t
 		entry.task.SpeedBytesPerSec = 0
 		entry.task.ArtifactAvailable = false
 		entry.task.CanRetry = entry.task.Direction == TransferDirectionDownload || entry.stagedPath != ""
+		resetEntryCheckpointLocked(entry)
 		cancelFn = entry.cancel
 	default:
 		// Already terminal -> idempotent return
@@ -1238,6 +1500,10 @@ func (s *Service) CancelFileTransfer(ctx context.Context, actor Actor, siteID, t
 	if cancelFn != nil {
 		cancelFn()
 	}
+	for _, p := range removePaths {
+		_ = os.Remove(p)
+	}
+	s.transfers.abortRemoteUploads(abortTargets)
 	hydrateArtifactAvailability(&snap, artifactPath)
 
 	s.logActivityWithDetails(ctx, actor, "file.transfer.cancel", siteID, sanitizePath(snap.RemotePath), "allow", "ok", &store.ActivityDetails{
@@ -1330,12 +1596,17 @@ func (s *Service) RetryFileTransfer(ctx context.Context, actor Actor, siteID, ta
 	if in.ChunkSize != nil {
 		nextChunkSize = *in.ChunkSize
 	}
+	nextChunkMaxRetries := entry.task.ChunkMaxRetries
+	if in.ChunkMaxRetries != nil {
+		nextChunkMaxRetries = *in.ChunkMaxRetries
+	}
 	nextAlgo := entry.task.ChecksumAlgorithm
 	if in.ChecksumAlgorithm != nil {
 		nextAlgo = *in.ChecksumAlgorithm
 	}
 	if err := fsmanager.ValidateTransferOptions(fsmanager.TransferOptions{
 		ChunkSize:         nextChunkSize,
+		ChunkMaxRetries:   nextChunkMaxRetries,
 		ChecksumAlgorithm: nextAlgo,
 	}); err != nil {
 		remotePath := entry.task.RemotePath
@@ -1343,7 +1614,7 @@ func (s *Service) RetryFileTransfer(ctx context.Context, actor Actor, siteID, ta
 		invErr := fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 		s.logActivityWithDetails(ctx, actor, action, siteID, sanitizePath(remotePath), "deny", errorCodeOf(invErr), &store.ActivityDetails{
 			Summary: "Retry file transfer rejected",
-			Params:  map[string]any{"transfer_id": taskID, "chunk_size": nextChunkSize, "checksum_algorithm": string(nextAlgo)},
+			Params:  map[string]any{"transfer_id": taskID, "chunk_size": nextChunkSize, "chunk_max_retries": nextChunkMaxRetries, "checksum_algorithm": string(nextAlgo)},
 			Result:  errorResultDetails(invErr),
 		})
 		return nil, invErr
@@ -1430,12 +1701,47 @@ func (s *Service) RetryFileTransfer(ctx context.Context, actor Actor, siteID, ta
 			s.transfers.mu.Unlock()
 			return nil, err
 		}
-		entry.stagedPath = filepath.Join(stageDir, "dl-"+entry.task.ID+".bin")
+		if entry.stagedPath == "" {
+			entry.stagedPath = filepath.Join(stageDir, "dl-"+entry.task.ID+".bin")
+		}
+		if entry.partPath == "" {
+			entry.partPath = entry.stagedPath + ".part"
+		}
+	} else if entry.task.Direction == TransferDirectionDownload && entry.partPath == "" && entry.targetLocalPath != "" {
+		entry.partPath = entry.targetLocalPath + ".noone-" + entry.task.ID + ".part"
 	}
+
+	var removePaths []string
+	var abortTargets []remoteUploadAbortTarget
+	if in.Restart {
+		if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
+			abortTargets = append(abortTargets, remoteUploadAbortTarget{
+				siteID:       entry.task.SiteID,
+				uploadID:     entry.uploadID,
+				allowedRoots: append([]string(nil), entry.allowedRoots...),
+			})
+			entry.hasRemoteUpload = false
+			entry.uploadID = ""
+		}
+		if entry.task.Direction == TransferDirectionDownload && entry.partPath != "" {
+			removePaths = append(removePaths, entry.partPath)
+		}
+		resetEntryCheckpointLocked(entry)
+	} else if entry.task.Direction == TransferDirectionDownload && entry.resumeOffset > 0 {
+		if entry.partPath == "" {
+			resetEntryCheckpointLocked(entry)
+		} else if fi, statErr := os.Lstat(entry.partPath); statErr != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() || fi.Size() <= 0 {
+			resetEntryCheckpointLocked(entry)
+		}
+	}
+
+	resuming := entry.resumeOffset > 0
+	resumedOffset := entry.resumeOffset
 
 	now := nowRFC3339()
 	entry.actor = actor
 	entry.task.ChunkSize = nextChunkSize
+	entry.task.ChunkMaxRetries = nextChunkMaxRetries
 	entry.task.ChecksumAlgorithm = nextAlgo
 	entry.task.VerifyChecksum = nextAlgo != fsmanager.ChecksumNone
 	entry.task.Status = TransferStatusQueued
@@ -1444,8 +1750,6 @@ func (s *Service) RetryFileTransfer(ctx context.Context, actor Actor, siteID, ta
 	entry.task.StartedAt = ""
 	entry.task.FinishedAt = ""
 	entry.task.UpdatedAt = now
-	entry.task.TransferredBytes = 0
-	entry.task.CompletedChunks = 0
 	entry.task.SpeedBytesPerSec = 0
 	entry.task.Checksum = ""
 	entry.task.SHA256 = ""
@@ -1453,21 +1757,63 @@ func (s *Service) RetryFileTransfer(ctx context.Context, actor Actor, siteID, ta
 	entry.task.ChecksumVerified = false
 	entry.task.ArtifactAvailable = false
 	entry.task.CanRetry = false
-	if entry.task.Direction == TransferDirectionUpload {
-		entry.task.TotalChunks = calcTransferTotalChunks(entry.task.TotalBytes, nextChunkSize)
+	entry.task.Resumable = false
+	entry.task.RetryCount = 0
+	if resuming {
+		entry.task.TransferredBytes = entry.resumeOffset
+		entry.task.CompletedChunks = entry.resumeCompletedChunks
+		entry.task.ResumeOffset = entry.resumeOffset
+		if entry.task.Direction == TransferDirectionUpload {
+			rem := max(entry.task.TotalBytes-entry.resumeOffset, 0)
+			if rem == 0 {
+				entry.task.TotalChunks = max(entry.resumeCompletedChunks, 1)
+			} else {
+				entry.task.TotalChunks = entry.resumeCompletedChunks + calcTransferTotalChunks(rem, nextChunkSize)
+			}
+		} else if entry.resumeFileSize > 0 {
+			entry.task.TotalBytes = entry.resumeFileSize
+			rem := max(entry.resumeFileSize-entry.resumeOffset, 0)
+			if rem == 0 {
+				entry.task.TotalChunks = max(entry.resumeCompletedChunks, 1)
+			} else {
+				entry.task.TotalChunks = entry.resumeCompletedChunks + calcTransferTotalChunks(rem, nextChunkSize)
+			}
+		}
 	} else {
-		entry.task.TotalBytes = 0
-		entry.task.TotalChunks = 0
+		entry.task.TransferredBytes = 0
+		entry.task.CompletedChunks = 0
+		entry.task.ResumeOffset = 0
+		if entry.task.Direction == TransferDirectionUpload {
+			entry.task.TotalChunks = calcTransferTotalChunks(entry.task.TotalBytes, nextChunkSize)
+		} else {
+			entry.task.TotalBytes = 0
+			entry.task.TotalChunks = 0
+		}
 	}
 
 	s.transfers.dispatchSiteLocked(site.ID)
 	snap, artifactPath := s.transfers.snapshotEntryNoStatLocked(entry)
 	s.transfers.mu.Unlock()
+	for _, p := range removePaths {
+		_ = os.Remove(p)
+	}
+	s.transfers.abortRemoteUploads(abortTargets)
 	hydrateArtifactAvailability(&snap, artifactPath)
 
+	retryParams := map[string]any{
+		"transfer_id":        snap.ID,
+		"chunk_size":         snap.ChunkSize,
+		"chunk_max_retries":  snap.ChunkMaxRetries,
+		"checksum_algorithm": string(snap.ChecksumAlgorithm),
+		"restart":            in.Restart,
+		"resumed":            resuming,
+	}
+	if resuming {
+		retryParams["resume_offset"] = resumedOffset
+	}
 	s.logActivityWithDetails(ctx, actor, action, site.ID, sanitizePath(snap.RemotePath), "allow", "queued", &store.ActivityDetails{
 		Summary:    "Retried async file transfer",
-		Params:     map[string]any{"transfer_id": snap.ID, "chunk_size": snap.ChunkSize, "checksum_algorithm": string(snap.ChecksumAlgorithm)},
+		Params:     retryParams,
 		TargetPath: sanitizePath(snap.RemotePath),
 		Result:     map[string]any{"status": string(snap.Status)},
 		HighRisk:   snap.Direction == TransferDirectionUpload,
@@ -1508,7 +1854,21 @@ func (s *Service) DeleteFileTransfer(ctx context.Context, siteID, taskID string)
 		}
 	}
 	entry.deleted = true
-	removePath := entry.stagedPath
+	var removePaths []string
+	var abortTargets []remoteUploadAbortTarget
+	if entry.stagedPath != "" {
+		removePaths = append(removePaths, entry.stagedPath)
+	}
+	if entry.partPath != "" {
+		removePaths = append(removePaths, entry.partPath)
+	}
+	if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
+		abortTargets = append(abortTargets, remoteUploadAbortTarget{
+			siteID:       entry.task.SiteID,
+			uploadID:     entry.uploadID,
+			allowedRoots: append([]string(nil), entry.allowedRoots...),
+		})
+	}
 	delete(s.transfers.tasks, entry.task.ID)
 	kept := make([]string, 0, len(s.transfers.order))
 	for _, id := range s.transfers.order {
@@ -1519,9 +1879,10 @@ func (s *Service) DeleteFileTransfer(ctx context.Context, siteID, taskID string)
 	s.transfers.order = kept
 	s.transfers.mu.Unlock()
 
-	if removePath != "" {
-		_ = os.Remove(removePath)
+	for _, p := range removePaths {
+		_ = os.Remove(p)
 	}
+	s.transfers.abortRemoteUploads(abortTargets)
 	return nil
 }
 
@@ -1531,6 +1892,7 @@ func (s *Service) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 	}
 	s.transfers.mu.Lock()
 	var removePaths []string
+	var abortTargets []remoteUploadAbortTarget
 	kept := make([]string, 0, len(s.transfers.order))
 	removed := 0
 	for _, id := range s.transfers.order {
@@ -1540,8 +1902,20 @@ func (s *Service) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 		}
 		if entry.task.SiteID == siteID && isTerminalTransferStatus(entry.task.Status) {
 			entry.deleted = true
-			if !entry.inFlight && entry.stagedPath != "" {
-				removePaths = append(removePaths, entry.stagedPath)
+			if !entry.inFlight {
+				if entry.stagedPath != "" {
+					removePaths = append(removePaths, entry.stagedPath)
+				}
+				if entry.partPath != "" {
+					removePaths = append(removePaths, entry.partPath)
+				}
+				if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
+					abortTargets = append(abortTargets, remoteUploadAbortTarget{
+						siteID:       entry.task.SiteID,
+						uploadID:     entry.uploadID,
+						allowedRoots: append([]string(nil), entry.allowedRoots...),
+					})
+				}
 			}
 			delete(s.transfers.tasks, id)
 			removed++
@@ -1555,6 +1929,7 @@ func (s *Service) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 	for _, p := range removePaths {
 		_ = os.Remove(p)
 	}
+	s.transfers.abortRemoteUploads(abortTargets)
 	return removed, nil
 }
 

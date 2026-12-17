@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
@@ -24,28 +23,15 @@ import (
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/mcpserver"
-	"noone/internal/secrets"
 )
 
-func openTestAppWithSecrets(t *testing.T) (*app.Service, secrets.Store) {
+func mustDecodePSK(t *testing.T, pskHex string) []byte {
 	t.Helper()
-	wsDir := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(wsDir, "keyring"))
-	if err != nil {
-		t.Fatalf("new file secret store: %v", err)
+	psk, err := hex.DecodeString(pskHex)
+	if err != nil || len(psk) != 32 {
+		t.Fatalf("invalid site psk_hex %q: %v", pskHex, err)
 	}
-	svc, err := app.Open(app.Options{
-		WorkspaceDir:   wsDir,
-		SecretStore:    sec,
-		PingTimeout:    2 * time.Second,
-		CollectTimeout: 5 * time.Second,
-		FileTimeout:    5 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open app service: %v", err)
-	}
-	t.Cleanup(func() { _ = svc.Close() })
-	return svc, sec
+	return psk
 }
 
 func startFakeNNEPServer(t *testing.T, psk []byte, handler func(ctx context.Context, kv map[string][]byte) (map[string][]byte, bool)) *httptest.Server {
@@ -106,7 +92,7 @@ func connectMCPWithProgress(t *testing.T, endpoint, token string, onProgress fun
 
 func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	ctx := context.Background()
-	svc, sec := openTestAppWithSecrets(t)
+	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
 	if err != nil {
@@ -126,10 +112,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get: %v", err)
-	}
+	psk := mustDecodePSK(t, site.PSKHex)
 
 	var uploadMu sync.Mutex
 	var uploadedBuf bytes.Buffer
@@ -242,7 +225,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 		t.Fatalf("UpdateSite: %v", err)
 	}
 	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
-		Scopes:       []string{app.ScopeFileRead, app.ScopeFileWrite},
+		Scopes:       []string{app.ScopeDiagRead, app.ScopeFileRead, app.ScopeFileWrite},
 		AllowedRoots: []string{"/sandbox"},
 	}); err != nil {
 		t.Fatalf("SetMCPSitePermission: %v", err)
@@ -375,7 +358,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 
 func TestMCPClientDisconnectCancelsDownstreamRequest(t *testing.T) {
 	ctx := context.Background()
-	svc, sec := openTestAppWithSecrets(t)
+	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
 	if err != nil {
@@ -394,10 +377,7 @@ func TestMCPClientDisconnectCancelsDownstreamRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
-	if err != nil {
-		t.Fatalf("sec.Get: %v", err)
-	}
+	psk := mustDecodePSK(t, site.PSKHex)
 
 	started := make(chan struct{})
 	canceled := make(chan struct{})
@@ -423,6 +403,11 @@ func TestMCPClientDisconnectCancelsDownstreamRequest(t *testing.T) {
 	ep := slowTarget.URL
 	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &ep}); err != nil {
 		t.Fatalf("UpdateSite: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(diag:read): %v", err)
 	}
 
 	sess := connectMCP(t, st.URL, issued.Token)

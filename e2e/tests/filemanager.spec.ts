@@ -21,6 +21,9 @@ let targetServer: http.Server | null = null;
 let targetUrl = '';
 let activeMiddleware: ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void) | null = null;
 let targetDelayMs = 0;
+let targetFailAfterPassCount = -1;
+let targetPassedCount = 0;
+let targetRequestCount = 0;
 
 function loadNodeMiddleware(code: string) {
   const mod = new (Module as any)('noone-middleware.js');
@@ -104,6 +107,15 @@ test.beforeAll(async () => {
   // Local Node target server hosting the generated NNEP/2.0 middleware
   targetServer = http.createServer((req, res) => {
     const dispatch = () => {
+      targetRequestCount++;
+      if (targetFailAfterPassCount >= 0) {
+        if (targetPassedCount >= targetFailAfterPassCount) {
+          res.writeHead(503);
+          res.end('simulated transient outage');
+          return;
+        }
+        targetPassedCount++;
+      }
       if (activeMiddleware) {
         activeMiddleware(req, res, () => {
           res.writeHead(404);
@@ -133,7 +145,6 @@ test.beforeAll(async () => {
       '-workspace', workspaceDir,
       '-http-addr', `127.0.0.1:${E2E_PORT}`,
       '-mcp-addr', `127.0.0.1:${E2E_MCP_PORT}`,
-      '-secret-mode', 'file',
     ],
     { cwd: REPO_ROOT, stdio: 'pipe' }
   );
@@ -192,7 +203,36 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-workbench')).toBeVisible();
   await expect(page.getByTestId('fs-file-tree')).toBeVisible();
 
+  // 2b. Default directory opens at the target working directory with the Working Dir quick location selected
+  const expectedWorkDir = fs.realpathSync(process.cwd());
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(expectedWorkDir, { timeout: 15_000 });
+  const workingDirQuickBtn = page.getByTestId('fs-quick-path-working_dir');
+  await expect(workingDirQuickBtn).toBeVisible({ timeout: 15_000 });
+  await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'true');
+  await expect(workingDirQuickBtn).toHaveAttribute('aria-current', 'location');
+
   // 3. Navigate into sandbox directory & verify directory tree auto-expands and populates subdirectories
+  await page.getByTestId('fs-path-input').fill(sandboxDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir);
+  await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'false');
+
+  // Clicking the Working Dir quick location navigates back and re-selects it
+  await workingDirQuickBtn.click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(expectedWorkDir);
+  await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'true');
+  await expect(workingDirQuickBtn).toHaveAttribute('aria-current', 'location');
+
+  // Clicking Temp Dir quick location keeps selection synced even when OS resolves symlinks (e.g. /var -> /private/var)
+  const tempDirQuickBtn = page.getByTestId('fs-quick-path-temp_dir');
+  if ((await tempDirQuickBtn.count()) > 0) {
+    await tempDirQuickBtn.click();
+    await expect(tempDirQuickBtn).toHaveAttribute('data-active', 'true', { timeout: 10_000 });
+    await expect(tempDirQuickBtn).toHaveAttribute('aria-current', 'location');
+    await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'false');
+  }
+
+  // Return to sandboxDir for the remaining file manager assertions
   await page.getByTestId('fs-path-input').fill(sandboxDir);
   await page.getByTestId('fs-go-btn').click();
   await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir);
@@ -599,6 +639,59 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     fs.rmSync(path.dirname(conflictTmp), { recursive: true, force: true });
   }
 
+  // 12b. Mid-transfer failure preserves checkpoint -> UI shows resumable checkpoint & chunk retry count -> Resume finishes only remaining chunks
+  const resumeUploadName = 'resumed_upload.bin';
+  const resumeUploadTmp = path.join(os.tmpdir(), `xfer-resume-${Date.now()}`, resumeUploadName);
+  fs.mkdirSync(path.dirname(resumeUploadTmp), { recursive: true });
+  const resumePayload = Buffer.alloc(320 * 1024); // 10 chunks at 32 KiB
+  for (let i = 0; i < resumePayload.length; i++) {
+    resumePayload[i] = (i * 31 + 7) & 0xff;
+  }
+  fs.writeFileSync(resumeUploadTmp, resumePayload);
+  try {
+    // Set chunk size to 32 KiB (10 chunks for 320 KiB) and auto-retry limit to 1 so 6 chunks (192 KiB) succeed before simulated HTTP 503 outage
+    await page.getByTestId('xfer-page-chunk-input').fill('32');
+    await page.getByTestId('xfer-page-retries-preset-1').click();
+    await expect(page.getByTestId('xfer-page-retries-input')).toHaveValue('1');
+    targetPassedCount = 0;
+    targetFailAfterPassCount = 6;
+
+    await page.getByTestId('xfer-new-upload-btn').click();
+    await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();
+    await page.getByTestId('xfer-upload-dir-input').fill(sandboxDir);
+    await page.getByTestId('xfer-upload-file-input').setInputFiles(resumeUploadTmp);
+    await page.getByTestId('xfer-upload-submit-btn').click();
+
+    const failedRow = page.getByTestId(`xfer-row-${resumeUploadName}`);
+    await expect(failedRow).toBeVisible({ timeout: 10_000 });
+    await expect(failedRow.locator('[data-testid^="xfer-status-"]')).toContainText(/Failed|失败/, {
+      timeout: 20_000,
+    });
+    await expect(failedRow.locator('[data-testid^="xfer-resumable-"]')).toBeVisible({ timeout: 5_000 });
+    await expect(failedRow.locator('[data-testid^="xfer-retries-"]')).toContainText(/1/, {
+      timeout: 5_000,
+    });
+    await expect(failedRow.locator('[data-testid^="xfer-restart-"]')).toBeVisible({ timeout: 5_000 });
+
+    // Restore target server and resume from the failed chunk (192 KiB -> 320 KiB = 4 remaining chunks)
+    targetFailAfterPassCount = -1;
+    const reqsBeforeResume = targetRequestCount;
+    await failedRow.locator('[data-testid^="xfer-retry-"]').click();
+
+    await expect(failedRow.locator('[data-testid^="xfer-status-"]')).toContainText(/Completed|已完成/, {
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('xfer-stat-completed')).toHaveText('5', { timeout: 10_000 });
+    expect(fs.readFileSync(path.join(sandboxDir, resumeUploadName)).equals(resumePayload)).toBe(true);
+    // 1 probe + 4 remaining chunks (+ at most 1 post-upload directory refresh) << 10 chunks for full re-upload
+    const resumeReqs = targetRequestCount - reqsBeforeResume;
+    expect(resumeReqs).toBeGreaterThanOrEqual(5);
+    expect(resumeReqs).toBeLessThanOrEqual(7);
+  } finally {
+    targetFailAfterPassCount = -1;
+    fs.rmSync(path.dirname(resumeUploadTmp), { recursive: true, force: true });
+  }
+
   // Delete a single finished task -> requires confirmation dialog (cancel preserves row, confirm removes it)
   const firstDeleteBtn = page.locator('[data-testid^="xfer-delete-"]').first();
   await expect(firstDeleteBtn).toBeVisible();
@@ -606,13 +699,13 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('xfer-delete-modal')).toBeVisible();
   await page.getByTestId('xfer-delete-modal').getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('xfer-delete-modal')).toBeHidden();
-  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('4');
+  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('5');
 
   await firstDeleteBtn.click();
   await expect(page.getByTestId('xfer-delete-modal')).toBeVisible();
   await page.getByTestId('xfer-confirm-delete-btn').click();
   await expect(page.getByTestId('xfer-delete-modal')).toBeHidden();
-  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('3', { timeout: 10_000 });
+  await expect(page.getByTestId('xfer-stat-completed')).toHaveText('4', { timeout: 10_000 });
 
   // Clear finished tasks -> requires confirmation dialog
   await page.getByTestId('xfer-clear-finished-btn').click();
@@ -634,6 +727,58 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await page.getByTestId('site-nav-files').click();
   await expect(page.getByTestId('file-transfers-view')).toHaveCount(0);
   await expect(page.getByTestId('file-manager-view')).toBeVisible();
+
+  // 13. Long directory tree auto-scrolls the selected directory into view when changing location
+  const scrollRootDir = path.join(sandboxDir, 'scroll_tree_root');
+  fs.mkdirSync(scrollRootDir, { recursive: true });
+  for (let i = 0; i < 45; i++) {
+    fs.mkdirSync(path.join(scrollRootDir, `dir_${String(i).padStart(2, '0')}`), { recursive: true });
+  }
+  const deepTailDir = path.join(scrollRootDir, 'zz_scroll_tail');
+  fs.mkdirSync(deepTailDir, { recursive: true });
+
+  await page.getByTestId('fs-path-input').fill(scrollRootDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(scrollRootDir);
+  await expect(page.getByTestId(`fs-tree-node-${deepTailDir}`)).toBeVisible();
+
+  const treeScroll = page.getByTestId('fs-tree-scroll');
+  await expect
+    .poll(() => treeScroll.evaluate((el) => el.scrollHeight > el.clientHeight))
+    .toBe(true);
+
+  const isSelectedRowInView = async () =>
+    treeScroll.evaluate((container) => {
+      const row = container.querySelector('[data-selected="true"]');
+      if (!row) return false;
+      const cRect = container.getBoundingClientRect();
+      const rRect = row.getBoundingClientRect();
+      return rRect.top >= cRect.top - 1 && rRect.bottom <= cRect.bottom + 1;
+    });
+
+  // Navigate to a directory far down the overflowing tree -> tree container scrolls down to reveal it
+  await page.getByTestId('fs-path-input').fill(deepTailDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(deepTailDir);
+  await expect.poll(() => treeScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(isSelectedRowInView).toBe(true);
+
+  // Manually scroll back to the top, then trigger Locate Current Dir -> scrolls back down to the selected node
+  await treeScroll.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect.poll(isSelectedRowInView).toBe(false);
+  await page.getByTestId('fs-tree-locate-btn').click();
+  await expect.poll(isSelectedRowInView).toBe(true);
+
+  // Scroll tree away from the selected directory, then click the Working Dir quick location -> scrolls back into view
+  await treeScroll.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await workingDirQuickBtn.click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(expectedWorkDir);
+  await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'true');
+  await expect.poll(isSelectedRowInView).toBe(true);
 
   const unexpectedErrors = consoleErrors.filter((msg) => !msg.includes('409 (Conflict)'));
   expect(unexpectedErrors).toEqual([]);

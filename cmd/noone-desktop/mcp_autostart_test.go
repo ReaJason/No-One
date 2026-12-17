@@ -84,7 +84,6 @@ func TestMCPAutoStartBehavior(t *testing.T) {
 		wsDir := t.TempDir()
 		args := []string{
 			"-headless",
-			"-secret-mode", "file",
 			"-workspace", wsDir,
 			"-http-addr", httpAddr,
 		}

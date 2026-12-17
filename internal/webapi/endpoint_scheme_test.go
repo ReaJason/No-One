@@ -22,7 +22,6 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
-	"noone/internal/secrets"
 	"noone/internal/webapi"
 )
 
@@ -504,17 +503,12 @@ func startHTTPStreamProtocolEndpoint(t *testing.T, psk []byte) (*httptest.Server
 
 func TestHTTPStreamPreferencePersistsAcrossServerRestart(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(ws)
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
 	token := "test-token-stream-persist"
 
 	openAPI := func() (*app.Service, http.Handler) {
 		t.Helper()
 		svc, err := app.Open(app.Options{
 			WorkspaceDir: ws,
-			SecretStore:  sec,
 			SkipLock:     true,
 		})
 		if err != nil {

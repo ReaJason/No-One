@@ -439,6 +439,26 @@ public final class FsManagerPlugin_j8_unix {
             putStr(out, "aborted", "1");
             return;
         }
+        if ("1".equals(argStr(args, "probe", "0"))) {
+            if (Files.isSymbolicLink(tmpFile)) {
+                putErr(out, "permission_denied", "refusing symlink temp file");
+                return;
+            }
+            if (!Files.exists(tmpFile, LinkOption.NOFOLLOW_LINKS)) {
+                putStr(out, "ok", "1");
+                putStr(out, "exists", "0");
+                putStr(out, "received_bytes", "0");
+                return;
+            }
+            if (!Files.isRegularFile(tmpFile, LinkOption.NOFOLLOW_LINKS)) {
+                putErr(out, "io_error", "upload temp path is not a regular file");
+                return;
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "exists", "1");
+            putStr(out, "received_bytes", String.valueOf(Files.size(tmpFile)));
+            return;
+        }
 
         Path target = checkTargetPath(argStr(args, "path", ""), roots, true, out);
         if (target == null) return;

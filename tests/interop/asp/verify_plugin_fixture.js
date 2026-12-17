@@ -10,15 +10,17 @@ const portScanPath = path.join(__dirname, '..', '..', '..', 'plugins', 'port_sca
 const portScan58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'asp', 'port_scan_js58_win.asp.js');
 const procNetPath = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net.asp.js');
 const procNet58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net_js58_win.asp.js');
+const httpRepPath = path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'asp', 'http_repeater.asp.js');
 const source = fs.readFileSync(aspPath, 'utf8').match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/)[1];
 const diagSource = fs.readFileSync(diagPath, 'utf8');
 const portScanSource = fs.readFileSync(portScanPath, 'utf8');
 const portScan58Source = fs.readFileSync(portScan58Path, 'utf8');
 const procNetSource = fs.readFileSync(procNetPath, 'utf8');
 const procNet58Source = fs.readFileSync(procNet58Path, 'utf8');
+const httpRepSource = fs.readFileSync(httpRepPath, 'utf8');
 for (const re of [/\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/, /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/, /\bJSON\b/]) {
   if (re.test(source)) throw new Error('non-ES3 connector construct: ' + re);
-  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source]]) {
+  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource]]) {
     if (re.test(code)) throw new Error('non-ES3 ' + label + ' plugin construct: ' + re);
   }
 }
@@ -36,14 +38,35 @@ function makeHost() {
   };
   function makeWinHttp() {
     let targetPort = 0;
+    let reqMethod = 'GET';
+    let reqUrl = '';
+    const reqHdrs = {};
     return {
       Status: 0,
+      StatusText: '',
+      ResponseText: '',
+      ResponseBody: null,
       SetTimeouts() {},
-      Open(_m, url) {
-        const m = String(url).match(/:(\d+)\//);
-        targetPort = m ? parseInt(m[1], 10) : 0;
+      setOption() {},
+      Option(idx) { return idx === 1 ? reqUrl : null; },
+      Open(m, url) {
+        reqMethod = String(m || 'GET');
+        reqUrl = String(url || '');
+        const match = reqUrl.match(/:(\d+)\//);
+        targetPort = match ? parseInt(match[1], 10) : 0;
       },
-      Send() {},
+      SetRequestHeader(k, v) { reqHdrs[String(k)] = String(v); },
+      Send(body) {
+        if (reqUrl.indexOf('/api/echo') >= 0) {
+          this.Status = 200;
+          this.StatusText = 'OK';
+          this.ResponseText = '{"method":"' + reqMethod + '","body":' + (body || '""') + '}';
+          this.ResponseBody = Array.from(Buffer.from(this.ResponseText, 'utf8'));
+        }
+      },
+      GetAllResponseHeaders() {
+        return 'Content-Type: application/json\r\nX-Echo-Method: ' + reqMethod + '\r\n';
+      },
       WaitForResponse() {
         if (targetPort === 80) { this.Status = 200; return true; }
         if (targetPort === 6379) { const err = new Error('invalid http'); err.number = -2147012744; throw err; }
@@ -104,6 +127,11 @@ const ps58Res = call({ op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver
 const ps58Data = host.nnepGet(ps58Res, 'data');
 const ps58Open = host.nnepGet(ps58Data, 'o');
 assert(host.nnepGetStr(ps58Data, 'ok') === '1' && ps58Open && ps58Open.length === 4 && ((ps58Open[0] << 8) | ps58Open[1]) === 80 && ((ps58Open[2] << 8) | ps58Open[3]) === 6379, 'jscript58 port_scan mismatch');
+const hrRes = call({ op: 'plugin_exec', plugin_id: 'net.http_repeater', plugin_ver: '1.0.0', payload: host.nnepStringBytes(httpRepSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(httpRepSource))), cache: false, args: { m: 'PATCH', u: 'http://127.0.0.1:8080/api/echo', h: 'Content-Type: application/json\r\n', b: host.nnepStringBytes('{"hello":"asp"}'), t: 5000 } }, 'http_repeater_exec');
+const hrData = host.nnepGet(hrRes, 'data');
+assert(host.nnepGetStr(hrData, 'ok') === '1' && host.nnepGetStr(hrData, 'sc') === '200' && host.nnepGetStr(hrData, 'rh').indexOf('X-Echo-Method: PATCH') >= 0, 'asp http_repeater mismatch');
+const hrRb = Buffer.from(host.nnepGet(hrData, 'rb')).toString('utf8');
+assert(hrRb.indexOf('asp') >= 0, 'asp http_repeater body mismatch: ' + hrRb);
 const ephHost = makeHost(); vm.createContext(ephHost); vm.runInContext(source, ephHost);
 const eph = new ephHost.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base_id_hex), 'ephemeral');
 assert(eph.cacheMode === 'ephemeral', 'ephemeral cache mode missing');

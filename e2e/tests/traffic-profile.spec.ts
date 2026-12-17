@@ -119,7 +119,6 @@ test.beforeAll(async () => {
       '-workspace', workspaceDir,
       '-http-addr', `127.0.0.1:${httpPort}`,
       '-mcp-addr', `127.0.0.1:${mcpPort}`,
-      '-secret-mode', 'file',
     ],
     { cwd: REPO_ROOT, stdio: 'pipe' }
   );
@@ -321,10 +320,15 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('23');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('preview_traffic_profile');
+  await expect(page.getByTestId('mcp-tools-catalog')).toContainText('send_http_request');
+  await expect(page.getByTestId('mcp-tools-catalog')).toContainText('exec_command');
+  await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_plugins');
+  await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toContainText('exec_command');
+  await expect(page.getByTestId('mcp-tools-group-plugin:manage')).toContainText('exec_plugin');
 
   await page.evaluate(() => {
     const btn = document.querySelector('[data-testid="mcp-toggle-btn"]');
@@ -341,10 +345,10 @@ srv.listen(${connPort}, '127.0.0.1');
 
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('23');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('23');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
 
   const spinnerFlashed = await page.evaluate(() => {
     const w = window as unknown as {
@@ -356,7 +360,7 @@ srv.listen(${connPort}, '127.0.0.1');
   });
   expect(spinnerFlashed).toBe(false);
 
-  // 5. Local Data & Audit View: verify new audit events logged
+  // 5. Audit Log View: verify new audit events logged
   await page.getByTestId('nav-local').click();
   await expect(page.getByTestId('activity-table')).toContainText('traffic_profile.create');
   await expect(page.getByTestId('activity-table')).toContainText('traffic_profile.update');

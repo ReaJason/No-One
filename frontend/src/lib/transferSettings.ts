@@ -4,10 +4,15 @@ export const MIN_CHUNK_SIZE_KIB = 1;
 export const MAX_CHUNK_SIZE_KIB = 1024;
 export const DEFAULT_CHUNK_SIZE_KIB = 256;
 export const CHUNK_SIZE_PRESETS_KIB = [16, 64, 256, 512, 1024] as const;
+export const MIN_CHUNK_MAX_RETRIES = 0;
+export const MAX_CHUNK_MAX_RETRIES = 10;
+export const DEFAULT_CHUNK_MAX_RETRIES = 3;
+export const CHUNK_MAX_RETRIES_PRESETS = [0, 1, 3, 5, 10] as const;
 export const TRANSFER_SETTINGS_STORAGE_KEY = 'noone-file-transfer-settings';
 
 export const DEFAULT_TRANSFER_SETTINGS: FileTransferSettings = {
   chunkSizeKiB: DEFAULT_CHUNK_SIZE_KIB,
+  chunkMaxRetries: DEFAULT_CHUNK_MAX_RETRIES,
   verifyChecksum: true,
   checksumAlgorithm: 'sha256',
   createParents: true,
@@ -17,6 +22,11 @@ export const DEFAULT_TRANSFER_SETTINGS: FileTransferSettings = {
 export function clampChunkSizeKiB(raw: number): number {
   if (!Number.isFinite(raw)) return DEFAULT_CHUNK_SIZE_KIB;
   return Math.min(MAX_CHUNK_SIZE_KIB, Math.max(MIN_CHUNK_SIZE_KIB, Math.round(raw)));
+}
+
+export function clampChunkMaxRetries(raw: number): number {
+  if (!Number.isFinite(raw)) return DEFAULT_CHUNK_MAX_RETRIES;
+  return Math.min(MAX_CHUNK_MAX_RETRIES, Math.max(MIN_CHUNK_MAX_RETRIES, Math.round(raw)));
 }
 
 export function chunkSizeBytesFromKiB(kib: number): number {
@@ -39,6 +49,10 @@ export function normalizeTransferSettings(
       typeof raw.chunkSizeKiB === 'number'
         ? clampChunkSizeKiB(raw.chunkSizeKiB)
         : DEFAULT_TRANSFER_SETTINGS.chunkSizeKiB,
+    chunkMaxRetries:
+      typeof raw.chunkMaxRetries === 'number'
+        ? clampChunkMaxRetries(raw.chunkMaxRetries)
+        : DEFAULT_TRANSFER_SETTINGS.chunkMaxRetries,
     verifyChecksum:
       typeof raw.verifyChecksum === 'boolean'
         ? raw.verifyChecksum

@@ -93,6 +93,37 @@ public final class PluginHarness extends ClassLoader {
         if (!"ok".equals(response.get("status")) || !(response.get("data") instanceof Map)) throw new RuntimeException("dynamic plugin load/exec failed: " + response);
         Map result = (Map) response.get("data");
         if (!java.util.Arrays.equals(new byte[]{0, 1, 2, (byte) 255}, (byte[]) result.get("echo_msg"))) throw new RuntimeException("plugin argument mismatch");
+        Map listCall = new java.util.LinkedHashMap();
+        listCall.put("op", "plugin_list");
+        byte[] listPlain = (byte[]) encode.invoke(null, new Object[]{listCall});
+        byte[] listWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), listPlain);
+        listWire[24] ^= (byte) 0x5A;
+        byte[] listCipher = NoOneConnector.chacha20Xor((byte[]) c2eEnc.get(connector), 1, slice(listWire, 20, 12), listPlain);
+        System.arraycopy(listCipher, 0, listWire, 56, listCipher.length);
+        byte[] listTag = NoOneConnector.hmacSha256((byte[]) c2eMac.get(connector), slice(listWire, 0, listWire.length - 16));
+        System.arraycopy(listTag, 0, listWire, listWire.length - 16, 16);
+        if (!connector.equals((Object) new Object[]{"frame", listWire, holder, new Integer(0)})) throw new RuntimeException("plugin_list rejected");
+        Map listResp = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+        if (!"ok".equals(listResp.get("status"))
+                || !((Number) listResp.get("cache_count")).equals(new Integer(1))
+                || !((Number) listResp.get("cache_cap")).equals(new Integer(16))
+                || ((Number) listResp.get("cache_bytes")).intValue() != plugin.length
+                || ((Number) listResp.get("cache_max_bytes")).intValue() != 2097152
+                || ((Number) listResp.get("max_payload_bytes")).intValue() != 262144
+                || listResp.get("runtime") == null
+                || !(listResp.get("plugin_details") instanceof java.util.List)) {
+            throw new RuntimeException("plugin_list metadata mismatch: " + listResp);
+        }
+        java.util.List details = (java.util.List) listResp.get("plugin_details");
+        if (details.size() != 1) throw new RuntimeException("plugin_list details size mismatch: " + details);
+        Map detail = (Map) details.get(0);
+        if (!"test.kv_echo".equals(detail.get("plugin_id"))
+                || !"1.0".equals(detail.get("plugin_ver"))
+                || ((Number) detail.get("size")).intValue() != plugin.length
+                || ((Number) detail.get("hits")).longValue() != 1L
+                || String.valueOf(detail.get("sha256")).length() != 64) {
+            throw new RuntimeException("plugin_list detail entry mismatch: " + detail);
+        }
         System.out.println("Verified dynamic single-class plugin loading and nested plugin NTLV ABI");
         Map invalidCall = new java.util.LinkedHashMap();
         invalidCall.put("op", "invalid.test");
@@ -140,11 +171,12 @@ public final class PluginHarness extends ClassLoader {
         if (args.length >= 6) {
             String portScanPath = args.length >= 7 ? args[6] : null;
             String procNetPath = args.length >= 8 ? args[7] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath);
+            String httpRepPath = args.length >= 9 ? args[8] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath);
         }
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -239,6 +271,107 @@ public final class PluginHarness extends ClassLoader {
                 throw new RuntimeException("sys.proc_net unexpected output: " + out);
             }
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info and net.port_scan Map ABI");
+        if (httpRepPath != null) {
+            final java.net.ServerSocket httpSrv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
+            final int httpPort = httpSrv.getLocalPort();
+            Thread srvThread = new Thread(new Runnable() {
+                public void run() {
+                    for (int reqIdx = 0; reqIdx < 3; reqIdx++) {
+                        try {
+                            java.net.Socket s = httpSrv.accept();
+                            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                            String reqLine = br.readLine();
+                            String method = reqLine != null && reqLine.indexOf(' ') > 0 ? reqLine.substring(0, reqLine.indexOf(' ')) : "";
+                            String target = "";
+                            if (reqLine != null) {
+                                String[] parts = reqLine.split(" ");
+                                if (parts.length >= 2) target = parts[1];
+                            }
+                            int contentLen = 0;
+                            String ln;
+                            while ((ln = br.readLine()) != null && ln.length() > 0) {
+                                if (ln.toLowerCase().startsWith("content-length:")) {
+                                    contentLen = Integer.parseInt(ln.substring(15).trim());
+                                }
+                            }
+                            char[] cbuf = new char[contentLen];
+                            int off = 0;
+                            while (off < contentLen) {
+                                int r = br.read(cbuf, off, contentLen - off);
+                                if (r < 0) break;
+                                off += r;
+                            }
+                            if ("/bad-chunk".equals(target)) {
+                                String bad = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZ\r\nhello\r\n0\r\n\r\n";
+                                s.getOutputStream().write(bad.getBytes("ISO-8859-1"));
+                                s.getOutputStream().flush();
+                                s.close();
+                                continue;
+                            }
+                            if ("/eof-chunk".equals(target)) {
+                                String eof = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhi";
+                                s.getOutputStream().write(eof.getBytes("ISO-8859-1"));
+                                s.getOutputStream().flush();
+                                s.close();
+                                continue;
+                            }
+                            String respJson = "{\"method\":\"" + method + "\",\"echo\":" + new String(cbuf, 0, off) + "}";
+                            byte[] respBytes = respJson.getBytes("UTF-8");
+                            String head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Echo-Method: " + method + "\r\nContent-Length: " + respBytes.length + "\r\nConnection: close\r\n\r\n";
+                            s.getOutputStream().write(head.getBytes("ISO-8859-1"));
+                            s.getOutputStream().write(respBytes);
+                            s.getOutputStream().flush();
+                            s.close();
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            });
+            srvThread.start();
+            try {
+                Object hr = loader.loadAnonymousPlugin(httpRepPath);
+                args = new java.util.LinkedHashMap();
+                args.put("m", "PATCH");
+                args.put("u", "http://127.0.0.1:" + httpPort + "/api/echo?ok=1");
+                args.put("h", "Content-Type: application/json\r\nX-Test: java\r\n");
+                args.put("b", "{\"msg\":\"hello-java\"}".getBytes("UTF-8"));
+                args.put("t", new Integer(5000));
+                out = new java.util.LinkedHashMap();
+                if (!hr.equals(new Object[]{"exec", args, out})) throw new RuntimeException("net.http_repeater Map ABI rejected");
+                if (!"1".equals(String.valueOf(out.get("ok"))) || !"200".equals(String.valueOf(out.get("sc")))) {
+                    throw new RuntimeException("net.http_repeater unexpected status: " + out);
+                }
+                String rh = String.valueOf(out.get("rh"));
+                String rb = new String((byte[]) out.get("rb"), "UTF-8");
+                if (rh.indexOf("X-Echo-Method: PATCH") < 0 || rb.indexOf("hello-java") < 0) {
+                    throw new RuntimeException("net.http_repeater payload mismatch: rh=" + rh + " rb=" + rb);
+                }
+
+                // Malformed chunk size must fail with decode_failed instead of returning partial body
+                args = new java.util.LinkedHashMap();
+                args.put("m", "GET");
+                args.put("u", "http://127.0.0.1:" + httpPort + "/bad-chunk");
+                args.put("t", new Integer(5000));
+                out = new java.util.LinkedHashMap();
+                if (!hr.equals(new Object[]{"exec", args, out})) throw new RuntimeException("net.http_repeater bad-chunk ABI rejected");
+                if (!"0".equals(String.valueOf(out.get("ok"))) || !"decode_failed".equals(String.valueOf(out.get("error_code")))) {
+                    throw new RuntimeException("net.http_repeater bad-chunk expected decode_failed, got: " + out);
+                }
+
+                // Premature EOF inside chunked body must fail with decode_failed instead of returning partial body
+                args = new java.util.LinkedHashMap();
+                args.put("m", "GET");
+                args.put("u", "http://127.0.0.1:" + httpPort + "/eof-chunk");
+                args.put("t", new Integer(5000));
+                out = new java.util.LinkedHashMap();
+                if (!hr.equals(new Object[]{"exec", args, out})) throw new RuntimeException("net.http_repeater eof-chunk ABI rejected");
+                if (!"0".equals(String.valueOf(out.get("ok"))) || !"decode_failed".equals(String.valueOf(out.get("error_code")))) {
+                    throw new RuntimeException("net.http_repeater eof-chunk expected decode_failed, got: " + out);
+                }
+            } finally {
+                httpSrv.close();
+                srvThread.join(2000);
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net and net.http_repeater Map ABI");
     }
 }

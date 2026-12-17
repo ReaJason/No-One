@@ -110,6 +110,16 @@ func ProcNetPluginArtifact(runtime string) (payload []byte, entry string, err er
 	return res.Payload, res.Spec.Entry, nil
 }
 
+// HTTPRepeaterPluginArtifact returns the baseline universal net.http_repeater v1.0.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
+func HTTPRepeaterPluginArtifact(runtime string) (payload []byte, entry string, err error) {
+	res, err := ResolveBaselinePluginArtifact(PluginIDHttpRepeater, runtime)
+	if err != nil {
+		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
+	}
+	return res.Payload, res.Spec.Entry, nil
+}
+
 type StreamExtensionBundle struct {
 	MuxPayload    []byte
 	MuxClass      string

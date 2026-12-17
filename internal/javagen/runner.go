@@ -186,30 +186,36 @@ func (r *Runner) StatusWithCatalogs(ctx context.Context) Status {
 		return st
 	}
 	var (
-		wg      sync.WaitGroup
-		packers []PackerCategory
-		servers []ServerCatalogEntry
+		wg         sync.WaitGroup
+		packers    []PackerCategory
+		servers    []ServerCatalogEntry
+		packersErr error
+		serversErr error
 	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if p, err := r.PackerCatalog(ctx); err == nil {
-			packers = p
-		}
+		packers, packersErr = r.PackerCatalog(ctx)
 	}()
 	go func() {
 		defer wg.Done()
-		if s, err := r.ServerCatalog(ctx); err == nil {
-			servers = s
-		}
+		servers, serversErr = r.ServerCatalog(ctx)
 	}()
 	wg.Wait()
-	st.Packers = packers
-	st.Servers = servers
+	if packersErr != nil {
+		st.PackersError = packersErr.Error()
+	} else {
+		st.Packers = packers
+	}
+	if serversErr != nil {
+		st.ServersError = serversErr.Error()
+	} else {
+		st.Servers = servers
+	}
 	return st
 }
 
-func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, maxOut int, stdin []byte, redactSecret string, extraArgs ...string) ([]byte, error) {
+func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, maxOut int, stdin []byte, extraArgs ...string) ([]byte, error) {
 	runCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 
@@ -262,7 +268,7 @@ func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, max
 		if errors.Is(waitErr, exec.ErrWaitDelay) {
 			return nil, fmt.Errorf("%w: %s descendant process held stdio pipes open past %s", ErrTimeout, label, waitDelay)
 		}
-		errMsg := sanitizeLog(stderrBuf.String(), redactSecret)
+		errMsg := strings.TrimSpace(stderrBuf.String())
 		if errMsg == "" {
 			errMsg = waitErr.Error()
 		}
@@ -348,7 +354,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	}
 	reqBytes = append(reqBytes, '\n')
 
-	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli", maxStdoutBytes, reqBytes, pskHex)
+	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli", maxStdoutBytes, reqBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -975,15 +981,6 @@ func findSystemJava(javaExe string) (string, bool) {
 		return pathJava, true
 	}
 	return "", false
-}
-
-func sanitizeLog(s, pskHex string) string {
-	s = strings.TrimSpace(s)
-	if pskHex != "" {
-		s = strings.ReplaceAll(s, pskHex, "[REDACTED]")
-		s = strings.ReplaceAll(s, strings.ToUpper(pskHex), "[REDACTED]")
-	}
-	return s
 }
 
 type limitedBuffer struct {

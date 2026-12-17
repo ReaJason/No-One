@@ -511,7 +511,7 @@ export const FileViewerPanel: React.FC<Props> = ({
             <div
               ref={textScrollRef}
               className={cn(
-                'noone-log-text min-h-0 flex-1 overflow-auto rounded-md bg-muted/30 font-mono leading-relaxed text-foreground transition-opacity',
+                'noone-log-text min-h-0 flex-1 overflow-auto rounded-md bg-muted/30 font-mono leading-relaxed text-foreground select-text transition-opacity',
                 loadingFile && !editing && 'opacity-70'
               )}
               data-testid="fs-file-content"

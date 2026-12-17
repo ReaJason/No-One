@@ -375,6 +375,15 @@ return function ($action, $args) {
             if (@file_exists($tmpPath) && !@is_link($tmpPath)) @unlink($tmpPath);
             return array('ok' => '1', 'aborted' => '1');
         }
+        if ($argStr('probe', '0') === '1') {
+            clearstatcache(true, $tmpPath);
+            if (@is_link($tmpPath)) return $errOut('permission_denied', 'refusing symlink temp file');
+            if (!@file_exists($tmpPath)) return array('ok' => '1', 'exists' => '0', 'received_bytes' => '0');
+            if (!@is_file($tmpPath)) return $errOut('io_error', 'upload temp path is not a regular file');
+            $curSz = @filesize($tmpPath);
+            if ($curSz === false) return $errOut('io_error', 'failed to stat upload temp file');
+            return array('ok' => '1', 'exists' => '1', 'received_bytes' => (string) ((int) $curSz));
+        }
 
         $offset = $argInt('offset', -1);
         $isLast = ($argStr('is_last', '0') === '1');
@@ -417,7 +426,7 @@ return function ($action, $args) {
             clearstatcache(true, $tmpPath);
             if (!@file_exists($tmpPath)) return $errOut('invalid_range', 'upload session not found');
             $curSz = (int) @filesize($tmpPath);
-            if ($curSz !== $offset) return $errOut('invalid_range', 'offset mismatch');
+            if ($curSz !== $offset) return $errOut('invalid_range', 'expected offset ' . $curSz . ', got ' . $offset);
             if (@file_put_contents($tmpPath, $chunk, FILE_APPEND | LOCK_EX) === false) {
                 return $errOut('io_error', 'failed to append upload chunk');
             }

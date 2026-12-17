@@ -1,11 +1,11 @@
-// Package applog provides persistent, size-rotated, redacted logging and Go
+// Package applog provides persistent, size-rotated logging and Go
 // runtime crash-stack capture for NoOne Desktop and headless processes.
 //
 // When launched from macOS Finder or Dock, stderr is detached so standard log
 // output and panic traces are otherwise lost. applog writes into
 // <workspace>/logs/app.log (rotated once at 5 MiB to app.old.log), binds
-// debug.SetCrashOutput to persist fatal stacks, detects unclean exits from the
-// previous run, and redacts credentials before bytes touch disk.
+// debug.SetCrashOutput to persist fatal stacks, and detects unclean exits from
+// the previous run.
 package applog
 
 import (
@@ -14,7 +14,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -53,37 +52,6 @@ type Logger struct {
 	closed          bool
 	previousUnclean bool
 	previousMarker  string
-}
-
-var (
-	redactOnce    sync.Once
-	reBearer      *regexp.Regexp
-	reNoOneToken  *regexp.Regexp
-	reTokenHeader *regexp.Regexp
-	reSecretField *regexp.Regexp
-	reURLUserinfo *regexp.Regexp
-)
-
-func initRedactPatterns() {
-	redactOnce.Do(func() {
-		reBearer = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
-		reNoOneToken = regexp.MustCompile(`\bnoone_[A-Za-z0-9_-]{8,}\b`)
-		reTokenHeader = regexp.MustCompile(`(?i)(X-NoOne-Token\s*[:=]\s*)([^\s,;"]+)`)
-		reSecretField = regexp.MustCompile(`(?i)((?:psk_hex|psk|session_token|mcp_token|token|password|proxy_pass|secret)["']?\s*[:=]\s*["']?)([A-Fa-f0-9]{32,}|[^\s,"'&;]{8,})`)
-		reURLUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@:]+:[^\s/@]+)@`)
-	})
-}
-
-// Redact scrubs bearer tokens, NoOne MCP/session tokens, PSK/password fields,
-// and URL-embedded credentials before log bytes are persisted.
-func Redact(s string) string {
-	initRedactPatterns()
-	s = reBearer.ReplaceAllString(s, "${1}[REDACTED]")
-	s = reNoOneToken.ReplaceAllString(s, "noone_[REDACTED]")
-	s = reTokenHeader.ReplaceAllString(s, "${1}[REDACTED]")
-	s = reSecretField.ReplaceAllString(s, "${1}[REDACTED]")
-	s = reURLUserinfo.ReplaceAllString(s, "${1}[REDACTED]@")
-	return s
 }
 
 // Install initializes persistent logging inside <workspaceDir>/logs and
@@ -173,26 +141,24 @@ func (l *Logger) OldLogPath() string { return l.oldPath }
 // PreviousUncleanExit reports whether the previous run left a stale run marker.
 func (l *Logger) PreviousUncleanExit() bool { return l.previousUnclean }
 
-// Write redacts p, rotates app.log -> app.old.log when the size threshold is
-// reached, and mirrors output to stderr when configured.
+// Write writes p verbatim, rotates app.log -> app.old.log when the size
+// threshold is reached, and mirrors output to stderr when configured.
 func (l *Logger) Write(p []byte) (int, error) {
-	redacted := []byte(Redact(string(p)))
-
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if l.alsoStderr && l.stderr != nil {
-		_, _ = l.stderr.Write(redacted)
+		_, _ = l.stderr.Write(p)
 	}
 	if l.closed || l.file == nil {
 		return len(p), nil
 	}
-	if l.size > 0 && l.size+int64(len(redacted)) > l.maxBytes {
+	if l.size > 0 && l.size+int64(len(p)) > l.maxBytes {
 		if err := l.rotateLocked(); err != nil {
 			return len(p), err
 		}
 	}
-	n, err := l.file.Write(redacted)
+	n, err := l.file.Write(p)
 	l.size += int64(n)
 	if err != nil {
 		return len(p), err

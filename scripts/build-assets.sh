@@ -76,20 +76,18 @@ compile_java_single "$javac8" "1.5" "plugins/fs_manager/java/FsManagerPlugin.jav
 compile_java_single "$javac8" "1.5" "plugins/cmd_exec/java/CmdExecPlugin.java" "$dist_dir/plugins/CmdExecPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/port_scan/java/PortScanPlugin.java" "$dist_dir/plugins/PortScanPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/proc_net/java/ProcNetPlugin.java" "$dist_dir/plugins/ProcNetPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/http_repeater/java/HttpRepeaterPlugin.java" "$dist_dir/plugins/HttpRepeaterPlugin.class"
 
-# 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) OS-targeted Java business plugin variants
+# 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_win.java"   "$dist_dir/plugins/FsManagerPlugin_j8_win.class"
-compile_java_single "$modern_javac" "11" "plugins/fs_manager/java/FsManagerPlugin_j11_unix.java" "$dist_dir/plugins/FsManagerPlugin_j11_unix.class"
-compile_java_single "$modern_javac" "11" "plugins/fs_manager/java/FsManagerPlugin_j11_win.java"  "$dist_dir/plugins/FsManagerPlugin_j11_win.class"
 
 compile_java_single "$modern_javac" "8"  "plugins/cmd_exec/java/CmdExecPlugin_j8_unix.java"  "$dist_dir/plugins/CmdExecPlugin_j8_unix.class"
 compile_java_single "$modern_javac" "8"  "plugins/cmd_exec/java/CmdExecPlugin_j8_win.java"   "$dist_dir/plugins/CmdExecPlugin_j8_win.class"
 compile_java_single "$modern_javac" "11" "plugins/cmd_exec/java/CmdExecPlugin_j11_unix.java" "$dist_dir/plugins/CmdExecPlugin_j11_unix.class"
 compile_java_single "$modern_javac" "11" "plugins/cmd_exec/java/CmdExecPlugin_j11_win.java"  "$dist_dir/plugins/CmdExecPlugin_j11_win.class"
 
-compile_java_single "$modern_javac" "8"  "plugins/port_scan/java/PortScanPlugin_j8.java"  "$dist_dir/plugins/PortScanPlugin_j8.class"
-compile_java_single "$modern_javac" "11" "plugins/port_scan/java/PortScanPlugin_j11.java" "$dist_dir/plugins/PortScanPlugin_j11.class"
+compile_java_single "$modern_javac" "8"  "plugins/http_repeater/java/HttpRepeaterPlugin_j8.java"  "$dist_dir/plugins/HttpRepeaterPlugin_j8.class"
 
 compile_java_single "$modern_javac" "8"  "plugins/proc_net/java/ProcNetPlugin_j8_linux.java"  "$dist_dir/plugins/ProcNetPlugin_j8_linux.class"
 compile_java_single "$modern_javac" "8"  "plugins/proc_net/java/ProcNetPlugin_j8_unix.java"   "$dist_dir/plugins/ProcNetPlugin_j8_unix.class"
@@ -100,7 +98,7 @@ compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j1
 
 # 2. Export Java host stream bridges and build .NET connectors + baseline/modern plugins
 mkdir -p "$work_dir/java-bridges"
-(cd javagen-cli && ./gradlew exportStreamBridges --console=plain -PstreamBridgeOut="$work_dir/java-bridges")
+(cd javagen-cli && (./gradlew exportStreamBridges --offline --console=plain -PstreamBridgeOut="$work_dir/java-bridges" || ./gradlew exportStreamBridges --console=plain -PstreamBridgeOut="$work_dir/java-bridges"))
 cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
   "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
 
@@ -144,6 +142,7 @@ build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsMa
 build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
 build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
 build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
+build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
 
 # 2b. .NET 8 OS-targeted modern business plugins
 build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
@@ -153,6 +152,7 @@ build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExe
 build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
 
 build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
 
 build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
 build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -183,9 +183,7 @@ for f in \
   plugins/cmd_exec/node/cmd_exec_node20_unix.js \
   plugins/cmd_exec/node/cmd_exec_node20_win.js \
   plugins/port_scan/php/port_scan.php \
-  plugins/port_scan/php/port_scan_php8.php \
   plugins/port_scan/node/port_scan.js \
-  plugins/port_scan/node/port_scan_node20.js \
   plugins/port_scan/asp/port_scan.asp.js \
   plugins/port_scan/asp/port_scan_js58_win.asp.js \
   plugins/proc_net/php/proc_net.php \
@@ -197,7 +195,10 @@ for f in \
   plugins/proc_net/node/proc_net_node20_unix.js \
   plugins/proc_net/node/proc_net_node20_win.js \
   plugins/proc_net/asp/proc_net.asp.js \
-  plugins/proc_net/asp/proc_net_js58_win.asp.js
+  plugins/proc_net/asp/proc_net_js58_win.asp.js \
+  plugins/http_repeater/php/http_repeater.php \
+  plugins/http_repeater/node/http_repeater.js \
+  plugins/http_repeater/asp/http_repeater.asp.js
 do
   cp "$f" "$dist_dir/plugins/$(basename "$f")"
 done

@@ -318,11 +318,7 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetSite: %v", err)
 			}
-			pskBytes, err := env.sec.Get(storedSite.CredentialRef)
-			if err != nil {
-				t.Fatalf("sec.Get: %v", err)
-			}
-			_, endpointURL, caPEM := startRawWSIntegrationEndpoint(t, hex.EncodeToString(pskBytes), gateHeader, gateValue, tc.useTLS)
+			_, endpointURL, caPEM := startRawWSIntegrationEndpoint(t, storedSite.PSKHex, gateHeader, gateValue, tc.useTLS)
 
 			dlOut, isErr, raw := callToolJSON(t, "download_script", map[string]any{
 				"site_id": siteID,
@@ -499,11 +495,7 @@ func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 			ctr.triggerInjector(t, ctx, gen.Content)
 			assertBusinessOK(t, ctr.baseURL+ctr.contextPath+"/"+javaMatrixBusinessName)
 
-			pskBytes, err := env.sec.Get(site.CredentialRef)
-			if err != nil {
-				t.Fatalf("read site PSK: %v", err)
-			}
-			pskHex := hex.EncodeToString(pskBytes)
+			pskHex := site.PSKHex
 
 			// Verify pure-WebSocket RawWebSocket rejects non-WebSocket HTTP POST before bootstrap (passes through to Tomcat 404).
 			httpEndpoint := ctr.baseURL + ctr.contextPath + "/ws"

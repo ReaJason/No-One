@@ -21,8 +21,9 @@ export interface SiteConfigModalProps {
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
-  onUpdated?: (site: Site) => Promise<void> | void;
+  onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
   onOpenTrafficProfilesLibrary?: () => void;
+  onOpenProxyPresetsSettings?: () => void;
 }
 
 export function useSiteConfigController(props: SiteConfigModalProps) {

@@ -35,4 +35,4 @@ echo "==> 6. Building NoOne desktop binary and React frontend"
 (cd "$ROOT/frontend" && pnpm build)
 
 echo "==> 7. Lab ready! Start NoOne Desktop with:"
-echo "    $ROOT/bin/noone-desktop -headless -workspace /tmp/noone-lab-ws -secret-mode file -static-dir $ROOT/frontend/dist"
+echo "    $ROOT/bin/noone-desktop -headless -workspace /tmp/noone-lab-ws -static-dir $ROOT/frontend/dist"

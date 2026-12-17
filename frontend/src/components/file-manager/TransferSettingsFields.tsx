@@ -12,9 +12,13 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/lib/i18n';
 import {
+  CHUNK_MAX_RETRIES_PRESETS,
   CHUNK_SIZE_PRESETS_KIB,
+  MAX_CHUNK_MAX_RETRIES,
   MAX_CHUNK_SIZE_KIB,
+  MIN_CHUNK_MAX_RETRIES,
   MIN_CHUNK_SIZE_KIB,
+  clampChunkMaxRetries,
   clampChunkSizeKiB,
   effectiveChecksumAlgorithm,
   formatChunkSize,
@@ -37,6 +41,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
   const { t } = useI18n();
   const checksumMode = effectiveChecksumAlgorithm(settings);
   const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === settings.chunkSizeKiB);
+  const matchedRetryPreset = CHUNK_MAX_RETRIES_PRESETS.find((p) => p === settings.chunkMaxRetries);
 
   return (
     <FieldGroup className={cn(compact ? 'gap-3' : 'gap-4')}>
@@ -130,6 +135,64 @@ export const TransferSettingsFields: React.FC<Props> = ({
           </FieldDescription>
         </Field>
       </div>
+
+      <Field>
+        <FieldLabel id={`${idPrefix}-retries-label`} htmlFor={`${idPrefix}-retries-input`}>
+          {t('fm.chunk_max_retries_label')}
+        </FieldLabel>
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedToggleGroup
+            size="xs"
+            aria-labelledby={`${idPrefix}-retries-label`}
+            value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
+            onValueChange={(next) => {
+              const picked = next[0];
+              if (picked !== undefined) {
+                onChange({ chunkMaxRetries: clampChunkMaxRetries(Number(picked)) });
+              }
+            }}
+          >
+            {CHUNK_MAX_RETRIES_PRESETS.map((preset) => (
+              <SegmentedToggleItem
+                key={preset}
+                value={String(preset)}
+                data-testid={`${idPrefix}-retries-preset-${preset}`}
+              >
+                {preset === 0 ? t('fm.chunk_max_retries_off') : String(preset)}
+              </SegmentedToggleItem>
+            ))}
+          </SegmentedToggleGroup>
+          <div className="flex items-center gap-2">
+            <Input
+              id={`${idPrefix}-retries-input`}
+              type="number"
+              min={MIN_CHUNK_MAX_RETRIES}
+              max={MAX_CHUNK_MAX_RETRIES}
+              step={1}
+              data-testid={`${idPrefix}-retries-input`}
+              aria-label={t('fm.chunk_max_retries_custom')}
+              aria-describedby={`${idPrefix}-retries-unit`}
+              className="h-7 w-20 font-mono text-xs tabular-nums"
+              value={settings.chunkMaxRetries}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                if (raw === '') return;
+                const n = Number(raw);
+                if (Number.isFinite(n) && n >= MIN_CHUNK_MAX_RETRIES) {
+                  onChange({ chunkMaxRetries: clampChunkMaxRetries(n) });
+                }
+              }}
+            />
+            <span
+              id={`${idPrefix}-retries-unit`}
+              className="font-mono text-[11px] text-muted-foreground"
+            >
+              {t('fm.chunk_max_retries_unit')}
+            </span>
+          </div>
+        </div>
+        <FieldDescription>{t('fm.chunk_max_retries_hint')}</FieldDescription>
+      </Field>
 
       <div className={cn('grid gap-3', compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1')}>
         <div className="flex items-center justify-between gap-3 rounded-md border bg-muted/25 px-3 py-2">

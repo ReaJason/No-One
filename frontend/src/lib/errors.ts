@@ -691,7 +691,7 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
   credential_missing: {
     en: {
       title: 'Local Credentials Missing',
-      summary: 'The site PSK was not found in the local secret store.',
+      summary: 'The site PSK was not found in the local workspace database.',
       nextSteps: [
         'Open Connection Settings and rotate the site key to generate a new PSK.',
         'Redeploy the newly generated connector script to the target server.',
@@ -699,7 +699,7 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
     },
     zh: {
       title: '本地凭证缺失',
-      summary: '本地密钥库中未找到该站点的 PSK。',
+      summary: '本地工作区数据库中未找到该站点的 PSK。',
       nextSteps: [
         '打开连接设置并执行「轮换密钥」以生成新的 PSK。',
         '将新生成的连接器脚本重新部署至目标服务器。',

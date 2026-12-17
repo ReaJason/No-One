@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"noone/internal/cmdexec"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -75,6 +77,9 @@ func runPHPMatrixFullPluginsSuite(
 	})
 	t.Run("sys_proc_net", func(t *testing.T) {
 		assertPHPMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target)
+	})
+	t.Run("net_http_repeater", func(t *testing.T) {
+		assertPHPMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, target)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
@@ -871,6 +876,140 @@ func assertPHPMatrixProcNetAllModes(
 	}
 }
 
+func assertPHPMatrixHTTPRepeaterAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+	baseURL := target.httpRepeaterBaseURL
+	if baseURL == "" {
+		port := target.portScanTargetPort
+		if port <= 0 {
+			port = 80
+		}
+		baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	businessURL := baseURL + "/" + phpMatrixBusinessName
+
+	// 1. GET with enabled/disabled query params, custom headers, and Bearer auth
+	getRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method: "GET",
+		URL:    businessURL,
+		QueryParams: []httprepeater.KeyValue{
+			{Key: "active", Value: "yes", Enabled: true},
+			{Key: "ignored", Value: "no", Enabled: false},
+		},
+		Headers: []httprepeater.KeyValue{
+			{Key: "X-NoOne-Probe", Value: "php-matrix", Enabled: true},
+		},
+		Auth: httprepeater.AuthConfig{
+			Type:  "bearer",
+			Token: "php-repeater-token",
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(GET %s): %v", businessURL, err)
+	}
+	if getRes.StatusCode != http.StatusOK || (getRes.Backend != "curl" && getRes.Backend != "stream") {
+		t.Fatalf("SendHTTPRequest(GET) status=%d backend=%q, want 200/(curl|stream)", getRes.StatusCode, getRes.Backend)
+	}
+	if !strings.Contains(getRes.BodyText, `"business_ok":true`) || len(getRes.Headers) == 0 {
+		t.Fatalf("SendHTTPRequest(GET) unexpected response: body=%q headers=%d", getRes.BodyText, len(getRes.Headers))
+	}
+	if !strings.Contains(getRes.RawRequest, "active=yes") || strings.Contains(getRes.RawRequest, "ignored=no") ||
+		!strings.Contains(getRes.RawRequest, "Authorization: Bearer php-repeater-token") ||
+		!strings.Contains(getRes.RawResponse, "HTTP/1.") {
+		t.Fatalf("SendHTTPRequest(GET) raw transcript mismatch:\nREQ:\n%s\nRESP:\n%s", getRes.RawRequest, getRes.RawResponse)
+	}
+
+	// 2. POST with JSON body
+	postJSON, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "POST",
+		URL:          businessURL,
+		BodyType:     "json",
+		BodyText:     `{"probe":"php-repeater"}`,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(POST json): %v", err)
+	}
+	if postJSON.StatusCode != http.StatusOK || !strings.Contains(postJSON.BodyText, `"business_ok":true`) {
+		t.Fatalf("SendHTTPRequest(POST json) unexpected response: status=%d body=%q", postJSON.StatusCode, postJSON.BodyText)
+	}
+
+	// 3. POST with multipart/form-data (text + file)
+	postForm, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:   "POST",
+		URL:      businessURL,
+		BodyType: "form_data",
+		FormData: []httprepeater.FormDataItem{
+			{Key: "field", Type: "text", Value: "ok", Enabled: true},
+			{Key: "upload", Type: "file", FileName: "probe.txt", ContentType: "text/plain", ContentBase64: base64.StdEncoding.EncodeToString([]byte("php-file-data")), Enabled: true},
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(POST form_data): %v", err)
+	}
+	if postForm.StatusCode != http.StatusOK || !strings.Contains(postForm.RawRequest, "multipart/form-data") {
+		t.Fatalf("SendHTTPRequest(POST form_data) unexpected response: status=%d", postForm.StatusCode)
+	}
+
+	// 4. HEAD returns 200 with empty body
+	headRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "HEAD",
+		URL:          businessURL,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(HEAD): %v", err)
+	}
+	if headRes.StatusCode != http.StatusOK || headRes.BodySize != 0 {
+		t.Fatalf("SendHTTPRequest(HEAD) status=%d body_size=%d, want 200/0", headRes.StatusCode, headRes.BodySize)
+	}
+
+	// 5. Explicit 404 response via query parameter (works across all SAPIs including FrankenPHP front-controller)
+	notFoundRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          businessURL + "?noone_status=404",
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(404): %v", err)
+	}
+	if notFoundRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("SendHTTPRequest(404) status=%d, want 404", notFoundRes.StatusCode)
+	}
+
+	// 6. Unreachable local port maps to structured httprepeater.Error
+	_, err = env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          "http://127.0.0.1:1/",
+		TimeoutMS:    2000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	var repErr *httprepeater.Error
+	if !errors.As(err, &repErr) || repErr.Code == "" {
+		t.Fatalf("SendHTTPRequest(closed port) got %v, want *httprepeater.Error", err)
+	}
+}
+
 func assertPHPMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -920,7 +1059,7 @@ func assertPHPMatrixPluginLifecycle(
 		return
 	}
 
-	// Shared-memory (APCu) lifecycle: all 5 builtin plugins cached -> unload -> verify eviction -> reload -> execute.
+	// Shared-memory (APCu) lifecycle: all 6 builtin plugins cached -> unload -> verify eviction -> reload -> execute.
 	loadedByID := make(map[string]bool, len(listResp.Builtins))
 	for _, b := range listResp.Builtins {
 		loadedByID[b.PluginID] = b.Loaded
@@ -931,6 +1070,7 @@ func assertPHPMatrixPluginLifecycle(
 		assets.PluginIDCmdExec,
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
+		assets.PluginIDHttpRepeater,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in %s cache after suite: %+v", id, wantCacheMode, listResp.Builtins)

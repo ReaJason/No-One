@@ -47,7 +47,7 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({ error, className }) =>
         <span>{t('err.technical_details')}</span>
       </button>
       {open && (
-        <div className="mt-1 flex flex-col gap-2 rounded-md bg-background/70 p-3 text-left font-mono text-[11px] break-all text-muted-foreground">
+        <div className="mt-1 flex flex-col gap-2 rounded-md bg-background/70 p-3 text-left font-mono text-[11px] break-all text-muted-foreground select-text">
           <div className="flex items-center justify-between gap-2">
             <span>
               {t('err.error_code_label')}: <strong className="text-foreground">{error.code}</strong>

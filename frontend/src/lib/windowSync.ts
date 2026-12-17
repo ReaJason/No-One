@@ -11,6 +11,14 @@ import {
   stepTextSize,
   type AppearanceSettings,
 } from '@/lib/appearanceSettings';
+import { buildHubRouteUrl } from '@/lib/hubRoute';
+import { isSettingsTab } from '@/lib/settingsTabs';
+import {
+  LOCALE_STORAGE_KEY,
+  normalizeLocalePreference,
+  type LocaleMode,
+  type LocalePreference,
+} from '@/lib/locale';
 import {
   PROCESS_TAG_RULES_STORAGE_KEY,
   cloneDefaultProcessTagRules,
@@ -18,14 +26,26 @@ import {
   saveProcessTagRules,
   type ProcessTagRule,
 } from '@/lib/processTagRules';
+import {
+  PROXY_PRESETS_STORAGE_KEY,
+  cloneDefaultProxyPresets,
+  loadProxyPresets,
+  readLatestProxyPresets,
+  saveProxyPresets,
+  type ProxyPreset,
+  type ProxyPresetsLoadResult,
+  type SaveProxyPresetsResult,
+} from '@/lib/proxyPresets';
 import type { FileManagerSubView, Site, SiteTab } from '@/types';
 
 const CHANNEL_NAME = 'noone-control-sync';
 const THEME_STORAGE_KEY = 'noone-theme';
-export const LOCALE_STORAGE_KEY = 'noone-locale';
+const SYNC_EVENT_STORAGE_KEY = 'noone-control-sync-event';
+const MAX_SEEN_SYNC_IDS = 64;
+
+export { LOCALE_STORAGE_KEY, normalizeLocalePreference, type LocaleMode, type LocalePreference };
 
 export type ThemeMode = 'system' | 'light' | 'dark';
-export type LocaleMode = 'en' | 'zh';
 
 export type SyncMessage =
   | { type: 'sites-changed'; siteId?: string }
@@ -33,9 +53,10 @@ export type SyncMessage =
   | { type: 'transfer-exported'; siteId: string; taskId: string }
   | { type: 'site-deleted'; siteId: string }
   | { type: 'theme-mode-changed'; mode: ThemeMode }
-  | { type: 'locale-changed'; locale: LocaleMode }
+  | { type: 'locale-changed'; locale: LocalePreference }
   | { type: 'appearance-changed' }
   | { type: 'portscan-presets-changed' }
+  | { type: 'proxy-presets-changed' }
   | { type: 'process-tag-rules-changed' }
   | { type: 'navigate-control-hub'; tab: 'settings'; settingsTab?: string }
   | { type: 'site-window-hello'; siteId: string }
@@ -45,6 +66,7 @@ export type SyncMessage =
   | { type: 'site-window-pong'; siteId: string; nonce: number };
 
 let sharedChannel: BroadcastChannel | null | undefined;
+let syncIdCounter = 0;
 
 function getChannel(): BroadcastChannel | null {
   if (sharedChannel !== undefined) return sharedChannel;
@@ -60,15 +82,52 @@ function getChannel(): BroadcastChannel | null {
   return sharedChannel;
 }
 
+function shouldMirrorToStorage(msg: SyncMessage): boolean {
+  return (
+    msg.type === 'sites-changed' ||
+    msg.type === 'site-deleted' ||
+    msg.type === 'transfers-changed' ||
+    msg.type === 'transfer-exported'
+  );
+}
+
+function nextSyncId(): string {
+  syncIdCounter += 1;
+  return `${Date.now()}-${syncIdCounter}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function stripSyncEnvelope(raw: unknown): { msg: SyncMessage; syncId?: string } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.type !== 'string') return null;
+  const syncId = typeof candidate._syncId === 'string' ? candidate._syncId : undefined;
+  if (!syncId) {
+    return { msg: candidate as unknown as SyncMessage };
+  }
+  const rest = { ...candidate };
+  delete rest._syncId;
+  return { msg: rest as unknown as SyncMessage, syncId };
+}
+
 export function postSyncMessage(msg: SyncMessage): void {
+  const mirror = shouldMirrorToStorage(msg);
+  const syncId = mirror ? nextSyncId() : undefined;
   const ch = getChannel();
-  if (!ch) return;
-  try {
-    // BroadcastChannel.postMessage accepts a single message argument (unlike Window.postMessage).
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin
-    ch.postMessage(msg);
-  } catch {
-    // ignore closed channel errors
+  if (ch) {
+    try {
+      // BroadcastChannel.postMessage accepts a single message argument (unlike Window.postMessage).
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      ch.postMessage(syncId ? { ...msg, _syncId: syncId } : msg);
+    } catch {
+      // ignore closed channel errors
+    }
+  }
+  if (mirror && syncId) {
+    try {
+      localStorage.setItem(SYNC_EVENT_STORAGE_KEY, JSON.stringify({ _syncId: syncId, msg }));
+    } catch {
+      // ignore storage errors
+    }
   }
 }
 
@@ -164,23 +223,55 @@ function applyThemeWithFade(nextDark: boolean, syncUpdate?: () => void): void {
 
 export function subscribeSyncMessages(handler: (msg: SyncMessage) => void): () => void {
   const ch = getChannel();
+  const seenSyncIds = new Set<string>();
+  const dispatchOnce = (msg: SyncMessage, syncId?: string) => {
+    if (syncId) {
+      if (seenSyncIds.has(syncId)) return;
+      seenSyncIds.add(syncId);
+      if (seenSyncIds.size > MAX_SEEN_SYNC_IDS) {
+        const oldest = seenSyncIds.values().next().value;
+        if (oldest) seenSyncIds.delete(oldest);
+      }
+    }
+    handler(msg);
+  };
   const onMessage = (ev: MessageEvent) => {
-    if (ev.data && typeof ev.data === 'object' && typeof ev.data.type === 'string') {
-      handler(ev.data as SyncMessage);
+    const parsed = stripSyncEnvelope(ev.data);
+    if (parsed) {
+      dispatchOnce(parsed.msg, parsed.syncId);
     }
   };
   const onStorage = (ev: StorageEvent) => {
     if (ev.key === THEME_STORAGE_KEY) {
       handler({ type: 'theme-mode-changed', mode: normalizeThemeMode(ev.newValue) });
     } else if (ev.key === LOCALE_STORAGE_KEY) {
-      handler({ type: 'locale-changed', locale: ev.newValue === 'zh' ? 'zh' : 'en' });
+      handler({ type: 'locale-changed', locale: normalizeLocalePreference(ev.newValue) });
+    } else if (ev.key === SYNC_EVENT_STORAGE_KEY && ev.newValue) {
+      try {
+        const parsed = JSON.parse(ev.newValue) as { _syncId?: unknown; msg?: unknown };
+        const envelope = stripSyncEnvelope(parsed?.msg);
+        if (envelope) {
+          const syncId = typeof parsed._syncId === 'string' ? parsed._syncId : envelope.syncId;
+          dispatchOnce(envelope.msg, syncId);
+        }
+      } catch {
+        // ignore malformed storage sync payloads
+      }
     }
+  };
+  const onNativeSitesChanged = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ siteId?: string }>).detail;
+    const siteId =
+      typeof detail?.siteId === 'string' && detail.siteId.trim() ? detail.siteId.trim() : undefined;
+    handler({ type: 'sites-changed', siteId });
   };
   ch?.addEventListener('message', onMessage);
   window.addEventListener('storage', onStorage);
+  window.addEventListener('noone:sites-changed', onNativeSitesChanged);
   return () => {
     ch?.removeEventListener('message', onMessage);
     window.removeEventListener('storage', onStorage);
+    window.removeEventListener('noone:sites-changed', onNativeSitesChanged);
   };
 }
 
@@ -387,6 +478,120 @@ export function useSyncedProcessTagRules(): {
   return { rules, setRules, resetRules };
 }
 
+const localProxyPresetsListeners = new Set<() => void>();
+
+function notifyLocalProxyPresetsListeners() {
+  for (const listener of localProxyPresetsListeners) {
+    listener();
+  }
+}
+
+export function useSyncedProxyPresets() {
+  const [loadState, setLoadState] = useState<ProxyPresetsLoadResult>(loadProxyPresets);
+  const loadStateRef = useRef(loadState);
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      const next = loadProxyPresets();
+      if (
+        next.error === 'invalid_json' ||
+        next.error === 'invalid_root' ||
+        next.error === 'storage_unavailable'
+      ) {
+        const preserved: ProxyPresetsLoadResult = {
+          presets: loadStateRef.current.presets,
+          error: next.error,
+          invalidCount: next.invalidCount,
+          corrupted: next.corrupted,
+        };
+        loadStateRef.current = preserved;
+        setLoadState(preserved);
+        return;
+      }
+      loadStateRef.current = next;
+      setLoadState(next);
+    };
+    localProxyPresetsListeners.add(syncFromStorage);
+    const unsub = subscribeSyncMessages((msg) => {
+      if (msg.type === 'proxy-presets-changed') {
+        syncFromStorage();
+      }
+    });
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === PROXY_PRESETS_STORAGE_KEY) {
+        syncFromStorage();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      localProxyPresetsListeners.delete(syncFromStorage);
+      unsub();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const setPresets = useCallback(
+    (updater: ProxyPreset[] | ((prev: ProxyPreset[]) => ProxyPreset[])): SaveProxyPresetsResult => {
+      const latest = readLatestProxyPresets(loadStateRef.current.presets);
+      if (latest.error) {
+        const preserved: ProxyPresetsLoadResult = {
+          presets:
+            latest.error === 'partial_invalid' ? latest.presets : loadStateRef.current.presets,
+          error: latest.error,
+          invalidCount: latest.invalidCount,
+          corrupted: latest.corrupted,
+        };
+        loadStateRef.current = preserved;
+        setLoadState(preserved);
+        return {
+          ok: false,
+          error: latest.corrupted ? 'corrupted_storage' : 'storage_unavailable',
+        };
+      }
+      const nextDraft = typeof updater === 'function' ? updater(latest.presets) : updater;
+      const result = saveProxyPresets(nextDraft);
+      if (!result.ok) {
+        return result;
+      }
+      const cleanState: ProxyPresetsLoadResult = {
+        presets: result.presets,
+        invalidCount: 0,
+        corrupted: false,
+      };
+      loadStateRef.current = cleanState;
+      setLoadState(cleanState);
+      postSyncMessage({ type: 'proxy-presets-changed' });
+      queueMicrotask(notifyLocalProxyPresetsListeners);
+      return result;
+    },
+    []
+  );
+
+  const resetPresets = useCallback((): SaveProxyPresetsResult => {
+    const result = saveProxyPresets(cloneDefaultProxyPresets());
+    if (!result.ok) {
+      return result;
+    }
+    const cleanState: ProxyPresetsLoadResult = {
+      presets: result.presets,
+      invalidCount: 0,
+      corrupted: false,
+    };
+    loadStateRef.current = cleanState;
+    setLoadState(cleanState);
+    postSyncMessage({ type: 'proxy-presets-changed' });
+    queueMicrotask(notifyLocalProxyPresetsListeners);
+    return result;
+  }, []);
+
+  return {
+    presets: loadState.presets,
+    loadState,
+    setPresets,
+    resetPresets,
+  };
+}
+
 export function buildSiteWindowUrl(
   siteId: string,
   tab?: SiteTab,
@@ -441,12 +646,15 @@ export async function focusControlHubWindow(
       // fall through to direct navigation if native focus fails
     }
   }
-  const params = new URLSearchParams();
-  if (target?.tab) params.set('tab', target.tab);
-  if (target?.settingsTab) params.set('settingsTab', target.settingsTab);
-  const query = params.toString();
-  const nextUrl = query ? `/?${query}` : '/';
-  if (window.location.pathname !== '/' || (query && window.location.search !== `?${query}`)) {
+  const nextUrl = target
+    ? buildHubRouteUrl({
+        tab: target.tab,
+        groupId: null,
+        settingsTab: isSettingsTab(target.settingsTab) ? target.settingsTab : 'appearance',
+      })
+    : '/';
+  const currentUrl = `${window.location.pathname}${window.location.search}`;
+  if (currentUrl !== nextUrl) {
     window.location.assign(nextUrl);
   }
 }

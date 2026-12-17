@@ -8,13 +8,12 @@ import {
   McpServerIcon,
   PencilEdit01Icon,
   PlusSignIcon,
-  Search01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, formatErrorMessage } from '@/api';
-import { SiteConfigModal } from '@/components/SiteConfigModal';
+import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { SitesView } from '@/components/SitesView';
 import { SitesOnboardingView } from '@/components/sites/SitesOnboardingView';
 import type { SitesStatusFilter } from '@/components/sites/SitesSummaryBar';
@@ -45,14 +44,15 @@ interface Props {
   mcpHost: string;
   autoOpenCreateSite?: boolean;
   onConsumeAutoOpenCreateSite?: () => void;
+  initialSearchQuery?: string;
+  searchQuerySyncNonce?: number;
   onEnterSite: (site: Site, tab?: SiteTab) => Promise<void> | void;
   onRefresh: (broadcastSiteId?: string) => Promise<void>;
   onSelectGroup: (groupId: string | null) => void;
   onCreateGroup: (parentId?: string | null) => void;
   onOpenTrafficProfilesLibrary: () => void;
+  onOpenProxyPresetsSettings?: () => void;
   onOpenMcpAccess: () => void;
-  onOpenLocalData: () => void;
-  onOpenQuickSwitcher: () => void;
 }
 
 const ATTENTION_REASON_LABEL_KEYS = {
@@ -69,13 +69,15 @@ export const HomeView: React.FC<Props> = ({
   mcpHost,
   autoOpenCreateSite = false,
   onConsumeAutoOpenCreateSite,
+  initialSearchQuery,
+  searchQuerySyncNonce = 0,
   onEnterSite,
   onRefresh,
   onSelectGroup,
   onCreateGroup,
   onOpenTrafficProfilesLibrary,
+  onOpenProxyPresetsSettings,
   onOpenMcpAccess,
-  onOpenQuickSwitcher,
 }) => {
   const { t, locale } = useI18n();
   const fleetSectionRef = useRef<HTMLElement | null>(null);
@@ -99,6 +101,12 @@ export const HomeView: React.FC<Props> = ({
     setConfigModalOpen(true);
     onConsumeAutoOpenCreateSite?.();
   }, [autoOpenCreateSite, onConsumeAutoOpenCreateSite]);
+
+  useEffect(() => {
+    if (searchQuerySyncNonce > 0) {
+      fleetSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [searchQuerySyncNonce]);
 
   const metrics = useMemo(() => computeHomeSiteMetrics(sites), [sites]);
 
@@ -186,7 +194,7 @@ export const HomeView: React.FC<Props> = ({
         })
       );
 
-      await onRefresh();
+      await onRefresh('');
       const summaryText = t('sites.toast_check_complete', { ok: reachable, total: targets.length });
       const hasFailures = reachable < targets.length;
       if (typeof document !== 'undefined' && document.hidden) {
@@ -241,10 +249,6 @@ export const HomeView: React.FC<Props> = ({
         <>
           {/* Primary Actions Bar */}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button variant="outline" size="sm" onClick={onOpenQuickSwitcher}>
-              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} data-icon="inline-start" />
-              {t('home.quick_search')}
-            </Button>
             {checkableCount > 0 && (
               <Button
                 variant="outline"
@@ -351,7 +355,9 @@ export const HomeView: React.FC<Props> = ({
                       drift: metrics.drift,
                       rebind: metrics.rebind,
                     })
-                  : t('home.kpi_attention_ok')}
+                  : metrics.connected === 0 && metrics.pending > 0
+                    ? t('home.kpi_attention_pending', { pending: metrics.pending })
+                    : t('home.kpi_attention_ok')}
               </span>
             </button>
 
@@ -544,6 +550,8 @@ export const HomeView: React.FC<Props> = ({
               selectedGroupId={null}
               initialStatusFilter={fleetFilter}
               filterSyncNonce={filterSyncNonce}
+              initialSearchQuery={initialSearchQuery}
+              searchQuerySyncNonce={searchQuerySyncNonce}
               embeddedInHome
               openSiteIds={openSiteIds}
               onSelectGroup={onSelectGroup}
@@ -551,6 +559,7 @@ export const HomeView: React.FC<Props> = ({
               onEnterSite={onEnterSite}
               onRefresh={onRefresh}
               onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+              onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
             />
           </section>
         </>
@@ -570,6 +579,7 @@ export const HomeView: React.FC<Props> = ({
         defaultGroupId={DEFAULT_GROUP_ID}
         defaultRuntime={createDefaultRuntime}
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+        onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);
           if (enterAfter) {

@@ -61,6 +61,7 @@ export interface Site {
   custom_headers?: Record<string, string>;
   custom_query_param_names?: string[];
   custom_query_params?: Record<string, string>;
+  psk_hex?: string;
   traffic_profile?: TrafficProfile;
   traffic_profile_id?: string;
   traffic_profile_hash?: string;
@@ -194,6 +195,8 @@ export interface JavaGenStatus {
   reason?: string;
   packers?: JavaPackerCategory[];
   servers?: JavaGenServer[];
+  packers_error?: string;
+  servers_error?: string;
 }
 
 export interface ScriptArtifact {
@@ -289,7 +292,6 @@ export interface GeneratedScript {
   filename: string;
   content_type: string;
   content: string;
-  preview_content?: string;
   deploy_guide: string;
   rollback_guide: string;
   sha256: string;
@@ -401,6 +403,7 @@ export type TransferStatus = 'queued' | 'running' | 'completed' | 'failed' | 'ca
 
 export interface FileTransferSettings {
   chunkSizeKiB: number;
+  chunkMaxRetries: number;
   verifyChecksum: boolean;
   checksumAlgorithm: 'sha256' | 'md5';
   createParents: boolean;
@@ -422,6 +425,7 @@ export interface FileTransferTask {
   create_parents?: boolean;
   overwrite?: boolean;
   chunk_size: number;
+  chunk_max_retries?: number;
   checksum_algorithm: ChecksumAlgorithm;
   verify_checksum: boolean;
   checksum?: string;
@@ -437,6 +441,9 @@ export interface FileTransferTask {
   error_message?: string;
   artifact_available: boolean;
   can_retry: boolean;
+  resumable?: boolean;
+  resume_offset?: number;
+  retry_count?: number;
   created_at: string;
   started_at?: string;
   finished_at?: string;
@@ -498,6 +505,8 @@ export interface FsRenameResponse {
 export interface MCPToolInfo {
   name: string;
   description: string;
+  category?: string;
+  required_scope?: string;
 }
 
 export interface MCPStatus {
@@ -510,6 +519,7 @@ export interface MCPStatus {
 
 export interface MCPKeyConfig {
   configured: boolean;
+  token?: string;
   status: 'active' | 'disabled';
   created_at?: string;
   rotated_at?: string | null;
@@ -551,14 +561,33 @@ export interface DevBrowserSessionResult {
   session_mode: 'dev_browser';
 }
 
-export type SiteTab = 'diagnostics' | 'files' | 'terminal' | 'portscan' | 'procnet' | 'plugins';
+export type SiteTab =
+  | 'diagnostics'
+  | 'files'
+  | 'terminal'
+  | 'portscan'
+  | 'procnet'
+  | 'http_repeater'
+  | 'plugins';
 
 export type FileManagerSubView = 'browser' | 'transfers';
+
+export type CmdExecEncoding =
+  | 'auto'
+  | 'utf-8'
+  | 'gbk'
+  | 'gb18030'
+  | 'big5'
+  | 'shift_jis'
+  | 'euc-kr'
+  | 'utf-16le'
+  | 'windows-1252';
 
 export interface CmdExecRequest {
   cmd: string;
   cwd?: string;
   shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
+  encoding?: CmdExecEncoding;
   timeout_ms?: number;
 }
 
@@ -568,9 +597,29 @@ export interface CmdExecResponse {
   stderr: string;
   cwd: string;
   backend: string;
+  encoding?: string;
   duration_ms: number;
   truncated: boolean;
   timed_out?: boolean;
+}
+
+export interface CmdExecHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  cmd: string;
+  cwd_before: string;
+  cwd_after?: string;
+  shell?: string;
+  encoding?: string;
+  exit_code?: number;
+  stdout?: string;
+  stderr?: string;
+  backend?: string;
+  duration_ms?: number;
+  truncated?: boolean;
+  timed_out?: boolean;
+  error_message?: string;
 }
 
 export type RiskPortLevel = 'critical' | 'high' | 'medium' | 'info';
@@ -810,6 +859,11 @@ export interface ActivityListParams {
   to?: string;
 }
 
+export type ActivityFilterParams = Omit<
+  ActivityListParams,
+  'limit' | 'page' | 'page_size' | 'offset'
+>;
+
 export interface ActivityListResponse {
   items: ActivityEntry[];
   total: number;
@@ -830,4 +884,111 @@ export interface ExportResult {
   path: string;
   size_bytes: number;
   notice: string;
+}
+
+export type HttpRepeaterMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS';
+
+export type HttpRepeaterBodyType = 'none' | 'json' | 'form_data' | 'urlencoded' | 'raw' | 'xml';
+
+export type HttpRepeaterAuthType = 'none' | 'basic' | 'bearer' | 'api_key';
+
+export interface HttpRepeaterKeyValue {
+  id?: string;
+  key: string;
+  value: string;
+  enabled: boolean;
+}
+
+export interface HttpRepeaterFormDataItem {
+  id?: string;
+  key: string;
+  type: 'text' | 'file';
+  value?: string;
+  file_name?: string;
+  content_type?: string;
+  content_base64?: string;
+  file_size?: number;
+  enabled: boolean;
+}
+
+export interface HttpRepeaterAuthConfig {
+  type: HttpRepeaterAuthType;
+  username?: string;
+  password?: string;
+  token?: string;
+  key?: string;
+  value?: string;
+  in?: 'header' | 'query';
+}
+
+export interface HttpRepeaterSendRequest {
+  method: HttpRepeaterMethod;
+  url: string;
+  query_params?: Array<{ key: string; value: string; enabled: boolean }>;
+  headers?: Array<{ key: string; value: string; enabled: boolean }>;
+  body_type?: HttpRepeaterBodyType;
+  body_text?: string;
+  form_data?: Array<{
+    key: string;
+    type: 'text' | 'file';
+    value?: string;
+    file_name?: string;
+    content_type?: string;
+    content_base64?: string;
+    enabled: boolean;
+  }>;
+  urlencoded?: Array<{ key: string; value: string; enabled: boolean }>;
+  auth?: HttpRepeaterAuthConfig;
+  timeout_ms?: number;
+  follow_redirects?: boolean;
+  insecure_tls?: boolean;
+  max_body_bytes?: number;
+}
+
+export interface HttpRepeaterHeaderEntry {
+  key: string;
+  value: string;
+}
+
+export interface HttpRepeaterSendResponse {
+  method: string;
+  url: string;
+  final_url: string;
+  status_code: number;
+  status_text: string;
+  protocol: string;
+  headers: HttpRepeaterHeaderEntry[];
+  content_type: string;
+  body_text: string;
+  body_base64?: string;
+  body_hex?: string;
+  is_binary: boolean;
+  body_size: number;
+  truncated?: boolean;
+  duration_ms: number;
+  backend: string;
+  raw_request: string;
+  raw_response: string;
+  decoded_raw_response?: string;
+  decompressed?: boolean;
+}
+
+export interface HttpRepeaterPreviewResponse {
+  method: string;
+  url: string;
+  raw_request: string;
+}
+
+export interface HttpRepeaterHistoryRecord {
+  id: string;
+  site_id: string;
+  created_at: string;
+  method: HttpRepeaterMethod;
+  url: string;
+  status_code?: number;
+  status_text?: string;
+  duration_ms?: number;
+  body_size?: number;
+  error_code?: string;
+  draft: unknown;
 }

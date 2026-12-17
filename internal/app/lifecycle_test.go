@@ -3,37 +3,40 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"noone/internal/comm/sessiontest"
-	"noone/internal/secrets"
 	"noone/internal/store"
 )
 
 func TestWorkspaceSingleInstanceLockAndRelease(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
 
-	svc1, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc1, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
 	}
 
-	// Second concurrent open on the same workspace without SkipLock must fail
-	if svc2, err := Open(Options{WorkspaceDir: ws, SecretStore: sec}); err == nil {
+	// Second concurrent open on the same workspace without SkipLock must fail with ErrWorkspaceLocked
+	svc2, err := Open(Options{WorkspaceDir: ws})
+	if err == nil {
 		_ = svc2.Close()
 		_ = svc1.Close()
 		t.Fatal("expected second concurrent Open on locked workspace to fail")
+	}
+	if !errors.Is(err, ErrWorkspaceLocked) {
+		_ = svc1.Close()
+		t.Fatalf("second Open error = %v, want ErrWorkspaceLocked", err)
 	}
 
 	if err := svc1.Close(); err != nil {
@@ -41,20 +44,179 @@ func TestWorkspaceSingleInstanceLockAndRelease(t *testing.T) {
 	}
 
 	// Reopening after Close must succeed
-	svc3, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc3, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("reopen after Close failed: %v", err)
 	}
 	_ = svc3.Close()
+
+	// Failed initialization (newer schema version) must release workspace lock so subsequent Open works once resolved.
+	dbPath := filepath.Join(ws, "noone.db")
+	rawDB, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)", dbPath))
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := rawDB.Exec(`PRAGMA user_version = 99`); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("bump user_version: %v", err)
+	}
+	_ = rawDB.Close()
+
+	if svcFail, err := Open(Options{WorkspaceDir: ws}); err == nil {
+		_ = svcFail.Close()
+		t.Fatal("expected Open with unsupported schema version to fail")
+	} else if !errors.Is(err, store.ErrUnsupportedSchemaVersion) {
+		t.Fatalf("Open with newer schema error = %v, want ErrUnsupportedSchemaVersion", err)
+	}
+
+	if err := os.Remove(dbPath); err != nil {
+		t.Fatalf("remove incompatible db: %v", err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(dbPath + suffix)
+	}
+	svc4, err := Open(Options{WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("reopen after failed initialization should succeed (lock released): %v", err)
+	}
+	_ = svc4.Close()
+}
+
+func TestConcurrentGroupMovesPreventCycles(t *testing.T) {
+	ws := t.TempDir()
+	svc, err := Open(Options{WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	ctx := context.Background()
+	grpA, err := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: "Group A"})
+	if err != nil {
+		t.Fatalf("CreateSiteGroup A: %v", err)
+	}
+	grpB, err := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: "Group B"})
+	if err != nil {
+		t.Fatalf("CreateSiteGroup B: %v", err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		p := grpB.ID
+		_, moveErr := svc.UpdateSiteGroup(ctx, grpA.ID, UpdateSiteGroupInput{ParentID: &p, HasParent: true})
+		errCh <- moveErr
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		p := grpA.ID
+		_, moveErr := svc.UpdateSiteGroup(ctx, grpB.ID, UpdateSiteGroupInput{ParentID: &p, HasParent: true})
+		errCh <- moveErr
+	}()
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	rejectedCount := 0
+	for moveErr := range errCh {
+		if moveErr != nil {
+			rejectedCount++
+		}
+	}
+	if rejectedCount == 0 {
+		t.Fatal("expected at least one concurrent opposing group move to be rejected")
+	}
+
+	groups, err := svc.ListSiteGroups(ctx)
+	if err != nil {
+		t.Fatalf("ListSiteGroups: %v", err)
+	}
+	byID := make(map[string]store.SiteGroup, len(groups))
+	for _, g := range groups {
+		byID[g.ID] = g
+	}
+	for _, g := range groups {
+		if _, err := computeGroupDepth(byID, g.ID); err != nil {
+			t.Fatalf("cyclic hierarchy detected after concurrent moves: %v", err)
+		}
+	}
+}
+
+func TestSiteGroupParentValidationAndDepthBoundaries(t *testing.T) {
+	ws := t.TempDir()
+	svc, err := Open(Options{WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	ctx := context.Background()
+	mustCreate := func(name string, parentID *string) *store.SiteGroup {
+		t.Helper()
+		g, createErr := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: name, ParentID: parentID})
+		if createErr != nil {
+			t.Fatalf("CreateSiteGroup(%q): %v", name, createErr)
+		}
+		return g
+	}
+
+	missingParent := "grp-nonexistent"
+	if _, err := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: "Orphan", ParentID: &missingParent}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("create with missing parent err = %v, want ErrInvalidInput", err)
+	}
+
+	// Build 3-level chain A -> B -> C and verify self-parent, missing-parent, and multi-hop descendant cycle rejection.
+	grpA := mustCreate("A", nil)
+	grpB := mustCreate("B", &grpA.ID)
+	grpC := mustCreate("C", &grpB.ID)
+
+	if _, err := svc.UpdateSiteGroup(ctx, grpA.ID, UpdateSiteGroupInput{ParentID: &grpA.ID, HasParent: true}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("self parent move err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.UpdateSiteGroup(ctx, grpA.ID, UpdateSiteGroupInput{ParentID: &missingParent, HasParent: true}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("move to missing parent err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.UpdateSiteGroup(ctx, grpA.ID, UpdateSiteGroupInput{ParentID: &grpC.ID, HasParent: true}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("multi-hop descendant cycle move err = %v, want ErrInvalidInput", err)
+	}
+
+	// Build destination chain D1 -> D2 -> D3 (depth 3) and subtree S1 -> S2 -> S3 (height 3).
+	grpD1 := mustCreate("D1", nil)
+	grpD2 := mustCreate("D2", &grpD1.ID)
+	grpD3 := mustCreate("D3", &grpD2.ID)
+
+	grpS1 := mustCreate("S1", nil)
+	grpS2 := mustCreate("S2", &grpS1.ID)
+	grpS3 := mustCreate("S3", &grpS2.ID)
+
+	// Depth 3 + height 3 = 6 > MaxGroupDepth (5): rejected.
+	if _, err := svc.UpdateSiteGroup(ctx, grpS1.ID, UpdateSiteGroupInput{ParentID: &grpD3.ID, HasParent: true}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("move exceeding MaxGroupDepth err = %v, want ErrInvalidInput", err)
+	}
+
+	// Depth 2 + height 3 = 5 == MaxGroupDepth: allowed.
+	moved, err := svc.UpdateSiteGroup(ctx, grpS1.ID, UpdateSiteGroupInput{ParentID: &grpD2.ID, HasParent: true})
+	if err != nil {
+		t.Fatalf("move at exact MaxGroupDepth failed: %v", err)
+	}
+	if moved.ParentID == nil || *moved.ParentID != grpD2.ID {
+		t.Fatalf("moved parent_id = %v, want %q", moved.ParentID, grpD2.ID)
+	}
+
+	// Creating a 6th-level child under S3 (now at depth 5) must be rejected.
+	if _, err := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: "S4", ParentID: &grpS3.ID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("create exceeding MaxGroupDepth err = %v, want ErrInvalidInput", err)
+	}
 }
 
 func TestDraftPSKExpirationAndEviction(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -102,11 +264,7 @@ func TestDraftPSKExpirationAndEviction(t *testing.T) {
 
 func TestCollectionRunDeduplicationCrashRecoveryAndLiveDBExportGuard(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -152,7 +310,7 @@ func TestCollectionRunDeduplicationCrashRecoveryAndLiveDBExportGuard(t *testing.
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	reopened, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	reopened, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -169,11 +327,7 @@ func TestCollectionRunDeduplicationCrashRecoveryAndLiveDBExportGuard(t *testing.
 
 func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

@@ -1247,3 +1247,130 @@ func TestSessionConcurrentReplaceDoesNotHoldMutexDuringClose(t *testing.T) {
 		t.Fatal("handleBootstrap did not finish after releasing Close")
 	}
 }
+
+func TestCapabilitiesSnapshotConcurrencyNoRace(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x65}, 32)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID: "caps-race", SiteBaseID: base, PSK: psk, Endpoint: "http://127.0.0.1:1/unused",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, ok := sess.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected session type %T", sess)
+	}
+	es.mu.Lock()
+	es.caps = &handshake.EndpointCapabilities{
+		Status:         "ok",
+		BootInstanceID: "boot-0",
+		Capabilities:   handshake.Capabilities{MemoryResident: true, StreamStaged: true},
+		CachedPlugins:  []string{"diag@1.0"},
+		BuiltinAPIs:    []string{"sys.env_probe"},
+	}
+	es.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 200 {
+			es.observeEndpoint(ep, "boot-"+string(rune('a'+(i%26))), time.Now())
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 200 {
+			snap, capErr := sess.Capabilities(context.Background())
+			if capErr != nil {
+				t.Errorf("Capabilities: %v", capErr)
+				return
+			}
+			_ = snap.BootInstanceID
+			_ = snap.Capabilities.StreamStaged
+			if len(snap.CachedPlugins) > 0 {
+				snap.CachedPlugins[0] = "caller-mutated"
+			}
+		}
+	}()
+	wg.Wait()
+
+	finalCaps, err := sess.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("final Capabilities: %v", err)
+	}
+	if len(finalCaps.CachedPlugins) != 1 || finalCaps.CachedPlugins[0] != "diag@1.0" {
+		t.Fatalf("caller mutation leaked into internal cached plugins: %#v", finalCaps.CachedPlugins)
+	}
+}
+
+func TestReusedSessionRespectsPerCallContextTimeout(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x66}, envelope.KeySize)
+	baseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpointID := envelope.MakeEndpointID(baseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+
+	var delay atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d := time.Duration(delay.Load()); d > 0 {
+			select {
+			case <-time.After(d):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		wire, _ := io.ReadAll(r.Body)
+		hdr, _, unpackErr := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			http.Error(w, unpackErr.Error(), http.StatusBadRequest)
+			return
+		}
+		response, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{Status: "ok", Runtime: handshake.RuntimeInfo{Language: "go"}})
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		responseWire, _ := envelope.PackFrame(keys, envelope.Header{Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: endpointID, Nonce: nonce, TraceID: hdr.TraceID}, response)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(responseWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+
+	// First registration simulates a short-timeout ping session.
+	first, err := mgr.RegisterSite(SiteSpec{SiteID: "timeout-reuse", SiteBaseID: baseID, PSK: psk, Endpoint: srv.URL, Timeout: 80 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Handshake(context.Background()); err != nil {
+		t.Fatalf("initial fast handshake: %v", err)
+	}
+
+	// Reused session with a longer per-call context deadline must not be cut off by the initial 80ms timeout.
+	delay.Store(int64(180 * time.Millisecond))
+	longCtx, cancelLong := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelLong()
+	if _, err := first.Handshake(longCtx); err != nil {
+		t.Fatalf("reused session should respect 2s call deadline instead of initial 80ms timeout: %v", err)
+	}
+
+	// Short per-call context deadline must still abort the call promptly.
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancelShort()
+	if _, err := first.Handshake(shortCtx); err == nil {
+		t.Fatal("expected short per-call deadline to time out")
+	}
+}

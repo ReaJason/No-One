@@ -74,11 +74,92 @@ public static class BuiltinPluginsHarness
                     if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 15;
                     if (!Equals(output["ok"], "1") || !output.ContainsKey("p")) return 16;
                 }
+                else if (path.IndexOf("HttpRepeater", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    TcpListener httpSrv = new TcpListener(IPAddress.Loopback, 0);
+                    httpSrv.Start();
+                    int httpPort = ((IPEndPoint)httpSrv.LocalEndpoint).Port;
+                    System.Threading.Tasks.Task srvTask = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        using TcpClient cli = httpSrv.AcceptTcpClient();
+                        using NetworkStream ns = cli.GetStream();
+                        using StreamReader sr = new StreamReader(ns, Encoding.ASCII, false, 4096, true);
+                        string reqLine = sr.ReadLine() ?? "";
+                        string method = reqLine.Split(' ')[0];
+                        int cl = 0;
+                        string ln;
+                        while (!string.IsNullOrEmpty(ln = sr.ReadLine()))
+                        {
+                            if (ln.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                                int.TryParse(ln.Substring(15).Trim(), out cl);
+                        }
+                        char[] cbuf = new char[cl];
+                        int off = 0;
+                        while (off < cl)
+                        {
+                            int r = sr.Read(cbuf, off, cl - off);
+                            if (r <= 0) break;
+                            off += r;
+                        }
+                        string respBody = "{\"method\":\"" + method + "\",\"echo\":" + new string(cbuf, 0, off) + "}";
+                        byte[] rbBytes = Encoding.UTF8.GetBytes(respBody);
+                        string hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Echo-Method: " + method + "\r\nContent-Length: " + rbBytes.Length + "\r\nConnection: close\r\n\r\n";
+                        byte[] hdrBytes = Encoding.ASCII.GetBytes(hdr);
+                        ns.Write(hdrBytes, 0, hdrBytes.Length);
+                        ns.Write(rbBytes, 0, rbBytes.Length);
+                        ns.Flush();
+                    });
+                    try
+                    {
+                        argsMap = new Dictionary<string, object>
+                        {
+                            { "m", "PATCH" },
+                            { "u", "http://127.0.0.1:" + httpPort + "/api/echo?ok=1" },
+                            { "h", "Content-Type: application/json\r\nX-Test: dotnet\r\n" },
+                            { "b", Encoding.UTF8.GetBytes("{\"msg\":\"hello-dotnet\"}") },
+                            { "t", 5000 }
+                        };
+                        output = new Dictionary<string, object>();
+                        if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 17;
+                        if (!Equals(output["ok"], "1") || !Equals(output["sc"], "200")) return 18;
+                        string rh = output["rh"] as string ?? "";
+                        byte[] rb = output["rb"] as byte[] ?? Array.Empty<byte>();
+                        string rbStr = Encoding.UTF8.GetString(rb);
+                        if (rh.IndexOf("X-Echo-Method: PATCH", StringComparison.OrdinalIgnoreCase) < 0 || rbStr.IndexOf("hello-dotnet", StringComparison.Ordinal) < 0)
+                        {
+                            Console.Error.WriteLine("http_repeater mismatch: rh=" + rh + " rb=" + rbStr);
+                            return 19;
+                        }
+
+                        // Invalid header name must fail with invalid_header instead of being silently dropped.
+                        Dictionary<string, object> badHdrArgs = new Dictionary<string, object>
+                        {
+                            { "m", "GET" },
+                            { "u", "http://127.0.0.1:" + httpPort + "/api/echo" },
+                            { "h", "Bad Header: value\r\n" },
+                            { "t", 5000 }
+                        };
+                        Dictionary<string, object> badHdrOut = new Dictionary<string, object>();
+                        if (!plugin.Equals(new object[] { "exec", badHdrArgs, badHdrOut })) return 20;
+                        if (!Equals(badHdrOut["ok"], "0") || !Equals(badHdrOut["error_code"], "invalid_header"))
+                        {
+                            Console.Error.WriteLine("http_repeater expected invalid_header for malformed header, got ok=" + (badHdrOut.ContainsKey("ok") ? badHdrOut["ok"] : "null") + " code=" + (badHdrOut.ContainsKey("error_code") ? badHdrOut["error_code"] : "null"));
+                            return 21;
+                        }
+                    }
+                    finally
+                    {
+                        httpSrv.Stop();
+                        srvTask.Wait(2000);
+                    }
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };
                     if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !(output["exit_code"] is long) || !(output["truncated"] is bool)) return 6;
-                    if (((string)output["stdout"]).Trim() != "nested-dotnet") { Console.Error.WriteLine("cmd output: " + output["stdout"] + " error: " + output["stderr"] + " code: " + output["exit_code"]); return 7; }
+                    byte[] cmdStdoutBytes = output["stdout"] as byte[];
+                    string cmdStdout = cmdStdoutBytes != null ? Encoding.UTF8.GetString(cmdStdoutBytes) : (output["stdout"] as string ?? "");
+                    if (cmdStdoutBytes == null || cmdStdout.Trim() != "nested-dotnet") { Console.Error.WriteLine("cmd output: " + cmdStdout + " error: " + output["stderr"] + " code: " + output["exit_code"]); return 7; }
                     argsMap = new Dictionary<string, object> { { "cmd", "printf stream-out; printf stream-err >&2; exit 7" }, { "cwd", root }, { "timeout_ms", 5000 } };
                     var sink = new Sink();
                     if (!plugin.Equals(new object[] { "stream", "cmd.exec", argsMap, sink })) return 8;

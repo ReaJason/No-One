@@ -47,6 +47,35 @@ import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
 import { DEFAULT_GROUP_ID, type Site } from '@/types';
 
+function attachSiteDragPreview(dataTransfer: DataTransfer, label: string): void {
+  if (typeof document === 'undefined' || typeof dataTransfer.setDragImage !== 'function') {
+    return;
+  }
+  const ghost = document.createElement('div');
+  ghost.textContent = label;
+  ghost.style.position = 'fixed';
+  ghost.style.top = '-9999px';
+  ghost.style.left = '-9999px';
+  ghost.style.maxWidth = '240px';
+  ghost.style.overflow = 'hidden';
+  ghost.style.textOverflow = 'ellipsis';
+  ghost.style.whiteSpace = 'nowrap';
+  ghost.style.padding = '4px 12px';
+  ghost.style.borderRadius = 'var(--radius)';
+  ghost.style.border = '1px solid var(--border)';
+  ghost.style.background = 'var(--popover)';
+  ghost.style.color = 'var(--popover-foreground)';
+  ghost.style.fontSize = '12px';
+  ghost.style.fontWeight = '500';
+  ghost.style.boxShadow = '0 6px 16px rgba(0, 0, 0, 0.14)';
+  ghost.style.pointerEvents = 'none';
+  document.body.appendChild(ghost);
+  dataTransfer.setDragImage(ghost, 12, 12);
+  window.requestAnimationFrame(() => {
+    ghost.remove();
+  });
+}
+
 interface Props {
   sites: Site[];
   openSiteIds: Set<string>;
@@ -149,9 +178,11 @@ export const SitesTable: React.FC<Props> = ({
                 key={st.id}
                 draggable
                 onDragStart={(e) => {
+                  window.getSelection()?.removeAllRanges();
                   e.dataTransfer.setData(SITE_DRAG_MIME, st.id);
                   e.dataTransfer.setData('text/plain', st.id);
                   e.dataTransfer.effectAllowed = 'move';
+                  attachSiteDragPreview(e.dataTransfer, st.name);
                 }}
                 data-testid={`site-row-${st.id}`}
                 data-state={isOpen || isInspected ? 'selected' : undefined}
@@ -249,6 +280,23 @@ export const SitesTable: React.FC<Props> = ({
                   <div className="flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
                       {renderTLSBadge(st, t)}
+                      {st.active_transport &&
+                        st.active_transport !== 'unary_http' &&
+                        st.protocol !== 'ws' &&
+                        st.protocol !== 'wss' && (
+                          <span
+                            className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary"
+                            data-testid={`site-active-transport-${st.id}`}
+                          >
+                            {st.active_transport === 'websocket'
+                              ? t('sites.transport_websocket')
+                              : st.active_transport === 'grpc_stream'
+                                ? t('sites.transport_grpc_stream')
+                                : st.active_transport === 'http_duplex'
+                                  ? t('sites.transport_http_duplex')
+                                  : st.active_transport}
+                          </span>
+                        )}
                       {st.traffic_profile?.name && (
                         <TooltipLabel
                           content={`${st.traffic_profile.name}${st.traffic_profile_hash ? ` · #${shortContractHash(st.traffic_profile_hash)}` : ''}`}

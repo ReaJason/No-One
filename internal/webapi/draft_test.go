@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-
-	"noone/internal/scriptgen"
 )
 
 var reInlineHex64 = regexp.MustCompile(`[0-9a-f]{64}`)
@@ -39,11 +37,10 @@ func TestPreviewScriptAndCreateWithDraftID(t *testing.T) {
 	var preview struct {
 		DraftID string `json:"draft_id"`
 		Script  struct {
-			Runtime        string `json:"runtime"`
-			Filename       string `json:"filename"`
-			Content        string `json:"content"`
-			PreviewContent string `json:"preview_content"`
-			SHA256         string `json:"sha256"`
+			Runtime  string `json:"runtime"`
+			Filename string `json:"filename"`
+			Content  string `json:"content"`
+			SHA256   string `json:"sha256"`
 		} `json:"script"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
@@ -58,9 +55,6 @@ func TestPreviewScriptAndCreateWithDraftID(t *testing.T) {
 	inlinedPSK := reInlineHex64.FindString(preview.Script.Content)
 	if len(inlinedPSK) != 64 {
 		t.Fatalf("expected 64-hex inlined PSK in deployable script")
-	}
-	if strings.Contains(preview.Script.PreviewContent, inlinedPSK) || !strings.Contains(preview.Script.PreviewContent, scriptgen.RedactedPSKPlaceholder) {
-		t.Fatalf("expected redacted preview_content without raw PSK")
 	}
 
 	// 2. Preview for another runtime reusing the same draft_id keeps the same server-held PSK

@@ -26,6 +26,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
 	"noone/internal/portscan"
@@ -45,6 +46,10 @@ type WindowManager interface {
 	CloseSiteWindow(siteID string)
 	FocusMainWindow() error
 	OpenSiteIDs() []string
+}
+
+type SiteSyncNotifier interface {
+	NotifySitesChanged(siteID string)
 }
 
 type ThemeController interface {
@@ -95,7 +100,17 @@ func NewWithToken(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS,
 
 func (s *Server) SessionToken() string { return s.sessionToken }
 
-func (s *Server) SetWindowManager(wm WindowManager) { s.windowMgr = wm }
+func (s *Server) SetWindowManager(wm WindowManager) {
+	s.windowMgr = wm
+	if s.app == nil {
+		return
+	}
+	if notifier, ok := wm.(SiteSyncNotifier); ok {
+		s.app.SetSiteChangeListener(notifier.NotifySitesChanged)
+		return
+	}
+	s.app.SetSiteChangeListener(nil)
+}
 
 func (s *Server) SetThemeController(tc ThemeController) { s.themeCtrl = tc }
 
@@ -442,9 +457,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "plugins":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "procnet", "http_repeater", "plugins":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, or plugins")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, or plugins")
 		return
 	}
 	relURL := "/sites/" + url.PathEscape(site.ID)
@@ -505,7 +520,7 @@ func (s *Server) handleExportDatabase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":       outPath,
 		"size_bytes": sz,
-		"notice":     "Exported via SQLite VACUUM INTO consistent snapshot. Excludes site PSKs and raw Platform MCP key.",
+		"notice":     "Exported via SQLite VACUUM INTO consistent snapshot. Includes all workspace sites, credentials, and history.",
 	})
 }
 
@@ -615,19 +630,17 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 
 type siteView struct {
 	store.Site
-	GroupName           string            `json:"group_name"`
-	Protocol            string            `json:"protocol"` // none | http | https | ws | wss
-	TLSMode             string            `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
-	ProxyDisplay        string            `json:"proxy_display,omitempty"`
-	CustomHeaders       map[string]string `json:"custom_headers,omitempty"`
-	CustomQueryParams   map[string]string `json:"custom_query_params,omitempty"`
-	Status              string            `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
-	LatestSnapshotAt    string            `json:"latest_snapshot_at,omitempty"`
-	LatestRunStatus     string            `json:"latest_run_status,omitempty"`
-	LatestRunError      string            `json:"latest_run_error,omitempty"`
-	SnapshotCount       int               `json:"snapshot_count"`
-	ActiveTransport     string            `json:"active_transport,omitempty"`
-	CandidateTransports []string          `json:"candidate_transports"`
+	GroupName           string   `json:"group_name"`
+	Protocol            string   `json:"protocol"` // none | http | https | ws | wss
+	TLSMode             string   `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
+	ProxyDisplay        string   `json:"proxy_display,omitempty"`
+	Status              string   `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
+	LatestSnapshotAt    string   `json:"latest_snapshot_at,omitempty"`
+	LatestRunStatus     string   `json:"latest_run_status,omitempty"`
+	LatestRunError      string   `json:"latest_run_error,omitempty"`
+	SnapshotCount       int      `json:"snapshot_count"`
+	ActiveTransport     string   `json:"active_transport,omitempty"`
+	CandidateTransports []string `json:"candidate_transports"`
 }
 
 func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteSnapshotStat, latestRun *store.CollectionRun) siteView {
@@ -641,7 +654,7 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 	v := siteView{
 		Site:                st,
 		GroupName:           groupName,
-		ProxyDisplay:        carrier.RedactProxyURL(st.ProxyURL),
+		ProxyDisplay:        st.ProxyURL,
 		SnapshotCount:       stat.Count,
 		LatestSnapshotAt:    stat.LatestAt,
 		ActiveTransport:     s.app.ActiveTransportForSite(st.ID),
@@ -849,12 +862,6 @@ func (s *Server) handleGetSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := s.enrichSite(r.Context(), *site)
-	if headers, herr := s.app.GetSiteCustomHeaders(r.Context(), site.ID); herr == nil && len(headers) > 0 {
-		view.CustomHeaders = headers
-	}
-	if qparams, qerr := s.app.GetSiteCustomQueryParams(r.Context(), site.ID); qerr == nil && len(qparams) > 0 {
-		view.CustomQueryParams = qparams
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"site": view,
 	})
@@ -1282,7 +1289,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	opts, err := parseTransferOptionsForm(r.FormValue("chunk_size"), r.FormValue("checksum_algorithm"), r.FormValue("verify_checksum"))
+	opts, err := parseTransferOptionsForm(r.FormValue("chunk_size"), r.FormValue("checksum_algorithm"), r.FormValue("verify_checksum"), r.FormValue("chunk_max_retries"))
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -1309,6 +1316,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		Path              string `json:"path"`
 		SaveAs            string `json:"save_as"`
 		ChunkSize         int    `json:"chunk_size"`
+		ChunkMaxRetries   *int   `json:"chunk_max_retries"`
 		ChecksumAlgorithm string `json:"checksum_algorithm"`
 		VerifyChecksum    *bool  `json:"verify_checksum"`
 	}
@@ -1321,7 +1329,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum)
+	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum, body.ChunkMaxRetries)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -1345,7 +1353,7 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	opts, err := parseTransferOptionsForm(q.Get("chunk_size"), q.Get("checksum_algorithm"), q.Get("verify_checksum"))
+	opts, err := parseTransferOptionsForm(q.Get("chunk_size"), q.Get("checksum_algorithm"), q.Get("verify_checksum"), q.Get("chunk_max_retries"))
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -1482,6 +1490,32 @@ func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleListCmdExecHistory(w http.ResponseWriter, r *http.Request) {
+	limit := store.DefaultCmdExecHistoryLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	entries, err := s.app.ListCmdExecHistory(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleClearCmdExecHistory(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.ClearCmdExecHistory(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handlePortScanCatalog(w http.ResponseWriter, r *http.Request) {
 	ports, presets, err := s.app.EffectiveRiskPortCatalog(r.Context())
 	if err != nil {
@@ -1577,6 +1611,161 @@ func (s *Server) handleCollectProcNet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type httpRepeaterRequest struct {
+	Method          string                      `json:"method"`
+	URL             string                      `json:"url"`
+	QueryParams     []httprepeater.KeyValue     `json:"query_params,omitempty"`
+	Headers         []httprepeater.KeyValue     `json:"headers,omitempty"`
+	BodyType        string                      `json:"body_type,omitempty"`
+	BodyText        string                      `json:"body_text,omitempty"`
+	FormData        []httprepeater.FormDataItem `json:"form_data,omitempty"`
+	URLEncoded      []httprepeater.KeyValue     `json:"urlencoded,omitempty"`
+	Auth            httprepeater.AuthConfig     `json:"auth,omitzero"`
+	TimeoutMS       *int                        `json:"timeout_ms,omitempty"`
+	FollowRedirects bool                        `json:"follow_redirects,omitempty"`
+	InsecureTLS     *bool                       `json:"insecure_tls,omitempty"`
+	MaxBodyBytes    *int                        `json:"max_body_bytes,omitempty"`
+}
+
+func resolveHTTPRepeaterRequest(in httpRepeaterRequest) httprepeater.SendRequest {
+	method := strings.TrimSpace(in.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	rawURL := strings.TrimSpace(in.URL)
+	if rawURL != "" && !strings.Contains(rawURL, "://") {
+		rawURL = "http://" + rawURL
+	}
+	timeoutMS := httprepeater.DefaultTimeoutMS
+	if in.TimeoutMS != nil && *in.TimeoutMS > 0 {
+		timeoutMS = *in.TimeoutMS
+	}
+	timeoutMS = max(httprepeater.MinTimeoutMS, min(httprepeater.MaxTimeoutMS, timeoutMS))
+
+	maxBodyBytes := httprepeater.DefaultMaxBodyBytes
+	if in.MaxBodyBytes != nil && *in.MaxBodyBytes > 0 {
+		maxBodyBytes = *in.MaxBodyBytes
+	}
+	maxBodyBytes = max(httprepeater.MinMaxBodyBytes, min(httprepeater.MaxBodyBytesLimit, maxBodyBytes))
+
+	insecureTLS := true
+	if in.InsecureTLS != nil {
+		insecureTLS = *in.InsecureTLS
+	}
+
+	return httprepeater.SendRequest{
+		Method:          method,
+		URL:             rawURL,
+		QueryParams:     in.QueryParams,
+		Headers:         in.Headers,
+		BodyType:        in.BodyType,
+		BodyText:        in.BodyText,
+		FormData:        in.FormData,
+		URLEncoded:      in.URLEncoded,
+		Auth:            in.Auth,
+		TimeoutMS:       timeoutMS,
+		FollowRedirects: in.FollowRedirects,
+		InsecureTLS:     &insecureTLS,
+		MaxBodyBytes:    maxBodyBytes,
+	}
+}
+
+func (s *Server) handleHTTPRepeater(w http.ResponseWriter, r *http.Request) {
+	var in httpRepeaterRequest
+	if err := decodeJSONLimit(w, r, &in, 12<<20); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 12 MiB limit")
+			return
+		}
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.SendHTTPRequest(r.Context(), app.AdminActor(), r.PathValue("id"), resolveHTTPRepeaterRequest(in))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.app.GetSite(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in httpRepeaterRequest
+	if err := decodeJSONLimit(w, r, &in, 12<<20); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 12 MiB limit")
+			return
+		}
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	norm, err := httprepeater.NormalizeRequest(resolveHTTPRepeaterRequest(in))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"method":      norm.Method,
+		"url":         norm.URL,
+		"raw_request": norm.RawRequest,
+	})
+}
+
+func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
+	limit := store.DefaultHTTPRepeaterHistoryLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	entries, err := s.app.ListHTTPRepeaterHistory(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleAppendHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
+	var in store.HTTPRepeaterHistoryEntry
+	if err := decodeJSONLimit(w, r, &in, 4<<20); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "history entry exceeds 4 MiB limit")
+			return
+		}
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	saved, err := s.app.AppendHTTPRepeaterHistory(r.Context(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"entry": saved})
+}
+
+func (s *Server) handleDeleteHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeleteHTTPRepeaterHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleClearHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.ClearHTTPRepeaterHistory(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListSitePlugins(w http.ResponseWriter, r *http.Request) {
@@ -1798,8 +1987,27 @@ func (s *Server) staticHandler() http.Handler {
 			fileServer.ServeHTTP(w, r)
 			return
 		}
+		if isMissingStaticAssetPath(clean) {
+			http.NotFound(w, r)
+			return
+		}
 		s.serveIndexWithToken(w, fsys)
 	})
+}
+
+func isMissingStaticAssetPath(cleanPath string) bool {
+	if strings.HasPrefix(cleanPath, "assets/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(cleanPath)) {
+	case ".js", ".mjs", ".cjs", ".css", ".map", ".wasm",
+		".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp",
+		".woff", ".woff2", ".ttf", ".eot", ".otf",
+		".json", ".txt", ".xml":
+		return true
+	default:
+		return false
+	}
 }
 
 // ==================== Helpers ====================
@@ -1808,6 +2016,12 @@ func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
 	return dec.Decode(dst)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(dst)
 }
 
 func decodeOptionalJSON(r *http.Request, dst any) error {
@@ -1948,6 +2162,21 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, pne.Code, pne.Message)
+		return
+	}
+	if hre, ok := errors.AsType[*httprepeater.Error](err); ok {
+		status := http.StatusBadRequest
+		switch hre.Code {
+		case "net_disabled", "com_unavailable", "unsupported_runtime":
+			status = http.StatusForbidden
+		case "payload_too_large":
+			status = http.StatusRequestEntityTooLarge
+		case "timeout":
+			status = http.StatusGatewayTimeout
+		case "tls_failed", "request_failed", "decode_failed", "empty_response", "plugin_exec_failed":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, hre.Code, hre.Message)
 		return
 	}
 	if se, ok := errors.AsType[*session.SessionError](err); ok {

@@ -16,22 +16,6 @@ import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { shortContractHash } from '@/lib/trafficProfile';
 
-function redactProxyUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) {
-      parsed.username = '***';
-      parsed.password = '***';
-      return parsed.toString();
-    }
-    return trimmed;
-  } catch {
-    return trimmed.includes('@') ? trimmed.replace(/\/\/[^@]+@/, '//***@') : trimmed;
-  }
-}
-
 interface Props {
   controller: SiteConfigController;
   onJumpToStep: (step: WizardStep) => void;
@@ -63,7 +47,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
 
   const advancedDetails: string[] = [];
   if (c.proxyUrl.trim()) {
-    advancedDetails.push(`${t('modal.proxy')}: ${redactProxyUrl(c.proxyUrl)}`);
+    advancedDetails.push(`${t('modal.proxy')}: ${c.proxyUrl.trim()}`);
   }
   if (c.tlsVerify || c.caCertPem.trim()) {
     const tlsParts = [

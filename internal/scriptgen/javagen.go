@@ -118,7 +118,6 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 		Filename:           primary.Filename,
 		ContentType:        primary.ContentType,
 		Content:            primary.Content,
-		PreviewContent:     redactScriptPreview(primary.Content, pskHex),
 		DeployGuide:        resp.DeployGuide,
 		RollbackGuide:      resp.RollbackGuide,
 		SHA256:             primary.SHA256,

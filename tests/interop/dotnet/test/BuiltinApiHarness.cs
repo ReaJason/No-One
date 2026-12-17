@@ -173,6 +173,8 @@ public static class BuiltinApiHarness
             Require(result.ContainsKey("file_size") && result.ContainsKey("type") && result["type"] is string && !result.ContainsKey("content"), "fs.stat_read stat contract");
             result = Data("fs.stat_read", new Dictionary<string, object> { { "action", "list" }, { "path", root }, { "allowed_roots", root }, { "page", 1 }, { "page_size", 1 } });
             Require(result.ContainsKey("resolved_path") && result.ContainsKey("has_more") && result.ContainsKey("page_size"), "fs.stat_read list contract");
+            result = Data("fs.stat_read", new Dictionary<string, object> { { "action", "list" }, { "page", 1 }, { "page_size", 5 } });
+            Require(string.Equals((string)result["resolved_path"], Path.GetFullPath(Environment.CurrentDirectory), StringComparison.Ordinal), "fs.stat_read default list cwd contract");
             result = Data("log.tail", new Dictionary<string, object> { { "path", file }, { "allowed_roots", root }, { "offset", 12L }, { "limit", 4 } });
             Require(result.ContainsKey("file_size") && result.ContainsKey("offset") && result["content"] is byte[], "log.tail range contract");
             result = CallRequest(new Dictionary<string, object> { { "ver", 2 } }, 1);

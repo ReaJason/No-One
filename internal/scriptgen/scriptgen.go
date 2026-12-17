@@ -27,12 +27,6 @@ func ExtractTokenFromFakeUserAgent(userAgent string) (string, bool) {
 	return hooks.ExtractTokenFromFakeUserAgent(userAgent)
 }
 
-const RedactedPSKPlaceholder = builder.RedactedPSKPlaceholder
-
-func redactScriptPreview(content, pskHex string) string {
-	return builder.RedactPreview(content, pskHex)
-}
-
 func ProfilesForRuntime(runtime string) []ScriptProfile {
 	profiles := generator.ProfilesForRuntime(runtime)
 	out := make([]ScriptProfile, len(profiles))
@@ -73,7 +67,7 @@ func generateWithTraffic(runtime, profile, pskHex string, tp *traffic.TrafficPro
 	}
 	return &GeneratedScript{
 		Runtime: result.Runtime, Profile: result.Profile, Filename: result.Filename,
-		ContentType: result.ContentType, Content: result.Content, PreviewContent: result.PreviewContent,
+		ContentType: result.ContentType, Content: result.Content,
 		DeployGuide: result.DeployGuide, RollbackGuide: result.RollbackGuide,
 		SHA256: result.SHA256, ConnectorSHA256: result.ConnectorSHA256, SiteBaseIDHex: result.SiteBaseIDHex,
 		ConnectionPatch: result.ConnectionPatch, Artifacts: result.Artifacts,

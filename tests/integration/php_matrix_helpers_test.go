@@ -41,6 +41,9 @@ const (
 )
 
 const phpMatrixBusinessPage = `<?php
+if (isset($_GET['noone_status']) && $_GET['noone_status'] === '404') {
+    header('HTTP/1.1 404 Not Found', true, 404);
+}
 header('Content-Type: application/json; charset=UTF-8');
 echo json_encode(array(
     'business_ok' => true,
@@ -51,18 +54,20 @@ echo json_encode(array(
 
 var (
 	php53PluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "php53-universal",
-		assets.PluginIDFsManager:   "php53-universal",
-		assets.PluginIDCmdExec:     "php53-universal",
-		assets.PluginIDPortScan:    "php53-universal",
-		assets.PluginIDProcNet:     "php53-universal",
+		assets.PluginIDDiagSysInfo:  "php53-universal",
+		assets.PluginIDFsManager:    "php53-universal",
+		assets.PluginIDCmdExec:      "php53-universal",
+		assets.PluginIDPortScan:     "php53-universal",
+		assets.PluginIDProcNet:      "php53-universal",
+		assets.PluginIDHttpRepeater: "php53-universal",
 	}
 	php80LinuxPluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "php53-universal",
-		assets.PluginIDFsManager:   "php80-unix",
-		assets.PluginIDCmdExec:     "php80-unix",
-		assets.PluginIDPortScan:    "php80-universal",
-		assets.PluginIDProcNet:     "php80-linux",
+		assets.PluginIDDiagSysInfo:  "php53-universal",
+		assets.PluginIDFsManager:    "php80-unix",
+		assets.PluginIDCmdExec:      "php80-unix",
+		assets.PluginIDPortScan:     "php53-universal",
+		assets.PluginIDProcNet:      "php80-linux",
+		assets.PluginIDHttpRepeater: "php53-universal",
 	}
 )
 
@@ -80,6 +85,7 @@ type phpMatrixTarget struct {
 	expectBash             bool
 	expectCacheMode        string
 	portScanTargetPort     int
+	httpRepeaterBaseURL    string
 	procNameHints          []string
 	requirePIDCorrelation  bool
 }
@@ -717,9 +723,10 @@ func TestPHPMatrixTargetGroupingAndIsolation(t *testing.T) {
 	}
 	for _, wantVer := range []string{"5.3", "7.4", "8.0", "8.4"} {
 		variants, ok := fullPluginTargets[wantVer]
-		if !ok || len(variants) != 5 {
-			t.Fatalf("PHP Apache %s expected 5 plugin variant assertions, got %v", wantVer, variants)
+		if !ok {
+			t.Fatalf("PHP Apache %s missing from fullPlugins targets: %v", wantVer, fullPluginTargets)
 		}
+		assertFullPluginVariantsCoverRuntime(t, "php", "PHP Apache", wantVer, variants)
 	}
 	if fullPluginTargets["5.3"][assets.PluginIDCmdExec] != "php53-universal" {
 		t.Fatalf("PHP 5.3 cmd.exec variant = %q, want php53-universal", fullPluginTargets["5.3"][assets.PluginIDCmdExec])

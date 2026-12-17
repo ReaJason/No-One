@@ -22,6 +22,7 @@ import type { GroupSelectOption } from '@/lib/siteGroups';
 
 interface Props {
   selectedCount: number;
+  hiddenSelectedCount: number;
   hasArchivedSelected: boolean;
   bulkBusy: boolean;
   bulkGroupId?: string;
@@ -32,11 +33,13 @@ interface Props {
   onExport: () => void;
   onMoveGroup: (groupId: string) => void;
   onRequestDelete: () => void;
+  onClearHiddenSelection: () => void;
   onClearSelection: () => void;
 }
 
 export const SitesBulkActionBar: React.FC<Props> = ({
   selectedCount,
+  hiddenSelectedCount,
   hasArchivedSelected,
   bulkBusy,
   groupOptions,
@@ -46,6 +49,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
   onExport,
   onMoveGroup,
   onRequestDelete,
+  onClearHiddenSelection,
   onClearSelection,
 }) => {
   const { t } = useI18n();
@@ -60,6 +64,23 @@ export const SitesBulkActionBar: React.FC<Props> = ({
       <span className="text-xs font-medium text-foreground">
         {t('sites.bulk_selected', { count: selectedCount })}
       </span>
+      {hiddenSelectedCount > 0 && (
+        <span
+          className="inline-flex items-center gap-1 rounded-md bg-status-warn/15 px-2 py-1 text-[11px] font-medium text-status-warn"
+          data-testid="sites-bulk-hidden-count"
+        >
+          <span>{t('sites.bulk_hidden_count', { count: hiddenSelectedCount })}</span>
+          <button
+            type="button"
+            disabled={bulkBusy}
+            data-testid="sites-bulk-clear-hidden"
+            onClick={onClearHiddenSelection}
+            className="underline decoration-current underline-offset-2 hover:opacity-80 disabled:opacity-50"
+          >
+            {t('sites.bulk_clear_hidden')}
+          </button>
+        </span>
+      )}
       <Button size="xs" variant="outline" disabled={bulkBusy} onClick={onArchive}>
         <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} data-icon="inline-start" />
         {t('sites.bulk_archive')}

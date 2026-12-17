@@ -20,7 +20,6 @@ import (
 	"noone/internal/comm/sessiontest"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
-	"noone/internal/secrets"
 )
 
 func waitForTransferStatus(t *testing.T, svc *Service, siteID, taskID string, match func(TransferStatus) bool) *FileTransferTask {
@@ -43,11 +42,7 @@ func waitForTransferStatus(t *testing.T, svc *Service, siteID, taskID string, ma
 
 func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -58,7 +53,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
+	psk, err := decodeSitePSK(site)
 	if err != nil {
 		t.Fatalf("get psk: %v", err)
 	}
@@ -398,11 +393,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 
 func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) {
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec})
+	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -474,9 +465,9 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	psk, err := sec.Get(site.CredentialRef)
+	psk, err := decodeSitePSK(site)
 	if err != nil {
-		t.Fatalf("sec.Get: %v", err)
+		t.Fatalf("decodeSitePSK: %v", err)
 	}
 
 	var mu sync.Mutex

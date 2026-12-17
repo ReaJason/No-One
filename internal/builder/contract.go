@@ -42,7 +42,6 @@ type BuildResult struct {
 	Filename           string                  `json:"filename"`
 	ContentType        string                  `json:"content_type"`
 	Content            string                  `json:"content"`
-	PreviewContent     string                  `json:"preview_content,omitempty"`
 	DeployGuide        string                  `json:"deploy_guide"`
 	RollbackGuide      string                  `json:"rollback_guide"`
 	SHA256             string                  `json:"sha256"`

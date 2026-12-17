@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
 
 test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', () => {
   let server: HeadlessServerHandle;
@@ -48,7 +49,15 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
 
     // Verify Kiri-style two-column layout: every pane sits to the right of the left tab rail
     const tabsBox = (await page.getByTestId('settings-tabs').boundingBox())!;
-    const tabIds = ['appearance', 'transfers', 'process_tags', 'portscan', 'workspace', 'about'] as const;
+    const tabIds = [
+      'appearance',
+      'transfers',
+      'proxy_presets',
+      'process_tags',
+      'portscan',
+      'workspace',
+      'about',
+    ] as const;
     for (const id of tabIds) {
       const tabBtn = page.getByTestId(`settings-tab-${id}`);
       await tabBtn.click();
@@ -64,20 +73,52 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(githubLink).toBeVisible();
     await expect(githubLink).toHaveAttribute('href', 'https://github.com/ReaJason/No-One');
 
-    // Switch back to Appearance and verify Language + Theme + Preview Cards
+    // Switch back to Appearance and verify Language (defaults to system) + Theme + Preview Cards
     await page.getByTestId('settings-tab-appearance').click();
     await expect(page.getByTestId('locale-switcher')).toBeVisible();
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'en');
+    await expect(page.getByTestId('locale-option-system')).toBeVisible();
     await expect(page.getByTestId('theme-switcher')).toBeVisible();
 
     // Switch language to Chinese and verify UI updates
     await page.getByTestId('locale-option-zh').click();
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'zh');
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
     await expect(page.getByTestId('hub-page-title')).toHaveText('设置');
     await expect(page.getByTestId('settings-tab-appearance')).toContainText('外观');
     await expect(page.getByTestId('settings-tab-about')).toContainText('关于');
 
-    // Switch back to English
+    // Verify Chinese descriptions stay left-aligned (never justified) and include CJK fallbacks
+    await page.getByTestId('settings-tab-transfers').click();
+    await expect(page.getByTestId('settings-pane-transfers')).toBeVisible();
+    const zhTypography = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-testid="settings-pane-transfers"] p')).map(
+        (el) => {
+          const cs = getComputedStyle(el);
+          return {
+            textAlign: cs.textAlign,
+            maxInlineSize: cs.maxInlineSize,
+            fontFamily: cs.fontFamily,
+          };
+        }
+      )
+    );
+    expect(zhTypography.length).toBeGreaterThan(0);
+    for (const item of zhTypography) {
+      expect(item.textAlign).not.toBe('justify');
+      expect(item.maxInlineSize).toBe('none');
+      expect(item.fontFamily).toContain('PingFang SC');
+    }
+    await page.getByTestId('settings-tab-appearance').click();
+
+    // Switch back to English and then System
     await page.getByTestId('locale-option-en').click();
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'en');
     await expect(page.getByTestId('hub-page-title')).toHaveText('Settings');
+    await page.getByTestId('locale-option-system').click();
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+    await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'en');
 
     // Switch theme via segmented control & preview cards
     await page.getByTestId('theme-option-dark').click();
@@ -94,10 +135,13 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('theme-option-system').click();
     await expect(page.getByTestId('theme-switcher')).toHaveAttribute('data-theme-mode', 'system');
 
-    // Verify Accent presets + custom color palette popover and arbitrary hex input
+    // Verify Accent presets + keyboard arrow navigation + custom color palette popover and arbitrary hex input
     await page.getByTestId('accent-option-purple').click();
     await expect(page.locator('html')).toHaveAttribute('data-accent', 'purple');
     await expect(page.getByTestId('accent-option-purple')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('accent-option-purple').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('html')).not.toHaveAttribute('data-accent', 'purple');
 
     await page.getByTestId('accent-option-custom').click();
     await expect(page.getByTestId('accent-color-popover')).toBeVisible();
@@ -176,15 +220,26 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('settings-tab-transfers').click();
     await page.getByTestId('settings-xfer-chunk-preset-512').click();
     await expect(page.getByTestId('settings-xfer-chunk-input')).toHaveValue('512');
+    await page.getByTestId('settings-xfer-retries-preset-5').click();
+    await expect(page.getByTestId('settings-xfer-retries-input')).toHaveValue('5');
     await page.getByTestId('settings-xfer-checksum-md5').click();
     const stored = await page.evaluate(() =>
       JSON.parse(localStorage.getItem('noone-file-transfer-settings') || '{}')
     );
     expect(stored.chunkSizeKiB).toBe(512);
+    expect(stored.chunkMaxRetries).toBe(5);
     expect(stored.checksumAlgorithm).toBe('md5');
+
+    await page.getByTestId('settings-xfer-retries-preset-0').click();
+    await expect(page.getByTestId('settings-xfer-retries-input')).toHaveValue('0');
+    const storedDisabled = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('noone-file-transfer-settings') || '{}')
+    );
+    expect(storedDisabled.chunkMaxRetries).toBe(0);
 
     await page.getByTestId('settings-xfer-reset-btn').click();
     await expect(page.getByTestId('settings-xfer-chunk-input')).toHaveValue('256');
+    await expect(page.getByTestId('settings-xfer-retries-input')).toHaveValue('3');
 
     // Verify Risk Port presets tab: create custom preset, edit built-in preset, persist across reload, delete custom, and reset defaults
     await page.getByTestId('settings-tab-portscan').click();
@@ -231,11 +286,455 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('portscan-preset-delete-confirm-btn').click();
     await expect(page.getByTestId('settings-portscan-list')).not.toContainText('Custom Ops');
 
-    // Verify Workspace tab shows directory paths and navigates to MCP
+    // Verify Local Data tab shows local paths & export without redundant MCP/Audit links, and Audit Log view omits local workspace block
+    await expect(page.getByTestId('nav-local')).toContainText('Audit Log');
+    await expect(page.getByTestId('settings-tab-workspace')).toHaveText('Local Data');
     await page.getByTestId('settings-tab-workspace').click();
     await expect(page.getByTestId('settings-ws-dir')).toContainText(server.workspaceDir);
-    await page.getByTestId('settings-open-mcp-btn').click();
-    await expect(page.getByTestId('mcp-view')).toBeVisible();
+    await expect(page.getByTestId('settings-ws-db-path')).toBeVisible();
+    await expect(page.getByTestId('settings-ws-downloads-dir')).toBeVisible();
+    await expect(page.getByTestId('settings-export-db-btn')).toBeVisible();
+    await expect(page.getByTestId('settings-open-mcp-btn')).toHaveCount(0);
+    await expect(page.getByTestId('settings-open-local-btn')).toHaveCount(0);
+    await page.getByTestId('nav-local').click();
+    await expect(page.getByTestId('local-data-view')).toBeVisible();
+    await expect(page.getByTestId('hub-page-title')).toHaveText('Audit Log');
+    await expect(page.getByTestId('export-db-btn')).toHaveCount(0);
+    await expect(page.getByTestId('ws-dir')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('manages custom proxy presets in Settings, persists across reload, and applies them in site connection settings', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (e) => consoleErrors.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error') consoleErrors.push(m.text());
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${server.baseURL}/?tab=settings&settingsTab=proxy_presets`);
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+    await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8080');
+    await expect(page.getByTestId('proxy-preset-item-proxyman')).toContainText('http://127.0.0.1:9090');
+    await expect(page.getByTestId('proxy-presets-reset-btn')).toBeDisabled();
+
+    // Reject inline credentials in shared presets and add a custom SOCKS5h preset
+    await page.getByTestId('proxy-presets-add-btn').click();
+    await expect(page.getByTestId('proxy-presets-editor-form')).toBeVisible();
+    await page.getByTestId('proxy-presets-input-name').fill('Corp Lab');
+    await page.getByTestId('proxy-presets-input-url').fill('http://ops:secret@10.10.0.5:8080');
+    await expect(page.getByTestId('proxy-presets-url-error')).toBeVisible();
+    await expect(page.getByTestId('proxy-presets-save-btn')).toBeDisabled();
+
+    await page.getByTestId('proxy-presets-input-url').fill('socks5h://10.10.0.5:1080');
+    await expect(page.getByTestId('proxy-presets-url-error')).toHaveCount(0);
+    await expect(page.getByTestId('proxy-presets-save-btn')).toBeEnabled();
+    await page.getByTestId('proxy-presets-save-btn').click();
+    await expect(page.getByTestId('proxy-presets-editor-form')).toHaveCount(0);
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText('Corp Lab');
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText(
+      'socks5h://10.10.0.5:1080'
+    );
+    await expect(page.getByTestId('proxy-presets-reset-btn')).toBeEnabled();
+
+    // Edit built-in Burp port to custom local port and verify persistence across reload
+    await page.getByTestId('proxy-preset-edit-burp').click();
+    await page.getByTestId('proxy-presets-input-url').fill('http://127.0.0.1:8081');
+    await page.getByTestId('proxy-presets-save-btn').click();
+    await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8081');
+
+    await page.reload();
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText('Corp Lab');
+    await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8081');
+
+    // Open Create Site Wizard -> Step 3 and apply custom preset + edited Burp preset
+    await page.getByTestId('nav-home').click();
+    await page
+      .getByTestId('open-create-site-btn')
+      .or(page.getByTestId('onboarding-create-site-btn'))
+      .first()
+      .click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await selectWizardRuntime(page, 'php');
+    await page.getByTestId('create-site-name').fill('Custom Proxy Lab');
+    await wizardNext(page);
+    await page.getByTestId('builtin-generate-btn').click();
+    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled({ timeout: 15_000 });
+    await wizardNext(page);
+    await expect(page.getByTestId('proxy-presets')).toBeVisible();
+
+    const customPresetBtn = page.getByTestId('proxy-presets').getByRole('button', {
+      name: /Corp Lab/,
+    });
+    await expect(customPresetBtn).toBeVisible();
+    await customPresetBtn.click();
+    await expect(page.getByTestId('create-site-proxy')).toHaveValue('socks5h://10.10.0.5:1080');
+    await expect(customPresetBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await page.getByTestId('proxy-preset-burp').click();
+    await expect(page.getByTestId('create-site-proxy')).toHaveValue('http://127.0.0.1:8081');
+
+    // Jump directly to Settings -> Proxy Presets via Manage presets link (confirm discard unsaved wizard)
+    await page.getByTestId('manage-proxy-presets-btn').click();
+    await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
+    await page.getByTestId('site-config-discard-btn').click();
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+
+    // Restore defaults and verify Burp returns to :8080 and Corp Lab is removed
+    await page.getByTestId('proxy-presets-reset-btn').click();
+    await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8080');
+    await expect(page.getByTestId('settings-pane-proxy_presets')).not.toContainText('Corp Lab');
+    await expect(page.getByTestId('proxy-presets-reset-btn')).toBeDisabled();
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('merges non-conflicting proxy preset edits and prompts on same-field conflicts across two windows', async ({
+    context,
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const attachErrorListeners = (p: typeof page) => {
+      p.on('pageerror', (e) => consoleErrors.push(e.message));
+      p.on('console', (m) => {
+        if (m.type() === 'error') consoleErrors.push(m.text());
+      });
+    };
+
+    const page2 = await context.newPage();
+    attachErrorListeners(page);
+    attachErrorListeners(page2);
+
+    try {
+      const targetUrl = `${server.baseURL}/?tab=settings&settingsTab=proxy_presets`;
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page2.setViewportSize({ width: 1280, height: 800 });
+      await Promise.all([page.goto(targetUrl), page2.goto(targetUrl)]);
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+      await expect(page2.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+
+      // 1. Non-conflicting edits: Window 1 edits name, Window 2 edits URL and saves, Window 1 saves
+      await page.getByTestId('proxy-preset-edit-burp').click();
+      await page.getByTestId('proxy-presets-input-name').fill('Burp Lab');
+
+      await page2.getByTestId('proxy-preset-edit-burp').click();
+      await page2.getByTestId('proxy-presets-input-url').fill('http://127.0.0.1:8081');
+      await page2.getByTestId('proxy-presets-save-btn').click();
+
+      await expect(page.getByTestId('proxy-preset-item-burp')).toContainText(
+        'http://127.0.0.1:8081'
+      );
+
+      await page.getByTestId('proxy-presets-save-btn').click();
+      await expect(page.getByTestId('proxy-presets-editor-form')).toHaveCount(0);
+
+      for (const p of [page, page2]) {
+        await expect(p.getByTestId('proxy-preset-item-burp')).toContainText('Burp Lab');
+        await expect(p.getByTestId('proxy-preset-item-burp')).toContainText(
+          'http://127.0.0.1:8081'
+        );
+      }
+
+      // 2. Partial conflict: Window 2 edits name + URL, Window 1 edits URL only -> conflict banner + auto-merged name + overwrite
+      await page.getByTestId('proxy-preset-edit-proxyman').click();
+      await page2.getByTestId('proxy-preset-edit-proxyman').click();
+
+      await page2.getByTestId('proxy-presets-input-name').fill('Proxyman Remote');
+      await page2.getByTestId('proxy-presets-input-url').fill('http://127.0.0.1:9092');
+      await page2.getByTestId('proxy-presets-save-btn').click();
+      await expect(page.getByTestId('proxy-preset-item-proxyman')).toContainText(
+        'http://127.0.0.1:9092'
+      );
+
+      await page.getByTestId('proxy-presets-input-url').fill('http://127.0.0.1:9091');
+      await page.getByTestId('proxy-presets-save-btn').click();
+
+      await expect(page.getByTestId('proxy-presets-conflict-banner')).toBeVisible();
+      await expect(page.getByTestId('proxy-presets-conflict-banner')).toContainText(
+        'http://127.0.0.1:9092'
+      );
+      await expect(page.getByTestId('proxy-presets-input-name')).toHaveValue('Proxyman Remote');
+      await expect(page.getByTestId('proxy-presets-input-url')).toHaveValue(
+        'http://127.0.0.1:9091'
+      );
+      await expect(page2.getByTestId('proxy-preset-item-proxyman')).toContainText(
+        'http://127.0.0.1:9092'
+      );
+
+      // Confirm overwrite keeps remote non-conflicting name and saves local URL
+      await page.getByTestId('proxy-presets-save-btn').click();
+      await expect(page.getByTestId('proxy-presets-editor-form')).toHaveCount(0);
+      for (const p of [page, page2]) {
+        await expect(p.getByTestId('proxy-preset-item-proxyman')).toContainText('Proxyman Remote');
+        await expect(p.getByTestId('proxy-preset-item-proxyman')).toContainText(
+          'http://127.0.0.1:9091'
+        );
+      }
+
+      // 3. Same-field conflict resolved via "Load Latest"
+      await page.getByTestId('proxy-preset-edit-charles').click();
+      await page2.getByTestId('proxy-preset-edit-charles').click();
+
+      await page2.getByTestId('proxy-presets-input-name').fill('Charles Latest');
+      await page2.getByTestId('proxy-presets-save-btn').click();
+      await expect(page.getByTestId('proxy-preset-item-charles')).toContainText('Charles Latest');
+
+      await page.getByTestId('proxy-presets-input-name').fill('Charles Stale');
+      await page.getByTestId('proxy-presets-save-btn').click();
+      await expect(page.getByTestId('proxy-presets-conflict-banner')).toBeVisible();
+
+      await page.getByTestId('proxy-presets-conflict-reload-btn').click();
+      await expect(page.getByTestId('proxy-presets-conflict-banner')).toHaveCount(0);
+      await expect(page.getByTestId('proxy-presets-input-name')).toHaveValue('Charles Latest');
+    } finally {
+      await page2.close();
+    }
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('preserves draft and shows an error when localStorage quota is exhausted while saving proxy presets', async ({
+    context,
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const attachErrorListeners = (p: typeof page) => {
+      p.on('pageerror', (e) => consoleErrors.push(e.message));
+      p.on('console', (m) => {
+        if (m.type() === 'error') consoleErrors.push(m.text());
+      });
+    };
+
+    const page2 = await context.newPage();
+    attachErrorListeners(page);
+    attachErrorListeners(page2);
+
+    try {
+      const targetUrl = `${server.baseURL}/?tab=settings&settingsTab=proxy_presets`;
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page2.setViewportSize({ width: 1280, height: 800 });
+      await Promise.all([page.goto(targetUrl), page2.goto(targetUrl)]);
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+      await expect(page2.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+
+      // Exhaust real browser localStorage quota
+      await page.evaluate(() => {
+        const fill = (prefix: string, size: number) => {
+          const chunk = 'x'.repeat(size);
+          let idx = 0;
+          while (true) {
+            try {
+              localStorage.setItem(`${prefix}-${idx}`, chunk);
+              idx += 1;
+            } catch {
+              break;
+            }
+          }
+        };
+        fill('quota-fill-mb', 512 * 1024);
+        fill('quota-fill-kb', 16 * 1024);
+        fill('quota-fill-sm', 512);
+        fill('quota-fill-xs', 32);
+      });
+
+      // Attempt to add a new preset while storage is full
+      await page.getByTestId('proxy-presets-add-btn').click();
+      await page.getByTestId('proxy-presets-input-name').fill('Quota Lab');
+      await page.getByTestId('proxy-presets-input-url').fill('socks5h://10.20.0.5:1080');
+      await page.getByTestId('proxy-presets-save-btn').click();
+
+      // Editor stays open with unsaved values preserved, error alert shown, and list untouched
+      await expect(page.getByTestId('proxy-presets-editor-form')).toBeVisible();
+      await expect(page.getByTestId('proxy-presets-save-error')).toBeVisible();
+      await expect(page.getByTestId('proxy-presets-input-name')).toHaveValue('Quota Lab');
+      await expect(page.getByTestId('proxy-presets-input-url')).toHaveValue(
+        'socks5h://10.20.0.5:1080'
+      );
+      await expect(page.getByTestId('settings-pane-proxy_presets')).not.toContainText(
+        'socks5h://10.20.0.5:1080'
+      );
+      await expect(page2.getByTestId('settings-pane-proxy_presets')).not.toContainText('Quota Lab');
+
+      // Free storage space and retry saving without re-entering the form
+      await page.evaluate(() => {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('quota-fill-')) {
+            localStorage.removeItem(key);
+          }
+        }
+      });
+
+      await page.getByTestId('proxy-presets-save-btn').click();
+      await expect(page.getByTestId('proxy-presets-editor-form')).toHaveCount(0);
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText('Quota Lab');
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText(
+        'socks5h://10.20.0.5:1080'
+      );
+      await expect(page2.getByTestId('settings-pane-proxy_presets')).toContainText('Quota Lab');
+    } finally {
+      await page2.close();
+    }
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('re-opens proxy presets when the same cross-window navigation message arrives after switching settings tabs manually', async ({
+    context,
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const attachErrorListeners = (p: typeof page) => {
+      p.on('pageerror', (e) => consoleErrors.push(e.message));
+      p.on('console', (m) => {
+        if (m.type() === 'error') consoleErrors.push(m.text());
+      });
+    };
+
+    const page2 = await context.newPage();
+    attachErrorListeners(page);
+    attachErrorListeners(page2);
+
+    const postNavigateProxyPresets = async () => {
+      await page2.evaluate(() => {
+        const ch = new BroadcastChannel('noone-control-sync');
+        ch.postMessage({
+          type: 'navigate-control-hub',
+          tab: 'settings',
+          settingsTab: 'proxy_presets',
+        });
+        ch.close();
+      });
+    };
+
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page2.setViewportSize({ width: 1280, height: 800 });
+      await Promise.all([page.goto(server.baseURL), page2.goto(server.baseURL)]);
+      await expect(page.getByTestId('home-view')).toBeVisible();
+      await expect(page2.getByTestId('home-view')).toBeVisible();
+
+      // First cross-window navigation to proxy presets
+      await postNavigateProxyPresets();
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+
+      // User manually switches to Appearance inside Settings
+      await page.getByTestId('settings-tab-appearance').click();
+      await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toHaveCount(0);
+
+      // Second identical cross-window navigation must switch back to proxy presets
+      await postNavigateProxyPresets();
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+
+      // Switch to Appearance, leave Settings to Home, then trigger the same navigation again
+      await page.getByTestId('settings-tab-appearance').click();
+      await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
+      await page.getByTestId('nav-home').click();
+      await expect(page.getByTestId('home-view')).toBeVisible();
+
+      await postNavigateProxyPresets();
+      await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+    } finally {
+      await page2.close();
+    }
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('Appearance language defaults to system and resolves from browser locale with override persistence', async ({
+    browser,
+  }) => {
+    const zhContext = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } });
+    try {
+      const page = await zhContext.newPage();
+      await page.goto(`${server.baseURL}/?tab=settings`);
+      await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
+      await expect(page.getByTestId('hub-page-title')).toHaveText('设置');
+      await expect(page.getByTestId('locale-option-system')).toContainText('跟随系统');
+
+      // Explicit override to English persists across reload
+      await page.getByTestId('locale-option-en').click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      await expect(page.getByTestId('hub-page-title')).toHaveText('Settings');
+      await page.reload();
+      await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'en');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'en');
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+      // Switching back to System restores zh-CN and persists across reload
+      await page.getByTestId('locale-option-system').click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
+      await expect(page.getByTestId('hub-page-title')).toHaveText('设置');
+      await page.reload();
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    } finally {
+      await zhContext.close();
+    }
+
+    const frContext = await browser.newContext({ locale: 'fr-FR', viewport: { width: 1280, height: 800 } });
+    try {
+      const page = await frContext.newPage();
+      await page.goto(`${server.baseURL}/?tab=settings`);
+      await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'en');
+      await expect(page.getByTestId('hub-page-title')).toHaveText('Settings');
+    } finally {
+      await frContext.close();
+    }
+  });
+
+  test('reports corrupted proxy presets storage without silently restoring defaults until explicit reset', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (e) => consoleErrors.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error') consoleErrors.push(m.text());
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${server.baseURL}/?tab=settings&settingsTab=proxy_presets`);
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+
+    const corruptedRaw = '{corrupted-proxy-presets';
+    await page.evaluate((raw) => {
+      localStorage.setItem('noone-proxy-presets', raw);
+    }, corruptedRaw);
+    await page.reload();
+
+    await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
+    await expect(page.getByTestId('proxy-presets-corrupt-banner')).toBeVisible();
+    await expect(page.getByTestId('proxy-preset-item-burp')).toHaveCount(0);
+
+    // Attempting to save while storage is corrupted refuses overwrite, keeps draft open, and preserves raw storage.
+    await page.getByTestId('proxy-presets-add-btn').click();
+    await page.getByTestId('proxy-presets-input-name').fill('Blocked Save');
+    await page.getByTestId('proxy-presets-input-url').fill('http://127.0.0.1:8123');
+    await page.getByTestId('proxy-presets-save-btn').click();
+    await expect(page.getByTestId('proxy-presets-save-error')).toBeVisible();
+    await expect(page.getByTestId('proxy-presets-input-name')).toHaveValue('Blocked Save');
+    const stillCorrupted = await page.evaluate(() => localStorage.getItem('noone-proxy-presets'));
+    expect(stillCorrupted).toBe(corruptedRaw);
+
+    // Explicit reset restores defaults and clears the warning banner.
+    await page.getByTestId('proxy-presets-corrupt-reset-btn').click();
+    await expect(page.getByTestId('proxy-presets-corrupt-banner')).toHaveCount(0);
+    await expect(page.getByTestId('proxy-preset-item-burp')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
   });

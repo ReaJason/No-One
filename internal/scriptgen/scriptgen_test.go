@@ -65,12 +65,6 @@ func TestGenerateAllRuntimeProfiles(t *testing.T) {
 			if !strings.Contains(gen.Content, psk) {
 				t.Fatalf("generated script missing inlined PSK")
 			}
-			if strings.Contains(strings.ToLower(gen.PreviewContent), psk) {
-				t.Fatalf("preview content leaked inlined PSK")
-			}
-			if !strings.Contains(gen.PreviewContent, RedactedPSKPlaceholder) {
-				t.Fatalf("preview content missing redacted PSK placeholder")
-			}
 			if !strings.Contains(gen.Content, tc.wantMarker) {
 				t.Fatalf("generated script missing marker %q", tc.wantMarker)
 			}

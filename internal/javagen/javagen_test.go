@@ -450,7 +450,7 @@ func TestGenerateRejectsStdoutOverflow(t *testing.T) {
 	}
 }
 
-func TestGenerateRedactsPSKInStderr(t *testing.T) {
+func TestGeneratePreservesStderrVerbatim(t *testing.T) {
 	setupMockJavagenDir(t, "cat >/dev/null\necho 'failed with psk "+testPSK+"' >&2\nexit 1")
 
 	_, err := NewRunner().Generate(context.Background(), testPSK, JavaOptions{
@@ -463,11 +463,8 @@ func TestGenerateRedactsPSKInStderr(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if strings.Contains(err.Error(), testPSK) {
-		t.Fatalf("error leaked psk_hex: %s", err.Error())
-	}
-	if !strings.Contains(err.Error(), "[REDACTED]") {
-		t.Fatalf("expected [REDACTED] in error: %s", err.Error())
+	if !strings.Contains(err.Error(), testPSK) {
+		t.Fatalf("expected verbatim stderr containing psk_hex, got: %s", err.Error())
 	}
 }
 
@@ -1564,5 +1561,73 @@ func TestNormalizePacker(t *testing.T) {
 		if got := normalizePacker(tc.in); got != tc.want {
 			t.Errorf("normalizePacker(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestStatusWithCatalogsPropagatesCatalogErrors(t *testing.T) {
+	dir := setupMockJavagenDir(t, `#!/bin/sh
+echo "broken-json-output"
+`)
+	t.Setenv("NOONE_JAVAGEN_DIR", dir)
+
+	r := NewRunner()
+	st := r.StatusWithCatalogs(context.Background())
+	if !st.Available {
+		t.Fatalf("expected runtime Available=true despite catalog failure, got %+v", st)
+	}
+	if st.PackersError == "" || st.ServersError == "" {
+		t.Fatalf("expected PackersError and ServersError to be populated, got %+v", st)
+	}
+	if len(st.Packers) != 0 || len(st.Servers) != 0 {
+		t.Fatalf("expected empty catalogs on error, got packers=%d servers=%d", len(st.Packers), len(st.Servers))
+	}
+}
+
+func TestValidateOptionsSharedJSONContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "options_contract.json"))
+	if err != nil {
+		t.Fatalf("read shared options contract: %v", err)
+	}
+	var corpus struct {
+		Cases []struct {
+			Name         string        `json:"name"`
+			Container    string        `json:"container"`
+			Component    string        `json:"component"`
+			TargetJDK    int           `json:"target_jdk"`
+			Packer       string        `json:"packer"`
+			URLPattern   string        `json:"url_pattern"`
+			TrafficMatch *TrafficMatch `json:"traffic_match"`
+			ExpectValid  bool          `json:"expect_valid"`
+			WantPacker   string        `json:"want_packer"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatalf("unmarshal shared options contract: %v", err)
+	}
+	if len(corpus.Cases) == 0 {
+		t.Fatal("shared options contract is empty")
+	}
+	for _, tc := range corpus.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			err := ValidateOptions(JavaOptions{
+				Container:    tc.Container,
+				Component:    tc.Component,
+				TargetJDK:    tc.TargetJDK,
+				Packer:       tc.Packer,
+				URLPattern:   tc.URLPattern,
+				TrafficMatch: tc.TrafficMatch,
+			})
+			if tc.ExpectValid && err != nil {
+				t.Fatalf("ValidateOptions rejected valid contract case: %v", err)
+			}
+			if !tc.ExpectValid && err == nil {
+				t.Fatalf("ValidateOptions accepted invalid contract case")
+			}
+			if tc.WantPacker != "" {
+				if got := normalizePacker(tc.Packer); got != tc.WantPacker {
+					t.Fatalf("normalizePacker(%q) = %q, want %q", tc.Packer, got, tc.WantPacker)
+				}
+			}
+		})
 	}
 }

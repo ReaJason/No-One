@@ -116,11 +116,9 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 		t.Fatal("runtime_name is empty")
 	}
 	if output.ProtocolVersion == envelope.ProtocolVer {
-		if !output.HandshakeVerified || output.NTLVVectorsVerified != 4 || output.NegativeVectorsVerified != 5 || !output.ReplayRejected {
+		if !output.HandshakeVerified || output.NTLVVectorsVerified != 4 || output.NegativeVectorsVerified != 5 {
 			t.Fatalf("[%s] golden vector checks failed: %+v", output.RuntimeName, output)
 		}
-		t.Logf("[%s] verified %d NTLV and %d negative vectors", output.RuntimeName, output.NTLVVectorsVerified, output.NegativeVectorsVerified)
-		return
 	}
 	if !output.PassThroughRejected || !output.TamperRejected || !output.ReplayRejected {
 		t.Fatalf("[%s] security boundary checks failed: %+v", output.RuntimeName, output)

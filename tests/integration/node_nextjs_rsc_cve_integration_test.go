@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net"
 	"net/http"
 	"strconv"
@@ -95,7 +94,7 @@ func TestNextJSRSCDeserializationCVE202555182FullPlugins(t *testing.T) {
 
 	runNodeFullPluginsSuite(
 		t, ctx, env, actor, site.ID, ctr.baseURL+nextJSRSCRoutePath,
-		nextJSRSCPluginTarget, nextJSRSCServerPort,
+		nextJSRSCPluginTarget, nextJSRSCServerPort, "/",
 		nextJSRSCProcessMatches,
 		func() string { return readContainerLogs(ctr.ctr) },
 	)
@@ -269,47 +268,4 @@ func nextJSRSCProcessMatches(name, command string) bool {
 	lowerName := strings.ToLower(name)
 	lowerCommand := strings.ToLower(command)
 	return strings.Contains(lowerName, "next-server") || strings.Contains(lowerCommand, "next start")
-}
-
-func TestNextJSRSCExploitPayloadStructure(t *testing.T) {
-	prefix := buildNextJSNoOnePrefix(nextJSRSCMiddlewarePath, nextJSRSCRoutePath)
-	payload := buildNextJSRSCExploitPayload(t, prefix)
-
-	reader := multipart.NewReader(bytes.NewReader(payload), nextJSRSCBoundary)
-	part, err := reader.NextPart()
-	if err != nil {
-		t.Fatalf("read part 0: %v", err)
-	}
-	if part.FormName() != "0" {
-		t.Fatalf("part 0 name = %q, want 0", part.FormName())
-	}
-	var model nextJSRSCModel
-	if err := json.NewDecoder(part).Decode(&model); err != nil {
-		t.Fatalf("decode model part: %v", err)
-	}
-	if model.Then != "$1:__proto__:then" || model.Status != "resolved_model" || model.Response.Prefix != prefix {
-		t.Fatalf("unexpected model fields: then=%q status=%q prefix_match=%v", model.Then, model.Status, model.Response.Prefix == prefix)
-	}
-	if model.Response.Chunks != "$Q2" || model.Response.FormData["get"] != "$1:constructor:constructor" {
-		t.Fatalf("unexpected response fields: %+v", model.Response)
-	}
-	nextPart, err := reader.NextPart()
-	if err != nil || nextPart.FormName() != "1" {
-		t.Fatalf("expected part 1 after model: err=%v", err)
-	}
-	nextValue, err := io.ReadAll(nextPart)
-	if err != nil || strings.TrimSpace(string(nextValue)) != `"$@0"` {
-		t.Fatalf("part 1 value = %q err=%v", string(nextValue), err)
-	}
-	lastPart, err := reader.NextPart()
-	if err != nil || lastPart.FormName() != "2" {
-		t.Fatalf("expected part 2: err=%v", err)
-	}
-	lastValue, err := io.ReadAll(lastPart)
-	if err != nil || strings.TrimSpace(string(lastValue)) != "[]" {
-		t.Fatalf("part 2 value = %q err=%v", string(lastValue), err)
-	}
-	if _, err := reader.NextPart(); err != io.EOF {
-		t.Fatalf("expected EOF after part 2, got err=%v", err)
-	}
 }

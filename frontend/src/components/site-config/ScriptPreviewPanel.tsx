@@ -114,7 +114,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   const primaryBinaryByteSize = primaryBinaryArtifact
     ? decodedBase64ByteLength(primaryBinaryArtifact.content)
     : 0;
-  const previewSource = script?.preview_content || script?.content || '';
+  const previewSource = script?.content || '';
 
   const compiledHash = script?.traffic_profile_hash || script?.traffic_profile?.hash || '';
   const compiledProfileName = script?.traffic_profile?.name || '';
@@ -393,12 +393,6 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                       ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
                       : ''}
                   </pre>
-                  <p
-                    className="text-[11px] text-muted-foreground"
-                    data-testid="script-psk-redacted-hint"
-                  >
-                    {t('modal.preview_psk_redacted')}
-                  </p>
                   {previewSource.length > 3500 && (
                     <p
                       className="text-[11px] text-muted-foreground"

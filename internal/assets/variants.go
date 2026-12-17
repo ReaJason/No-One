@@ -9,11 +9,12 @@ import (
 var ErrUnsupportedRuntime = errors.New("unsupported runtime")
 
 const (
-	PluginIDDiagSysInfo = "diag.sys_info"
-	PluginIDFsManager   = "fs.manager"
-	PluginIDCmdExec     = "cmd.exec"
-	PluginIDPortScan    = "net.port_scan"
-	PluginIDProcNet     = "sys.proc_net"
+	PluginIDDiagSysInfo  = "diag.sys_info"
+	PluginIDFsManager    = "fs.manager"
+	PluginIDCmdExec      = "cmd.exec"
+	PluginIDPortScan     = "net.port_scan"
+	PluginIDProcNet      = "sys.proc_net"
+	PluginIDHttpRepeater = "net.http_repeater"
 )
 
 const (
@@ -167,8 +168,6 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "java5-universal", PluginID: PluginIDFsManager, Runtime: "java", DistPath: "dist/plugins/FsManagerPlugin.class", SourcePath: "plugins/fs_manager/java/FsManagerPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java8-unix", PluginID: PluginIDFsManager, Runtime: "java", MinMajor: 8, OSFamilies: []string{OSUnix}, DistPath: "dist/plugins/FsManagerPlugin_j8_unix.class", SourcePath: "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java", BytecodeMajor: 52},
 	{VariantID: "java8-windows", PluginID: PluginIDFsManager, Runtime: "java", MinMajor: 8, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/FsManagerPlugin_j8_win.class", SourcePath: "plugins/fs_manager/java/FsManagerPlugin_j8_win.java", BytecodeMajor: 52},
-	{VariantID: "java11-unix", PluginID: PluginIDFsManager, Runtime: "java", MinMajor: 11, OSFamilies: []string{OSUnix}, DistPath: "dist/plugins/FsManagerPlugin_j11_unix.class", SourcePath: "plugins/fs_manager/java/FsManagerPlugin_j11_unix.java", BytecodeMajor: 55},
-	{VariantID: "java11-windows", PluginID: PluginIDFsManager, Runtime: "java", MinMajor: 11, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/FsManagerPlugin_j11_win.class", SourcePath: "plugins/fs_manager/java/FsManagerPlugin_j11_win.java", BytecodeMajor: 55},
 
 	{VariantID: "net35-universal", PluginID: PluginIDFsManager, Runtime: "dotnet", DistPath: "dist/plugins/FsManagerPlugin.dll", SourcePath: "plugins/fs_manager/dotnet/FsManagerPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
 	{VariantID: "net8-unix", PluginID: PluginIDFsManager, Runtime: "dotnet", MinMajor: 8, RequireCore: true, OSFamilies: []string{OSUnix}, DistPath: "dist/plugins/FsManagerPlugin_net8_unix.dll", SourcePath: "plugins/fs_manager/dotnet/FsManagerPluginModern.cs", Entry: "NoOnePlugin"},
@@ -203,17 +202,13 @@ var builtinPluginVariants = []PluginVariantSpec{
 
 	// ==================== net.port_scan ====================
 	{VariantID: "java5-universal", PluginID: PluginIDPortScan, Runtime: "java", DistPath: "dist/plugins/PortScanPlugin.class", SourcePath: "plugins/port_scan/java/PortScanPlugin.java", BytecodeMajor: 49, Baseline: true},
-	{VariantID: "java8-universal", PluginID: PluginIDPortScan, Runtime: "java", MinMajor: 8, DistPath: "dist/plugins/PortScanPlugin_j8.class", SourcePath: "plugins/port_scan/java/PortScanPlugin_j8.java", BytecodeMajor: 52},
-	{VariantID: "java11-universal", PluginID: PluginIDPortScan, Runtime: "java", MinMajor: 11, DistPath: "dist/plugins/PortScanPlugin_j11.class", SourcePath: "plugins/port_scan/java/PortScanPlugin_j11.java", BytecodeMajor: 55},
 
 	{VariantID: "net35-universal", PluginID: PluginIDPortScan, Runtime: "dotnet", DistPath: "dist/plugins/PortScanPlugin.dll", SourcePath: "plugins/port_scan/dotnet/PortScanPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
 	{VariantID: "net8-universal", PluginID: PluginIDPortScan, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/PortScanPlugin_net8.dll", SourcePath: "plugins/port_scan/dotnet/PortScanPluginModern.cs", Entry: "NoOnePlugin"},
 
 	{VariantID: "php53-universal", PluginID: PluginIDPortScan, Runtime: "php", DistPath: "dist/plugins/port_scan.php", SourcePath: "plugins/port_scan/php/port_scan.php", Baseline: true},
-	{VariantID: "php80-universal", PluginID: PluginIDPortScan, Runtime: "php", MinMajor: 8, DistPath: "dist/plugins/port_scan_php8.php", SourcePath: "plugins/port_scan/php/port_scan_php8.php"},
 
 	{VariantID: "node16-universal", PluginID: PluginIDPortScan, Runtime: "nodejs", DistPath: "dist/plugins/port_scan.js", SourcePath: "plugins/port_scan/node/port_scan.js", Baseline: true},
-	{VariantID: "node20-universal", PluginID: PluginIDPortScan, Runtime: "nodejs", MinMajor: 20, DistPath: "dist/plugins/port_scan_node20.js", SourcePath: "plugins/port_scan/node/port_scan_node20.js"},
 
 	{VariantID: "asp-universal", PluginID: PluginIDPortScan, Runtime: "asp", DistPath: "dist/plugins/port_scan.asp.js", SourcePath: "plugins/port_scan/asp/port_scan.asp.js", Baseline: true},
 	{VariantID: "jscript58-windows", PluginID: PluginIDPortScan, Runtime: "asp", MinMajor: 5, MinMinor: 8, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/port_scan_js58_win.asp.js", SourcePath: "plugins/port_scan/asp/port_scan_js58_win.asp.js"},
@@ -244,6 +239,19 @@ var builtinPluginVariants = []PluginVariantSpec{
 
 	{VariantID: "asp-universal", PluginID: PluginIDProcNet, Runtime: "asp", DistPath: "dist/plugins/proc_net.asp.js", SourcePath: "plugins/proc_net/asp/proc_net.asp.js", Baseline: true},
 	{VariantID: "jscript58-windows", PluginID: PluginIDProcNet, Runtime: "asp", MinMajor: 5, MinMinor: 8, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/proc_net_js58_win.asp.js", SourcePath: "plugins/proc_net/asp/proc_net_js58_win.asp.js"},
+
+	// ==================== net.http_repeater ====================
+	{VariantID: "java5-universal", PluginID: PluginIDHttpRepeater, Runtime: "java", DistPath: "dist/plugins/HttpRepeaterPlugin.class", SourcePath: "plugins/http_repeater/java/HttpRepeaterPlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "java8-universal", PluginID: PluginIDHttpRepeater, Runtime: "java", MinMajor: 8, DistPath: "dist/plugins/HttpRepeaterPlugin_j8.class", SourcePath: "plugins/http_repeater/java/HttpRepeaterPlugin_j8.java", BytecodeMajor: 52},
+
+	{VariantID: "net35-universal", PluginID: PluginIDHttpRepeater, Runtime: "dotnet", DistPath: "dist/plugins/HttpRepeaterPlugin.dll", SourcePath: "plugins/http_repeater/dotnet/HttpRepeaterPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDHttpRepeater, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/HttpRepeaterPlugin_net8.dll", SourcePath: "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.cs", Entry: "NoOnePlugin"},
+
+	{VariantID: "php53-universal", PluginID: PluginIDHttpRepeater, Runtime: "php", DistPath: "dist/plugins/http_repeater.php", SourcePath: "plugins/http_repeater/php/http_repeater.php", Baseline: true},
+
+	{VariantID: "node16-universal", PluginID: PluginIDHttpRepeater, Runtime: "nodejs", DistPath: "dist/plugins/http_repeater.js", SourcePath: "plugins/http_repeater/node/http_repeater.js", Baseline: true},
+
+	{VariantID: "asp-universal", PluginID: PluginIDHttpRepeater, Runtime: "asp", DistPath: "dist/plugins/http_repeater.asp.js", SourcePath: "plugins/http_repeater/asp/http_repeater.asp.js", Baseline: true},
 }
 
 func AllPluginVariants() []PluginVariantSpec {

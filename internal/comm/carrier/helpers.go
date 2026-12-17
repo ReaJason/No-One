@@ -89,56 +89,6 @@ func ValidateProxyURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
-// RedactProxyURL returns a display-safe proxy URL without embedded credentials.
-func RedactProxyURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	return strings.ToLower(u.Scheme) + "://" + u.Host
-}
-
-// SplitProxyURL validates a proxy URL and separates any embedded userinfo from the credential-free base URL.
-func SplitProxyURL(raw string) (baseURL, username, password string, hasAuth bool, err error) {
-	normalized, err := ValidateProxyURL(raw)
-	if err != nil || normalized == "" {
-		return "", "", "", false, err
-	}
-	u, err := url.Parse(normalized)
-	if err != nil {
-		return "", "", "", false, &TransportError{Code: TransportErrInvalidProxy, Message: "invalid proxy URL", Err: err}
-	}
-	if u.User != nil {
-		username = u.User.Username()
-		password, _ = u.User.Password()
-		hasAuth = true
-		u.User = nil
-	}
-	return u.String(), username, password, hasAuth, nil
-}
-
-// ComposeProxyURL attaches optional username/password credentials onto a credential-free proxy base URL in memory.
-func ComposeProxyURL(baseURL, username, password string) string {
-	trimmed := strings.TrimSpace(baseURL)
-	if trimmed == "" || (username == "" && password == "") {
-		return trimmed
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return trimmed
-	}
-	if password != "" {
-		u.User = url.UserPassword(username, password)
-	} else {
-		u.User = url.User(username)
-	}
-	return u.String()
-}
-
 // NormalizeErrorCode maps internal carrier errors to canonical control-plane transport codes.
 func NormalizeErrorCode(err error) (string, string) {
 	if err == nil {

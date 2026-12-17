@@ -51,6 +51,7 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     headless: true,
+    locale: 'en-US',
     viewport: { width: 1440, height: 900 },
   },
   projects: [

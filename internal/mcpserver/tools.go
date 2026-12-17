@@ -15,8 +15,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/cmdexec"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/javagen"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
@@ -24,8 +26,10 @@ import (
 )
 
 type ToolMetadata struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	Category      string `json:"category,omitempty"`
+	RequiredScope string `json:"required_scope,omitempty"`
 }
 
 type ToolSpec struct {
@@ -65,8 +69,14 @@ func (s *Server) Tools() []ToolSpec {
 	specs = append(specs, s.siteOnboardingTools()...)
 	specs = append(specs, s.trafficProfileTools()...)
 	specs = append(specs, s.diagTools()...)
+	specs = append(specs, s.diagPluginTools()...)
+	specs = append(specs, s.portScanTools()...)
+	specs = append(specs, s.procNetTools()...)
+	specs = append(specs, s.httpRepeaterTools()...)
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
+	specs = append(specs, s.cmdExecTools()...)
+	specs = append(specs, s.pluginManageTools()...)
 	return specs
 }
 
@@ -75,8 +85,10 @@ func (s *Server) ToolMetadata() []ToolMetadata {
 	out := make([]ToolMetadata, 0, len(specs))
 	for _, spec := range specs {
 		out = append(out, ToolMetadata{
-			Name:        spec.Name,
-			Description: spec.Description,
+			Name:          spec.Name,
+			Description:   spec.Description,
+			Category:      spec.Category,
+			RequiredScope: spec.RequiredScope,
 		})
 	}
 	return out
@@ -155,12 +167,12 @@ type getSnapshotArgs struct {
 }
 
 type collectSnapshotArgs struct {
-	SiteID         string `json:"site_id" jsonschema:"Target site ID"`
+	SiteID         string `json:"site_id" jsonschema:"Target site ID (requires per-site diag:read authorization)"`
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key for deduplication"`
 }
 
 type scanRiskPortsArgs struct {
-	SiteID                 string `json:"site_id" jsonschema:"Target site ID"`
+	SiteID                 string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
 	IP                     string `json:"ip,omitempty" jsonschema:"Target IP address or host to probe from the site (default 127.0.0.1)"`
 	Ports                  []int  `json:"ports,omitempty" jsonschema:"Optional explicit TCP port list (1-65535); defaults to common high-risk ports when omitted"`
 	PortsExpr              string `json:"ports_expr,omitempty" jsonschema:"Optional comma-separated ports or ranges such as '22,80,8000-8010'"`
@@ -170,9 +182,73 @@ type scanRiskPortsArgs struct {
 }
 
 type inspectProcessPortsArgs struct {
-	SiteID    string `json:"site_id" jsonschema:"Target site ID"`
+	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site proc:read authorization)"`
 	Mode      string `json:"mode,omitempty" jsonschema:"Collection mode: all (default), proc, or net"`
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Command timeout in milliseconds (1000-20000, default 8000)"`
+}
+
+type sendHTTPRequestArgs struct {
+	SiteID          string                      `json:"site_id" jsonschema:"Target site ID (requires per-site http:send authorization)"`
+	Method          string                      `json:"method,omitempty" jsonschema:"HTTP method: GET (default), POST, PUT, DELETE, PATCH, HEAD, or OPTIONS"`
+	URL             string                      `json:"url" jsonschema:"Target HTTP or HTTPS URL (defaults to http:// scheme when omitted)"`
+	QueryParams     []httprepeater.KeyValue     `json:"query_params,omitempty" jsonschema:"Optional query parameters replacing any URL query string"`
+	Headers         []httprepeater.KeyValue     `json:"headers,omitempty" jsonschema:"Optional HTTP request headers"`
+	BodyType        string                      `json:"body_type,omitempty" jsonschema:"Request body format: none (default), json, form_data, urlencoded, raw, or xml"`
+	BodyText        string                      `json:"body_text,omitempty" jsonschema:"Request body text when body_type is json, xml, or raw"`
+	FormData        []httprepeater.FormDataItem `json:"form_data,omitempty" jsonschema:"Multipart form-data items when body_type is form_data"`
+	URLEncoded      []httprepeater.KeyValue     `json:"urlencoded,omitempty" jsonschema:"URL-encoded form fields when body_type is urlencoded"`
+	Auth            *httprepeater.AuthConfig    `json:"auth,omitempty" jsonschema:"Optional request authentication (none, basic, bearer, or api_key)"`
+	TimeoutMS       int                         `json:"timeout_ms,omitempty" jsonschema:"Request timeout in milliseconds (500-25000, default 10000)"`
+	FollowRedirects bool                        `json:"follow_redirects,omitempty" jsonschema:"Whether to follow HTTP 3xx redirects (default false)"`
+	InsecureTLS     *bool                       `json:"insecure_tls,omitempty" jsonschema:"Skip TLS certificate verification for HTTPS requests (default true)"`
+	MaxBodyBytes    int                         `json:"max_body_bytes,omitempty" jsonschema:"Maximum response body bytes to capture (1024-4194304, default 2097152)"`
+}
+
+func resolveMCPHTTPRepeaterRequest(args sendHTTPRequestArgs) httprepeater.SendRequest {
+	method := strings.TrimSpace(args.Method)
+	if method == "" {
+		method = "GET"
+	}
+	rawURL := strings.TrimSpace(args.URL)
+	if rawURL != "" && !strings.Contains(rawURL, "://") {
+		rawURL = "http://" + rawURL
+	}
+	timeoutMS := args.TimeoutMS
+	if timeoutMS <= 0 {
+		timeoutMS = httprepeater.DefaultTimeoutMS
+	}
+	timeoutMS = max(httprepeater.MinTimeoutMS, min(httprepeater.MaxTimeoutMS, timeoutMS))
+
+	maxBodyBytes := args.MaxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = httprepeater.DefaultMaxBodyBytes
+	}
+	maxBodyBytes = max(httprepeater.MinMaxBodyBytes, min(httprepeater.MaxBodyBytesLimit, maxBodyBytes))
+
+	insecureTLS := true
+	if args.InsecureTLS != nil {
+		insecureTLS = *args.InsecureTLS
+	}
+	var auth httprepeater.AuthConfig
+	if args.Auth != nil {
+		auth = *args.Auth
+	}
+
+	return httprepeater.SendRequest{
+		Method:          method,
+		URL:             rawURL,
+		QueryParams:     args.QueryParams,
+		Headers:         args.Headers,
+		BodyType:        args.BodyType,
+		BodyText:        args.BodyText,
+		FormData:        args.FormData,
+		URLEncoded:      args.URLEncoded,
+		Auth:            auth,
+		TimeoutMS:       timeoutMS,
+		FollowRedirects: args.FollowRedirects,
+		InsecureTLS:     &insecureTLS,
+		MaxBodyBytes:    maxBodyBytes,
+	}
 }
 
 type fileListArgs struct {
@@ -225,6 +301,44 @@ type fileDeleteArgs struct {
 	Recursive bool   `json:"recursive,omitempty" jsonschema:"Recursively delete directory (default false)"`
 }
 
+type execCommandArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site cmd:exec authorization)"`
+	Cmd       string `json:"cmd" jsonschema:"Command string to execute on the remote host"`
+	Cwd       string `json:"cwd,omitempty" jsonschema:"Optional working directory path"`
+	Shell     string `json:"shell,omitempty" jsonschema:"Optional shell mode: auto (default), sh, bash, cmd, or powershell"`
+	Encoding  string `json:"encoding,omitempty" jsonschema:"Optional output character encoding: auto (default, auto-detects UTF-8/GBK/GB18030/Big5/Shift_JIS/EUC-KR/UTF-16/Windows-1252), utf-8, gbk, gb18030, big5, shift_jis, euc-kr, utf-16le, utf-16be, or windows-1252"`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Optional command timeout in milliseconds (default 10000, max 25000)"`
+}
+
+type listPluginsArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target site ID (requires per-site plugin:manage authorization)"`
+}
+
+type loadPluginArgs struct {
+	SiteID        string `json:"site_id" jsonschema:"Target site ID (requires per-site plugin:manage authorization)"`
+	BuiltinID     string `json:"builtin_id,omitempty" jsonschema:"Optional built-in plugin ID to pre-stage (e.g. diag.sys_info, fs.manager, cmd.exec, net.port_scan, sys.proc_net, net.http_repeater)"`
+	PluginID      string `json:"plugin_id,omitempty" jsonschema:"Custom plugin ID (required when builtin_id is omitted)"`
+	PluginVer     string `json:"plugin_ver,omitempty" jsonschema:"Custom plugin version (required when builtin_id is omitted)"`
+	Entry         string `json:"entry,omitempty" jsonschema:"Optional entry class or function name for custom plugin"`
+	PayloadBase64 string `json:"payload_base64,omitempty" jsonschema:"Base64-encoded custom plugin payload bytes (required when builtin_id is omitted)"`
+}
+
+type execPluginArgs struct {
+	SiteID        string            `json:"site_id" jsonschema:"Target site ID (requires per-site plugin:manage authorization)"`
+	PluginID      string            `json:"plugin_id" jsonschema:"Plugin ID to execute on the target site"`
+	PluginVer     string            `json:"plugin_ver,omitempty" jsonschema:"Optional plugin version"`
+	Entry         string            `json:"entry,omitempty" jsonschema:"Optional entry class or function name"`
+	PayloadBase64 string            `json:"payload_base64,omitempty" jsonschema:"Optional base64-encoded inline plugin payload bytes"`
+	Cache         bool              `json:"cache,omitempty" jsonschema:"Whether to cache inline payload in remote connector memory (default false)"`
+	Args          map[string]string `json:"args,omitempty" jsonschema:"Optional key-value string arguments passed to the plugin"`
+	TimeoutMS     uint32            `json:"timeout_ms,omitempty" jsonschema:"Optional execution timeout in milliseconds (default 10000)"`
+}
+
+type unloadPluginArgs struct {
+	SiteID   string `json:"site_id" jsonschema:"Target site ID (requires per-site plugin:manage authorization)"`
+	PluginID string `json:"plugin_id" jsonschema:"Cached plugin ID to unload from remote memory, or '*' to unload all cached plugins"`
+}
+
 func (s *Server) siteOnboardingTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
@@ -267,7 +381,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 		),
 		newToolSpec(
 			"create_site",
-			"Create a new managed website (java, php, dotnet, nodejs, or asp) with an isolated PSK in the local secret store. Supports optional custom_headers and custom_query_params for traffic gates. Next step: call download_script, deploy via another deployment MCP, apply connection_patch / endpoint via update_site if needed, then call connect_site.",
+			"Create a new managed website (java, php, dotnet, nodejs, or asp) with a generated PSK stored in the local workspace database. Supports optional custom_headers and custom_query_params for traffic gates. Next step: call download_script, deploy via another deployment MCP, apply connection_patch / endpoint via update_site if needed, then call connect_site.",
 			"site_onboarding",
 			"",
 			[]string{"site.create"},
@@ -574,95 +688,6 @@ func (s *Server) diagTools() []ToolSpec {
 			},
 		),
 		newToolSpec(
-			"collect_snapshot",
-			"Trigger live diagnostic snapshot collection (diag.sys_info) with optional idempotency_key.",
-			"diagnostics",
-			"",
-			[]string{"diag.collect"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args collectSnapshotArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				snap, run, err := s.app.CollectSnapshot(ctx, actor, args.SiteID, args.IdempotencyKey)
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				out := map[string]any{
-					"run_id":  run.ID,
-					"site_id": args.SiteID,
-					"status":  run.Status,
-				}
-				if snap != nil {
-					out["snapshot_id"] = snap.RunID
-					out["observed_at"] = snap.ObservedAt
-					out["received_at"] = snap.ReceivedAt
-					out["summary"] = snap.SummaryText
-				}
-				return nil, out, nil
-			},
-		),
-		newToolSpec(
-			"scan_risk_ports",
-			"Scan target IP and specified or common high-risk TCP ports from a site (net.port_scan plugin; supports all 5 runtimes).",
-			"diagnostics",
-			"",
-			[]string{"net.port_scan"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args scanRiskPortsArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				resp, err := s.app.ScanPorts(ctx, actor, args.SiteID, portscan.ScanRequest{
-					IP:                     args.IP,
-					Ports:                  args.Ports,
-					PortsExpr:              args.PortsExpr,
-					IncludeCommonRiskPorts: args.IncludeCommonRiskPorts,
-					TimeoutMS:              args.TimeoutMS,
-					Concurrency:            args.Concurrency,
-				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				out, err := s.sanitizeToolMap(ctx, resp)
-				if err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
-			},
-		),
-		newToolSpec(
-			"inspect_process_ports",
-			"Collect running processes and listening/active network ports correlated by PID (sys.proc_net plugin; supports all 5 runtimes).",
-			"diagnostics",
-			"",
-			[]string{"sys.proc_net"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args inspectProcessPortsArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				resp, err := s.app.CollectProcNet(ctx, actor, args.SiteID, procnet.SnapshotRequest{
-					Mode:      args.Mode,
-					TimeoutMS: args.TimeoutMS,
-				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				out, err := s.sanitizeToolMap(ctx, resp)
-				if err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
-			},
-		),
-		newToolSpec(
 			"list_snapshots",
 			"List historical diagnostic snapshots for a website.",
 			"diagnostics",
@@ -728,11 +753,7 @@ func (s *Server) diagTools() []ToolSpec {
 					if err := json.Unmarshal([]byte(sn.BodyJSON), &body); err != nil {
 						return errToolResult(err), nil, nil
 					}
-					sanBody, err := s.app.SanitizeEndpointValue(ctx, body)
-					if err != nil {
-						return errToolResult(err), nil, nil
-					}
-					out["body"] = sanBody
+					out["body"] = body
 				}
 				return nil, out, nil
 			},
@@ -740,35 +761,137 @@ func (s *Server) diagTools() []ToolSpec {
 	}
 }
 
-func (s *Server) sanitizeToolMap(ctx context.Context, v any) (map[string]any, error) {
-	sanitized, err := s.app.SanitizeEndpointValue(ctx, toMap(v))
-	if err != nil {
-		return nil, err
+func (s *Server) diagPluginTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"collect_snapshot",
+			"Trigger live diagnostic snapshot collection (diag.sys_info plugin; denied by default unless diag:read is authorized for this site in NoOne Desktop).",
+			"diag_sys_info",
+			app.ScopeDiagRead,
+			[]string{"diag.collect", "mcp.collect_snapshot"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args collectSnapshotArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "collect_snapshot", args.SiteID, "", app.ScopeDiagRead); denied != nil {
+					return denied, nil, nil
+				}
+				snap, run, err := s.app.CollectSnapshot(ctx, actor, args.SiteID, args.IdempotencyKey)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				out := map[string]any{
+					"run_id":  run.ID,
+					"site_id": args.SiteID,
+					"status":  run.Status,
+				}
+				if snap != nil {
+					out["snapshot_id"] = snap.RunID
+					out["observed_at"] = snap.ObservedAt
+					out["received_at"] = snap.ReceivedAt
+					out["summary"] = snap.SummaryText
+				}
+				return nil, out, nil
+			},
+		),
 	}
-	out, ok := sanitized.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("unexpected sanitized tool payload type %T", sanitized)
-	}
-	return out, nil
 }
 
-func (s *Server) sanitizeToolContent(ctx context.Context, out map[string]any) error {
-	content, ok := out["content"].(string)
-	if !ok || content == "" {
-		return nil
+func (s *Server) portScanTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"scan_risk_ports",
+			"Scan target IP and specified or common high-risk TCP ports from a site (net.port_scan plugin; denied by default unless port:scan is authorized for this site in NoOne Desktop).",
+			"port_scan",
+			app.ScopePortScan,
+			[]string{"net.port_scan", "mcp.scan_risk_ports"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args scanRiskPortsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "scan_risk_ports", args.SiteID, strings.TrimSpace(args.IP), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ScanPorts(ctx, actor, args.SiteID, portscan.ScanRequest{
+					IP:                     args.IP,
+					Ports:                  args.Ports,
+					PortsExpr:              args.PortsExpr,
+					IncludeCommonRiskPorts: args.IncludeCommonRiskPorts,
+					TimeoutMS:              args.TimeoutMS,
+					Concurrency:            args.Concurrency,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
 	}
-	san, err := s.app.SanitizeEndpointText(ctx, content)
-	if err != nil {
-		return err
+}
+
+func (s *Server) procNetTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"inspect_process_ports",
+			"Collect running processes and listening/active network ports correlated by PID (sys.proc_net plugin; denied by default unless proc:read is authorized for this site in NoOne Desktop).",
+			"proc_net",
+			app.ScopeProcNet,
+			[]string{"sys.proc_net", "mcp.inspect_process_ports"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectProcessPortsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "inspect_process_ports", args.SiteID, strings.TrimSpace(args.Mode), app.ScopeProcNet); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.CollectProcNet(ctx, actor, args.SiteID, procnet.SnapshotRequest{
+					Mode:      args.Mode,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
 	}
-	out["content"] = san.Output
-	if san.RedactedCount > 0 {
-		out["redacted_secrets"] = san.RedactedCount
+}
+
+func (s *Server) httpRepeaterTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"send_http_request",
+			"Send and replay an HTTP/HTTPS request from a target site (net.http_repeater plugin; denied by default unless http:send is authorized for this site in NoOne Desktop).",
+			"http_repeater",
+			app.ScopeHTTPRepeater,
+			[]string{"net.http_repeater", "mcp.send_http_request"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args sendHTTPRequestArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "send_http_request", args.SiteID, strings.TrimSpace(args.URL), app.ScopeHTTPRepeater); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.SendHTTPRequest(ctx, actor, args.SiteID, resolveMCPHTTPRepeaterRequest(args))
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
 	}
-	if san.PromptInjectionFlagged {
-		out["prompt_injection_flagged"] = true
-	}
-	return nil
 }
 
 func (s *Server) fileReadTools() []ToolSpec {
@@ -798,11 +921,7 @@ func (s *Server) fileReadTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				out := toMap(resp)
-				if err := s.sanitizeToolContent(ctx, out); err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
+				return nil, toMap(resp), nil
 			},
 		),
 		newToolSpec(
@@ -830,11 +949,7 @@ func (s *Server) fileReadTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				out := toMap(resp)
-				if err := s.sanitizeToolContent(ctx, out); err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
+				return nil, toMap(resp), nil
 			},
 		),
 		newToolSpec(
@@ -860,11 +975,7 @@ func (s *Server) fileReadTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				out := toMap(resp)
-				if err := s.sanitizeToolContent(ctx, out); err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
+				return nil, toMap(resp), nil
 			},
 		),
 	}
@@ -900,11 +1011,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				out := toMap(resp)
-				if err := s.sanitizeToolContent(ctx, out); err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
+				return nil, toMap(resp), nil
 			},
 		),
 		newToolSpec(
@@ -984,11 +1091,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 					if err != nil {
 						return errToolResult(err), nil, nil
 					}
-					out := toMap(resp)
-					if err := s.sanitizeToolContent(ctx, out); err != nil {
-						return errToolResult(err), nil, nil
-					}
-					return nil, out, nil
+					return nil, toMap(resp), nil
 				}
 				if base64.StdEncoding.DecodedLen(len(args.ContentBase64)) > maxMCPInlineUploadBytes {
 					return errToolResult(&fsmanager.Error{Code: "payload_too_large", Message: "content_base64 exceeds 2 MiB limit; stage file locally and use local_path"}), nil, nil
@@ -1013,11 +1116,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				out := toMap(resp)
-				if err := s.sanitizeToolContent(ctx, out); err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return nil, out, nil
+				return nil, toMap(resp), nil
 			},
 		),
 		newToolSpec(
@@ -1042,11 +1141,141 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				out := toMap(resp)
-				if err := s.sanitizeToolContent(ctx, out); err != nil {
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+func (s *Server) cmdExecTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"exec_command",
+			"Execute a shell command on a website host (cmd.exec plugin; denied by default unless cmd:exec is authorized for this site in NoOne Desktop).",
+			"cmd_exec",
+			app.ScopeCmdExec,
+			[]string{"cmd.exec", "mcp.exec_command"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args execCommandArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "exec_command", args.SiteID, args.Cwd, app.ScopeCmdExec); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ExecCommand(ctx, actor, args.SiteID, cmdexec.ExecRequest{
+					Cmd:       args.Cmd,
+					Cwd:       args.Cwd,
+					Shell:     args.Shell,
+					Encoding:  args.Encoding,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, out, nil
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+func (s *Server) pluginManageTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"list_plugins",
+			"List cached remote plugins and built-in plugin compatibility for a website (denied by default unless plugin:manage is authorized for this site in NoOne Desktop).",
+			"plugin_manage",
+			app.ScopePluginManage,
+			[]string{"plugin.list", "mcp.list_plugins"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args listPluginsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "list_plugins", args.SiteID, "", app.ScopePluginManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ListSitePlugins(ctx, actor, args.SiteID)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"load_plugin",
+			"Stage a built-in or custom plugin payload into remote connector memory (denied by default unless plugin:manage is authorized for this site in NoOne Desktop).",
+			"plugin_manage",
+			app.ScopePluginManage,
+			[]string{"plugin.load", "mcp.load_plugin"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args loadPluginArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				targetPlugin := strings.TrimSpace(args.BuiltinID)
+				if targetPlugin == "" {
+					targetPlugin = strings.TrimSpace(args.PluginID)
+				}
+				if _, denied := s.authorizePluginTool(ctx, actor, "load_plugin", args.SiteID, targetPlugin, app.ScopePluginManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.LoadSitePlugin(ctx, actor, args.SiteID, app.LoadSitePluginInput{
+					BuiltinID:     args.BuiltinID,
+					PluginID:      args.PluginID,
+					PluginVer:     args.PluginVer,
+					Entry:         args.Entry,
+					PayloadBase64: args.PayloadBase64,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"exec_plugin",
+			"Invoke a cached or inline custom plugin on a remote website (denied by default unless plugin:manage is authorized for this site in NoOne Desktop).",
+			"plugin_manage",
+			app.ScopePluginManage,
+			[]string{"plugin.exec", "mcp.exec_plugin"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args execPluginArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "exec_plugin", args.SiteID, strings.TrimSpace(args.PluginID), app.ScopePluginManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ExecSitePlugin(ctx, actor, args.SiteID, app.ExecSitePluginInput{
+					PluginID:      args.PluginID,
+					PluginVer:     args.PluginVer,
+					Entry:         args.Entry,
+					PayloadBase64: args.PayloadBase64,
+					Cache:         args.Cache,
+					Args:          args.Args,
+					TimeoutMS:     args.TimeoutMS,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"unload_plugin",
+			"Evict a cached plugin (or '*' for all plugins) from remote connector memory (denied by default unless plugin:manage is authorized for this site in NoOne Desktop).",
+			"plugin_manage",
+			app.ScopePluginManage,
+			[]string{"plugin.unload", "mcp.unload_plugin"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args unloadPluginArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "unload_plugin", args.SiteID, strings.TrimSpace(args.PluginID), app.ScopePluginManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.UnloadSitePlugin(ctx, actor, args.SiteID, args.PluginID)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
 			},
 		),
 	}

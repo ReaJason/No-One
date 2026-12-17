@@ -4,27 +4,34 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"noone/internal/app"
 	"noone/internal/mcpserver"
-	"noone/internal/secrets"
 	"noone/internal/store"
 	"noone/internal/webapi"
 )
 
 type stubWindowManager struct {
-	openOrder    []string
-	openSet      map[string]bool
-	closedIDs    []string
-	lastTitle    string
-	lastTab      string
-	focusMainHit int
+	openOrder      []string
+	openSet        map[string]bool
+	closedIDs      []string
+	siteChangedIDs []string
+	lastTitle      string
+	lastTab        string
+	focusMainHit   int
+}
+
+func (s *stubWindowManager) NotifySitesChanged(siteID string) {
+	s.siteChangedIDs = append(s.siteChangedIDs, siteID)
 }
 
 func (s *stubWindowManager) CloseSiteWindow(siteID string) {
@@ -66,13 +73,8 @@ func (s *stubWindowManager) OpenSiteIDs() []string {
 func newTestServer(t *testing.T) (*webapi.Server, *app.Service, string) {
 	t.Helper()
 	wsDir := t.TempDir()
-	secStore, err := secrets.NewFileStore(wsDir + "/keyring")
-	if err != nil {
-		t.Fatalf("new file secret store: %v", err)
-	}
 	svc, err := app.Open(app.Options{
 		WorkspaceDir: wsDir,
-		SecretStore:  secStore,
 	})
 	if err != nil {
 		t.Fatalf("open app: %v", err)
@@ -374,11 +376,11 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	}
 }
 
-func TestSiteProxyConfigAPIAndRedaction(t *testing.T) {
+func TestSiteProxyConfigAPIAndPlaintext(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	handler := srv.Handler()
 
-	// Create site with authenticated SOCKS5 proxy: SQLite must store credential-free proxy_url + proxy_has_auth=true!
+	// Create site with authenticated SOCKS5 proxy: SQLite and API store and return full proxy_url verbatim.
 	req := httptest.NewRequest(
 		http.MethodPost,
 		"http://127.0.0.1:18760/api/sites",
@@ -400,14 +402,12 @@ func TestSiteProxyConfigAPIAndRedaction(t *testing.T) {
 		} `json:"site"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &createResp)
-	if createResp.Site.ProxyURL != "socks5://127.0.0.1:1080" || !createResp.Site.ProxyHasAuth || createResp.Site.ProxyDisplay != "socks5://127.0.0.1:1080" {
+	wantProxy := "socks5://alice:supersecretpass@127.0.0.1:1080"
+	if createResp.Site.ProxyURL != wantProxy || !createResp.Site.ProxyHasAuth || createResp.Site.ProxyDisplay != wantProxy {
 		t.Fatalf("unexpected proxy fields on create: %+v", createResp.Site)
 	}
-	if strings.Contains(rec.Body.String(), "supersecretpass") {
-		t.Fatalf("proxy password leaked in API response: %s", rec.Body.String())
-	}
 
-	// Verify VACUUM INTO export contains ZERO plaintext proxy password!
+	// Verify VACUUM INTO export preserves full plaintext proxy URL.
 	exportPath, err := svc.ExportDatabase(context.Background(), "")
 	if err != nil {
 		t.Fatalf("export database: %v", err)
@@ -416,22 +416,22 @@ func TestSiteProxyConfigAPIAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read exported db: %v", err)
 	}
-	if bytes.Contains(exportedBytes, []byte("supersecretpass")) {
-		t.Fatalf("plaintext proxy password leaked into exported SQLite database!")
+	if !bytes.Contains(exportedBytes, []byte("supersecretpass")) {
+		t.Fatalf("exported SQLite database missing plaintext proxy password")
 	}
 
-	// Updating site name while passing back credential-free proxy_url preserves stored proxy_has_auth
+	// Updating site name without changing proxy_url preserves full proxy URL and proxy_has_auth.
 	req = httptest.NewRequest(
 		http.MethodPatch,
 		"http://127.0.0.1:18760/api/sites/"+createResp.Site.ID,
-		bytes.NewBufferString(`{"name":"Renamed Proxied PHP","proxy_url":"socks5://127.0.0.1:1080"}`),
+		bytes.NewBufferString(`{"name":"Renamed Proxied PHP"}`),
 	)
 	req.Host = "127.0.0.1:18760"
 	req.Header.Set("X-NoOne-Token", token)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"proxy_has_auth":true`) {
-		t.Fatalf("expected proxy_has_auth preserved on same-host update: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"proxy_has_auth":true`) || !strings.Contains(rec.Body.String(), wantProxy) {
+		t.Fatalf("expected full proxy_url preserved on rename: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Reject invalid proxy URL with 400 invalid_proxy
@@ -579,5 +579,169 @@ func TestSnapshotListOmitsBodyAndAtomicUpdatesPreserveRuntimeStatus(t *testing.T
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `demo-host`) {
 		t.Fatalf("GET single snapshot should return full body_json: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOpenSiteWindowAcceptsAllFrontendSiteTabsAndMissingAssetsReturn404(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	handler := srv.Handler()
+
+	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:    "Tab Contract Site",
+		Runtime: "nodejs",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	typesSrc, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "types.ts"))
+	if err != nil {
+		t.Fatalf("read frontend/src/types.ts: %v", err)
+	}
+	blockRe := regexp.MustCompile(`(?s)export type SiteTab\s*=\s*(.*?);`)
+	match := blockRe.FindSubmatch(typesSrc)
+	if len(match) < 2 {
+		t.Fatal("failed to locate SiteTab union in frontend/src/types.ts")
+	}
+	tabRe := regexp.MustCompile(`'([a-z_]+)'`)
+	tabMatches := tabRe.FindAllSubmatch(match[1], -1)
+	if len(tabMatches) == 0 {
+		t.Fatal("SiteTab union contained no literals")
+	}
+
+	for _, tm := range tabMatches {
+		tab := string(tm[1])
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/windows/site/"+site.ID, bytes.NewBufferString(`{"tab":"`+tab+`"}`))
+		req.Host = "127.0.0.1:18760"
+		req.Header.Set("X-NoOne-Token", token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/windows/site/{id} tab=%q status = %d, want 200 (body=%s)", tab, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Missing JS/CSS static assets must return 404 rather than SPA HTML fallback.
+	for _, missingPath := range []string{"/assets/LocalDataView-missing.js", "/assets/index-missing.css", "/chunk.js"} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760"+missingPath, http.NoBody)
+		req.Host = "127.0.0.1:18760"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404 (content-type=%q)", missingPath, rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+}
+
+func TestSiteConnectionFailureTransitionsConnectedToOfflineAndNotifiesWindows(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	wm := &stubWindowManager{}
+	srv.SetWindowManager(wm)
+	handler := srv.Handler()
+	ctx := context.Background()
+
+	// Allocate and immediately close a loopback listener so the endpoint reliably refuses connections.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen free port: %v", err)
+	}
+	deadAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "Flaky Site",
+		Runtime:  "php",
+		Endpoint: "http://" + deadAddr + "/noone.php",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	// Simulate a previously connected site.
+	connAt := "2026-12-10T08:00:00Z"
+	if err := svc.Store().RecordSiteConnectionResult(ctx, site.ID, site.Endpoint, &connAt, ""); err != nil {
+		t.Fatalf("record initial connection: %v", err)
+	}
+
+	getListSite := func() (string, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites?include_archived=1", http.NoBody)
+		req.Host = "127.0.0.1:18760"
+		req.Header.Set("X-NoOne-Token", token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/sites status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Sites []struct {
+				ID        string `json:"id"`
+				Status    string `json:"status"`
+				LastError string `json:"last_error"`
+			} `json:"sites"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode /api/sites: %v", err)
+		}
+		for _, item := range payload.Sites {
+			if item.ID == site.ID {
+				return item.Status, item.LastError
+			}
+		}
+		t.Fatalf("site %s missing from /api/sites", site.ID)
+		return "", ""
+	}
+
+	if status, lastErr := getListSite(); status != "connected" || lastErr != "" {
+		t.Fatalf("initial site list status=%q last_error=%q, want connected and empty", status, lastErr)
+	}
+
+	for _, path := range []string{"/api/sites/" + site.ID + "/connect", "/api/sites/" + site.ID + "/check"} {
+		// Reset back to connected before each endpoint failure check.
+		if err := svc.Store().RecordSiteConnectionResult(ctx, site.ID, site.Endpoint, &connAt, ""); err != nil {
+			t.Fatalf("reset connected state for %s: %v", path, err)
+		}
+		wm.siteChangedIDs = nil
+
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760"+path, http.NoBody)
+		req.Host = "127.0.0.1:18760"
+		req.Header.Set("X-NoOne-Token", token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("POST %s unexpectedly succeeded: %s", path, rec.Body.String())
+		}
+
+		status, lastErr := getListSite()
+		if status != "offline" || lastErr == "" {
+			t.Fatalf("after failed POST %s: status=%q last_error=%q, want offline with non-empty last_error", path, status, lastErr)
+		}
+		if len(wm.siteChangedIDs) == 0 || wm.siteChangedIDs[len(wm.siteChangedIDs)-1] != site.ID {
+			t.Fatalf("after failed POST %s: window notifier got %v, want notification for %s", path, wm.siteChangedIDs, site.ID)
+		}
+	}
+
+	// Precheck failure (e.g. local PSK missing) on a previously connected site must also transition to offline and notify windows.
+	if err := svc.Store().RecordSiteConnectionResult(ctx, site.ID, site.Endpoint, &connAt, ""); err != nil {
+		t.Fatalf("reset connected state for credential_missing check: %v", err)
+	}
+	if err := svc.DeleteSiteCredential(ctx, site.ID); err != nil {
+		t.Fatalf("delete site credential: %v", err)
+	}
+	wm.siteChangedIDs = nil
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+site.ID+"/check", http.NoBody)
+	req.Host = "127.0.0.1:18760"
+	req.Header.Set("X-NoOne-Token", token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("POST /check with missing credential status=%d body=%s, want 412", rec.Code, rec.Body.String())
+	}
+	if status, lastErr := getListSite(); status != "offline" || lastErr != "credential_missing" {
+		t.Fatalf("after credential_missing POST /check: status=%q last_error=%q, want offline / credential_missing", status, lastErr)
+	}
+	if len(wm.siteChangedIDs) == 0 || wm.siteChangedIDs[len(wm.siteChangedIDs)-1] != site.ID {
+		t.Fatalf("after credential_missing POST /check: window notifier got %v, want notification for %s", wm.siteChangedIDs, site.ID)
 	}
 }

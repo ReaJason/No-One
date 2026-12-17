@@ -18,8 +18,8 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
-import { copySensitiveText, copyText } from '@/lib/clipboard';
-import { type TranslateFn, useI18n } from '@/lib/i18n';
+import { copyText } from '@/lib/clipboard';
+import { type I18nKey, type TranslateFn, useI18n } from '@/lib/i18n';
 import { formatLocalDateTime, formatRelativeTime, utcIsoToLocalDatetimeInput } from '@/lib/time';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
@@ -33,19 +33,21 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { pushToast } from '@/components/ui/toast';
-import { DisabledTooltipWrapper, TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
   Field,
+  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
@@ -96,22 +98,65 @@ function resolveListenAddr(st?: MCPStatus): string {
   return '127.0.0.1:18765';
 }
 
-const PLUGIN_SCOPES = [
+const HIGH_RISK_SCOPES = new Set(['file:write', 'cmd:exec', 'http:send', 'plugin:manage']);
+
+const PLUGIN_SCOPES: Array<{
+  id: string;
+  label: string;
+  descKey: I18nKey;
+  highRisk: boolean;
+}> = [
+  {
+    id: 'diag:read',
+    label: 'diag:read',
+    descKey: 'mcp.scope_diag_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'port:scan',
+    label: 'port:scan',
+    descKey: 'mcp.scope_port_scan_desc',
+    highRisk: false,
+  },
+  {
+    id: 'proc:read',
+    label: 'proc:read',
+    descKey: 'mcp.scope_proc_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'http:send',
+    label: 'http:send',
+    descKey: 'mcp.scope_http_send_desc',
+    highRisk: true,
+  },
   {
     id: 'file:read',
     label: 'file:read',
+    descKey: 'mcp.scope_file_read_desc',
     highRisk: false,
   },
   {
     id: 'file:write',
     label: 'file:write',
+    descKey: 'mcp.scope_file_write_desc',
+    highRisk: true,
+  },
+  {
+    id: 'cmd:exec',
+    label: 'cmd:exec',
+    descKey: 'mcp.scope_cmd_exec_desc',
+    highRisk: true,
+  },
+  {
+    id: 'plugin:manage',
+    label: 'plugin:manage',
+    descKey: 'mcp.scope_plugin_manage_desc',
     highRisk: true,
   },
 ];
 
 type ClientTemplateFormat = 'claude-code' | 'cursor' | 'codex' | 'json';
-
-const MASKED_MCP_TOKEN = 'noone_••••••••••••••••••••••••••••••••';
 
 function buildClientConfig(format: ClientTemplateFormat, url: string, token: string): string {
   switch (format) {
@@ -155,55 +200,230 @@ function buildClientConfig(format: ClientTemplateFormat, url: string, token: str
 }
 
 const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
-  { name: 'list_sites', description: 'List active sites and plugin scopes' },
-  { name: 'get_site', description: 'Inspect single site metadata & permissions' },
-  { name: 'create_site', description: 'Create a site with isolated secret-store PSK' },
-  { name: 'update_site', description: 'Update endpoint URL, proxy, or TLS settings' },
-  { name: 'download_script', description: 'Save inline-PSK connector script locally' },
+  {
+    name: 'list_sites',
+    description: 'List active sites and plugin scopes',
+    category: 'site_onboarding',
+  },
+  {
+    name: 'get_site',
+    description: 'Inspect single site metadata & permissions',
+    category: 'site_onboarding',
+  },
+  {
+    name: 'create_site',
+    description: 'Create a site with a workspace-managed PSK',
+    category: 'site_onboarding',
+  },
+  {
+    name: 'update_site',
+    description: 'Update endpoint URL, proxy, or TLS settings',
+    category: 'site_onboarding',
+  },
+  {
+    name: 'download_script',
+    description: 'Save inline-PSK connector script locally',
+    category: 'site_onboarding',
+  },
   {
     name: 'confirm_deployment',
     description: 'Confirm deployed traffic profile contract hash for a site',
+    category: 'site_onboarding',
   },
-  { name: 'connect_site', description: 'Ping and auto-collect initial diagnostics' },
-  { name: 'check_connection', description: 'Lightweight authenticated NNEP health ping' },
-  { name: 'collect_snapshot', description: 'Run live diag.sys_info probe on target' },
-  { name: 'list_snapshots', description: 'List stored diagnostic snapshot history' },
-  { name: 'get_snapshot', description: 'Fetch compact AI summary or full snapshot JSON' },
-  { name: 'list_traffic_profiles', description: 'List built-in and custom HTTP traffic profiles' },
+  {
+    name: 'list_traffic_profiles',
+    description: 'List built-in and custom HTTP traffic profiles',
+    category: 'traffic_profile',
+  },
   {
     name: 'preview_traffic_profile',
     description: 'Preview encoded HTTP wire exchange and contract hash',
+    category: 'traffic_profile',
   },
-  { name: 'file_list', description: 'Paginated remote directory listing within allowed roots' },
-  { name: 'file_read', description: 'Read text or binary file chunks (bytes/lines)' },
-  { name: 'file_download', description: 'Chunked SHA-256 verified download to workspace' },
-  { name: 'file_write', description: 'Write UTF-8 text files within allowed roots' },
-  { name: 'file_upload', description: 'Chunked SHA-256 verified file upload' },
-  { name: 'file_delete', description: 'Delete files or directories within allowed roots' },
+  {
+    name: 'connect_site',
+    description: 'Ping and auto-collect initial diagnostics',
+    category: 'diagnostics',
+  },
+  {
+    name: 'check_connection',
+    description: 'Lightweight authenticated NNEP health ping',
+    category: 'diagnostics',
+  },
+  {
+    name: 'upgrade_site_transport',
+    description: 'Stage and upgrade site to persistent stream',
+    category: 'diagnostics',
+  },
+  {
+    name: 'downgrade_site_transport',
+    description: 'Downgrade site back to Unary HTTP',
+    category: 'diagnostics',
+  },
+  {
+    name: 'list_snapshots',
+    description: 'List stored diagnostic snapshot history',
+    category: 'diagnostics',
+  },
+  {
+    name: 'get_snapshot',
+    description: 'Fetch compact AI summary or full snapshot JSON',
+    category: 'diagnostics',
+  },
+  {
+    name: 'collect_snapshot',
+    description: 'Run live diag.sys_info probe on target',
+    category: 'diag_sys_info',
+    required_scope: 'diag:read',
+  },
+  {
+    name: 'scan_risk_ports',
+    description: 'Scan target TCP ports from the managed site',
+    category: 'port_scan',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'inspect_process_ports',
+    description: 'Collect processes and active ports by PID',
+    category: 'proc_net',
+    required_scope: 'proc:read',
+  },
+  {
+    name: 'send_http_request',
+    description: 'Send and replay HTTP/HTTPS requests from the site',
+    category: 'http_repeater',
+    required_scope: 'http:send',
+  },
+  {
+    name: 'file_list',
+    description: 'Paginated remote directory listing within allowed roots',
+    category: 'file_read',
+    required_scope: 'file:read',
+  },
+  {
+    name: 'file_read',
+    description: 'Read text or binary file chunks (bytes/lines)',
+    category: 'file_read',
+    required_scope: 'file:read',
+  },
+  {
+    name: 'file_download',
+    description: 'Chunked SHA-256 verified download to workspace',
+    category: 'file_read',
+    required_scope: 'file:read',
+  },
+  {
+    name: 'file_write',
+    description: 'Write UTF-8 text files within allowed roots',
+    category: 'file_write',
+    required_scope: 'file:write',
+  },
+  {
+    name: 'file_upload',
+    description: 'Chunked SHA-256 verified file upload',
+    category: 'file_write',
+    required_scope: 'file:write',
+  },
+  {
+    name: 'file_delete',
+    description: 'Delete files or directories within allowed roots',
+    category: 'file_write',
+    required_scope: 'file:write',
+  },
+  {
+    name: 'exec_command',
+    description: 'Execute a shell command on the remote host',
+    category: 'cmd_exec',
+    required_scope: 'cmd:exec',
+  },
+  {
+    name: 'list_plugins',
+    description: 'List cached remote plugins and built-in compatibility',
+    category: 'plugin_manage',
+    required_scope: 'plugin:manage',
+  },
+  {
+    name: 'load_plugin',
+    description: 'Stage a built-in or custom plugin into remote memory',
+    category: 'plugin_manage',
+    required_scope: 'plugin:manage',
+  },
+  {
+    name: 'exec_plugin',
+    description: 'Invoke a cached or inline custom plugin on the site',
+    category: 'plugin_manage',
+    required_scope: 'plugin:manage',
+  },
+  {
+    name: 'unload_plugin',
+    description: 'Evict a cached plugin or all plugins from remote memory',
+    category: 'plugin_manage',
+    required_scope: 'plugin:manage',
+  },
 ];
 
-const FILE_READ_TOOLS = new Set(['file_list', 'file_read', 'file_download']);
-const FILE_WRITE_TOOLS = new Set(['file_write', 'file_upload', 'file_delete']);
+const FALLBACK_SCOPE_BY_TOOL = new Map<string, string>(
+  FALLBACK_MCP_TOOLS.filter((item) => item.required_scope).map((item) => [
+    item.name,
+    item.required_scope as string,
+  ])
+);
+
+const TOOL_GROUP_ORDER: Array<{
+  scope: string;
+  labelKey: I18nKey;
+  badge: string;
+  tone: 'base' | 'ok' | 'danger';
+}> = [
+  { scope: '', labelKey: 'mcp.group_base', badge: 'Base', tone: 'base' },
+  { scope: 'diag:read', labelKey: 'mcp.group_diag_read', badge: 'diag:read', tone: 'ok' },
+  { scope: 'port:scan', labelKey: 'mcp.group_port_scan', badge: 'port:scan', tone: 'ok' },
+  { scope: 'proc:read', labelKey: 'mcp.group_proc_read', badge: 'proc:read', tone: 'ok' },
+  { scope: 'http:send', labelKey: 'mcp.group_http_send', badge: 'http:send', tone: 'danger' },
+  { scope: 'file:read', labelKey: 'mcp.group_file_read', badge: 'file:read', tone: 'ok' },
+  { scope: 'file:write', labelKey: 'mcp.group_file_write', badge: 'file:write', tone: 'danger' },
+  { scope: 'cmd:exec', labelKey: 'mcp.group_cmd_exec', badge: 'cmd:exec', tone: 'danger' },
+  {
+    scope: 'plugin:manage',
+    labelKey: 'mcp.group_plugin_manage',
+    badge: 'plugin:manage',
+    tone: 'danger',
+  },
+];
 
 function groupMcpTools(
   tools: MCPToolInfo[],
   t: TranslateFn
-): Array<{ group: string; badge: string; tools: MCPToolInfo[] }> {
-  const base: MCPToolInfo[] = [];
-  const fileRead: MCPToolInfo[] = [];
-  const fileWrite: MCPToolInfo[] = [];
+): Array<{ group: string; badge: string; tone: 'base' | 'ok' | 'danger'; tools: MCPToolInfo[] }> {
+  const buckets = new Map<string, MCPToolInfo[]>();
   for (const tool of tools) {
-    if (FILE_READ_TOOLS.has(tool.name)) fileRead.push(tool);
-    else if (FILE_WRITE_TOOLS.has(tool.name)) fileWrite.push(tool);
-    else base.push(tool);
+    const scope = tool.required_scope ?? FALLBACK_SCOPE_BY_TOOL.get(tool.name) ?? '';
+    const list = buckets.get(scope);
+    if (list) list.push(tool);
+    else buckets.set(scope, [tool]);
   }
-  const groups: Array<{ group: string; badge: string; tools: MCPToolInfo[] }> = [];
-  if (base.length > 0) groups.push({ group: t('mcp.group_base'), badge: 'Base', tools: base });
-  if (fileRead.length > 0) {
-    groups.push({ group: t('mcp.group_file_read'), badge: 'file:read', tools: fileRead });
+  const groups: Array<{
+    group: string;
+    badge: string;
+    tone: 'base' | 'ok' | 'danger';
+    tools: MCPToolInfo[];
+  }> = [];
+  for (const def of TOOL_GROUP_ORDER) {
+    const list = buckets.get(def.scope);
+    if (list && list.length > 0) {
+      groups.push({ group: t(def.labelKey), badge: def.badge, tone: def.tone, tools: list });
+      buckets.delete(def.scope);
+    }
   }
-  if (fileWrite.length > 0) {
-    groups.push({ group: t('mcp.group_file_write'), badge: 'file:write', tools: fileWrite });
+  for (const [scope, list] of buckets.entries()) {
+    if (list.length > 0) {
+      groups.push({
+        group: scope || t('mcp.group_base'),
+        badge: scope || 'Base',
+        tone: HIGH_RISK_SCOPES.has(scope) ? 'danger' : scope ? 'ok' : 'base',
+        tools: list,
+      });
+    }
   }
   return groups;
 }
@@ -495,26 +715,36 @@ export const MCPView: React.FC<Props> = ({
   const [showToolsCatalog, setShowToolsCatalog] = useState(false);
 
   const mcpURL = status.url || `http://${listenAddr}/mcp`;
-  const templateSnippet = buildClientConfig(templateFormat, mcpURL, '<YOUR_PLATFORM_MCP_KEY>');
+  const templateSnippet = buildClientConfig(
+    templateFormat,
+    mcpURL,
+    keyConfig.token || '<YOUR_PLATFORM_MCP_KEY>'
+  );
   const mcpSnippet = issuedKey ? buildClientConfig(templateFormat, mcpURL, issuedKey.token) : '';
-  const maskedMcpSnippet = issuedKey
-    ? buildClientConfig(templateFormat, mcpURL, MASKED_MCP_TOKEN)
-    : '';
   const activeTools = status.tools && status.tools.length > 0 ? status.tools : FALLBACK_MCP_TOOLS;
   const toolGroups = groupMcpTools(activeTools, t);
 
+  async function copyIssuedSecret(
+    text: string,
+    successKey: 'mcp.toast_copied_token' | 'mcp.toast_copied_setup'
+  ) {
+    const ok = await copyText(text);
+    if (!ok) {
+      pushToast(t('common.copy_failed'), 'error');
+      return;
+    }
+    setHasCopiedIssuedKey(true);
+    pushToast(t(successKey), 'success');
+  }
+
   async function handleCopyIssuedToken() {
     if (!issuedKey) return;
-    await copySensitiveText(issuedKey.token);
-    setHasCopiedIssuedKey(true);
-    pushToast(t('mcp.toast_copied_token'), 'success');
+    await copyIssuedSecret(issuedKey.token, 'mcp.toast_copied_token');
   }
 
   async function handleCopyIssuedConfig() {
     if (!issuedKey) return;
-    await copySensitiveText(mcpSnippet);
-    setHasCopiedIssuedKey(true);
-    pushToast(t('mcp.toast_copied_setup'), 'success');
+    await copyIssuedSecret(mcpSnippet, 'mcp.toast_copied_setup');
   }
 
   function handleDismissIssuedKey() {
@@ -770,7 +1000,7 @@ export const MCPView: React.FC<Props> = ({
         </section>
       </div>
 
-      {/* Newly generated/rotated token panel (masked display, copy-only) */}
+      {/* Newly generated/rotated token panel */}
       {issuedKey && (
         <section
           className="flex flex-col gap-3 rounded-3xl bg-muted/30 p-4"
@@ -810,13 +1040,10 @@ export const MCPView: React.FC<Props> = ({
           </div>
 
           <div
-            className="flex flex-col gap-1 rounded-md border border-border/70 bg-background p-3"
-            data-testid="mcp-token-masked"
+            className="flex flex-col gap-1 rounded-md border border-border/70 bg-background p-3 select-text"
+            data-testid="mcp-token-value"
           >
-            <span className="font-mono text-xs tracking-wider text-foreground">
-              {MASKED_MCP_TOKEN}
-            </span>
-            <span className="text-[11px] text-muted-foreground">{t('mcp.token_hidden_hint')}</span>
+            <span className="font-mono text-xs break-all text-foreground">{issuedKey.token}</span>
           </div>
           <div className="flex flex-col gap-2">
             <SegmentedControl
@@ -834,7 +1061,7 @@ export const MCPView: React.FC<Props> = ({
               className="max-h-64 overflow-auto rounded-md bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
               data-testid="mcp-setup-preview"
             >
-              {maskedMcpSnippet}
+              {mcpSnippet}
             </pre>
           </div>
         </section>
@@ -898,25 +1125,37 @@ export const MCPView: React.FC<Props> = ({
                 const roots = perm?.allowed_roots || [];
                 const expired = isExpired(perm?.expires_at);
                 const hasAuth = scopes.length > 0;
+                const hasFileScope = scopes.includes('file:read') || scopes.includes('file:write');
                 const archived = Boolean(st.archived_at);
 
                 return (
                   <TableRow key={st.id} data-testid={`mcp-site-row-${st.id}`}>
                     <TableCell className="pl-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <TruncatedTooltip
-                          className="max-w-56 font-medium text-foreground"
-                          content={st.name}
-                        >
-                          {st.name}
-                        </TruncatedTooltip>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {st.runtime}
-                        </span>
-                        {archived && (
-                          <span className="text-[11px] text-muted-foreground">
-                            {t('sites.status_archived')}
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <TruncatedTooltip
+                            className="max-w-56 font-medium text-foreground"
+                            content={st.name}
+                          >
+                            {st.name}
+                          </TruncatedTooltip>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {st.runtime}
                           </span>
+                          {archived && (
+                            <span className="text-[11px] text-muted-foreground">
+                              {t('sites.status_archived')}
+                            </span>
+                          )}
+                        </div>
+                        {st.endpoint && (
+                          <TruncatedTooltip
+                            className="max-w-sm font-mono text-[11px] text-muted-foreground"
+                            content={st.endpoint}
+                            data-testid={`mcp-site-endpoint-${st.id}`}
+                          >
+                            {st.endpoint}
+                          </TruncatedTooltip>
                         )}
                       </div>
                     </TableCell>
@@ -933,7 +1172,7 @@ export const MCPView: React.FC<Props> = ({
                               <span
                                 key={sc}
                                 className={cn(
-                                  sc === 'file:write'
+                                  HIGH_RISK_SCOPES.has(sc)
                                     ? 'font-medium text-destructive'
                                     : 'text-status-ok'
                                 )}
@@ -951,7 +1190,9 @@ export const MCPView: React.FC<Props> = ({
                     <TableCell className="font-mono text-xs">
                       {hasAuth ? (
                         <div className="flex flex-col gap-1">
-                          <div>{roots.length > 0 ? roots.join(', ') : '*'}</div>
+                          <div>
+                            {hasFileScope ? (roots.length > 0 ? roots.join(', ') : '*') : '-'}
+                          </div>
                           {perm?.expires_at && (
                             <div
                               className={cn(
@@ -1032,10 +1273,14 @@ export const MCPView: React.FC<Props> = ({
         </div>
 
         {showToolsCatalog && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3" data-testid="mcp-tools-catalog">
+          <div
+            className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"
+            data-testid="mcp-tools-catalog"
+          >
             {toolGroups.map((cat) => (
               <div
-                key={cat.group}
+                key={cat.badge}
+                data-testid={`mcp-tools-group-${cat.badge}`}
                 className="flex flex-col gap-2 rounded-xl border border-border/60 bg-muted/20 p-3"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -1043,9 +1288,9 @@ export const MCPView: React.FC<Props> = ({
                   <span
                     className={cn(
                       'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
-                      cat.badge === 'file:write'
+                      cat.tone === 'danger'
                         ? 'bg-destructive/15 text-destructive'
-                        : cat.badge === 'file:read'
+                        : cat.tone === 'ok'
                           ? 'bg-status-ok/15 text-status-ok'
                           : 'bg-primary/15 text-primary'
                     )}
@@ -1082,6 +1327,14 @@ export const MCPView: React.FC<Props> = ({
             <DialogTitle>
               {t('mcp.perm_modal_title', { name: editingSite?.name || '' })}
             </DialogTitle>
+            {editingSite?.endpoint && (
+              <DialogDescription
+                className="font-mono text-[11px] break-all"
+                data-testid="mcp-site-perm-modal-endpoint"
+              >
+                {editingSite.endpoint}
+              </DialogDescription>
+            )}
           </DialogHeader>
 
           <form onSubmit={handleSaveSitePerm} className="flex flex-col gap-4">
@@ -1093,8 +1346,32 @@ export const MCPView: React.FC<Props> = ({
             )}
             <FieldGroup>
               <FieldSet>
-                <FieldLegend variant="label">{t('mcp.col_scopes')}</FieldLegend>
-                <FieldGroup className="gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLegend variant="label" className="mb-0">
+                    {t('mcp.col_scopes')}
+                  </FieldLegend>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      data-testid="mcp-scopes-select-all"
+                      onClick={() => setSelectedScopes(PLUGIN_SCOPES.map((sc) => sc.id))}
+                    >
+                      {t('mcp.select_all_scopes')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      data-testid="mcp-scopes-clear"
+                      onClick={() => setSelectedScopes([])}
+                    >
+                      {t('mcp.clear_scopes')}
+                    </Button>
+                  </div>
+                </div>
+                <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {PLUGIN_SCOPES.map((sc) => {
                     const scopeDescId = `mcp-scope-desc-${sc.id}`;
                     return (
@@ -1120,9 +1397,7 @@ export const MCPView: React.FC<Props> = ({
                             id={scopeDescId}
                             className="text-[11px] leading-relaxed text-muted-foreground"
                           >
-                            {sc.id === 'file:write'
-                              ? t('mcp.scope_file_write_desc')
-                              : t('mcp.scope_file_read_desc')}
+                            {t(sc.descKey)}
                           </span>
                         </div>
                       </div>
@@ -1135,6 +1410,18 @@ export const MCPView: React.FC<Props> = ({
                     <AlertDescription>{t('mcp.file_write_warning')}</AlertDescription>
                   </Alert>
                 )}
+                {selectedScopes.includes('cmd:exec') && (
+                  <Alert variant="destructive" data-testid="cmd-exec-risk-warning">
+                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                    <AlertDescription>{t('mcp.cmd_exec_warning')}</AlertDescription>
+                  </Alert>
+                )}
+                {selectedScopes.includes('plugin:manage') && (
+                  <Alert variant="destructive" data-testid="plugin-manage-risk-warning">
+                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                    <AlertDescription>{t('mcp.plugin_manage_warning')}</AlertDescription>
+                  </Alert>
+                )}
               </FieldSet>
 
               <Field>
@@ -1145,6 +1432,7 @@ export const MCPView: React.FC<Props> = ({
                   id="mcp-site-allowed-roots-input"
                   className="font-mono"
                   data-testid="mcp-site-allowed-roots"
+                  aria-invalid={permSubmitted && isUnrestrictedRootsBlocked ? true : undefined}
                   value={allowedRootsInput}
                   onChange={(e) => {
                     setAllowedRootsInput(e.target.value);
@@ -1152,6 +1440,9 @@ export const MCPView: React.FC<Props> = ({
                   }}
                   placeholder={suggestedRoots[0] || '/var/www/html, /tmp'}
                 />
+                {needsFileRoots && (
+                  <FieldDescription>{t('mcp.allowed_roots_guide')}</FieldDescription>
+                )}
                 {needsFileRoots && parsedAllowedRoots.length === 0 && (
                   <div className="mt-2 flex flex-col gap-2">
                     <Alert
@@ -1241,20 +1532,14 @@ export const MCPView: React.FC<Props> = ({
               <Button type="button" variant="outline" onClick={closeSitePermModal}>
                 {t('common.cancel')}
               </Button>
-              <DisabledTooltipWrapper
-                reason={
-                  isUnrestrictedRootsBlocked ? t('mcp.unrestricted_roots_blocked_hint') : undefined
-                }
+              <Button
+                type="submit"
+                data-testid="mcp-site-perm-submit"
+                disabled={busyAction === 'save-perm'}
               >
-                <Button
-                  type="submit"
-                  data-testid="mcp-site-perm-submit"
-                  disabled={busyAction === 'save-perm' || isUnrestrictedRootsBlocked}
-                >
-                  {spinnerAction === 'save-perm' && <Spinner data-icon="inline-start" />}
-                  {t('mcp.save_auth')}
-                </Button>
-              </DisabledTooltipWrapper>
+                {spinnerAction === 'save-perm' && <Spinner data-icon="inline-start" />}
+                {t('mcp.save_auth')}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -1316,6 +1601,14 @@ export const MCPView: React.FC<Props> = ({
             <AlertDialogDescription>
               {t('mcp.revoke_perm_desc', { name: revokePermTarget?.name || '' })}
             </AlertDialogDescription>
+            {revokePermTarget?.endpoint && (
+              <div
+                className="font-mono text-[11px] break-all text-muted-foreground"
+                data-testid="mcp-revoke-site-perm-endpoint"
+              >
+                {revokePermTarget.endpoint}
+              </div>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel

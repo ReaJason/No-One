@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { Site, SiteGroup } from '../types.ts';
 import {
+  buildGroupPathMap,
   buildGroupTree,
   flattenGroupOptions,
   getDescendantGroupIds,
@@ -81,14 +82,39 @@ test('getDescendantGroupIds, breadcrumb, and flattenGroupOptions honor exclusion
   );
   assert.equal(getGroupPathLabel(groups, 'c', 'Default'), 'RootA / ChildB / LeafC');
 
-  const opts = flattenGroupOptions(groups, {
+  const pathMap = buildGroupPathMap(groups, 'Default');
+  assert.equal(pathMap.get('a'), 'RootA');
+  assert.equal(pathMap.get('b'), 'RootA / ChildB');
+  assert.equal(pathMap.get('c'), 'RootA / ChildB / LeafC');
+
+  const withoutSubtreeB = flattenGroupOptions(groups, {
     includeDefault: false,
     excludeSubtreeOf: 'b',
-    maxDepth: 2,
     defaultLabel: 'Default',
   });
   assert.deepEqual(
-    opts.map((o) => o.id),
+    withoutSubtreeB.map((o) => o.id),
     ['a']
   );
+
+  const depthCapped = flattenGroupOptions(groups, {
+    includeDefault: false,
+    maxDepth: 2,
+    defaultLabel: 'Default',
+  });
+  assert.deepEqual(depthCapped, [
+    { id: 'a', pathLabel: 'RootA' },
+    { id: 'b', pathLabel: 'RootA / ChildB' },
+  ]);
+});
+
+test('buildGroupPathMap handles cyclic references without infinite recursion', () => {
+  const cyclic = [
+    makeGroup({ id: 'x', name: 'X', parent_id: 'y' }),
+    makeGroup({ id: 'y', name: 'Y', parent_id: 'x' }),
+  ];
+  const map = buildGroupPathMap(cyclic, 'Default');
+  assert.equal(map.size, 2);
+  assert.ok(map.get('x'));
+  assert.ok(map.get('y'));
 });

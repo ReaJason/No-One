@@ -597,6 +597,31 @@ public sealed class NoOnePlugin
             PutStr(output, "aborted", "1");
             return;
         }
+        if (ArgStr(args, "probe", "0") == "1")
+        {
+            if (IsSymlinkPath(tmpPath))
+            {
+                PutErr(output, "permission_denied", "refusing symlink temp file");
+                return;
+            }
+            if (!File.Exists(tmpPath))
+            {
+                if (Directory.Exists(tmpPath))
+                {
+                    PutErr(output, "io_error", "upload temp path is not a regular file");
+                    return;
+                }
+                PutStr(output, "ok", "1");
+                PutStr(output, "exists", "0");
+                PutStr(output, "received_bytes", "0");
+                return;
+            }
+            FileInfo pfi = new FileInfo(tmpPath);
+            PutStr(output, "ok", "1");
+            PutStr(output, "exists", "1");
+            PutStr(output, "received_bytes", pfi.Length.ToString());
+            return;
+        }
 
         long offset = ArgLong(args, "offset", -1);
         bool isLast = ArgStr(args, "is_last", "0") == "1";

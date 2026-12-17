@@ -11,9 +11,11 @@ import {
 } from '@/api';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
 import {
+  isSameRemotePath,
   joinRemotePath,
   normalizeRemotePath,
   orderEntriesDirectoriesFirst,
+  remotePathKey,
   splitBreadcrumbs,
 } from '@/components/file-manager/pathUtils';
 import {
@@ -56,6 +58,7 @@ export function useFileManagerController(
   offlineCachedMode: boolean,
   initialPathTarget?: { path: string; nonce: number } | null,
   options?: {
+    defaultPath?: string;
     initialPath?: string;
     onPathChange?: (resolvedPath: string) => void;
     onEditorDirtyChange?: (dirty: boolean, activeFilePath: string) => void;
@@ -66,6 +69,8 @@ export function useFileManagerController(
   const [pathInput, setPathInput] = useState('');
   const [listing, setListing] = useState<FsListResponse | null>(null);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
+  const [resolvedPathAliases, setResolvedPathAliases] = useState<Record<string, string>>({});
+  const [autoInitResolvedPath, setAutoInitResolvedPath] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [sortBy, setSortBy] = useState<'name' | 'size' | 'mtime'>('name');
@@ -240,7 +245,8 @@ export function useFileManagerController(
   ) {
     if (!readyForFiles) return;
     if (offlineCachedMode) {
-      const hit = getDirCache(site.id, targetPath || undefined);
+      const primaryHit = getDirCache(site.id, targetPath || undefined);
+      const hit = primaryHit || (isAutoInit && targetPath ? getDirCache(site.id, undefined) : null);
       if (hit) {
         setListing(hit.listing);
         setPathInput(hit.listing.resolved_path);
@@ -266,7 +272,7 @@ export function useFileManagerController(
       return;
     }
 
-    if (!isAutoInit) dirtyPathRef.current = false;
+    if (!isAutoInit && !silent) dirtyPathRef.current = false;
     const seq = ++loadSeqRef.current;
     if (!silent) {
       setBusy(true);
@@ -292,8 +298,19 @@ export function useFileManagerController(
         setSelectedPaths(new Set());
       }
       saveDirCache(site.id, res);
+      const normalizedResolved = normalizeRemotePath(res.resolved_path);
+      const requestedPath = targetPath.trim();
+      if (requestedPath && !isSameRemotePath(requestedPath, normalizedResolved)) {
+        const aliasKey = remotePathKey(requestedPath);
+        setResolvedPathAliases((prev) =>
+          prev[aliasKey] === normalizedResolved ? prev : { ...prev, [aliasKey]: normalizedResolved }
+        );
+      }
+      if (isAutoInit) {
+        setAutoInitResolvedPath(normalizedResolved);
+      }
       onPathChangeRef.current?.(res.resolved_path);
-      if (!isAutoInit || !dirtyPathRef.current) {
+      if ((!isAutoInit && !silent) || !dirtyPathRef.current) {
         setPathInput(res.resolved_path);
       }
       setPage(res.page);
@@ -365,6 +382,7 @@ export function useFileManagerController(
     page,
     listingResolvedPath: listing?.resolved_path,
     initialPathTarget,
+    optionsDefaultPath: options?.defaultPath,
     optionsInitialPath: options?.initialPath,
     readyForFiles,
     offlineCachedMode,
@@ -379,6 +397,7 @@ export function useFileManagerController(
     page,
     listingResolvedPath: listing?.resolved_path,
     initialPathTarget,
+    optionsDefaultPath: options?.defaultPath,
     optionsInitialPath: options?.initialPath,
     readyForFiles,
     offlineCachedMode,
@@ -388,6 +407,8 @@ export function useFileManagerController(
   useEffect(() => {
     fileReadSeqRef.current++;
     setListing(null);
+    setResolvedPathAliases({});
+    setAutoInitResolvedPath('');
     setDirError(null);
     setListErrorRaw(null);
     setListErrorPath(null);
@@ -405,10 +426,27 @@ export function useFileManagerController(
     setPage(1);
     if (readyForFiles) {
       const cur = latestRef.current;
-      const startPath = cur.initialPathTarget?.path || cur.optionsInitialPath || '';
-      void cur.loadDir(startPath, 1, cur.pageSize, cur.sortBy, cur.order, !startPath);
+      const explicitTarget = cur.initialPathTarget?.path?.trim() || '';
+      const rememberedPath = cur.optionsInitialPath?.trim() || '';
+      const defaultWorkDir = cur.offlineCachedMode ? '' : cur.optionsDefaultPath?.trim() || '';
+      const startPath = explicitTarget || rememberedPath || defaultWorkDir;
+      const isAutoInit = !explicitTarget && !rememberedPath;
+      if (startPath) {
+        setPathInput(startPath);
+      }
+      void cur.loadDir(startPath, 1, cur.pageSize, cur.sortBy, cur.order, isAutoInit);
     }
   }, [site.id, readyForFiles, offlineCachedMode]);
+
+  useEffect(() => {
+    const defaultWorkDir = options?.defaultPath?.trim();
+    if (!defaultWorkDir || !autoInitResolvedPath) return;
+    if (isSameRemotePath(defaultWorkDir, autoInitResolvedPath)) return;
+    const aliasKey = remotePathKey(defaultWorkDir);
+    setResolvedPathAliases((prev) =>
+      prev[aliasKey] ? prev : { ...prev, [aliasKey]: autoInitResolvedPath }
+    );
+  }, [options?.defaultPath, autoInitResolvedPath]);
 
   useEffect(() => {
     const cur = latestRef.current;
@@ -422,9 +460,7 @@ export function useFileManagerController(
   useEffect(() => {
     const cur = latestRef.current;
     if (!cur.lastUploadCompletion || cur.offlineCachedMode || !cur.listingResolvedPath) return;
-    const currentNorm = normalizeRemotePath(cur.listingResolvedPath);
-    const completedNorm = normalizeRemotePath(cur.lastUploadCompletion.dir);
-    if (currentNorm.toLowerCase() === completedNorm.toLowerCase()) {
+    if (isSameRemotePath(cur.listingResolvedPath, cur.lastUploadCompletion.dir)) {
       void cur.loadDir(
         cur.listingResolvedPath,
         cur.page,
@@ -1102,6 +1138,8 @@ export function useFileManagerController(
     handleTreeResizePointerDown,
     resetTreeWidth,
     listing,
+    resolvedPathAliases,
+    autoInitResolvedPath,
     pathInput,
     setPathInput: (val: string) => {
       dirtyPathRef.current = true;

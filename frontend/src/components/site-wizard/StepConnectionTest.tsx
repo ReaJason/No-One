@@ -18,9 +18,14 @@ import { getRuntimeMeta } from '@/lib/runtimeMeta';
 interface Props {
   controller: SiteConfigController;
   endpointInputRef?: React.RefObject<HTMLInputElement | null>;
+  onOpenProxyPresetsSettings?: () => void;
 }
 
-export const StepConnectionTest: React.FC<Props> = ({ controller: c, endpointInputRef }) => {
+export const StepConnectionTest: React.FC<Props> = ({
+  controller: c,
+  endpointInputRef,
+  onOpenProxyPresetsSettings,
+}) => {
   const { t } = useI18n();
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
 
@@ -124,7 +129,10 @@ export const StepConnectionTest: React.FC<Props> = ({ controller: c, endpointInp
           )}
         </Field>
 
-        <AdvancedOptionsFields controller={c} />
+        <AdvancedOptionsFields
+          controller={c}
+          onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+        />
       </FieldGroup>
 
       {c.testState.status !== 'idle' && (

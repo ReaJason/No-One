@@ -1,16 +1,16 @@
-import { loadDefaultSimplifiedChineseParser } from 'budoux';
+import { Parser, zhHansModel } from 'budoux';
 
 const HAN_RE = /\p{Script=Han}/u;
 const ENDS_WITH_ASCII_WORD_RE = /[A-Za-z0-9]$/;
 const STARTS_WITH_ASCII_WORD_RE = /^[A-Za-z0-9]/;
 const MAX_CACHE_ENTRIES = 256;
 
-let cachedParser: ReturnType<typeof loadDefaultSimplifiedChineseParser> | null = null;
+let cachedParser: Parser | null = null;
 const segmentCache = new Map<string, readonly string[]>();
 
 function getZhHansParser() {
   if (!cachedParser) {
-    cachedParser = loadDefaultSimplifiedChineseParser();
+    cachedParser = new Parser(zhHansModel);
   }
   return cachedParser;
 }

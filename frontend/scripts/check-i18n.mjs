@@ -80,6 +80,7 @@ const ALLOWED_EXACT_TEXT = new Set([
   'Cookie',
   'X-NoOne-Gate',
   'MCP',
+  'DEV',
   '5s',
   '10s',
   '25s',
@@ -88,6 +89,7 @@ const ALLOWED_EXACT_TEXT = new Set([
 // Files where locale branching is intentional infrastructure rather than UI copy.
 const LOCALE_BRANCH_ALLOWLIST = new Set([
   path.join(SRC_DIR, 'lib', 'i18n.tsx'),
+  path.join(SRC_DIR, 'lib', 'locale.ts'),
   path.join(SRC_DIR, 'lib', 'time.ts'),
   path.join(SRC_DIR, 'lib', 'trafficProfile.ts'),
   path.join(SRC_DIR, 'lib', 'errors.ts'),
@@ -202,8 +204,8 @@ function isTechnicalLiteral(raw) {
   if (s.startsWith('-----BEGIN ') || (s.startsWith('{') && s.endsWith('}'))) {
     return true;
   }
-  // Template with only technical prefixes such as "MCP ${...}"
-  if (/^(?:MCP|HTTP|SHA-256)\s+\$\{\.\.\.\}$/.test(s)) {
+  // Template with only technical prefixes such as "MCP ${...}" or "DEV ${...}"
+  if (/^(?:MCP|DEV|HTTP|SHA-256)\s+\$\{\.\.\.\}$/.test(s)) {
     return true;
   }
   // Single technical identifier with dots/underscores/slashes (e.g. "raw_body", "custom.probe", "v1.0.0")

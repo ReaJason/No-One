@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,7 +23,6 @@ import (
 	"noone/internal/app"
 	"noone/internal/applog"
 	"noone/internal/mcpserver"
-	"noone/internal/secrets"
 	"noone/internal/uiassets"
 	"noone/internal/webapi"
 )
@@ -118,14 +116,9 @@ func run() error {
 
 	home, _ := os.UserHomeDir()
 	defaultWorkspace := filepath.Join(home, ".noone")
-	defaultSecretMode := "file"
-	if runtime.GOOS == "darwin" {
-		defaultSecretMode = "keychain"
-	}
 	defaultHTTPAddr := ""
 	if os.Getenv("MYGO_DEV_URL") != "" {
 		defaultWorkspace = filepath.Join(home, ".noone", "development")
-		defaultSecretMode = "file"
 		defaultHTTPAddr = "127.0.0.1:18760"
 	}
 
@@ -138,7 +131,6 @@ func run() error {
 	mcpAddr := flag.String("mcp-addr", "127.0.0.1:18765", "Loopback address for Streamable HTTP MCP server")
 	mcpAutoStart := flag.Bool("mcp-auto-start", true, "Automatically start Streamable HTTP MCP server on launch")
 	staticDir := flag.String("static-dir", "", "Serve frontend assets from this directory in headless mode")
-	secretMode := flag.String("secret-mode", defaultSecretMode, "Secret storage backend: keychain or file")
 	headless := flag.Bool("headless", defaultHeadless, "Run loopback HTTP server without opening a native desktop window or system browser")
 	flag.Parse()
 
@@ -178,19 +170,8 @@ func run() error {
 		return fmt.Errorf("refusing to bind Desktop API to non-loopback address %q (must be 127.0.0.1, localhost, or ::1)", listenAddr)
 	}
 
-	var secStore secrets.Store
-	if *secretMode == "file" {
-		secStore, err = secrets.NewFileStore(filepath.Join(*workspaceDir, "keyring"))
-		if err != nil {
-			return fmt.Errorf("init file secret store: %w", err)
-		}
-	} else {
-		secStore = secrets.NewKeychainStore("io.noone.desktop.psk")
-	}
-
 	appSvc, err := app.Open(app.Options{
 		WorkspaceDir: *workspaceDir,
-		SecretStore:  secStore,
 	})
 	if err != nil {
 		return fmt.Errorf("open workspace: %w", err)

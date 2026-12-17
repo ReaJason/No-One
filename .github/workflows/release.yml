@@ -345,7 +345,7 @@ jobs:
           BIN="build/darwin-arm64/NoOne.app/Contents/MacOS/NoOne"
           WS="$(mktemp -d)"
           LOG="$RUNNER_TEMP/noone-macos-smoke.log"
-          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18792 -mcp-auto-start=false >"$LOG" 2>&1 &
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18792 -mcp-auto-start=false >"$LOG" 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS"' EXIT
 
@@ -448,7 +448,7 @@ jobs:
           LOG="$RUNNER_TEMP/noone-linux-smoke.log"
           tar -xzf "build/releases/noone-${VERSION}-linux-amd64.tar.gz" -C "$STAGE"
           BIN="$STAGE/noone-${VERSION}-linux-amd64/noone"
-          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18793 -mcp-auto-start=false >"$LOG" 2>&1 &
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18793 -mcp-auto-start=false >"$LOG" 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$STAGE" "$WS"' EXIT
 
@@ -507,7 +507,7 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
 
           $proc = Start-Process -FilePath $exe `
-            -ArgumentList @('-headless', '-secret-mode', 'file', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
+            -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
             -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
 
           try {

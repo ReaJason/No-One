@@ -23,6 +23,30 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              },
+              {
+                name: 'i18n',
+                test: /src[\\/]lib[\\/]i18n\.tsx$/,
+              },
+              {
+                name: 'zh-segmenter',
+                test: /node_modules[\\/]budoux[\\/]/,
+              },
+              {
+                name: 'process-signatures',
+                test: /src[\\/]lib[\\/]processSignaturesData\.ts$/,
+              },
+            ],
+          },
+        },
+      },
     },
   };
 });

@@ -167,7 +167,6 @@ async function startNoOneServer(opts: { javagenDir?: string; prefix: string }): 
       '-workspace', workspaceDir,
       '-http-addr', `127.0.0.1:${httpPort}`,
       '-mcp-addr', `127.0.0.1:${mcpPort}`,
-      '-secret-mode', 'file',
     ],
     { cwd: REPO_ROOT, env, stdio: 'pipe' }
   );

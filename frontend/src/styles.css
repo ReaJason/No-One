@@ -7,7 +7,18 @@
 
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: var(--noone-ui-font, 'IBM Plex Sans Variable', sans-serif);
+  --font-sans: var(
+    --noone-ui-font,
+    'IBM Plex Sans Variable',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei UI',
+    'Noto Sans CJK SC',
+    sans-serif
+  );
   --font-mono: var(--noone-mono-font, ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace);
   --spacing-1: var(--sp-1);
   --spacing-2: var(--sp-2);
@@ -325,6 +336,29 @@
     @apply font-sans;
   }
 
+  /* Native desktop surface: keep UI chrome non-selectable and prevent WKWebView rubber-band/element ghost drags. */
+  html,
+  body {
+    user-select: none;
+    -webkit-user-select: none;
+    overscroll-behavior: none;
+  }
+
+  a,
+  img,
+  svg {
+    -webkit-user-drag: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']),
+  pre,
+  code {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
   /* Headings & card titles balance across lines */
   h1,
   h2,
@@ -373,7 +407,9 @@
     min-width: 0;
   }
 
-  /* Chinese CJK-Latin autospace and opening-bracket trim */
+  /* Chinese CJK-Latin autospace and opening-bracket trim.
+     Keep UI descriptions left-aligned instead of text-align: justify so WebKit/Chromium
+     never stretch inter-character or CJK-Latin gaps on short wrapped lines. */
   :lang(zh) {
     text-autospace: normal;
     text-spacing-trim: trim-start;
@@ -382,34 +418,6 @@
   :lang(zh) :is(code, pre, kbd, samp, input, textarea, select, .font-mono) {
     text-autospace: no-autospace;
     text-spacing-trim: space-all;
-  }
-
-  /* Chinese body paragraphs justified on a whole number of characters */
-  :lang(zh)
-    :is(
-      p,
-      [data-slot='dialog-description'],
-      [data-slot='alert-dialog-description'],
-      [data-slot='sheet-description'],
-      [data-slot='alert-description'],
-      [data-slot='field-description']
-    ):not(.text-center):not(.text-right):not(.truncate):not([data-zh-justify='false']) {
-    text-align: justify;
-    max-inline-size: 36em;
-  }
-
-  :lang(zh)
-    :is(
-      [data-slot='dialog-description'],
-      [data-slot='alert-dialog-description'],
-      [data-slot='sheet-description']
-    ):not(.text-center):not(.text-right):not([data-zh-justify='false']) {
-    max-inline-size: 28em;
-  }
-
-  :lang(zh) :is(button, table, [data-slot='empty']) :is(p, [data-slot='empty-description']) {
-    text-align: inherit;
-    max-inline-size: none;
   }
 
   /* Chinese headings break only at BudouX <wbr> points when explicitly segmented */
@@ -802,26 +810,24 @@
 }
 
 .noone-toast-host {
-  top: var(--feedback-top-offset);
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: var(--sp-4);
+  right: var(--sp-4);
   width: max-content;
   max-width: calc(100vw - var(--sp-8));
 }
 
 .noone-toast-host:popover-open {
-  top: var(--feedback-top-offset);
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: var(--sp-4);
+  right: var(--sp-4);
 }
 
 .noone-toast-host-modal {
   position: fixed;
-  top: var(--sp-4);
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: var(--sp-4);
+  right: var(--sp-4);
   z-index: 10000;
   pointer-events: none;
+  width: max-content;
   max-width: calc(100vw - var(--sp-8));
 }
 
@@ -844,7 +850,7 @@
 @keyframes noone-toast-enter {
   0% {
     opacity: 0;
-    transform: translateY(-10px) scale(0.96);
+    transform: translateY(10px) scale(0.96);
     filter: blur(8px);
   }
   72% {
@@ -865,7 +871,7 @@
   }
   100% {
     opacity: 0;
-    transform: translateY(-6px);
+    transform: translateY(6px);
     filter: blur(6px);
   }
 }

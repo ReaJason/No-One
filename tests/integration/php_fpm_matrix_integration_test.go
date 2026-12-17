@@ -57,6 +57,7 @@ var phpFPMTargets = []phpMatrixTarget{
 		fullPlugins:            true,
 		expectedPluginVariants: php53PluginVariants,
 		portScanTargetPort:     9000,
+		httpRepeaterBaseURL:    "http://nginx",
 		procNameHints:          []string{"php-fpm"},
 	},
 	{
@@ -75,6 +76,7 @@ var phpFPMTargets = []phpMatrixTarget{
 		fullPlugins:            true,
 		expectedPluginVariants: php80LinuxPluginVariants,
 		portScanTargetPort:     9000,
+		httpRepeaterBaseURL:    "http://nginx",
 		procNameHints:          []string{"php-fpm"},
 	},
 	{

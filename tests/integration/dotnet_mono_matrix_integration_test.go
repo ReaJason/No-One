@@ -361,10 +361,12 @@ func TestDotNetMatrixTargetGroupingAndIsolation(t *testing.T) {
 	}
 	for _, wantVer := range []string{"net6.0", "net8.0", "net8.0-alpine", "net10.0"} {
 		variants, ok := fullPluginCore[wantVer]
-		if !ok || len(variants) != 5 {
-			t.Fatalf("ASP.NET Core %s expected 5 plugin variant assertions, got %v", wantVer, variants)
+		if !ok {
+			t.Fatalf("ASP.NET Core %s missing from fullPlugins targets: %v", wantVer, fullPluginCore)
 		}
+		assertFullPluginVariantsCoverRuntime(t, "dotnet", "ASP.NET Core", wantVer, variants)
 	}
+	assertFullPluginVariantsCoverRuntime(t, "dotnet", "Mono", dotnetMonoTargets[2].version, dotnetMonoTargets[2].expectedPluginVariants)
 
 	// Verify both plugin variant tiers are covered in ASP.NET Core and net35-universal in Mono.
 	if fullPluginCore["net6.0"]["fs.manager"] != "net35-universal" {

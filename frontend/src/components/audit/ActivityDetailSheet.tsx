@@ -193,7 +193,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
               <SheetDescription>{details?.summary || t('local.detail_title')}</SheetDescription>
             </SheetHeader>
 
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div className="flex-1 overflow-y-auto px-6 py-4 select-text">
               <div className="flex flex-col gap-6">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-xl border border-border/70 bg-muted/20 p-4">
                   <div className="flex flex-col gap-1">

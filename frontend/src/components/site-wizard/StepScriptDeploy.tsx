@@ -65,7 +65,7 @@ const ArtifactAndGuideSection: React.FC<{
   const primaryBinaryByteSize = primaryBinaryArtifact
     ? decodedBase64ByteLength(primaryBinaryArtifact.content)
     : 0;
-  const previewSource = script?.preview_content || script?.content || '';
+  const previewSource = script?.content || '';
   const compiledHash = script?.traffic_profile_hash || script?.traffic_profile?.hash || '';
 
   return (
@@ -306,9 +306,6 @@ const ArtifactAndGuideSection: React.FC<{
                     ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
                     : ''}
                 </pre>
-                <p className="text-[11px] text-muted-foreground">
-                  {t('modal.preview_psk_redacted')}
-                </p>
                 {previewSource.length > 4000 && (
                   <p className="text-[11px] text-muted-foreground">
                     {t('modal.preview_truncated')}

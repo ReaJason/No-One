@@ -310,14 +310,17 @@ export function isDefaultAppearanceSettings(settings: AppearanceSettings): boole
   );
 }
 
+const UI_FONT_FALLBACK =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
+
 export function buildInterfaceFontStack(font: string): string | null {
   if (!font || font === INTERFACE_FONT_DEFAULT) {
     return null;
   }
   if (font === 'IBM Plex Sans') {
-    return "'IBM Plex Sans Variable', 'IBM Plex Sans', sans-serif";
+    return `'IBM Plex Sans Variable', 'IBM Plex Sans', ${UI_FONT_FALLBACK}`;
   }
-  return `"${font}", 'IBM Plex Sans Variable', -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
+  return `"${font}", 'IBM Plex Sans Variable', ${UI_FONT_FALLBACK}`;
 }
 
 export function buildMonoFontStack(font: string): string | null {

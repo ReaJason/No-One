@@ -100,10 +100,10 @@ func TestResolvePluginArtifactSelectionMatrix(t *testing.T) {
 			wantVariant: "java8-unix",
 		},
 		{
-			name:        "java 17 on linux selects java11-unix for fs.manager",
+			name:        "java 17 on linux selects java8-unix for fs.manager",
 			pluginID:    PluginIDFsManager,
 			target:      BuildTargetProfile("java", "Linux", "/", "17.0.17", ""),
-			wantVariant: "java11-unix",
+			wantVariant: "java8-unix",
 		},
 		{
 			name:        "java 21 on windows selects java11-windows for cmd.exec",
@@ -212,6 +212,36 @@ func TestResolvePluginArtifactSelectionMatrix(t *testing.T) {
 			pluginID:    PluginIDPortScan,
 			target:      BuildTargetProfile("asp", "Windows_NT", `\`, "JScript 5.8", ""),
 			wantVariant: "jscript58-windows",
+		},
+		{
+			name:        "java 17 selects java8-universal for net.http_repeater",
+			pluginID:    PluginIDHttpRepeater,
+			target:      BuildTargetProfile("java", "Linux", "/", "17.0.17", ""),
+			wantVariant: "java8-universal",
+		},
+		{
+			name:        "dotnet 8 selects net8-universal for net.http_repeater",
+			pluginID:    PluginIDHttpRepeater,
+			target:      BuildTargetProfile("dotnet", "Linux", "/", "8.0.10", "collectible_alc"),
+			wantVariant: "net8-universal",
+		},
+		{
+			name:        "php 8.3 selects php53-universal for net.http_repeater",
+			pluginID:    PluginIDHttpRepeater,
+			target:      BuildTargetProfile("php", "Linux", "/", "8.3.6", ""),
+			wantVariant: "php53-universal",
+		},
+		{
+			name:        "nodejs 22 selects node16-universal for net.http_repeater",
+			pluginID:    PluginIDHttpRepeater,
+			target:      BuildTargetProfile("nodejs", "linux", "/", "v22.23.5", "vm_context"),
+			wantVariant: "node16-universal",
+		},
+		{
+			name:        "asp JScript 5.8 selects asp-universal for net.http_repeater",
+			pluginID:    PluginIDHttpRepeater,
+			target:      BuildTargetProfile("asp", "Windows_NT", `\`, "JScript 5.8", ""),
+			wantVariant: "asp-universal",
 		},
 	}
 

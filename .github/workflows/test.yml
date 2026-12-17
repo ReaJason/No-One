@@ -149,7 +149,7 @@ jobs:
           WS="$(mktemp -d)"
           LOG="$RUNNER_TEMP/noone-macos-smoke.log"
           CGO_ENABLED=0 go build -o "$BIN" ./cmd/noone-desktop
-          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS" "$BIN"' EXIT
 
@@ -184,7 +184,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
 
           $proc = Start-Process -FilePath $bin `
-            -ArgumentList @('-headless', '-secret-mode', 'file', '-workspace', $ws, '-http-addr', '127.0.0.1:18791', '-mcp-auto-start=false') `
+            -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18791', '-mcp-auto-start=false') `
             -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
           try {
             $ready = $false
@@ -307,7 +307,7 @@ jobs:
           BIN="$RUNNER_TEMP/noone-bins/noone-linux-amd64"
           WS="$(mktemp -d)"
           LOG="$RUNNER_TEMP/noone-smoke.log"
-          "$BIN" -headless -secret-mode file -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS"' EXIT
 
@@ -428,7 +428,9 @@ jobs:
             tests/ui-states.spec.ts \
             tests/site-workbench.spec.ts \
             tests/filemanager.spec.ts \
-            tests/traffic-profile.spec.ts
+            tests/traffic-profile.spec.ts \
+            tests/settings.spec.ts \
+            tests/feedback.spec.ts
 
       - name: Upload Playwright failure artifacts
         if: failure()

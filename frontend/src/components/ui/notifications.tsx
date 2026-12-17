@@ -236,21 +236,6 @@ export async function triggerNotificationAction(
   await action.onClick();
 }
 
-export function resetNotificationsForTests(): void {
-  for (const timer of dismissTimers.values()) {
-    window.clearTimeout(timer);
-  }
-  dismissTimers.clear();
-  storeState = {
-    items: [],
-    dismissingIds: new Set(),
-    newestId: null,
-    announcement: '',
-    announceSeq: 0,
-  };
-  emit();
-}
-
 export function useNotifications() {
   const [, setTick] = useState(0);
   useEffect(() => {

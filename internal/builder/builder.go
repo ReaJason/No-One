@@ -12,8 +12,6 @@ import (
 	"noone/internal/comm/traffic"
 )
 
-const RedactedPSKPlaceholder = "<SITE_PSK_REDACTED>"
-
 type Engine struct {
 	connectorArtifact func(string) ([]byte, error)
 }
@@ -116,8 +114,7 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	return &BuildResult{
 		Runtime: built.Runtime, Profile: built.Profile, Filename: built.Filename,
 		ContentType: built.ContentType, Content: built.Content,
-		PreviewContent: RedactPreview(built.Content, pskHex),
-		DeployGuide:    built.DeployGuide, RollbackGuide: built.RollbackGuide,
+		DeployGuide: built.DeployGuide, RollbackGuide: built.RollbackGuide,
 		SHA256: built.SHA256, ConnectorSHA256: connectorSHA256, SiteBaseIDHex: siteBaseIDHex,
 		ConnectionPatch:   buildConnectionPatch(withHash),
 		AvailableProfiles: profiles, TrafficProfile: &withHash,
@@ -146,10 +143,4 @@ func decodeIdentity(pskHex string, siteBaseID [envelope.SiteBaseIDSize]byte) ([]
 		}
 	}
 	return psk, siteBaseID, nil
-}
-
-func RedactPreview(content, pskHex string) string {
-	pskHex = strings.ToLower(strings.TrimSpace(pskHex))
-	content = strings.ReplaceAll(content, pskHex, RedactedPSKPlaceholder)
-	return strings.ReplaceAll(content, strings.ToUpper(pskHex), RedactedPSKPlaceholder)
 }

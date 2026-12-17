@@ -5,7 +5,7 @@ import { api, formatErrorHint } from '@/api';
 import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
 import { SitesWireframe } from '@/components/empty/EmptyWireframes';
 import { copyText } from '@/lib/clipboard';
-import { SiteConfigModal } from '@/components/SiteConfigModal';
+import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { SiteInspectorSheet } from '@/components/sites/SiteInspectorSheet';
 import { SitesBulkActionBar } from '@/components/sites/SitesBulkActionBar';
 import {
@@ -40,11 +40,11 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { clearSiteDirCache } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
 import {
+  buildGroupPathMap,
   flattenGroupOptions,
   getDescendantGroupIds,
   getGroupBreadcrumb,
   getGroupDisplayName,
-  getGroupPathLabel,
   MAX_GROUP_DEPTH,
 } from '@/lib/siteGroups';
 import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
@@ -65,13 +65,17 @@ interface Props {
   selectedGroupId: string | null;
   initialStatusFilter?: SitesStatusFilter;
   filterSyncNonce?: number;
+  initialSearchQuery?: string;
+  searchQuerySyncNonce?: number;
   embeddedInHome?: boolean;
   openSiteIds: Set<string>;
   onSelectGroup: (groupId: string | null) => void;
+  onSearchAllSites?: (query: string) => void;
   onCreateGroup: (parentId?: string | null) => void;
   onEnterSite: (site: Site, tab?: SiteTab) => Promise<void> | void;
   onRefresh: (broadcastSiteId?: string) => Promise<void>;
   onOpenTrafficProfilesLibrary?: () => void;
+  onOpenProxyPresetsSettings?: () => void;
 }
 
 function siteActivityTimestamp(site: Site): string | undefined {
@@ -96,13 +100,17 @@ export const SitesView: React.FC<Props> = ({
   selectedGroupId,
   initialStatusFilter,
   filterSyncNonce = 0,
+  initialSearchQuery,
+  searchQuerySyncNonce = 0,
   embeddedInHome = false,
   openSiteIds,
   onSelectGroup,
+  onSearchAllSites,
   onCreateGroup,
   onEnterSite,
   onRefresh,
   onOpenTrafficProfilesLibrary,
+  onOpenProxyPresetsSettings,
 }) => {
   const { t } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
@@ -115,7 +123,7 @@ export const SitesView: React.FC<Props> = ({
   const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Site | null>(null);
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery ?? '');
   const [runtimeFilter, setRuntimeFilter] = useState<'' | RuntimeType>('');
   const [statusFilter, setStatusFilter] = useState<SitesStatusFilter>(initialStatusFilter ?? 'all');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('');
@@ -125,6 +133,15 @@ export const SitesView: React.FC<Props> = ({
       setStatusFilter(initialStatusFilter);
     }
   }, [initialStatusFilter, filterSyncNonce]);
+
+  useEffect(() => {
+    if (searchQuerySyncNonce > 0 && initialSearchQuery !== undefined) {
+      setSearchQuery(initialSearchQuery);
+      setStatusFilter('all');
+      setRuntimeFilter('');
+      setActivityFilter('');
+    }
+  }, [initialSearchQuery, searchQuerySyncNonce]);
 
   const [pingingIds, setPingingIds] = useState<Set<string>>(() => new Set());
   const [checkingAll, setCheckingAll] = useState(false);
@@ -140,6 +157,10 @@ export const SitesView: React.FC<Props> = ({
   const showPingingSpinner = useDelayedLoading(pingingIds.size > 0);
   const showCheckingAllSpinner = useDelayedLoading(checkingAll);
   const showDeletingSpinner = useDelayedLoading(deleting);
+
+  useEffect(() => {
+    setSelectedSiteIds(new Set());
+  }, [selectedGroupId]);
 
   useEffect(() => {
     const siteIds = new Set(sites.map((site) => site.id));
@@ -160,13 +181,10 @@ export const SitesView: React.FC<Props> = ({
     [groups, selectedGroupId]
   );
 
-  const groupPathById = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const g of groups) {
-      m.set(g.id, getGroupPathLabel(groups, g.id, defaultGroupLabel));
-    }
-    return m;
-  }, [groups, defaultGroupLabel]);
+  const groupPathById = useMemo(
+    () => buildGroupPathMap(groups, defaultGroupLabel),
+    [groups, defaultGroupLabel]
+  );
 
   const scopedGroupIds = useMemo(
     () => (selectedGroupId ? getDescendantGroupIds(groups, selectedGroupId) : null),
@@ -255,6 +273,75 @@ export const SitesView: React.FC<Props> = ({
     [sites, inspectedSiteId]
   );
 
+  const selectedSites = useMemo(
+    () => sites.filter((site) => selectedSiteIds.has(site.id)),
+    [sites, selectedSiteIds]
+  );
+
+  const visibleSiteIdSet = useMemo(
+    () => new Set(filteredSites.map((site) => site.id)),
+    [filteredSites]
+  );
+
+  const hiddenSelectedCount = useMemo(
+    () => selectedSites.filter((site) => !visibleSiteIdSet.has(site.id)).length,
+    [selectedSites, visibleSiteIdSet]
+  );
+
+  function clearHiddenSelectedSites() {
+    setSelectedSiteIds((prev) => {
+      const next = new Set([...prev].filter((id) => visibleSiteIdSet.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }
+
+  async function safeRefreshAfterBulk(): Promise<boolean> {
+    try {
+      await onRefresh();
+      return true;
+    } catch (refreshErr) {
+      pushToast(t('sites.toast_refresh_failed', { reason: formatErrorHint(refreshErr) }), 'error');
+      return false;
+    }
+  }
+
+  function removeSucceededFromSelection(succeededIds: Iterable<string>) {
+    const done = new Set(succeededIds);
+    if (done.size === 0) return;
+    setSelectedSiteIds((prev) => {
+      const next = new Set([...prev].filter((id) => !done.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }
+
+  async function runBulkUndo(targets: Site[], revertOne: (site: Site) => Promise<unknown>) {
+    const undoResults = await Promise.allSettled(targets.map((site) => revertOne(site)));
+    const undoFailed: Array<{ name: string; reason: string }> = [];
+    let undoSucceeded = 0;
+    undoResults.forEach((result, idx) => {
+      if (result.status === 'fulfilled') undoSucceeded++;
+      else undoFailed.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
+    });
+    postSyncMessage({ type: 'sites-changed' });
+    await safeRefreshAfterBulk();
+    if (undoFailed.length > 0) {
+      setBulkFailures(undoFailed);
+      if (undoSucceeded === 0) {
+        return {
+          message: t('sites.bulk_undo_failed', { count: undoFailed.length }),
+          tone: 'error' as const,
+          durationMs: 4500,
+        };
+      }
+      return {
+        message: t('sites.bulk_undo_partial', { ok: undoSucceeded, failed: undoFailed.length }),
+        tone: 'info' as const,
+        durationMs: 4500,
+      };
+    }
+    return undefined;
+  }
+
   function openCreateModal(initialRuntime?: RuntimeType) {
     setEditingSite(null);
     setCreateDefaultRuntime(initialRuntime);
@@ -341,7 +428,7 @@ export const SitesView: React.FC<Props> = ({
         for (const id of failedIds) delete next[id];
         return next;
       });
-      await onRefresh();
+      await onRefresh('');
       const summaryText = t('sites.toast_check_complete', { ok: reachable, total: targets.length });
       const hasFailures = reachable < targets.length;
       if (typeof document !== 'undefined' && document.hidden) {
@@ -390,31 +477,32 @@ export const SitesView: React.FC<Props> = ({
     }
     setBulkBusy(true);
     setBulkFailures([]);
-    const results = await Promise.allSettled(targets.map((site) => api.archiveSite(site.id)));
     const succeeded: Site[] = [];
     const failedItems: Array<{ name: string; reason: string }> = [];
-    results.forEach((result, idx) => {
-      if (result.status === 'fulfilled') succeeded.push(targets[idx]);
-      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
-    });
-    await onRefresh();
-    postSyncMessage({ type: 'sites-changed' });
-    setSelectedSiteIds(new Set());
-    setBulkBusy(false);
-    if (failedItems.length > 0) {
-      setBulkFailures(failedItems);
-    }
-    if (succeeded.length > 0) {
-      pushUndoToast({
-        message: t('sites.bulk_archived', { count: succeeded.length }),
-        undoLabel: t('toast.undo'),
-        restoredMessage: t('sites.bulk_unarchived', { count: succeeded.length }),
-        onUndo: async () => {
-          await Promise.allSettled(succeeded.map((site) => api.unarchiveSite(site.id)));
-          await onRefresh();
-          postSyncMessage({ type: 'sites-changed' });
-        },
+    try {
+      const results = await Promise.allSettled(targets.map((site) => api.archiveSite(site.id)));
+      results.forEach((result, idx) => {
+        if (result.status === 'fulfilled') succeeded.push(targets[idx]);
+        else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
       });
+      if (succeeded.length > 0) {
+        postSyncMessage({ type: 'sites-changed' });
+        removeSucceededFromSelection(succeeded.map((s) => s.id));
+      }
+      if (failedItems.length > 0) {
+        setBulkFailures(failedItems);
+      }
+      const refreshed = await safeRefreshAfterBulk();
+      if (succeeded.length > 0 && refreshed) {
+        pushUndoToast({
+          message: t('sites.bulk_archived', { count: succeeded.length }),
+          undoLabel: t('toast.undo'),
+          restoredMessage: t('sites.bulk_unarchived', { count: succeeded.length }),
+          onUndo: () => runBulkUndo(succeeded, (site) => api.unarchiveSite(site.id)),
+        });
+      }
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -425,31 +513,32 @@ export const SitesView: React.FC<Props> = ({
     if (targets.length === 0) return;
     setBulkBusy(true);
     setBulkFailures([]);
-    const results = await Promise.allSettled(targets.map((site) => api.unarchiveSite(site.id)));
     const succeeded: Site[] = [];
     const failedItems: Array<{ name: string; reason: string }> = [];
-    results.forEach((result, idx) => {
-      if (result.status === 'fulfilled') succeeded.push(targets[idx]);
-      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
-    });
-    await onRefresh();
-    postSyncMessage({ type: 'sites-changed' });
-    setSelectedSiteIds(new Set());
-    setBulkBusy(false);
-    if (failedItems.length > 0) {
-      setBulkFailures(failedItems);
-    }
-    if (succeeded.length > 0) {
-      pushUndoToast({
-        message: t('sites.bulk_unarchived', { count: succeeded.length }),
-        undoLabel: t('toast.undo'),
-        restoredMessage: t('sites.bulk_archived', { count: succeeded.length }),
-        onUndo: async () => {
-          await Promise.allSettled(succeeded.map((site) => api.archiveSite(site.id)));
-          await onRefresh();
-          postSyncMessage({ type: 'sites-changed' });
-        },
+    try {
+      const results = await Promise.allSettled(targets.map((site) => api.unarchiveSite(site.id)));
+      results.forEach((result, idx) => {
+        if (result.status === 'fulfilled') succeeded.push(targets[idx]);
+        else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
       });
+      if (succeeded.length > 0) {
+        postSyncMessage({ type: 'sites-changed' });
+        removeSucceededFromSelection(succeeded.map((s) => s.id));
+      }
+      if (failedItems.length > 0) {
+        setBulkFailures(failedItems);
+      }
+      const refreshed = await safeRefreshAfterBulk();
+      if (succeeded.length > 0 && refreshed) {
+        pushUndoToast({
+          message: t('sites.bulk_unarchived', { count: succeeded.length }),
+          undoLabel: t('toast.undo'),
+          restoredMessage: t('sites.bulk_archived', { count: succeeded.length }),
+          onUndo: () => runBulkUndo(succeeded, (site) => api.archiveSite(site.id)),
+        });
+      }
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -547,38 +636,38 @@ export const SitesView: React.FC<Props> = ({
     const previousById = new Map(
       targets.map((site) => [site.id, site.group_id || DEFAULT_GROUP_ID])
     );
-    const results = await Promise.allSettled(
-      targets.map((site) => api.updateSite(site.id, { group_id: groupId }))
-    );
     const succeeded: Site[] = [];
     const failedItems: Array<{ name: string; reason: string }> = [];
-    results.forEach((result, idx) => {
-      if (result.status === 'fulfilled') succeeded.push(targets[idx]);
-      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
-    });
-    await onRefresh();
-    postSyncMessage({ type: 'sites-changed' });
-    setSelectedSiteIds(new Set());
-    setBulkGroupId('');
-    setBulkBusy(false);
-    if (failedItems.length > 0) {
-      setBulkFailures(failedItems);
-    }
-    if (succeeded.length > 0) {
-      pushUndoToast({
-        message: t('sites.bulk_group_updated', { count: succeeded.length }),
-        undoLabel: t('toast.undo'),
-        restoredMessage: t('sites.bulk_group_restored', { count: succeeded.length }),
-        onUndo: async () => {
-          await Promise.allSettled(
-            succeeded.map((site) =>
-              api.updateSite(site.id, { group_id: previousById.get(site.id) || DEFAULT_GROUP_ID })
-            )
-          );
-          await onRefresh();
-          postSyncMessage({ type: 'sites-changed' });
-        },
+    try {
+      const results = await Promise.allSettled(
+        targets.map((site) => api.updateSite(site.id, { group_id: groupId }))
+      );
+      results.forEach((result, idx) => {
+        if (result.status === 'fulfilled') succeeded.push(targets[idx]);
+        else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
       });
+      if (succeeded.length > 0) {
+        postSyncMessage({ type: 'sites-changed' });
+        removeSucceededFromSelection(succeeded.map((s) => s.id));
+      }
+      if (failedItems.length > 0) {
+        setBulkFailures(failedItems);
+      }
+      const refreshed = await safeRefreshAfterBulk();
+      if (succeeded.length > 0 && refreshed) {
+        pushUndoToast({
+          message: t('sites.bulk_group_updated', { count: succeeded.length }),
+          undoLabel: t('toast.undo'),
+          restoredMessage: t('sites.bulk_group_restored', { count: succeeded.length }),
+          onUndo: () =>
+            runBulkUndo(succeeded, (site) =>
+              api.updateSite(site.id, { group_id: previousById.get(site.id) || DEFAULT_GROUP_ID })
+            ),
+        });
+      }
+    } finally {
+      setBulkGroupId('');
+      setBulkBusy(false);
     }
   }
 
@@ -621,29 +710,35 @@ export const SitesView: React.FC<Props> = ({
     const targets = sites.filter((site) => selectedSiteIds.has(site.id));
     setBulkBusy(true);
     setBulkFailures([]);
-    const results = await Promise.allSettled(
-      targets.map(async (site) => {
-        await api.deleteSite(site.id);
-        clearSiteDirCache(site.id);
-        postSyncMessage({ type: 'site-deleted', siteId: site.id });
-      })
-    );
+    const succeededIds: string[] = [];
     const failedItems: Array<{ name: string; reason: string }> = [];
-    let succeededCount = 0;
-    results.forEach((result, idx) => {
-      if (result.status === 'fulfilled') succeededCount++;
-      else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
-    });
-    await onRefresh();
-    postSyncMessage({ type: 'sites-changed' });
-    setSelectedSiteIds(new Set());
-    setBulkDeleteOpen(false);
-    setBulkBusy(false);
-    if (failedItems.length > 0) {
-      setBulkFailures(failedItems);
-    }
-    if (succeededCount > 0) {
-      pushToast(t('sites.bulk_deleted', { count: succeededCount }), 'info');
+    try {
+      const results = await Promise.allSettled(
+        targets.map(async (site) => {
+          await api.deleteSite(site.id);
+          clearSiteDirCache(site.id);
+          postSyncMessage({ type: 'site-deleted', siteId: site.id });
+        })
+      );
+      results.forEach((result, idx) => {
+        if (result.status === 'fulfilled') succeededIds.push(targets[idx].id);
+        else failedItems.push({ name: targets[idx].name, reason: formatErrorHint(result.reason) });
+      });
+      if (succeededIds.length > 0) {
+        postSyncMessage({ type: 'sites-changed' });
+        removeSucceededFromSelection(succeededIds);
+      }
+      if (failedItems.length > 0) {
+        setBulkFailures(failedItems);
+      }
+      setBulkDeleteOpen(false);
+      const refreshed = await safeRefreshAfterBulk();
+      if (succeededIds.length > 0 && refreshed) {
+        pushToast(t('sites.bulk_deleted', { count: succeededIds.length }), 'info');
+      }
+    } finally {
+      setBulkDeleteOpen(false);
+      setBulkBusy(false);
     }
   }
 
@@ -803,7 +898,13 @@ export const SitesView: React.FC<Props> = ({
           clearFiltersAction,
           {
             label: t('empty.search_all_sites'),
-            onClick: () => onSelectGroup(null),
+            onClick: () => {
+              if (onSearchAllSites) {
+                onSearchAllSites(searchQuery);
+              } else {
+                onSelectGroup(null);
+              }
+            },
             variant: 'ghost',
           },
         ]
@@ -845,9 +946,8 @@ export const SitesView: React.FC<Props> = ({
 
       <SitesBulkActionBar
         selectedCount={selectedSiteIds.size}
-        hasArchivedSelected={sites.some(
-          (site) => selectedSiteIds.has(site.id) && Boolean(site.archived_at)
-        )}
+        hiddenSelectedCount={hiddenSelectedCount}
+        hasArchivedSelected={selectedSites.some((site) => Boolean(site.archived_at))}
         bulkBusy={bulkBusy}
         bulkGroupId={bulkGroupId}
         groupOptions={groupOptions}
@@ -857,6 +957,7 @@ export const SitesView: React.FC<Props> = ({
         onExport={handleBulkExport}
         onMoveGroup={(groupId) => void handleBulkMoveGroup(groupId)}
         onRequestDelete={() => setBulkDeleteOpen(true)}
+        onClearHiddenSelection={clearHiddenSelectedSites}
         onClearSelection={() => setSelectedSiteIds(new Set())}
       />
 
@@ -982,6 +1083,7 @@ export const SitesView: React.FC<Props> = ({
         defaultGroupId={selectedGroupId || DEFAULT_GROUP_ID}
         defaultRuntime={createDefaultRuntime}
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+        onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);
           if (enterAfter) {
@@ -1041,10 +1143,38 @@ export const SitesView: React.FC<Props> = ({
         <AlertDialogContent data-testid="bulk-delete-sites-modal">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('sites.bulk_delete_title', { count: selectedSiteIds.size })}
+              {t('sites.bulk_delete_title', { count: selectedSites.length })}
             </AlertDialogTitle>
             <AlertDialogDescription>{t('sites.bulk_delete_desc')}</AlertDialogDescription>
           </AlertDialogHeader>
+          {hiddenSelectedCount > 0 && (
+            <div
+              className="rounded-lg border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-xs text-status-warn"
+              data-testid="bulk-delete-hidden-warning"
+            >
+              {t('sites.bulk_delete_hidden_warn', { count: hiddenSelectedCount })}
+            </div>
+          )}
+          {selectedSites.length > 0 && (
+            <ul
+              className="flex max-h-36 flex-col gap-1 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-foreground"
+              data-testid="bulk-delete-target-list"
+            >
+              {selectedSites.slice(0, 6).map((site) => (
+                <li key={site.id} className="flex items-center justify-between gap-2 truncate">
+                  <span className="truncate font-medium">{site.name}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    {site.id}
+                  </span>
+                </li>
+              ))}
+              {selectedSites.length > 6 && (
+                <li className="text-[11px] text-muted-foreground">
+                  {t('sites.bulk_delete_more', { count: selectedSites.length - 6 })}
+                </li>
+              )}
+            </ul>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={bulkBusy}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction

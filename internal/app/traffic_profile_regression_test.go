@@ -2,23 +2,16 @@ package app
 
 import (
 	"context"
-	"errors"
-	"path/filepath"
 	"testing"
 
 	"noone/internal/comm/traffic"
-	"noone/internal/secrets"
 	"noone/internal/store"
 )
 
 func TestSiteTrafficProfileStoredOnlyInSQLite(t *testing.T) {
 	ctx := context.Background()
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec, SkipLock: true})
+	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,9 +28,6 @@ func TestSiteTrafficProfileStoredOnlyInSQLite(t *testing.T) {
 	if site.TrafficProfileID != "nnep-json-api-v1" || site.TrafficProfile == nil {
 		t.Fatalf("expected sqlite traffic profile snapshot, got %+v", site)
 	}
-	if _, err := sec.GetSecret("noone:site-traffic-profile:" + site.ID); !errors.Is(err, secrets.ErrNotFound) {
-		t.Fatalf("unexpected redundant traffic profile secret in secret store: err=%v", err)
-	}
 
 	loaded, err := svc.GetSiteTrafficProfile(ctx, site.ID)
 	if err != nil {
@@ -51,11 +41,7 @@ func TestSiteTrafficProfileStoredOnlyInSQLite(t *testing.T) {
 func TestGenerateScriptDoesNotMutateActiveSiteTrafficProfile(t *testing.T) {
 	ctx := context.Background()
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec, SkipLock: true})
+	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +89,7 @@ func TestGenerateScriptDoesNotMutateActiveSiteTrafficProfile(t *testing.T) {
 func TestSyncBuiltinTrafficProfilesRefreshesExistingRecords(t *testing.T) {
 	ctx := context.Background()
 	ws := t.TempDir()
-	sec, err := secrets.NewFileStore(filepath.Join(ws, "keyring"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc, err := Open(Options{WorkspaceDir: ws, SecretStore: sec, SkipLock: true})
+	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +132,7 @@ func TestSyncBuiltinTrafficProfilesRefreshesExistingRecords(t *testing.T) {
 	}
 
 	// Reopening the service must refresh the builtin profile to the current contract.
-	reopened, err := Open(Options{WorkspaceDir: ws, SecretStore: sec, SkipLock: true})
+	reopened, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {
 		t.Fatal(err)
 	}

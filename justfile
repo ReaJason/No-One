@@ -23,7 +23,7 @@ frontend-dev *args:
 # 构建前端与零 CGO 二进制并以无头模式启动
 [group('dev')]
 headless workspace="/tmp/noone-dev" *args: frontend-build build-bin
-    ./bin/noone-desktop -headless -secret-mode file -workspace "$1" -static-dir frontend/dist "${@:2}"
+    ./bin/noone-desktop -headless -workspace "$1" -static-dir frontend/dist "${@:2}"
 
 # 检查 mygo 桌面开发环境
 [group('dev')]
@@ -40,7 +40,7 @@ build *args:
 build-bin *args:
     CGO_ENABLED=0 go build "$@" -o bin/noone-desktop ./cmd/noone-desktop
 
-# 构建前端静态资源（tsc -b && vite build）
+# 构建前端静态资源（TypeScript、Vite 与 500 kB chunk 体积预算）
 [group('build')]
 frontend-build:
     pnpm --dir frontend build

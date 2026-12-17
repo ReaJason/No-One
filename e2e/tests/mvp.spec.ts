@@ -144,7 +144,6 @@ test.beforeEach(async () => {
       '-workspace', workspaceDir,
       '-http-addr', `127.0.0.1:${E2E_PORT}`,
       '-mcp-addr', `127.0.0.1:${E2E_MCP_PORT}`,
-      '-secret-mode', 'file',
     ],
     { cwd: REPO_ROOT, stdio: 'pipe' }
   );
@@ -568,9 +567,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   const rotateKeyData = (await rotateKeyResp.json()) as { token: string };
   expect(rotateKeyData.token.startsWith('noone_')).toBeTruthy();
   await expect(page.getByTestId('mcp-token-card')).toBeVisible();
-  await expect(page.getByTestId('mcp-created-token')).toHaveCount(0);
-  await expect(page.getByTestId('mcp-token-masked')).toBeVisible();
-  await expect(page.getByTestId('mcp-setup-preview')).not.toContainText(rotateKeyData.token);
+  await expect(page.getByTestId('mcp-token-value')).toContainText(rotateKeyData.token);
+  await expect(page.getByTestId('mcp-setup-preview')).toContainText(rotateKeyData.token);
   await expect(page.getByTestId('mcp-key-status')).toHaveText('Active');
 
   // By default, newly registered sites have no plugin permissions
@@ -610,11 +608,15 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await page.getByTestId('mcp-key-toggle-btn').click();
   await expect(page.getByTestId('mcp-key-status')).toHaveText('Active');
 
-  // 5. Local Data & Activity GUI: export DB with VACUUM INTO & verify activity table
+  // 5. Settings Workspace & Audit Log GUI: export DB with VACUUM INTO in Settings & verify activity table
+  await page.getByTestId('nav-settings').click();
+  await expect(page.getByTestId('settings-view')).toBeVisible();
+  await page.getByTestId('settings-tab-workspace').click();
+  await expect(page.getByTestId('settings-pane-workspace')).toBeVisible();
+  await page.getByTestId('settings-export-db-btn').click();
+  await expect(page.getByTestId('toast-container')).toContainText('Full SQLite VACUUM INTO snapshot including sites, credentials, and history');
   await page.getByTestId('nav-local').click();
   await expect(page.getByTestId('local-data-view')).toBeVisible();
-  await page.getByTestId('export-db-btn').click();
-  await expect(page.getByTestId('toast-container')).toContainText('Excludes site PSKs');
   await expect(page.getByTestId('activity-table')).toContainText('workspace.export_db');
 
   // 6. Endpoint rebind state transition (credential_unbound -> confirm -> re-enabled) via Settings modal & Archive site
@@ -637,12 +639,12 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await nodeRebindPage.getByTestId('confirm-credential-btn').click();
   await expect(nodeRebindPage.getByTestId('unbound-credential-banner')).toBeHidden();
   await expect(nodeRebindPage.getByTestId('site-nav-files')).toBeEnabled();
-  // Verify SOCKS5 proxy configuration & credential redaction on Node.js site before archiving
+  // Verify SOCKS5 proxy configuration & full plaintext display on Node.js site before archiving
   await nodeRebindPage.getByTestId('site-settings-btn').click();
   await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
   await nodeRebindPage.getByTestId('create-site-proxy').fill('socks5://ops:supersecret@127.0.0.1:1080');
   await nodeRebindPage.getByTestId('create-site-submit').click();
-  await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText('socks5://127.0.0.1:1080');
+  await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText('socks5://ops:supersecret@127.0.0.1:1080');
   await expect(page.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
   await nodeRebindPage.close();
 
@@ -739,11 +741,11 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   expect(previewData.draft_id).toMatch(/^draft_/);
   expect(previewData.psk_hex).toBeUndefined();
   expect(previewData.script.filename).toBe('noone.php');
-  expect(previewData.script.preview_content).toContain('<SITE_PSK_REDACTED>');
+  expect(previewData.script.content).toMatch(/[0-9a-f]{64}/);
   await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
   await page.getByTestId('wizard-tab-script').click();
   await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<?php');
-  await expect(page.getByTestId('wizard-panel-deploy')).toContainText('Inline site PSK is redacted in preview');
+  await expect(page.getByTestId('wizard-inline-script-preview')).not.toContainText('<SITE_PSK_REDACTED>');
   await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
   // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!

@@ -127,4 +127,6 @@ type Status struct {
 	Reason          string               `json:"reason,omitempty"`
 	Packers         []PackerCategory     `json:"packers,omitempty"`
 	Servers         []ServerCatalogEntry `json:"servers,omitempty"`
+	PackersError    string               `json:"packers_error,omitempty"`
+	ServersError    string               `json:"servers_error,omitempty"`
 }

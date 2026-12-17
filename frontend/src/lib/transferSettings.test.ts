@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   DEFAULT_TRANSFER_SETTINGS,
   chunkSizeBytesFromKiB,
+  clampChunkMaxRetries,
   clampChunkSizeKiB,
   effectiveChecksumAlgorithm,
   estimateEtaSeconds,
@@ -49,22 +50,33 @@ test('resolves effective checksum algorithm according to verifyChecksum toggle',
   );
 });
 
+test('clamps chunk max retries to valid range [0, 10]', () => {
+  assert.equal(clampChunkMaxRetries(-3), 0);
+  assert.equal(clampChunkMaxRetries(0), 0);
+  assert.equal(clampChunkMaxRetries(5), 5);
+  assert.equal(clampChunkMaxRetries(99), 10);
+  assert.equal(clampChunkMaxRetries(Number.NaN), 3);
+});
+
 test('normalizes partial or malformed stored settings safely', () => {
   assert.deepEqual(normalizeTransferSettings(null), DEFAULT_TRANSFER_SETTINGS);
   assert.deepEqual(
     normalizeTransferSettings({
       chunkSizeKiB: 9999,
+      chunkMaxRetries: 42,
       verifyChecksum: false,
       checksumAlgorithm: 'md5',
     }),
     {
       chunkSizeKiB: 1024,
+      chunkMaxRetries: 10,
       verifyChecksum: false,
       checksumAlgorithm: 'md5',
       createParents: true,
       autoSaveBrowserDownloads: true,
     }
   );
+  assert.equal(normalizeTransferSettings({ chunkMaxRetries: 0 }).chunkMaxRetries, 0);
 });
 
 test('formats chunk sizes, speeds, and ETA cleanly', () => {

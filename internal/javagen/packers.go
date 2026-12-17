@@ -62,7 +62,7 @@ func (r *Runner) PackerCatalog(ctx context.Context) ([]PackerCategory, error) {
 }
 
 func (r *Runner) readPackerCatalog(ctx context.Context, javaBin, jarPath string) ([]PackerCategory, error) {
-	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli packer catalog", maxPackerCatalogBytes, nil, "", packerCatalogFlag)
+	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli packer catalog", maxPackerCatalogBytes, nil, packerCatalogFlag)
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,19 @@ export function isWindowsPath(rawPath?: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(rawPath) || /^[A-Za-z]:$/.test(rawPath);
 }
 
+function collapseDotSegments(segments: string[]): string[] {
+  const stack: string[] = [];
+  for (const segment of segments) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      stack.pop();
+      continue;
+    }
+    stack.push(segment);
+  }
+  return stack;
+}
+
 export function normalizeRemotePath(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (!trimmed) return '/';
@@ -19,12 +32,25 @@ export function normalizeRemotePath(rawPath: string): string {
     const driveMatch = unified.match(/^([A-Za-z]:)(.*)$/);
     if (!driveMatch) return unified;
     const drive = driveMatch[1].toUpperCase();
-    const rest = (driveMatch[2] || '').replace(/^\\+/, '').replace(/\\+$/, '');
-    return rest ? `${drive}\\${rest}` : `${drive}\\`;
+    const parts = collapseDotSegments((driveMatch[2] || '').split('\\'));
+    return parts.length > 0 ? `${drive}\\${parts.join('\\')}` : `${drive}\\`;
   }
   const unified = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/');
   if (unified === '/') return '/';
-  return unified.replace(/\/+$/, '') || '/';
+  const parts = collapseDotSegments(unified.split('/'));
+  return parts.length > 0 ? `/${parts.join('/')}` : '/';
+}
+
+export function remotePathKey(rawPath: string): string {
+  const norm = normalizeRemotePath(rawPath);
+  return isWindowsPath(norm) ? norm.toLowerCase() : norm;
+}
+
+export function isSameRemotePath(a?: string | null, b?: string | null): boolean {
+  const left = a?.trim();
+  const right = b?.trim();
+  if (!left || !right) return false;
+  return remotePathKey(left) === remotePathKey(right);
 }
 
 export function getRootPath(rawPath: string): string {

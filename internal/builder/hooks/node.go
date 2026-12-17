@@ -348,8 +348,65 @@ server.on('request',nnWrap(next,previous,server));return server;
 
 	return &BuildResult{
 		Runtime: "nodejs", Profile: profile, Filename: filename, ContentType: "text/javascript; charset=utf-8", Content: content,
-		DeployGuide:   "### Node.js (16+) Deployment Guide\n1. Register the generated middleware in the application entry point.\n2. Configure the endpoint URL and connection contract in NoOne Control.",
+		DeployGuide:   buildNodeDeployGuide(esm, filename),
 		RollbackGuide: "### Node.js Rollback Guide\n1. Remove the middleware registration and generated file, then restart the application.",
 		SHA256:        SHA256HexString(content),
 	}
+}
+
+func buildNodeDeployGuide(esm bool, filename string) string {
+	importLine := fmt.Sprintf("const noone = require('./%s');", filename)
+	httpImport := "const http = require('node:http');"
+	expressImport := "const express = require('express');"
+	koaImport := "const Koa = require('koa');"
+	startCmd := "node server.js"
+	if esm {
+		importLine = fmt.Sprintf("import noone from './%s';", filename)
+		httpImport = "import http from 'node:http';"
+		expressImport = "import express from 'express';"
+		koaImport = "import Koa from 'koa';"
+		startCmd = "node server.mjs"
+	}
+	return fmt.Sprintf(`### Node.js (16+) Deployment Guide
+1. Save the generated file as `+"`./%s`"+` in your application root directory.
+2. Register the middleware in your entry point:
+
+#### Native `+"`node:http`"+`
+`+"```js"+`
+%s
+%s
+
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+});
+noone.install(server);
+server.listen(3000, '127.0.0.1');
+`+"```"+`
+
+#### Express
+`+"```js"+`
+%s
+%s
+
+const app = express();
+app.use(noone);
+const server = app.listen(3000, '127.0.0.1');
+noone.install(server);
+`+"```"+`
+
+#### Koa
+`+"```js"+`
+%s
+%s
+%s
+
+const app = new Koa();
+const server = http.createServer(app.callback());
+noone.install(server);
+server.listen(3000, '127.0.0.1');
+`+"```"+`
+
+3. Start the server (e.g. `+"`%s`"+`) and configure the Endpoint URL in NoOne Control (e.g. `+"`http://127.0.0.1:3000/`"+` or your mounted route path).`,
+		filename, httpImport, importLine, expressImport, importLine, httpImport, koaImport, importLine, startCmd)
 }

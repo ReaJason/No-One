@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"noone/internal/cmdexec"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
+	"noone/internal/httprepeater"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -79,6 +82,9 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("sys_proc_net", func(t *testing.T) {
 		assertJavaMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target.targetJDK >= 7)
+	})
+	t.Run("net_http_repeater", func(t *testing.T) {
+		assertJavaMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, ctr.contextPath, target.expectedPluginVariants[assets.PluginIDHttpRepeater])
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
@@ -853,6 +859,140 @@ func assertJavaMatrixProcNetAllModes(
 	}
 }
 
+func assertJavaMatrixHTTPRepeaterAllActions(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	contextPath string,
+	wantVariant string,
+) {
+	t.Helper()
+	wantBackend := "socket"
+	if wantVariant == "java8-universal" {
+		wantBackend = "socket_j8"
+	}
+	baseURL := "http://127.0.0.1:8080" + contextPath
+	businessURL := baseURL + "/" + javaMatrixBusinessName
+
+	// 1. GET with enabled/disabled query params, custom headers, and Bearer auth
+	getRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method: "GET",
+		URL:    businessURL,
+		QueryParams: []httprepeater.KeyValue{
+			{Key: "active", Value: "yes", Enabled: true},
+			{Key: "ignored", Value: "no", Enabled: false},
+		},
+		Headers: []httprepeater.KeyValue{
+			{Key: "X-NoOne-Probe", Value: "java-matrix", Enabled: true},
+			{Key: "X-Disabled", Value: "skip", Enabled: false},
+		},
+		Auth: httprepeater.AuthConfig{
+			Type:  "bearer",
+			Token: "java-repeater-token",
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(GET): %v", err)
+	}
+	if getRes.StatusCode != http.StatusOK || getRes.Backend != wantBackend {
+		t.Fatalf("SendHTTPRequest(GET) status=%d backend=%q, want 200/%q", getRes.StatusCode, getRes.Backend, wantBackend)
+	}
+	if !strings.Contains(getRes.BodyText, `"business_ok":true`) || len(getRes.Headers) == 0 {
+		t.Fatalf("SendHTTPRequest(GET) unexpected response: body=%q headers=%d", getRes.BodyText, len(getRes.Headers))
+	}
+	if !strings.Contains(getRes.RawRequest, "active=yes") || strings.Contains(getRes.RawRequest, "ignored=no") ||
+		!strings.Contains(getRes.RawRequest, "X-NoOne-Probe: java-matrix") ||
+		!strings.Contains(getRes.RawRequest, "Authorization: Bearer java-repeater-token") ||
+		!strings.Contains(getRes.RawResponse, "HTTP/1.") {
+		t.Fatalf("SendHTTPRequest(GET) raw transcript mismatch:\nREQ:\n%s\nRESP:\n%s", getRes.RawRequest, getRes.RawResponse)
+	}
+
+	// 2. POST with JSON body
+	postJSON, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "POST",
+		URL:          businessURL,
+		BodyType:     "json",
+		BodyText:     `{"probe":"java-repeater"}`,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(POST json): %v", err)
+	}
+	if postJSON.StatusCode != http.StatusOK || !strings.Contains(postJSON.BodyText, `"business_ok":true`) || !strings.Contains(postJSON.RawRequest, "application/json") {
+		t.Fatalf("SendHTTPRequest(POST json) unexpected response: status=%d body=%q", postJSON.StatusCode, postJSON.BodyText)
+	}
+
+	// 3. POST with multipart/form-data (text + base64 file)
+	postForm, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:   "POST",
+		URL:      businessURL,
+		BodyType: "form_data",
+		FormData: []httprepeater.FormDataItem{
+			{Key: "field", Type: "text", Value: "ok", Enabled: true},
+			{Key: "upload", Type: "file", FileName: "probe.txt", ContentType: "text/plain", ContentBase64: base64.StdEncoding.EncodeToString([]byte("java-file-data")), Enabled: true},
+		},
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(POST form_data): %v", err)
+	}
+	if postForm.StatusCode != http.StatusOK || !strings.Contains(postForm.RawRequest, "multipart/form-data") {
+		t.Fatalf("SendHTTPRequest(POST form_data) unexpected response: status=%d", postForm.StatusCode)
+	}
+
+	// 4. HEAD returns status 200 with empty body
+	headRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "HEAD",
+		URL:          businessURL,
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(HEAD): %v", err)
+	}
+	if headRes.StatusCode != http.StatusOK || headRes.BodySize != 0 {
+		t.Fatalf("SendHTTPRequest(HEAD) status=%d body_size=%d, want 200/0", headRes.StatusCode, headRes.BodySize)
+	}
+
+	// 5. Nonexistent route returns 404 (not transport error)
+	notFoundRes, err := env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          baseURL + "/noone-repeater-missing-404.jsp",
+		TimeoutMS:    5000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	if err != nil {
+		t.Fatalf("SendHTTPRequest(404): %v", err)
+	}
+	if notFoundRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("SendHTTPRequest(404) status=%d, want 404", notFoundRes.StatusCode)
+	}
+
+	// 6. Unreachable local port maps to structured httprepeater.Error
+	_, err = env.svc.SendHTTPRequest(ctx, actor, siteID, httprepeater.SendRequest{
+		Method:       "GET",
+		URL:          "http://127.0.0.1:1/",
+		TimeoutMS:    2000,
+		InsecureTLS:  new(false),
+		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
+	})
+	var repErr *httprepeater.Error
+	if !errors.As(err, &repErr) || repErr.Code == "" {
+		t.Fatalf("SendHTTPRequest(closed port) got %v, want *httprepeater.Error", err)
+	}
+}
+
 func assertJavaMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -863,7 +1003,7 @@ func assertJavaMatrixPluginLifecycle(
 ) {
 	t.Helper()
 
-	// All 5 builtin plugins should be cached on the remote connector after running the full suite.
+	// All 6 builtin plugins should be cached on the remote connector after running the full suite.
 	listResp, err := env.svc.ListSitePlugins(ctx, actor, siteID)
 	if err != nil {
 		t.Fatalf("ListSitePlugins(after suite): %v", err)
@@ -878,6 +1018,7 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDCmdExec,
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
+		assets.PluginIDHttpRepeater,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

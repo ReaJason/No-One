@@ -10,59 +10,13 @@ import (
 	"testing"
 )
 
-func TestRedactSensitiveValues(t *testing.T) {
-	cases := []struct {
-		name   string
-		in     string
-		secret string
-	}{
-		{
-			name:   "bearer token",
-			in:     "auth failed: Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-			secret: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-		},
-		{
-			name:   "noone mcp key",
-			in:     "rejected key noone_abc123456789xyz from client",
-			secret: "noone_abc123456789xyz",
-		},
-		{
-			name:   "session header",
-			in:     "header X-NoOne-Token: deadbeefcafebabe0011223344556677",
-			secret: "deadbeefcafebabe0011223344556677",
-		},
-		{
-			name:   "psk_hex json field",
-			in:     `{"psk_hex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`,
-			secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		},
-		{
-			name:   "proxy url userinfo",
-			in:     "dial proxy socks5://admin:Sup3rS3cret!@127.0.0.1:1080 failed",
-			secret: "Sup3rS3cret!",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out := Redact(tc.in)
-			if strings.Contains(out, tc.secret) {
-				t.Fatalf("Redact leaked %q in %q", tc.secret, out)
-			}
-			if !strings.Contains(out, "[REDACTED]") {
-				t.Fatalf("expected [REDACTED] marker in %q", out)
-			}
-		})
-	}
-}
-
-func TestRotationRedactionAndUncleanExitDetection(t *testing.T) {
+func TestRotationVerbatimLoggingAndUncleanExitDetection(t *testing.T) {
 	ws := t.TempDir()
 	var stderrBuf bytes.Buffer
 
-	// 1. First session writes redacted data and triggers size rotation.
+	// 1. First session writes raw log data verbatim and triggers size rotation.
 	l1, err := Install(ws, Options{
-		MaxBytes:     200,
+		MaxBytes:     260,
 		AlsoStderr:   true,
 		CaptureCrash: false,
 		Stderr:       &stderrBuf,
@@ -75,12 +29,12 @@ func TestRotationRedactionAndUncleanExitDetection(t *testing.T) {
 	}
 
 	log.Printf("startup token=noone_supersecretvalue12345 proxy=http://alice:hunter2@127.0.0.1:8080")
-	// Trigger rotation with several lines exceeding 200 bytes.
-	for i := range 6 {
+	// Trigger a single rotation exceeding 260 bytes while preserving the startup line in app.old.log.
+	for i := range 3 {
 		log.Printf("line-%d payload=%s", i, strings.Repeat("x", 45))
 	}
 
-	// Verify both active and rotated files exist with 0600 permissions and no leaked secrets.
+	// Verify both active and rotated files exist with 0600 permissions and preserve full plaintext.
 	curBytes, err := os.ReadFile(l1.LogPath())
 	if err != nil {
 		t.Fatalf("read app.log: %v", err)
@@ -89,10 +43,13 @@ func TestRotationRedactionAndUncleanExitDetection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read app.old.log: %v", err)
 	}
-	combined := string(oldBytes) + string(curBytes) + stderrBuf.String()
-	for _, secret := range []string{"noone_supersecretvalue12345", "hunter2"} {
-		if strings.Contains(combined, secret) {
-			t.Fatalf("secret %q leaked into logs/stderr", secret)
+	combined := string(oldBytes) + string(curBytes)
+	for _, token := range []string{"noone_supersecretvalue12345", "http://alice:hunter2@127.0.0.1:8080"} {
+		if !strings.Contains(combined, token) {
+			t.Fatalf("expected verbatim value %q in log files, got:\n%s", token, combined)
+		}
+		if !strings.Contains(stderrBuf.String(), token) {
+			t.Fatalf("expected verbatim value %q in stderr, got:\n%s", token, stderrBuf.String())
 		}
 	}
 	if st, err := os.Stat(l1.LogPath()); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {

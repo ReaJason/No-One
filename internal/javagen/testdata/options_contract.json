@@ -1,0 +1,108 @@
+{
+  "cases": [
+    {
+      "name": "tomcat_filter_with_header_gate_valid",
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": { "mode": "header", "name": "X-NoOne-Gate", "value": "sync" },
+      "expect_valid": true,
+      "want_packer": "ClassLoaderJSP"
+    },
+    {
+      "name": "tomcat_jakarta_filter_default_base64_valid",
+      "container": "tomcat",
+      "component": "jakarta_filter",
+      "target_jdk": 17,
+      "packer": "base64",
+      "url_pattern": "/*",
+      "traffic_match": { "mode": "header", "name": "X-NoOne-Gate", "value": "sync" },
+      "expect_valid": true,
+      "want_packer": "DefaultBase64"
+    },
+    {
+      "name": "tomcat_filter_none_gate_rejected",
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": { "mode": "none" },
+      "expect_valid": false
+    },
+    {
+      "name": "tomcat_jakarta_filter_none_gate_rejected",
+      "container": "tomcat",
+      "component": "jakarta_filter",
+      "target_jdk": 17,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": { "mode": "none" },
+      "expect_valid": false
+    },
+    {
+      "name": "jetty_valve_incompatible_rejected",
+      "container": "jetty",
+      "component": "valve",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": { "mode": "header", "name": "X-Gate", "value": "1" },
+      "expect_valid": false
+    },
+    {
+      "name": "jetty_jakarta_valve_incompatible_rejected",
+      "container": "jetty",
+      "component": "jakarta_valve",
+      "target_jdk": 17,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": { "mode": "header", "name": "X-Gate", "value": "1" },
+      "expect_valid": false
+    },
+    {
+      "name": "standalone_servlet_requires_url_pattern_rejected",
+      "container": "tomcat",
+      "component": "servlet",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "",
+      "traffic_match": { "mode": "none" },
+      "expect_valid": false
+    },
+    {
+      "name": "standalone_jakarta_servlet_with_url_and_none_gate_valid",
+      "container": "tomcat",
+      "component": "jakarta_servlet",
+      "target_jdk": 17,
+      "packer": "class",
+      "url_pattern": "/noone-servlet",
+      "traffic_match": { "mode": "none" },
+      "expect_valid": true,
+      "want_packer": "class"
+    },
+    {
+      "name": "raw_websocket_with_url_valid",
+      "container": "tomcat",
+      "component": "raw_websocket",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/ws",
+      "traffic_match": { "mode": "header", "name": "X-NoOne-Gate", "value": "sync" },
+      "expect_valid": true,
+      "want_packer": "class"
+    },
+    {
+      "name": "jakarta_raw_websocket_none_gate_rejected",
+      "container": "tomcat",
+      "component": "jakarta_raw_websocket",
+      "target_jdk": 17,
+      "packer": "class",
+      "url_pattern": "/ws",
+      "traffic_match": { "mode": "none" },
+      "expect_valid": false
+    }
+  ]
+}

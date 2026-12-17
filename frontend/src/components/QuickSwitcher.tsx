@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Activity01Icon,
   ArrowUpRight01Icon,
+  Audit02Icon,
   CommandLineIcon,
-  Database01Icon,
   Folder01Icon,
   Home01Icon,
   McpServerIcon,
@@ -18,7 +18,7 @@ import type { HubTab } from '@/App';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { flattenGroupOptions, getGroupPathLabel } from '@/lib/siteGroups';
+import { buildGroupPathMap, flattenGroupOptions } from '@/lib/siteGroups';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { TooltipGroup, TooltipGroupStrip, TooltipLabel } from '@/components/ui/tooltip';
@@ -50,6 +50,7 @@ export const QuickSwitcher: React.FC<Props> = ({
   const defaultGroupLabel = t('groups.default_name');
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -62,13 +63,10 @@ export const QuickSwitcher: React.FC<Props> = ({
     setActiveIndex(0);
   }, [query]);
 
-  const groupPathById = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const g of groups) {
-      m.set(g.id, getGroupPathLabel(groups, g.id, defaultGroupLabel));
-    }
-    return m;
-  }, [groups, defaultGroupLabel]);
+  const groupPathById = useMemo(
+    () => buildGroupPathMap(groups, defaultGroupLabel),
+    [groups, defaultGroupLabel]
+  );
 
   const filteredSites = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -104,7 +102,7 @@ export const QuickSwitcher: React.FC<Props> = ({
       { id: 'home', label: t('nav.home'), icon: Home01Icon },
       { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: SlidersHorizontalIcon },
       { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
-      { id: 'local', label: t('nav.local_data'), icon: Database01Icon },
+      { id: 'local', label: t('nav.local_data'), icon: Audit02Icon },
       { id: 'settings', label: t('nav.settings'), icon: Settings01Icon },
     ],
     [t]
@@ -116,59 +114,50 @@ export const QuickSwitcher: React.FC<Props> = ({
     return navItems.filter((n) => n.label.toLowerCase().includes(q));
   }, [navItems, query]);
 
-  const flatActions = useMemo(() => {
-    const out: Array<{ key: string; run: () => void }> = [];
-    for (const st of filteredSites) {
-      out.push({
-        key: `site:${st.id}`,
-        run: () => {
-          onOpenChange(false);
-          onEnterSite(st);
-        },
-      });
-    }
-    for (const g of filteredGroups) {
-      out.push({
-        key: `group:${g.id}`,
-        run: () => {
-          onOpenChange(false);
-          onSelectGroup(g.id);
-        },
-      });
-    }
-    for (const item of filteredNav) {
-      out.push({
-        key: `nav:${item.id}`,
-        run: () => {
-          onOpenChange(false);
-          onSwitchHubTab(item.id);
-        },
-      });
-    }
-    return out;
-  }, [
-    filteredSites,
-    filteredGroups,
-    filteredNav,
-    onOpenChange,
-    onEnterSite,
-    onSelectGroup,
-    onSwitchHubTab,
-  ]);
+  const selectSite = (site: Site, tab?: SiteTab) => {
+    onOpenChange(false);
+    onEnterSite(site, tab);
+  };
 
-  const activeKey = flatActions[activeIndex]?.key ?? '';
+  const selectGroup = (groupId: string) => {
+    onOpenChange(false);
+    onSelectGroup(groupId);
+  };
+
+  const selectNav = (tab: HubTab) => {
+    onOpenChange(false);
+    onSwitchHubTab(tab);
+  };
+
+  const flatActions: Array<{ key: string; run: () => void }> = [
+    ...filteredSites.map((st) => ({ key: `site:${st.id}`, run: () => selectSite(st) })),
+    ...filteredGroups.map((g) => ({ key: `group:${g.id}`, run: () => selectGroup(g.id) })),
+    ...filteredNav.map((item) => ({ key: `nav:${item.id}`, run: () => selectNav(item.id) })),
+  ];
+
+  const safeActiveIndex =
+    flatActions.length > 0 ? Math.min(activeIndex, flatActions.length - 1) : 0;
+  const activeKey = flatActions[safeActiveIndex]?.key ?? '';
+  const activeOptionId = activeKey ? `quick-switcher-option-${activeKey}` : undefined;
+
+  useEffect(() => {
+    if (!open || !activeKey || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>('[data-quick-active="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeKey]);
 
   function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing || e.key === 'Process') return;
     if (flatActions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % flatActions.length);
+      setActiveIndex((safeActiveIndex + 1) % flatActions.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + flatActions.length) % flatActions.length);
+      setActiveIndex((safeActiveIndex - 1 + flatActions.length) % flatActions.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      flatActions[activeIndex]?.run();
+      flatActions[safeActiveIndex]?.run();
     }
   }
 
@@ -185,6 +174,11 @@ export const QuickSwitcher: React.FC<Props> = ({
           </InputGroupAddon>
           <InputGroupInput
             autoFocus
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls="quick-switcher-listbox"
+            aria-activedescendant={activeOptionId}
             placeholder={t('quick.placeholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -193,7 +187,12 @@ export const QuickSwitcher: React.FC<Props> = ({
           />
         </InputGroup>
 
-        <div className="flex max-h-80 flex-col gap-4 overflow-y-auto pr-1">
+        <div
+          ref={listRef}
+          id="quick-switcher-listbox"
+          role="listbox"
+          className="flex max-h-80 flex-col gap-4 overflow-y-auto pr-1"
+        >
           {filteredSites.length > 0 && (
             <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-1">
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
@@ -209,21 +208,24 @@ export const QuickSwitcher: React.FC<Props> = ({
                 const groupLabel =
                   groupPathById.get(st.group_id) ||
                   (st.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name);
+                const itemKey = `site:${st.id}`;
+                const isActive = activeKey === itemKey;
                 return (
                   <div
                     key={st.id}
+                    id={`quick-switcher-option-${itemKey}`}
+                    role="option"
+                    aria-selected={isActive}
+                    data-quick-active={isActive ? 'true' : undefined}
                     className={cn(
                       'flex items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
-                      activeKey === `site:${st.id}` && 'bg-muted/80'
+                      isActive && 'bg-muted/80'
                     )}
                   >
                     <button
                       type="button"
                       className="flex min-w-0 flex-1 flex-col items-start text-left"
-                      onClick={() => {
-                        onOpenChange(false);
-                        onEnterSite(st);
-                      }}
+                      onClick={() => selectSite(st)}
                     >
                       <div className="flex items-center gap-2">
                         {isOpen && (
@@ -249,10 +251,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                           type="button"
                           aria-label={t('quick.open_diagnostics')}
                           className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                          onClick={() => {
-                            onOpenChange(false);
-                            onEnterSite(st, 'diagnostics');
-                          }}
+                          onClick={() => selectSite(st, 'diagnostics')}
                         >
                           <HugeiconsIcon
                             icon={Activity01Icon}
@@ -268,10 +267,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                               type="button"
                               aria-label={t('quick.open_files')}
                               className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                              onClick={() => {
-                                onOpenChange(false);
-                                onEnterSite(st, 'files');
-                              }}
+                              onClick={() => selectSite(st, 'files')}
                             >
                               <HugeiconsIcon
                                 icon={Folder01Icon}
@@ -285,10 +281,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                               type="button"
                               aria-label={t('quick.open_terminal')}
                               className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                              onClick={() => {
-                                onOpenChange(false);
-                                onEnterSite(st, 'terminal');
-                              }}
+                              onClick={() => selectSite(st, 'terminal')}
                             >
                               <HugeiconsIcon
                                 icon={CommandLineIcon}
@@ -305,10 +298,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                             type="button"
                             aria-label={t('quick.open_plugins')}
                             className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                            onClick={() => {
-                              onOpenChange(false);
-                              onEnterSite(st, 'plugins');
-                            }}
+                            onClick={() => selectSite(st, 'plugins')}
                           >
                             <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="size-3.5" />
                           </button>
@@ -326,34 +316,39 @@ export const QuickSwitcher: React.FC<Props> = ({
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.groups')}
               </div>
-              {filteredGroups.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={cn(
-                    'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
-                    activeKey === `group:${g.id}` && 'bg-muted/80'
-                  )}
-                  onClick={() => {
-                    onOpenChange(false);
-                    onSelectGroup(g.id);
-                  }}
-                >
-                  <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+              {filteredGroups.map((g) => {
+                const itemKey = `group:${g.id}`;
+                const isActive = activeKey === itemKey;
+                return (
+                  <button
+                    key={g.id}
+                    id={`quick-switcher-option-${itemKey}`}
+                    role="option"
+                    aria-selected={isActive}
+                    data-quick-active={isActive ? 'true' : undefined}
+                    type="button"
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
+                      isActive && 'bg-muted/80'
+                    )}
+                    onClick={() => selectGroup(g.id)}
+                  >
+                    <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                      <HugeiconsIcon
+                        icon={Folder01Icon}
+                        strokeWidth={2}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <span className="truncate">{g.pathLabel}</span>
+                    </span>
                     <HugeiconsIcon
-                      icon={Folder01Icon}
+                      icon={ArrowUpRight01Icon}
                       strokeWidth={2}
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
-                    <span className="truncate">{g.pathLabel}</span>
-                  </span>
-                  <HugeiconsIcon
-                    icon={ArrowUpRight01Icon}
-                    strokeWidth={2}
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -362,34 +357,39 @@ export const QuickSwitcher: React.FC<Props> = ({
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.views')}
               </div>
-              {filteredNav.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={cn(
-                    'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
-                    activeKey === `nav:${item.id}` && 'bg-muted/80'
-                  )}
-                  onClick={() => {
-                    onOpenChange(false);
-                    onSwitchHubTab(item.id);
-                  }}
-                >
-                  <span className="flex items-center gap-2 font-medium text-foreground">
+              {filteredNav.map((item) => {
+                const itemKey = `nav:${item.id}`;
+                const isActive = activeKey === itemKey;
+                return (
+                  <button
+                    key={item.id}
+                    id={`quick-switcher-option-${itemKey}`}
+                    role="option"
+                    aria-selected={isActive}
+                    data-quick-active={isActive ? 'true' : undefined}
+                    type="button"
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
+                      isActive && 'bg-muted/80'
+                    )}
+                    onClick={() => selectNav(item.id)}
+                  >
+                    <span className="flex items-center gap-2 font-medium text-foreground">
+                      <HugeiconsIcon
+                        icon={item.icon}
+                        strokeWidth={2}
+                        className="size-3.5 text-muted-foreground"
+                      />
+                      {item.label}
+                    </span>
                     <HugeiconsIcon
-                      icon={item.icon}
+                      icon={ArrowUpRight01Icon}
                       strokeWidth={2}
                       className="size-3.5 text-muted-foreground"
                     />
-                    {item.label}
-                  </span>
-                  <HugeiconsIcon
-                    icon={ArrowUpRight01Icon}
-                    strokeWidth={2}
-                    className="size-3.5 text-muted-foreground"
-                  />
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           )}
 

@@ -19,25 +19,28 @@ const (
 
 var (
 	java5PluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "java5-universal",
-		assets.PluginIDFsManager:   "java5-universal",
-		assets.PluginIDCmdExec:     "java5-universal",
-		assets.PluginIDPortScan:    "java5-universal",
-		assets.PluginIDProcNet:     "java5-universal",
+		assets.PluginIDDiagSysInfo:  "java5-universal",
+		assets.PluginIDFsManager:    "java5-universal",
+		assets.PluginIDCmdExec:      "java5-universal",
+		assets.PluginIDPortScan:     "java5-universal",
+		assets.PluginIDProcNet:      "java5-universal",
+		assets.PluginIDHttpRepeater: "java5-universal",
 	}
 	java8LinuxPluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "java5-universal",
-		assets.PluginIDFsManager:   "java8-unix",
-		assets.PluginIDCmdExec:     "java8-unix",
-		assets.PluginIDPortScan:    "java8-universal",
-		assets.PluginIDProcNet:     "java8-linux",
+		assets.PluginIDDiagSysInfo:  "java5-universal",
+		assets.PluginIDFsManager:    "java8-unix",
+		assets.PluginIDCmdExec:      "java8-unix",
+		assets.PluginIDPortScan:     "java5-universal",
+		assets.PluginIDProcNet:      "java8-linux",
+		assets.PluginIDHttpRepeater: "java8-universal",
 	}
 	java11LinuxPluginVariants = map[string]string{
-		assets.PluginIDDiagSysInfo: "java5-universal",
-		assets.PluginIDFsManager:   "java11-unix",
-		assets.PluginIDCmdExec:     "java11-unix",
-		assets.PluginIDPortScan:    "java11-universal",
-		assets.PluginIDProcNet:     "java11-linux",
+		assets.PluginIDDiagSysInfo:  "java5-universal",
+		assets.PluginIDFsManager:    "java8-unix",
+		assets.PluginIDCmdExec:      "java11-unix",
+		assets.PluginIDPortScan:     "java5-universal",
+		assets.PluginIDProcNet:      "java11-linux",
+		assets.PluginIDHttpRepeater: "java8-universal",
 	}
 )
 

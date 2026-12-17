@@ -39,6 +39,7 @@ public sealed class NoOnePlugin
             {
                 if (pair.Key == "exit_code" || pair.Key == "duration_ms") nestedOutput[pair.Key] = ToLong(pair.Value);
                 else if (pair.Key == "truncated") nestedOutput[pair.Key] = Encoding.UTF8.GetString(pair.Value) == "1";
+                else if (pair.Key == "stdout" || pair.Key == "stderr") nestedOutput[pair.Key] = pair.Value;
                 else nestedOutput[pair.Key] = Encoding.UTF8.GetString(pair.Value);
             }
             return true;

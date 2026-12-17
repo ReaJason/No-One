@@ -221,6 +221,8 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   const [dialogDesc, setDialogDesc] = useState('');
   const [dialogProtocol, setDialogProtocol] = useState<TrafficProfileProtocol>('http');
   const [cloneSource, setCloneSource] = useState<TrafficProfile | null>(null);
+  const [dialogError, setDialogError] = useState('');
+  const dialogErrorRef = useRef<HTMLDivElement | null>(null);
 
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<TrafficProfile | null>(null);
@@ -474,6 +476,10 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
         sample: previewSample,
       });
       setPreview(res);
+      pushToast(
+        t('tp.toast_preview_ready', { hash: shortContractHash(res.contract_hash) }),
+        'success'
+      );
     } catch (err) {
       setError(formatErrorHint(err));
     } finally {
@@ -517,6 +523,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     setDialogName('');
     setDialogDesc('');
     setDialogProtocol(categoryFilter === 'ws-channel' ? 'ws' : 'http');
+    setDialogError('');
   }
 
   function openCloneDialog(source: TrafficProfile) {
@@ -525,13 +532,14 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     setDialogName(suggestCloneName(source.name, locale));
     setDialogDesc(source.description || '');
     setDialogProtocol(effectiveTrafficProtocol(source));
+    setDialogError('');
   }
 
   async function handleNameDialogSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!dialogName.trim()) return;
     setSavingAction('create-dialog');
-    setError('');
+    setDialogError('');
     try {
       const payload =
         nameDialogMode === 'clone' && cloneSource
@@ -543,9 +551,11 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       setSelectedId(created.id);
       loadEditorFromProfile(created);
       setNameDialogMode('none');
+      setDialogError('');
       pushToast(t('tp.toast_created', { name: created.name }), 'success');
     } catch (err) {
-      setError(formatErrorHint(err));
+      setDialogError(formatErrorHint(err));
+      requestAnimationFrame(() => dialogErrorRef.current?.focus());
     } finally {
       setSavingAction('none');
     }
@@ -1248,7 +1258,10 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       <Dialog
         open={nameDialogMode !== 'none'}
         onOpenChange={(open) => {
-          if (!open) setNameDialogMode('none');
+          if (!open) {
+            setNameDialogMode('none');
+            setDialogError('');
+          }
         }}
       >
         <DialogContent className="sm:max-w-md" data-testid="tp-library-name-dialog">
@@ -1260,6 +1273,18 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleNameDialogSubmit} className="flex flex-col gap-4">
+            {dialogError && (
+              <Alert
+                ref={dialogErrorRef}
+                variant="destructive"
+                role="alert"
+                tabIndex={-1}
+                data-testid="tp-library-dialog-error"
+              >
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4" />
+                <AlertDescription>{dialogError}</AlertDescription>
+              </Alert>
+            )}
             <FieldGroup className="gap-3">
               <Field>
                 <FieldLabel htmlFor="tp-dialog-name">{t('tp.profile_name')}</FieldLabel>

@@ -89,29 +89,57 @@ export const GroupModal: React.FC<Props> = ({
     }
     setSaving(true);
     setError('');
+    let savedGroup: SiteGroup;
+    const mode: 'create' | 'edit' = isEdit && editingGroup ? 'edit' : 'create';
     try {
-      if (isEdit && editingGroup) {
+      if (mode === 'edit' && editingGroup) {
         const res = await api.updateGroup(editingGroup.id, {
           name: trimmed,
           parent_id: parentId || null,
         });
-        onOpenChange(false);
-        await onSaved(res.group, 'edit');
-        pushToast(t('groups.toast_updated', { name: res.group.name }), 'success');
+        savedGroup = res.group;
       } else {
         const res = await api.createGroup({
           name: trimmed,
           parent_id: parentId || null,
         });
-        onOpenChange(false);
-        await onSaved(res.group, 'create');
-        pushToast(t('groups.toast_created', { name: res.group.name }), 'success');
+        savedGroup = res.group;
       }
     } catch (err) {
       setError(formatErrorHint(err));
-    } finally {
       setSaving(false);
+      return;
     }
+
+    onOpenChange(false);
+    setSaving(false);
+
+    const syncAfterSave = async () => {
+      try {
+        await onSaved(savedGroup, mode);
+        pushToast(
+          t(mode === 'edit' ? 'groups.toast_updated' : 'groups.toast_created', {
+            name: savedGroup.name,
+          }),
+          'success'
+        );
+      } catch (refreshErr) {
+        pushToast(
+          t('groups.toast_saved_refresh_failed', {
+            name: savedGroup.name,
+            reason: formatErrorHint(refreshErr),
+          }),
+          'error',
+          6500,
+          {
+            label: t('common.retry'),
+            onClick: syncAfterSave,
+          }
+        );
+      }
+    };
+
+    await syncAfterSave();
   }
 
   return (

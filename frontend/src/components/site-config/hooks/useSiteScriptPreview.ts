@@ -7,7 +7,7 @@ import {
   type KeyValueRow,
 } from '@/components/site-config/KeyValueListEditor';
 import { pushToast } from '@/components/ui/toast';
-import { copySensitiveText } from '@/lib/clipboard';
+import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import {
   deriveJavaTrafficMatchFromConnection,
@@ -521,7 +521,7 @@ export function useSiteScriptPreview({
 
   const handleCopyScript = useCallback(async () => {
     if (!script) return;
-    await copySensitiveText(script.content);
+    await copyText(script.content);
     setScriptExported(true);
     setRedeployRequiredFilename('');
     setRuntimeReexportNotice('');
