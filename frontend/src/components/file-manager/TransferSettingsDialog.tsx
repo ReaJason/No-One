@@ -10,7 +10,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
+import { isDefaultTransferSettings } from '@/lib/transferSettings';
 import type { FileTransferSettings } from '@/types';
 
 interface Props {
@@ -19,6 +21,7 @@ interface Props {
   settings: FileTransferSettings;
   onChange: (patch: Partial<FileTransferSettings>) => void;
   onReset: () => void;
+  activeCarrier?: string;
 }
 
 export const TransferSettingsDialog: React.FC<Props> = ({
@@ -27,8 +30,10 @@ export const TransferSettingsDialog: React.FC<Props> = ({
   settings,
   onChange,
   onReset,
+  activeCarrier,
 }) => {
   const { t } = useI18n();
+  const atDefaults = isDefaultTransferSettings(settings);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -37,14 +42,23 @@ export const TransferSettingsDialog: React.FC<Props> = ({
           <DialogTitle>{t('fm.transfer_settings_title')}</DialogTitle>
           <DialogDescription>{t('fm.transfer_settings_desc')}</DialogDescription>
         </DialogHeader>
-        <TransferSettingsFields settings={settings} onChange={onChange} idPrefix="fm-xfer" />
+        <TransferSettingsFields
+          settings={settings}
+          onChange={onChange}
+          idPrefix="fm-xfer"
+          activeCarrier={activeCarrier}
+        />
         <DialogFooter className="sm:justify-between">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             data-testid="fm-xfer-reset-btn"
-            onClick={onReset}
+            disabled={atDefaults}
+            onClick={() => {
+              onReset();
+              pushToast(t('xfer.toast_settings_reset'), 'info');
+            }}
           >
             {t('xfer.settings_reset')}
           </Button>

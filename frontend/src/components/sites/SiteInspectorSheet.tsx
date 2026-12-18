@@ -189,7 +189,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
         >
           {/* Status & Primary Entry */}
           <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/20 p-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {renderStatusBadge(site, t)}
                 {rttMs !== undefined && site.status === 'connected' && (
@@ -199,10 +199,11 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="xs"
                   variant="outline"
+                  className="whitespace-nowrap"
                   data-testid="inspector-open-cached-btn"
                   onClick={() => onEnterSite(site, undefined, 'cached')}
                 >
@@ -212,6 +213,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 <Button
                   size="xs"
                   variant={isOpenWindow ? 'outline' : 'default'}
+                  className="whitespace-nowrap"
                   data-testid="inspector-enter-site-btn"
                   onClick={() => onEnterSite(site)}
                 >

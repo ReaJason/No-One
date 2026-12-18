@@ -33,10 +33,9 @@ import {
   TooltipLabel,
 } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
-import { checksumLabel } from '@/hooks/useSiteTransfers';
+import { formatTransferConfigSummary } from '@/hooks/useSiteTransfers';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { effectiveChecksumAlgorithm, formatChunkSize } from '@/lib/transferSettings';
 import type { FileTransferSettings, FsListResponse, RuntimeType } from '@/types';
 
 export interface BreadcrumbItem {
@@ -123,11 +122,27 @@ export const FileManagerToolbar: React.FC<Props> = ({
   const { t } = useI18n();
   const showRefreshSpin = useDelayedLoading(refreshing);
   const transferSummaryLabel = transferSettings
-    ? `${formatChunkSize(transferSettings.chunkSizeKiB * 1024)} · ${checksumLabel(
-        effectiveChecksumAlgorithm(transferSettings),
-        t
-      )}`
+    ? formatTransferConfigSummary(transferSettings, t)
     : '';
+  const transferTooltipParts: string[] = [];
+  if (activeTransferCount > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_active', { count: activeTransferCount }));
+  }
+  if (failedTransferCount > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_failed', { count: failedTransferCount }));
+  }
+  if (pendingExportCount > 0) {
+    transferTooltipParts.push(
+      t('fm.transfers_badge_pending_export', { count: pendingExportCount })
+    );
+  }
+  if (totalTransferCount > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_total', { count: totalTransferCount }));
+  }
+  const transfersTooltipText =
+    transferTooltipParts.length > 0
+      ? t('fm.transfers_summary_tooltip', { summary: transferTooltipParts.join(' · ') })
+      : t('fm.open_transfers_tooltip');
 
   return (
     <TooltipGroup side="bottom" sideOffset={4}>
@@ -253,6 +268,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                   size="sm"
                   variant={activeTransferCount > 0 ? 'secondary' : 'outline'}
                   data-testid="fs-open-transfers-btn"
+                  aria-label={transfersTooltipText}
                   disabled={Boolean(transfersDisabledReason)}
                   onClick={onOpenTransfers}
                 >
@@ -279,7 +295,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                             : 'secondary'
                       }
                       className={cn(
-                        'ml-1 h-4 px-2 font-mono text-[10px] tabular-nums',
+                        'ml-1 h-4 px-2 font-mono text-[11px] tabular-nums',
                         activeTransferCount === 0 &&
                           failedTransferCount === 0 &&
                           pendingExportCount > 0 &&
@@ -304,9 +320,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                   {transfersButton}
                 </DisabledTooltipWrapper>
               ) : (
-                <TooltipLabel content={t('fm.open_transfers_tooltip')}>
-                  {transfersButton}
-                </TooltipLabel>
+                <TooltipLabel content={transfersTooltipText}>{transfersButton}</TooltipLabel>
               );
             })()}
         </div>

@@ -22,6 +22,7 @@ import {
   chunkSizeBytesFromKiB,
   clampChunkMaxRetries,
   effectiveChecksumAlgorithm,
+  formatChunkSize,
   loadTransferSettings,
   normalizeTransferSettings,
   saveTransferSettings,
@@ -116,6 +117,20 @@ export function checksumLabel(algo: ChecksumAlgorithm, t: TranslateFn): string {
   if (algo === 'md5') return t('fm.checksum_md5');
   if (algo === 'sha256') return t('fm.checksum_sha256');
   return t('fm.checksum_none');
+}
+
+export function formatTransferConfigSummary(
+  settings: FileTransferSettings,
+  t: TranslateFn
+): string {
+  const retriesSummary =
+    settings.chunkMaxRetries > 0
+      ? t('xfer.config_retries_badge', { count: settings.chunkMaxRetries })
+      : t('xfer.config_retries_off');
+  return `${formatChunkSize(settings.chunkSizeKiB * 1024)} · ${checksumLabel(
+    effectiveChecksumAlgorithm(settings),
+    t
+  )} · ${retriesSummary}`;
 }
 
 function formatTaskErrorHint(
@@ -925,24 +940,46 @@ export function useSiteTransfers(
     }
   }, [refresh, siteId, t]);
 
-  return {
-    transfers,
-    summary,
-    loading,
-    initialLoading,
-    loadError,
-    retrying,
-    settings,
-    lastUploadCompletion,
-    updateSettings,
-    resetSettings,
-    refresh,
-    enqueueUploads,
-    enqueueDownload,
-    cancelTask,
-    retryTask,
-    deleteTask,
-    clearFinished,
-    exportArtifact,
-  };
+  return useMemo(
+    () => ({
+      transfers,
+      summary,
+      loading,
+      initialLoading,
+      loadError,
+      retrying,
+      settings,
+      lastUploadCompletion,
+      updateSettings,
+      resetSettings,
+      refresh,
+      enqueueUploads,
+      enqueueDownload,
+      cancelTask,
+      retryTask,
+      deleteTask,
+      clearFinished,
+      exportArtifact,
+    }),
+    [
+      cancelTask,
+      clearFinished,
+      deleteTask,
+      enqueueDownload,
+      enqueueUploads,
+      exportArtifact,
+      initialLoading,
+      lastUploadCompletion,
+      loadError,
+      loading,
+      refresh,
+      resetSettings,
+      retrying,
+      retryTask,
+      settings,
+      summary,
+      transfers,
+      updateSettings,
+    ]
+  );
 }

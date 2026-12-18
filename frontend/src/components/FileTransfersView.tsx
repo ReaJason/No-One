@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AlertCircleIcon,
   ArrowLeft01Icon,
+  ArrowRight01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   CloudDownloadIcon,
@@ -27,9 +28,11 @@ import {
   appendDirSeparator,
   fmtSize,
   getParentRemotePath,
+  getRemoteBaseName,
   joinRemotePath,
 } from '@/components/file-manager/pathUtils';
 import { TransferSettingsFields } from '@/components/file-manager/TransferSettingsFields';
+import { TransferTaskDetailRow } from '@/components/file-manager/TransferTaskDetailRow';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -71,6 +74,7 @@ import {
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import {
+  DisabledTooltipWrapper,
   TooltipGroup,
   TooltipGroupStrip,
   TooltipLabel,
@@ -79,18 +83,21 @@ import {
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import {
   checksumLabel,
+  formatTransferConfigSummary,
   type SiteTransfersController,
   type UploadConflict,
   type UploadQueueItem,
 } from '@/hooks/useSiteTransfers';
 import { copyText } from '@/lib/clipboard';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
+import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import {
-  effectiveChecksumAlgorithm,
   estimateEtaSeconds,
   formatChunkSize,
   formatEta,
+  formatTransferDuration,
   formatTransferSpeed,
+  isDefaultTransferSettings,
 } from '@/lib/transferSettings';
 import type { FileTransferTask, Site, TransferDestination } from '@/types';
 
@@ -106,6 +113,8 @@ interface Props {
   onReconnect?: () => void;
   reconnecting?: boolean;
 }
+
+type TransferSortMode = 'recent' | 'status' | 'name' | 'size';
 
 function packActions(
   first: EmptyAction | null,
@@ -128,6 +137,115 @@ function taskProgressPct(task: FileTransferTask): number {
   return 0;
 }
 
+function progressIndicatorTone(status: FileTransferTask['status']): string {
+  switch (status) {
+    case 'completed':
+      return 'bg-status-ok';
+    case 'failed':
+      return 'bg-destructive';
+    case 'canceled':
+      return 'bg-muted-foreground/45';
+    default:
+      return 'bg-primary';
+  }
+}
+
+function resolveTransferDisabledReason(
+  site: Site,
+  offlineCachedMode: boolean,
+  t: TranslateFn
+): string | undefined {
+  if (offlineCachedMode) return t('xfer.disabled_offline');
+  if (site.runtime === 'asp') return t('xfer.disabled_asp_unsupported');
+  if (site.status === 'pending_deploy') return t('xfer.disabled_pending_deploy');
+  if (!site.endpoint || !site.credential_bound) return t('xfer.disabled_not_ready');
+  return undefined;
+}
+
+function resolveDestinationMeta(
+  task: FileTransferTask,
+  t: TranslateFn
+): { label: string; tooltip?: string } {
+  if (task.direction === 'upload') {
+    return { label: t('xfer.dir_upload') };
+  }
+  if (task.destination === 'workspace') {
+    return {
+      label: t('xfer.dest_workspace'),
+      tooltip: t('xfer.dest_workspace_tooltip'),
+    };
+  }
+  if (task.local_path) {
+    return {
+      label: t('xfer.dest_local_file'),
+      tooltip: t('xfer.dest_local_file_tooltip'),
+    };
+  }
+  return {
+    label: t('xfer.dest_browser'),
+    tooltip: t('xfer.dest_browser_tooltip'),
+  };
+}
+
+function statusSortRank(status: FileTransferTask['status']): number {
+  switch (status) {
+    case 'failed':
+      return 0;
+    case 'running':
+      return 1;
+    case 'queued':
+      return 2;
+    case 'canceled':
+      return 3;
+    case 'completed':
+      return 4;
+  }
+}
+
+function taskTimestampMs(task: FileTransferTask): number {
+  const ts = task.updated_at || task.finished_at || task.created_at;
+  const ms = ts ? Date.parse(ts) : Number.NaN;
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function compareTransferTasks(
+  a: FileTransferTask,
+  b: FileTransferTask,
+  sortMode: TransferSortMode
+): number {
+  if (sortMode === 'status') {
+    const rankDiff = statusSortRank(a.status) - statusSortRank(b.status);
+    if (rankDiff !== 0) return rankDiff;
+    return taskTimestampMs(b) - taskTimestampMs(a);
+  }
+  if (sortMode === 'name') {
+    return a.file_name.localeCompare(b.file_name);
+  }
+  if (sortMode === 'size') {
+    const sizeDiff = (b.total_bytes || 0) - (a.total_bytes || 0);
+    if (sizeDiff !== 0) return sizeDiff;
+    return taskTimestampMs(b) - taskTimestampMs(a);
+  }
+  return taskTimestampMs(b) - taskTimestampMs(a);
+}
+
+function buildTaskErrorInlineText(task: FileTransferTask, fallbackSummary: string): string {
+  const code = (task.error_code || '').trim();
+  const msg = (task.error_message || '').trim();
+  if (code && msg) {
+    return msg.startsWith(code) ? msg : `${code}: ${msg}`;
+  }
+  if (msg) return msg;
+  if (code) return code;
+  return fallbackSummary;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
 export const FileTransfersView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
@@ -143,18 +261,24 @@ export const FileTransfersView: React.FC<Props> = ({
   const { t, locale } = useI18n();
   const [directionFilter, setDirectionFilter] = useState<'all' | 'upload' | 'download'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [sortMode, setSortMode] = useState<TransferSortMode>('recent');
   const [query, setQuery] = useState('');
-  const [settingsExpanded, setSettingsExpanded] = useState(true);
+  const [settingsExpanded, setSettingsExpanded] = useState(false);
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(() => new Set());
+  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
+  const [retryingFailedBatch, setRetryingFailedBatch] = useState(false);
 
   // Queue upload dialog state
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [uploadTargetDir, setUploadTargetDir] = useState('');
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadRejectedNames, setUploadRejectedNames] = useState<string[]>([]);
-  const [uploadOverwrite, setUploadOverwrite] = useState(true);
+  const [uploadOverwrite, setUploadOverwrite] = useState(false);
   const [submittingUpload, setSubmittingUpload] = useState(false);
   const [uploadConflict, setUploadConflict] = useState<UploadConflict | null>(null);
+  const conflictHandledRef = useRef(false);
   const dialogUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Queue download dialog state
   const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
@@ -167,25 +291,30 @@ export const FileTransfersView: React.FC<Props> = ({
   // Destructive action confirmation state
   const [deleteTarget, setDeleteTarget] = useState<FileTransferTask | null>(null);
   const [deletingTask, setDeletingTask] = useState(false);
+  const [deleteSelectedConfirmOpen, setDeleteSelectedConfirmOpen] = useState(false);
+  const [deletingSelected, setDeletingSelected] = useState(false);
   const [clearFinishedConfirmOpen, setClearFinishedConfirmOpen] = useState(false);
   const [clearingFinished, setClearingFinished] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const showRefreshSpin = useDelayedLoading(transfers.loading);
   const archived = Boolean(site.archived_at);
-  const readyForTransfers =
-    !archived &&
-    !offlineCachedMode &&
-    site.runtime !== 'asp' &&
-    Boolean(site.endpoint) &&
-    site.credential_bound &&
-    site.status !== 'pending_deploy';
+  const transfersDisabledReason = resolveTransferDisabledReason(site, offlineCachedMode, t);
+  const readyForTransfers = !archived && !transfersDisabledReason;
+  const activeCarrier = site.traffic_profile?.request.carrier.type;
 
   const finishedCount =
     transfers.summary.completed + transfers.summary.failed + transfers.summary.canceled;
+  const atDefaultSettings = isDefaultTransferSettings(transfers.settings);
+
+  const retryableFailedTasks = useMemo(
+    () => transfers.transfers.filter((item) => item.status === 'failed' && item.can_retry),
+    [transfers.transfers]
+  );
 
   const filteredTransfers = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return transfers.transfers.filter((item) => {
+    const list = transfers.transfers.filter((item) => {
       if (directionFilter !== 'all' && item.direction !== directionFilter) {
         return false;
       }
@@ -195,12 +324,102 @@ export const FileTransfersView: React.FC<Props> = ({
         return false;
       }
       if (q) {
-        const hay = `${item.file_name} ${item.remote_path} ${item.local_path || ''}`.toLowerCase();
+        const hay =
+          `${item.file_name} ${item.remote_path} ${item.local_path || ''} ${item.error_code || ''} ${item.error_message || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [directionFilter, query, statusFilter, transfers.transfers]);
+    return [...list].sort((a, b) => compareTransferTasks(a, b, sortMode));
+  }, [directionFilter, query, sortMode, statusFilter, transfers.transfers]);
+
+  const selectableVisibleIds = useMemo(
+    () =>
+      filteredTransfers
+        .filter((item) => item.status !== 'queued' && item.status !== 'running')
+        .map((item) => item.id),
+    [filteredTransfers]
+  );
+
+  const selectedFinishedIds = useMemo(() => {
+    const existingFinished = new Set(
+      transfers.transfers
+        .filter((item) => item.status !== 'queued' && item.status !== 'running')
+        .map((item) => item.id)
+    );
+    return Array.from(selectedTaskIds).filter((id) => existingFinished.has(id));
+  }, [selectedTaskIds, transfers.transfers]);
+
+  const allVisibleSelectableChecked =
+    selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selectedTaskIds.has(id));
+  const someVisibleSelectableChecked =
+    !allVisibleSelectableChecked && selectableVisibleIds.some((id) => selectedTaskIds.has(id));
+
+  // Announce filter count updates for assistive technology
+  const filterMountedRef = useRef(false);
+  useEffect(() => {
+    if (!filterMountedRef.current) {
+      filterMountedRef.current = true;
+      return;
+    }
+    setLiveAnnouncement(
+      t('xfer.live_showing_count', {
+        shown: filteredTransfers.length,
+        total: transfers.transfers.length,
+      })
+    );
+  }, [
+    directionFilter,
+    filteredTransfers.length,
+    query,
+    statusFilter,
+    t,
+    transfers.transfers.length,
+  ]);
+
+  // Announce summary terminal status changes
+  const prevSummaryKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${transfers.summary.active}:${transfers.summary.completed}:${transfers.summary.failed}`;
+    if (prevSummaryKeyRef.current !== null && prevSummaryKeyRef.current !== key) {
+      setLiveAnnouncement(
+        t('xfer.live_summary_update', {
+          active: transfers.summary.active,
+          completed: transfers.summary.completed,
+          failed: transfers.summary.failed,
+        })
+      );
+    }
+    prevSummaryKeyRef.current = key;
+  }, [t, transfers.summary.active, transfers.summary.completed, transfers.summary.failed]);
+
+  // Keyboard shortcuts: '/' focuses search, 'r' refreshes queue
+  const refreshRef = useRef(transfers.refresh);
+  refreshRef.current = transfers.refresh;
+  const anyModalOpen =
+    uploadDialogOpen ||
+    downloadDialogOpen ||
+    Boolean(deleteTarget) ||
+    deleteSelectedConfirmOpen ||
+    clearFinishedConfirmOpen ||
+    Boolean(uploadConflict);
+
+  useEffect(() => {
+    if (archived || anyModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableElement(event.target)) return;
+      if (event.key === '/') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (event.key === 'r' || event.key === 'R') {
+        event.preventDefault();
+        void refreshRef.current(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [anyModalOpen, archived]);
 
   if (archived) {
     return (
@@ -261,7 +480,8 @@ export const FileTransfersView: React.FC<Props> = ({
   function openUploadDialog() {
     setUploadTargetDir(defaultRemoteDir || '/tmp');
     setUploadFiles([]);
-    setUploadOverwrite(true);
+    setUploadRejectedNames([]);
+    setUploadOverwrite(false);
     setUploadDialogOpen(true);
   }
 
@@ -272,6 +492,77 @@ export const FileTransfersView: React.FC<Props> = ({
     setDownloadDialogOpen(true);
   }
 
+  function toggleExpandTask(taskId: string) {
+    setExpandedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) {
+        next.delete(taskId);
+      } else {
+        next.add(taskId);
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectTask(taskId: string, checked: boolean) {
+    setSelectedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (checked) {
+        next.add(taskId);
+      } else {
+        next.delete(taskId);
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectAllVisible(checked: boolean) {
+    setSelectedTaskIds((prev) => {
+      const next = new Set(prev);
+      for (const id of selectableVisibleIds) {
+        if (checked) {
+          next.add(id);
+        } else {
+          next.delete(id);
+        }
+      }
+      return next;
+    });
+  }
+
+  async function handleRetryAllFailed() {
+    if (!readyForTransfers || retryableFailedTasks.length === 0 || retryingFailedBatch) return;
+    setRetryingFailedBatch(true);
+    try {
+      for (const task of retryableFailedTasks) {
+        await transfers.retryTask(task.id, true, false);
+      }
+      pushToast(t('xfer.retry_failed_started', { count: retryableFailedTasks.length }), 'info');
+    } finally {
+      setRetryingFailedBatch(false);
+    }
+  }
+
+  async function handleDeleteSelected() {
+    if (selectedFinishedIds.length === 0) return;
+    setDeletingSelected(true);
+    try {
+      const targetIds = [...selectedFinishedIds];
+      for (const id of targetIds) {
+        await transfers.deleteTask(id);
+      }
+      setSelectedTaskIds((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) next.delete(id);
+        return next;
+      });
+      setDeleteSelectedConfirmOpen(false);
+      pushToast(t('xfer.toast_removed_selected', { count: targetIds.length }), 'success');
+    } finally {
+      setDeletingSelected(false);
+    }
+  }
+
   async function queueUploadItems(items: UploadQueueItem[]): Promise<boolean> {
     if (items.length === 0) return false;
     setSubmittingUpload(true);
@@ -280,6 +571,7 @@ export const FileTransfersView: React.FC<Props> = ({
       const created = await transfers.enqueueUploads(items, {
         onConflict: (conflict) => {
           hadConflict = true;
+          conflictHandledRef.current = false;
           setUploadConflict(conflict);
         },
       });
@@ -374,29 +666,62 @@ export const FileTransfersView: React.FC<Props> = ({
     }
   }
 
-  const retriesSummary =
-    transfers.settings.chunkMaxRetries > 0
-      ? t('xfer.config_retries_badge', { count: transfers.settings.chunkMaxRetries })
-      : t('xfer.config_retries_off');
-  const activeConfigSummary = `${formatChunkSize(
-    transfers.settings.chunkSizeKiB * 1024
-  )} · ${checksumLabel(effectiveChecksumAlgorithm(transfers.settings), t)} · ${retriesSummary}`;
+  const activeConfigSummary = formatTransferConfigSummary(transfers.settings, t);
+  const statusFilterPills: Array<{
+    key: string;
+    label: string;
+    count: number;
+    testId: string;
+    activeTone: string;
+  }> = [
+    {
+      key: 'all',
+      label: t('xfer.stat_total'),
+      count: transfers.summary.total,
+      testId: 'xfer-stat-total',
+      activeTone: 'text-foreground',
+    },
+    {
+      key: 'active',
+      label: t('xfer.stat_active'),
+      count: transfers.summary.active,
+      testId: 'xfer-stat-active',
+      activeTone: 'text-primary',
+    },
+    {
+      key: 'completed',
+      label: t('xfer.stat_completed'),
+      count: transfers.summary.completed,
+      testId: 'xfer-stat-completed',
+      activeTone: 'text-status-ok',
+    },
+    {
+      key: 'failed',
+      label: t('xfer.stat_failed'),
+      count: transfers.summary.failed,
+      testId: 'xfer-stat-failed',
+      activeTone: 'text-destructive',
+    },
+    {
+      key: 'canceled',
+      label: t('xfer.stat_canceled'),
+      count: transfers.summary.canceled,
+      testId: 'xfer-stat-canceled',
+      activeTone: 'text-foreground',
+    },
+  ];
+
+  const conflictRemotePath = uploadConflict?.item.remotePath || '';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="file-transfers-view">
-      {offlineCachedMode && (
-        <Alert
-          className="border-status-warn/40 bg-status-warn/5"
-          data-testid="transfers-offline-notice"
-        >
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-          <AlertDescription>{t('xfer.offline_notice')}</AlertDescription>
-        </Alert>
-      )}
+    <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="file-transfers-view">
+      <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="xfer-live-region">
+        {liveAnnouncement}
+      </div>
 
-      {/* Header + Primary Actions */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
+      {/* Compact Header + Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
           {onBackToFiles && (
             <Button
               type="button"
@@ -410,179 +735,261 @@ export const FileTransfersView: React.FC<Props> = ({
               {t('xfer.back_to_files')}
             </Button>
           )}
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
-                {t('xfer.title')}
-              </h2>
-              <Badge
-                variant="outline"
-                className="font-mono text-[11px]"
-                data-testid="xfer-active-config-badge"
+          <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
+            {t('xfer.title')}
+          </h2>
+        </div>
+
+        <TooltipGroup side="bottom" sideOffset={4}>
+          <div className="flex flex-wrap items-center gap-2">
+            {retryableFailedTasks.length > 0 && (
+              <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="xfer-retry-failed-btn"
+                  disabled={!readyForTransfers || retryingFailedBatch}
+                  onClick={() => void handleRetryAllFailed()}
+                >
+                  {retryingFailedBatch ? (
+                    <Spinner className="size-3" data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  )}
+                  {t('xfer.retry_failed_btn', { count: retryableFailedTasks.length })}
+                </Button>
+              </DisabledTooltipWrapper>
+            )}
+            <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
+              <Button
+                size="sm"
+                data-testid="xfer-new-upload-btn"
+                disabled={!readyForTransfers}
+                onClick={openUploadDialog}
               >
-                {activeConfigSummary}
-              </Badge>
-            </div>
-            <p className="text-xs text-muted-foreground">{t('xfer.subtitle')}</p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            data-testid="xfer-new-upload-btn"
-            disabled={!readyForTransfers}
-            onClick={openUploadDialog}
-          >
-            <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('xfer.upload_files_btn')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="xfer-new-download-btn"
-            disabled={!readyForTransfers}
-            onClick={openDownloadDialog}
-          >
-            <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('xfer.new_download_btn')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="xfer-clear-finished-btn"
-            disabled={finishedCount === 0 || clearingFinished}
-            onClick={() => setClearFinishedConfirmOpen(true)}
-          >
-            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('xfer.clear_finished_btn')}
-          </Button>
-          <TooltipLabel content={t('common.refresh')}>
+                <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('xfer.upload_files_btn')}
+              </Button>
+            </DisabledTooltipWrapper>
+            <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="xfer-new-download-btn"
+                disabled={!readyForTransfers}
+                onClick={openDownloadDialog}
+              >
+                <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('xfer.new_download_btn')}
+              </Button>
+            </DisabledTooltipWrapper>
             <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t('common.refresh')}
-              data-testid="xfer-refresh-btn"
-              onClick={() => void transfers.refresh(false)}
+              size="sm"
+              variant="outline"
+              data-testid="xfer-clear-finished-btn"
+              disabled={finishedCount === 0 || clearingFinished}
+              onClick={() => setClearFinishedConfirmOpen(true)}
             >
-              <HugeiconsIcon
-                icon={RefreshIcon}
-                strokeWidth={2}
-                className={cn(showRefreshSpin && 'animate-spin')}
-              />
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('xfer.clear_finished_btn')}
             </Button>
-          </TooltipLabel>
-        </div>
+            <TooltipLabel content={t('common.refresh')}>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t('common.refresh')}
+                data-testid="xfer-refresh-btn"
+                onClick={() => void transfers.refresh(false)}
+              >
+                <HugeiconsIcon
+                  icon={RefreshIcon}
+                  strokeWidth={2}
+                  className={cn(showRefreshSpin && 'animate-spin')}
+                />
+              </Button>
+            </TooltipLabel>
+          </div>
+        </TooltipGroup>
       </div>
 
-      {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border bg-card p-4">
-          <div className="text-[11px] text-muted-foreground">{t('xfer.stat_active')}</div>
-          <div
-            className="mt-1 font-mono text-lg font-semibold tabular-nums text-primary"
-            data-testid="xfer-stat-active"
-          >
-            {transfers.summary.active}
-          </div>
+      {/* Compact Cached Mode Scope Note (avoids stacking a second tall banner) */}
+      {offlineCachedMode && (
+        <div
+          className="flex items-center gap-2 rounded-md border border-status-warn/30 bg-status-warn/5 px-3 py-1 text-xs text-muted-foreground"
+          data-testid="transfers-offline-notice"
+        >
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0 text-status-warn"
+          />
+          <span>{t('xfer.offline_notice')}</span>
         </div>
-        <div className="rounded-xl border bg-card p-4">
-          <div className="text-[11px] text-muted-foreground">{t('xfer.stat_completed')}</div>
-          <div
-            className="mt-1 font-mono text-lg font-semibold tabular-nums text-status-ok"
-            data-testid="xfer-stat-completed"
-          >
-            {transfers.summary.completed}
-          </div>
-        </div>
-        <div className="rounded-xl border bg-card p-4">
-          <div className="text-[11px] text-muted-foreground">{t('xfer.stat_failed')}</div>
-          <div
-            className="mt-1 font-mono text-lg font-semibold tabular-nums text-destructive"
-            data-testid="xfer-stat-failed"
-          >
-            {transfers.summary.failed + transfers.summary.canceled}
-          </div>
-        </div>
-        <div className="rounded-xl border bg-card p-4">
-          <div className="text-[11px] text-muted-foreground">{t('xfer.stat_total')}</div>
-          <div
-            className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground"
-            data-testid="xfer-stat-total"
-          >
-            {transfers.summary.total}
-          </div>
-        </div>
-      </div>
+      )}
 
-      {/* Inline Transfer Parameters Panel */}
-      <section className="rounded-2xl border bg-card" data-testid="xfer-settings-panel">
-        <div className="flex items-center justify-between gap-2 p-3">
+      {/* Compact Collapsible Transfer Parameters Bar (Collapsed by Default) */}
+      <section className="rounded-xl border bg-card" data-testid="xfer-settings-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
           <button
             type="button"
-            className="inline-flex items-center gap-2 text-xs font-semibold text-foreground"
+            className="inline-flex cursor-pointer items-center gap-2 rounded-md px-1 py-0 text-xs font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="xfer-settings-toggle"
+            aria-expanded={settingsExpanded}
+            aria-controls="xfer-settings-body"
             onClick={() => setSettingsExpanded((v) => !v)}
           >
-            <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-3.5" />
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              strokeWidth={2}
+              className={cn(
+                'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+                settingsExpanded && 'rotate-90'
+              )}
+            />
+            <HugeiconsIcon
+              icon={SlidersHorizontalIcon}
+              strokeWidth={2}
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
             <span>{t('xfer.settings_panel_title')}</span>
-            <span className="font-mono text-[11px] font-normal text-muted-foreground">
-              ({activeConfigSummary})
-            </span>
+            <Badge
+              variant="outline"
+              className="font-mono text-[11px] font-normal text-muted-foreground"
+              data-testid="xfer-active-config-badge"
+            >
+              {activeConfigSummary}
+            </Badge>
           </button>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            data-testid="xfer-settings-reset-btn"
-            onClick={transfers.resetSettings}
-          >
-            {t('xfer.settings_reset')}
-          </Button>
+
+          {settingsExpanded && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="xfer-settings-reset-btn"
+              disabled={atDefaultSettings}
+              onClick={() => {
+                transfers.resetSettings();
+                pushToast(t('xfer.toast_settings_reset'), 'info');
+              }}
+            >
+              {t('xfer.settings_reset')}
+            </Button>
+          )}
         </div>
         {settingsExpanded && (
-          <div className="border-t p-3">
+          <div id="xfer-settings-body" className="border-t p-3">
             <TransferSettingsFields
               settings={transfers.settings}
               onChange={transfers.updateSettings}
               compact
               idPrefix="xfer-page"
+              activeCarrier={activeCarrier}
             />
           </div>
         )}
       </section>
 
-      {/* Filter Bar */}
+      {/* Interactive Status Strip + Filter / Sort Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedControl
-          size="sm"
-          aria-label={t('xfer.filter_direction_aria')}
-          value={directionFilter}
-          onValueChange={(v) => setDirectionFilter(v)}
+        <div
+          className="flex flex-wrap items-center gap-1"
+          role="group"
+          aria-label={t('xfer.filter_status_aria')}
         >
-          <SegmentedControlItem value="all" data-testid="xfer-tab-all">
-            {t('xfer.filter_all')}
-          </SegmentedControlItem>
-          <SegmentedControlItem value="upload" data-testid="xfer-tab-uploads">
-            {t('xfer.filter_uploads')}
-          </SegmentedControlItem>
-          <SegmentedControlItem value="download" data-testid="xfer-tab-downloads">
-            {t('xfer.filter_downloads')}
-          </SegmentedControlItem>
-        </SegmentedControl>
+          {statusFilterPills.map((pill) => {
+            const active = statusFilter === pill.key;
+            const countClass = pill.count > 0 ? pill.activeTone : 'text-muted-foreground';
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                aria-pressed={active}
+                data-testid={`xfer-pill-${pill.key}`}
+                onClick={() => setStatusFilter(pill.key)}
+                className={cn(
+                  'inline-flex h-7 cursor-pointer items-center gap-2 rounded-md border px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  active
+                    ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
+                    : 'border-border bg-card text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                )}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={cn('font-mono text-[11px] font-semibold tabular-nums', countClass)}
+                  data-testid={pill.testId}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <InputGroup size="sm" className="w-52">
+          {selectedFinishedIds.length > 0 && (
+            <Button
+              size="sm"
+              variant="destructive"
+              data-testid="xfer-delete-selected-btn"
+              onClick={() => setDeleteSelectedConfirmOpen(true)}
+            >
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('xfer.delete_selected_btn', { count: selectedFinishedIds.length })}
+            </Button>
+          )}
+          <SegmentedControl
+            size="sm"
+            aria-label={t('xfer.filter_direction_aria')}
+            value={directionFilter}
+            onValueChange={(v) => setDirectionFilter(v)}
+          >
+            <SegmentedControlItem value="all" data-testid="xfer-tab-all">
+              {t('xfer.filter_all')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="upload" data-testid="xfer-tab-uploads">
+              {t('xfer.filter_uploads')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="download" data-testid="xfer-tab-downloads">
+              {t('xfer.filter_downloads')}
+            </SegmentedControlItem>
+          </SegmentedControl>
+
+          <InputGroup size="sm" className="w-48">
             <InputGroupAddon align="inline-start">
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
             </InputGroupAddon>
             <InputGroupInput
+              ref={searchInputRef}
               placeholder={t('xfer.search_placeholder')}
               data-testid="xfer-search-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  e.stopPropagation();
+                  setQuery('');
+                }
+              }}
             />
+            {query && (
+              <InputGroupAddon align="inline-end">
+                <button
+                  type="button"
+                  aria-label={t('common.clear')}
+                  data-testid="xfer-search-clear-btn"
+                  onClick={() => {
+                    setQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+                </button>
+              </InputGroupAddon>
+            )}
           </InputGroup>
+
           <NativeSelect
             size="sm"
             className="w-32"
@@ -597,24 +1004,54 @@ export const FileTransfersView: React.FC<Props> = ({
             <NativeSelectOption value="failed">{t('xfer.status_failed')}</NativeSelectOption>
             <NativeSelectOption value="canceled">{t('xfer.status_canceled')}</NativeSelectOption>
           </NativeSelect>
+
+          <NativeSelect
+            size="sm"
+            className="w-36"
+            aria-label={t('xfer.sort_aria')}
+            data-testid="xfer-sort-select"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as TransferSortMode)}
+          >
+            <NativeSelectOption value="recent">{t('xfer.sort_recent')}</NativeSelectOption>
+            <NativeSelectOption value="status">{t('xfer.sort_status')}</NativeSelectOption>
+            <NativeSelectOption value="name">{t('xfer.sort_name')}</NativeSelectOption>
+            <NativeSelectOption value="size">{t('xfer.sort_size')}</NativeSelectOption>
+          </NativeSelect>
         </div>
       </div>
 
       {/* Transfers Table */}
       <ScrollArea
         orientation="both"
-        className="min-h-[220px] flex-1 rounded-xl border bg-background"
-        viewportClassName="pr-4 pb-4"
+        className="min-h-[240px] flex-1 rounded-xl border bg-background"
+        viewportClassName="pb-4"
       >
         <TooltipGroup side="top" sideOffset={4}>
-          <Table data-testid="xfer-table" containerClassName="overflow-visible">
+          <Table
+            data-testid="xfer-table"
+            className="w-full min-w-[860px] table-fixed"
+            containerClassName="overflow-visible"
+          >
             <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="min-w-60">{t('xfer.col_file')}</TableHead>
-                <TableHead className="w-48">{t('xfer.col_params')}</TableHead>
-                <TableHead className="min-w-52">{t('xfer.col_progress')}</TableHead>
-                <TableHead className="w-36">{t('xfer.col_status')}</TableHead>
-                <TableHead className="w-40 text-right">{t('xfer.col_actions')}</TableHead>
+                <TableHead className="w-auto min-w-[272px]">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      aria-label={t('xfer.select_all_finished')}
+                      data-testid="xfer-select-all"
+                      checked={allVisibleSelectableChecked}
+                      indeterminate={someVisibleSelectableChecked}
+                      disabled={selectableVisibleIds.length === 0}
+                      onCheckedChange={(checked) => toggleSelectAllVisible(checked)}
+                    />
+                    <span>{t('xfer.col_file')}</span>
+                  </div>
+                </TableHead>
+                <TableHead className="w-[138px]">{t('xfer.col_params')}</TableHead>
+                <TableHead className="w-[162px]">{t('xfer.col_progress')}</TableHead>
+                <TableHead className="w-[144px]">{t('xfer.col_status')}</TableHead>
+                <TableHead className="w-[144px] text-right">{t('xfer.col_actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -629,8 +1066,13 @@ export const FileTransfersView: React.FC<Props> = ({
                       )
                     : null;
                 const isActive = task.status === 'queued' || task.status === 'running';
+                const isExpanded = expandedTaskIds.has(task.id);
+                const isSelected = selectedTaskIds.has(task.id);
                 const algoLabel = checksumLabel(task.checksum_algorithm, t);
                 const remoteTarget = task.resolved_remote_path || task.remote_path;
+                const destMeta = resolveDestinationMeta(task, t);
+                const timestampRef = task.finished_at || task.updated_at || task.created_at;
+                const duration = formatTransferDuration(task.started_at, task.finished_at);
                 const taskError =
                   task.status === 'failed' && (task.error_code || task.error_message)
                     ? classifyError(
@@ -638,56 +1080,171 @@ export const FileTransfersView: React.FC<Props> = ({
                         locale
                       )
                     : null;
+                const inlineErrorText = taskError
+                  ? buildTaskErrorInlineText(task, taskError.summary)
+                  : '';
+                const destinationBadge = (
+                  <Badge variant="outline" className="h-5 shrink-0 px-2 text-[11px]">
+                    {destMeta.label}
+                  </Badge>
+                );
 
                 return (
-                  <TableRow key={task.id} data-testid={`xfer-row-${task.file_name}`}>
-                    <TableCell className="align-top">
-                      <div className="flex items-start gap-2">
-                        <span
-                          className={cn(
-                            'inline-flex size-6 shrink-0 items-center justify-center rounded-sm border',
-                            task.direction === 'upload'
-                              ? 'border-primary/30 bg-primary/10 text-primary'
-                              : 'border-sidebar-primary/30 bg-sidebar-primary/10 text-sidebar-primary'
-                          )}
-                        >
-                          <HugeiconsIcon
-                            icon={task.direction === 'upload' ? Upload01Icon : Download01Icon}
-                            strokeWidth={2}
-                            className="size-3.5"
-                          />
-                        </span>
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="truncate font-mono text-xs font-medium text-foreground">
-                              {task.file_name}
-                            </span>
-                            <Badge variant="outline" className="h-4 px-2 text-[10px]">
-                              {task.direction === 'upload'
-                                ? t('xfer.dir_upload')
-                                : task.destination === 'workspace'
-                                  ? t('xfer.dest_workspace')
-                                  : t('xfer.dest_browser')}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <TruncatedTooltip
-                              content={remoteTarget}
-                              className="max-w-72 font-mono text-[11px] text-muted-foreground"
-                            >
-                              {remoteTarget}
-                            </TruncatedTooltip>
-                            <TooltipLabel content={t('common.copy_path')}>
+                  <React.Fragment key={task.id}>
+                    <TableRow data-testid={`xfer-row-${task.file_name}`}>
+                      <TableCell className="overflow-hidden align-top">
+                        <div className="flex items-start gap-2">
+                          <div className="flex shrink-0 items-center gap-1 pt-0">
+                            <Checkbox
+                              aria-label={t('xfer.select_task', { name: task.file_name })}
+                              data-testid={`xfer-select-${task.id}`}
+                              disabled={isActive}
+                              checked={isSelected}
+                              onCheckedChange={(checked) => toggleSelectTask(task.id, checked)}
+                            />
+                            <TooltipLabel content={t('xfer.expand_details')}>
                               <button
                                 type="button"
-                                aria-label={t('common.copy_path')}
-                                className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                                aria-label={t('xfer.expand_details')}
+                                aria-expanded={isExpanded}
+                                data-testid={`xfer-expand-${task.id}`}
+                                onClick={() => toggleExpandTask(task.id)}
+                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <HugeiconsIcon
+                                  icon={ArrowRight01Icon}
+                                  strokeWidth={2}
+                                  className={cn(
+                                    'size-3.5 transition-transform duration-150',
+                                    isExpanded && 'rotate-90'
+                                  )}
+                                />
+                              </button>
+                            </TooltipLabel>
+                            <span
+                              className={cn(
+                                'inline-flex size-6 shrink-0 items-center justify-center rounded-sm border',
+                                task.direction === 'upload'
+                                  ? 'border-primary/35 bg-primary/10 text-primary'
+                                  : 'border-border bg-secondary text-foreground'
+                              )}
+                            >
+                              <HugeiconsIcon
+                                icon={task.direction === 'upload' ? Upload01Icon : Download01Icon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                              />
+                            </span>
+                          </div>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <TruncatedTooltip
+                                content={task.file_name}
+                                className="min-w-0 flex-1 font-mono text-xs font-medium text-foreground"
+                              >
+                                {task.file_name}
+                              </TruncatedTooltip>
+                              {destMeta.tooltip ? (
+                                <TooltipLabel content={destMeta.tooltip}>
+                                  <span>{destinationBadge}</span>
+                                </TooltipLabel>
+                              ) : (
+                                destinationBadge
+                              )}
+                            </div>
+                            <div className="flex min-w-0 items-center gap-1">
+                              <TruncatedTooltip
+                                content={remoteTarget}
+                                className="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground"
+                              >
+                                {remoteTarget}
+                              </TruncatedTooltip>
+                              <TooltipLabel content={t('common.copy_path')}>
+                                <button
+                                  type="button"
+                                  aria-label={t('common.copy_path')}
+                                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  onClick={async () => {
+                                    if (await copyText(remoteTarget)) {
+                                      pushToast(t('fm.toast_copied_path'), 'success');
+                                    }
+                                  }}
+                                >
+                                  <HugeiconsIcon
+                                    icon={Copy01Icon}
+                                    strokeWidth={2}
+                                    className="size-3.5"
+                                  />
+                                </button>
+                              </TooltipLabel>
+                            </div>
+                            {task.local_path && (
+                              <div className="flex min-w-0 items-center gap-1">
+                                <TruncatedTooltip
+                                  content={task.local_path}
+                                  className="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground"
+                                >
+                                  {task.local_path}
+                                </TruncatedTooltip>
+                                <TooltipLabel content={t('xfer.copy_local_path')}>
+                                  <button
+                                    type="button"
+                                    aria-label={t('xfer.copy_local_path')}
+                                    data-testid={`xfer-copy-local-${task.id}`}
+                                    className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    onClick={async () => {
+                                      if (await copyText(task.local_path || '')) {
+                                        pushToast(t('xfer.toast_copied_local_path'), 'success');
+                                      }
+                                    }}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={Copy01Icon}
+                                      strokeWidth={2}
+                                      className="size-3.5"
+                                    />
+                                  </button>
+                                </TooltipLabel>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="align-top">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-1 whitespace-nowrap">
+                            <Badge
+                              variant="secondary"
+                              className="h-5 shrink-0 px-2 font-mono text-[11px] whitespace-nowrap tabular-nums"
+                              data-testid={`xfer-chunk-${task.id}`}
+                            >
+                              {formatChunkSize(task.chunk_size)}
+                            </Badge>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'h-5 shrink-0 px-2 font-mono text-[11px] whitespace-nowrap',
+                                !task.verify_checksum && 'border-dashed text-muted-foreground'
+                              )}
+                              data-testid={`xfer-algo-${task.id}`}
+                            >
+                              {algoLabel}
+                            </Badge>
+                          </div>
+                          {task.checksum_verified && task.checksum ? (
+                            <TooltipLabel content={t('xfer.copy_checksum', { algo: algoLabel })}>
+                              <button
+                                type="button"
+                                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-sm font-mono text-[11px] text-status-ok hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                data-testid={`xfer-checksum-${task.id}`}
                                 onClick={async () => {
-                                  if (await copyText(remoteTarget)) {
-                                    pushToast(t('fm.toast_copied_path'), 'success');
+                                  if (await copyText(task.checksum || '')) {
+                                    pushToast(t('xfer.toast_copied_checksum'), 'success');
                                   }
                                 }}
                               >
+                                <span>{task.checksum.slice(0, 16)}…</span>
                                 <HugeiconsIcon
                                   icon={Copy01Icon}
                                   strokeWidth={2}
@@ -695,234 +1252,211 @@ export const FileTransfersView: React.FC<Props> = ({
                                 />
                               </button>
                             </TooltipLabel>
+                          ) : task.status === 'completed' && !task.verify_checksum ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              {t('xfer.unverified_badge')}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="align-top">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+                            <span className="truncate">
+                              {fmtSize(task.transferred_bytes, false)}
+                              {task.total_bytes > 0 ? ` / ${fmtSize(task.total_bytes, false)}` : ''}
+                            </span>
+                            <span className="shrink-0 text-muted-foreground">{pct}%</span>
                           </div>
-                          {task.local_path && (
-                            <TruncatedTooltip
-                              content={task.local_path}
-                              className="max-w-72 font-mono text-[10px] text-muted-foreground/80"
-                            >
-                              {task.local_path}
-                            </TruncatedTooltip>
-                          )}
-                        </div>
-                      </div>
-                    </TableCell>
-
-                    <TableCell className="align-top">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <Badge
-                            variant="secondary"
-                            className="h-4 px-2 font-mono text-[10px] tabular-nums"
-                            data-testid={`xfer-chunk-${task.id}`}
-                          >
-                            {formatChunkSize(task.chunk_size)}
-                          </Badge>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              'h-4 px-2 font-mono text-[10px]',
-                              !task.verify_checksum && 'border-dashed text-muted-foreground'
-                            )}
-                            data-testid={`xfer-algo-${task.id}`}
-                          >
-                            {algoLabel}
-                          </Badge>
-                        </div>
-                        {task.checksum_verified && task.checksum ? (
-                          <TooltipLabel content={t('xfer.copy_checksum', { algo: algoLabel })}>
-                            <button
-                              type="button"
-                              className="inline-flex w-fit items-center gap-1 rounded-sm font-mono text-[10px] text-status-ok hover:underline"
-                              data-testid={`xfer-checksum-${task.id}`}
-                              onClick={async () => {
-                                if (await copyText(task.checksum || '')) {
-                                  pushToast(t('xfer.toast_copied_checksum'), 'success');
-                                }
-                              }}
-                            >
-                              <span>{task.checksum.slice(0, 16)}…</span>
-                              <HugeiconsIcon
-                                icon={Copy01Icon}
-                                strokeWidth={2}
-                                className="size-2.5"
-                              />
-                            </button>
-                          </TooltipLabel>
-                        ) : task.status === 'completed' && !task.verify_checksum ? (
-                          <span className="text-[10px] text-muted-foreground">
-                            {t('xfer.unverified_badge')}
-                          </span>
-                        ) : null}
-                      </div>
-                    </TableCell>
-
-                    <TableCell className="align-top">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-                          <span>
-                            {fmtSize(task.transferred_bytes, false)}
-                            {task.total_bytes > 0 ? ` / ${fmtSize(task.total_bytes, false)}` : ''}
-                          </span>
-                          <span className="text-muted-foreground">{pct}%</span>
-                        </div>
-                        <Progress value={pct} aria-label={task.file_name} />
-                        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums text-muted-foreground">
-                          <span>
-                            {t('xfer.chunks_progress', {
-                              done: task.completed_chunks,
-                              total:
-                                task.total_chunks > 0 ? task.total_chunks : task.completed_chunks,
-                            })}
-                          </span>
-                          {task.status === 'failed' &&
-                            task.resumable &&
-                            (task.resume_offset || 0) > 0 && (
+                          <Progress
+                            value={pct}
+                            aria-label={task.file_name}
+                            indicatorClassName={progressIndicatorTone(task.status)}
+                          />
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <span>
+                              {t('xfer.chunks_progress', {
+                                done: task.completed_chunks,
+                                total:
+                                  task.total_chunks > 0 ? task.total_chunks : task.completed_chunks,
+                              })}
+                            </span>
+                            {task.status === 'failed' &&
+                              task.resumable &&
+                              (task.resume_offset || 0) > 0 && (
+                                <span
+                                  className="text-primary"
+                                  data-testid={`xfer-resumable-${task.id}`}
+                                >
+                                  ·{' '}
+                                  {t('xfer.resumable_badge', {
+                                    offset: fmtSize(task.resume_offset || 0, false),
+                                  })}
+                                </span>
+                              )}
+                            {(task.retry_count || 0) > 0 && (
                               <span
-                                className="text-primary"
-                                data-testid={`xfer-resumable-${task.id}`}
+                                className="text-status-warn"
+                                data-testid={`xfer-retries-${task.id}`}
                               >
-                                ·{' '}
-                                {t('xfer.resumable_badge', {
-                                  offset: fmtSize(task.resume_offset || 0, false),
-                                })}
+                                · {t('xfer.chunk_retries', { count: task.retry_count || 0 })}
                               </span>
                             )}
-                          {(task.retry_count || 0) > 0 && (
-                            <span
-                              className="text-status-warn"
-                              data-testid={`xfer-retries-${task.id}`}
-                            >
-                              · {t('xfer.chunk_retries', { count: task.retry_count || 0 })}
-                            </span>
+                            {task.speed_bytes_per_sec > 0 && (
+                              <span>· {formatTransferSpeed(task.speed_bytes_per_sec)}</span>
+                            )}
+                            {etaSec !== null && (
+                              <span>· {t('xfer.eta_label', { eta: formatEta(etaSec) })}</span>
+                            )}
+                          </div>
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="overflow-hidden align-top whitespace-normal">
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {renderStatusBadge(task)}
+                          </div>
+                          {timestampRef && (
+                            <TooltipLabel content={formatLocalDateTime(timestampRef)}>
+                              <span
+                                className="w-fit font-mono text-[11px] tabular-nums text-muted-foreground"
+                                data-testid={`xfer-time-${task.id}`}
+                              >
+                                {formatRelativeTime(timestampRef, locale)}
+                                {duration ? ` · ${duration}` : ''}
+                              </span>
+                            </TooltipLabel>
                           )}
-                          {task.speed_bytes_per_sec > 0 && (
-                            <span>· {formatTransferSpeed(task.speed_bytes_per_sec)}</span>
-                          )}
-                          {etaSec !== null && (
-                            <span>· {t('xfer.eta_label', { eta: formatEta(etaSec) })}</span>
+                          {taskError && (
+                            <TooltipLabel content={inlineErrorText}>
+                              <button
+                                type="button"
+                                data-testid={`xfer-error-${task.id}`}
+                                onClick={() => toggleExpandTask(task.id)}
+                                className="line-clamp-2 w-full cursor-pointer text-left text-[11px] leading-snug break-words text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                {inlineErrorText}
+                              </button>
+                            </TooltipLabel>
                           )}
                         </div>
-                      </div>
-                    </TableCell>
+                      </TableCell>
 
-                    <TableCell className="align-top">
-                      <div className="flex flex-col gap-1">
-                        {renderStatusBadge(task)}
-                        {taskError && (
-                          <TruncatedTooltip
-                            content={taskError.technicalDetail || taskError.summary}
-                            className="max-w-36 text-[10px] text-destructive"
-                          >
-                            {taskError.title}
-                          </TruncatedTooltip>
-                        )}
-                      </div>
-                    </TableCell>
-
-                    <TableCell className="align-top">
-                      <TooltipGroupStrip className="flex items-center justify-end gap-1">
-                        {isActive && (
-                          <TooltipLabel content={t('xfer.action_cancel')}>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              data-testid={`xfer-cancel-${task.id}`}
-                              onClick={() => void transfers.cancelTask(task.id)}
-                            >
-                              <HugeiconsIcon
-                                icon={Cancel01Icon}
-                                strokeWidth={2}
-                                data-icon="inline-start"
-                              />
-                              {t('xfer.action_cancel')}
-                            </Button>
-                          </TooltipLabel>
-                        )}
-                        {!isActive && task.can_retry && task.status !== 'completed' && (
-                          <>
-                            <TooltipLabel
-                              content={
-                                task.resumable
-                                  ? t('xfer.action_resume_tooltip')
-                                  : t('xfer.action_retry_tooltip')
-                              }
-                            >
+                      <TableCell className="align-top">
+                        <TooltipGroupStrip className="flex items-center justify-end gap-1">
+                          {isActive && (
+                            <TooltipLabel content={t('xfer.action_cancel')}>
                               <Button
                                 size="xs"
                                 variant="outline"
-                                data-testid={`xfer-retry-${task.id}`}
-                                disabled={!readyForTransfers}
-                                onClick={() => void transfers.retryTask(task.id, true, false)}
+                                data-testid={`xfer-cancel-${task.id}`}
+                                onClick={() => void transfers.cancelTask(task.id)}
                               >
                                 <HugeiconsIcon
-                                  icon={task.resumable ? PlayIcon : RefreshIcon}
+                                  icon={Cancel01Icon}
                                   strokeWidth={2}
                                   data-icon="inline-start"
                                 />
-                                {task.resumable ? t('xfer.action_resume') : t('xfer.action_retry')}
-                              </Button>
-                            </TooltipLabel>
-                            {task.resumable && (
-                              <TooltipLabel content={t('xfer.action_restart_tooltip')}>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={t('xfer.action_restart')}
-                                  data-testid={`xfer-restart-${task.id}`}
-                                  disabled={!readyForTransfers}
-                                  onClick={() => void transfers.retryTask(task.id, true, true)}
-                                >
-                                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                                </Button>
-                              </TooltipLabel>
-                            )}
-                          </>
-                        )}
-                        {task.direction === 'download' &&
-                          task.status === 'completed' &&
-                          task.artifact_available && (
-                            <TooltipLabel content={t('xfer.action_save_local')}>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={t('xfer.action_save_local')}
-                                data-testid={`xfer-save-local-${task.id}`}
-                                onClick={() => void transfers.exportArtifact(task, false)}
-                              >
-                                <HugeiconsIcon icon={CloudDownloadIcon} strokeWidth={2} />
+                                {t('xfer.action_cancel')}
                               </Button>
                             </TooltipLabel>
                           )}
-                        {onOpenPathInFiles && (
-                          <TooltipLabel content={t('xfer.action_open_dir')}>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={t('xfer.action_open_dir')}
-                              data-testid={`xfer-open-dir-${task.id}`}
-                              onClick={() => onOpenPathInFiles(getParentRemotePath(remoteTarget))}
-                            >
-                              <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={2} />
-                            </Button>
-                          </TooltipLabel>
-                        )}
-                        {!isActive && (
-                          <TooltipLabel content={t('xfer.action_remove')}>
-                            <Button
-                              size="icon-xs"
-                              variant="destructive-ghost"
-                              aria-label={t('xfer.action_remove')}
-                              data-testid={`xfer-delete-${task.id}`}
-                              onClick={() => setDeleteTarget(task)}
-                            >
-                              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                            </Button>
-                          </TooltipLabel>
-                        )}
-                      </TooltipGroupStrip>
-                    </TableCell>
-                  </TableRow>
+                          {!isActive && task.can_retry && task.status !== 'completed' && (
+                            <>
+                              <DisabledTooltipWrapper reason={transfersDisabledReason}>
+                                <TooltipLabel
+                                  content={
+                                    task.resumable
+                                      ? t('xfer.action_resume_tooltip')
+                                      : t('xfer.action_retry_tooltip')
+                                  }
+                                >
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    data-testid={`xfer-retry-${task.id}`}
+                                    disabled={!readyForTransfers}
+                                    onClick={() => void transfers.retryTask(task.id, true, false)}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={task.resumable ? PlayIcon : RefreshIcon}
+                                      strokeWidth={2}
+                                      data-icon="inline-start"
+                                    />
+                                    {task.resumable
+                                      ? t('xfer.action_resume')
+                                      : t('xfer.action_retry')}
+                                  </Button>
+                                </TooltipLabel>
+                              </DisabledTooltipWrapper>
+                              {task.resumable && (
+                                <DisabledTooltipWrapper reason={transfersDisabledReason}>
+                                  <TooltipLabel content={t('xfer.action_restart_tooltip')}>
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={t('xfer.action_restart')}
+                                      data-testid={`xfer-restart-${task.id}`}
+                                      disabled={!readyForTransfers}
+                                      onClick={() => void transfers.retryTask(task.id, true, true)}
+                                    >
+                                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
+                                    </Button>
+                                  </TooltipLabel>
+                                </DisabledTooltipWrapper>
+                              )}
+                            </>
+                          )}
+                          {task.direction === 'download' &&
+                            task.status === 'completed' &&
+                            task.artifact_available && (
+                              <TooltipLabel content={t('xfer.action_save_local')}>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={t('xfer.action_save_local')}
+                                  data-testid={`xfer-save-local-${task.id}`}
+                                  onClick={() => void transfers.exportArtifact(task, false)}
+                                >
+                                  <HugeiconsIcon icon={CloudDownloadIcon} strokeWidth={2} />
+                                </Button>
+                              </TooltipLabel>
+                            )}
+                          {onOpenPathInFiles && (
+                            <TooltipLabel content={t('xfer.action_open_dir')}>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t('xfer.action_open_dir')}
+                                data-testid={`xfer-open-dir-${task.id}`}
+                                onClick={() => onOpenPathInFiles(getParentRemotePath(remoteTarget))}
+                              >
+                                <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={2} />
+                              </Button>
+                            </TooltipLabel>
+                          )}
+                          {!isActive && (
+                            <TooltipLabel content={t('xfer.action_remove')}>
+                              <Button
+                                size="icon-xs"
+                                variant="destructive-ghost"
+                                aria-label={t('xfer.action_remove')}
+                                data-testid={`xfer-delete-${task.id}`}
+                                onClick={() => setDeleteTarget(task)}
+                              >
+                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                              </Button>
+                            </TooltipLabel>
+                          )}
+                        </TooltipGroupStrip>
+                      </TableCell>
+                    </TableRow>
+                    {isExpanded && (
+                      <TransferTaskDetailRow task={task} colSpan={5} algoLabel={algoLabel} />
+                    )}
+                  </React.Fragment>
                 );
               })}
 
@@ -988,6 +1522,24 @@ export const FileTransfersView: React.FC<Props> = ({
                         icon={{ name: 'transfer', tone: 'accent' }}
                         title={t('xfer.empty_title')}
                         description={t('xfer.empty_desc')}
+                        actions={
+                          readyForTransfers
+                            ? packActions(
+                                {
+                                  label: t('xfer.upload_files_btn'),
+                                  onClick: openUploadDialog,
+                                  variant: 'primary',
+                                  icon: Upload01Icon,
+                                },
+                                {
+                                  label: t('xfer.new_download_btn'),
+                                  onClick: openDownloadDialog,
+                                  variant: 'secondary',
+                                  icon: Download01Icon,
+                                }
+                              )
+                            : undefined
+                        }
                       />
                     </TableCell>
                   </TableRow>
@@ -1108,29 +1660,39 @@ export const FileTransfersView: React.FC<Props> = ({
                       <Badge
                         key={`${f.name}-${f.size}-${f.lastModified}-${idx}`}
                         variant="secondary"
-                        className="font-mono text-[10px]"
+                        className="font-mono text-[11px]"
                       >
                         {f.name} ({fmtSize(f.size, false)})
                       </Badge>
                     ))}
                     {uploadFiles.length > 6 && (
-                      <Badge variant="outline" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="font-mono text-[11px]">
                         {t('xfer.upload_more_files', { count: uploadFiles.length - 6 })}
                       </Badge>
                     )}
                   </div>
                 )}
               </Field>
-              <Field orientation="horizontal">
-                <Checkbox
-                  id="xfer-upload-overwrite-check"
-                  data-testid="xfer-upload-overwrite-check"
-                  checked={uploadOverwrite}
-                  onCheckedChange={(checked) => setUploadOverwrite(checked)}
-                />
-                <FieldLabel htmlFor="xfer-upload-overwrite-check" className="font-normal">
-                  {t('xfer.upload_overwrite_label')}
-                </FieldLabel>
+              <Field>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="xfer-upload-overwrite-check"
+                    data-testid="xfer-upload-overwrite-check"
+                    checked={uploadOverwrite}
+                    onCheckedChange={(checked) => setUploadOverwrite(checked)}
+                  />
+                  <FieldLabel htmlFor="xfer-upload-overwrite-check" className="font-normal">
+                    {t('xfer.upload_overwrite_label')}
+                  </FieldLabel>
+                </div>
+                {uploadOverwrite && (
+                  <p
+                    className="text-[11px] text-status-warn"
+                    data-testid="xfer-upload-overwrite-warn"
+                  >
+                    {t('xfer.upload_overwrite_warn')}
+                  </p>
+                )}
               </Field>
             </FieldGroup>
             <DialogFooter>
@@ -1228,6 +1790,7 @@ export const FileTransfersView: React.FC<Props> = ({
           </form>
         </DialogContent>
       </Dialog>
+
       {/* Delete Single Transfer Confirmation */}
       <AlertDialog
         open={Boolean(deleteTarget)}
@@ -1269,6 +1832,40 @@ export const FileTransfersView: React.FC<Props> = ({
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Delete Selected Transfers Confirmation */}
+      <AlertDialog
+        open={deleteSelectedConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open && !deletingSelected) setDeleteSelectedConfirmOpen(false);
+        }}
+      >
+        <AlertDialogContent data-testid="xfer-delete-selected-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('xfer.delete_selected_title', { count: selectedFinishedIds.length })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t('xfer.delete_selected_desc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={deletingSelected}
+              onClick={() => setDeleteSelectedConfirmOpen(false)}
+            >
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deletingSelected}
+              data-testid="xfer-confirm-delete-selected-btn"
+              onClick={() => void handleDeleteSelected()}
+            >
+              {deletingSelected && <Spinner data-icon="inline-start" />}
+              {t('common.confirm_delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Clear Finished Transfers Confirmation */}
       <AlertDialog
         open={clearFinishedConfirmOpen}
@@ -1300,6 +1897,7 @@ export const FileTransfersView: React.FC<Props> = ({
                 setClearingFinished(true);
                 try {
                   await transfers.clearFinished();
+                  setSelectedTaskIds(new Set());
                   setClearFinishedConfirmOpen(false);
                 } finally {
                   setClearingFinished(false);
@@ -1317,25 +1915,75 @@ export const FileTransfersView: React.FC<Props> = ({
       <AlertDialog
         open={Boolean(uploadConflict)}
         onOpenChange={(open) => {
-          if (!open) setUploadConflict(null);
+          if (!open) {
+            const remainingCount = conflictHandledRef.current
+              ? 0
+              : uploadConflict?.remaining.length || 0;
+            conflictHandledRef.current = false;
+            setUploadConflict(null);
+            if (remainingCount > 0) {
+              pushToast(
+                t('xfer.toast_conflict_canceled_remaining', { count: remainingCount }),
+                'info'
+              );
+            }
+          }
         }}
       >
         <AlertDialogContent data-testid="xfer-overwrite-modal">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('xfer.upload_conflict_title')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t('xfer.upload_conflict_desc', { path: uploadConflict?.item.remotePath || '' })}
+              {t('xfer.upload_conflict_desc', {
+                name: getRemoteBaseName(conflictRemotePath),
+                dir: getParentRemotePath(conflictRemotePath),
+              })}
             </AlertDialogDescription>
+            {conflictRemotePath && (
+              <code className="mt-2 block select-text break-all rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
+                {conflictRemotePath}
+              </code>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setUploadConflict(null)}>
+            <AlertDialogCancel
+              onClick={() => {
+                const remainingCount = conflictHandledRef.current
+                  ? 0
+                  : uploadConflict?.remaining.length || 0;
+                conflictHandledRef.current = true;
+                setUploadConflict(null);
+                if (remainingCount > 0) {
+                  pushToast(
+                    t('xfer.toast_conflict_canceled_remaining', { count: remainingCount }),
+                    'info'
+                  );
+                }
+              }}
+            >
               {t('common.cancel')}
             </AlertDialogCancel>
+            {uploadConflict && uploadConflict.remaining.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="xfer-skip-overwrite-btn"
+                onClick={() => {
+                  const remaining = uploadConflict.remaining;
+                  conflictHandledRef.current = true;
+                  setUploadConflict(null);
+                  void queueUploadItems(remaining);
+                }}
+              >
+                {t('xfer.upload_conflict_skip')}
+              </Button>
+            )}
             <AlertDialogAction
               variant="destructive"
               data-testid="xfer-confirm-overwrite-btn"
               onClick={() => {
                 const conflict = uploadConflict;
+                conflictHandledRef.current = true;
                 setUploadConflict(null);
                 if (conflict) {
                   void queueUploadItems([

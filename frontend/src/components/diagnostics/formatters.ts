@@ -257,19 +257,102 @@ export function formatUptimeSeconds(sec?: number | null): string {
   return `${secs}s`;
 }
 
+export function getUsageThresholdLevel(pct: number): 'ok' | 'warn' | 'danger' {
+  if (pct >= 90) return 'danger';
+  if (pct >= 75) return 'warn';
+  return 'ok';
+}
+
+export function formatDurationMs(ms?: number | null): string {
+  if (ms === undefined || ms === null || Number.isNaN(ms) || ms < 0) return '-';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}\u00A0s`;
+  return `${Math.round(ms).toLocaleString()}\u00A0ms`;
+}
+
+export type DiagnosticsFormatterTranslate = (
+  key:
+    | 'diag.rel_just_now'
+    | 'diag.rel_mins_ago'
+    | 'diag.rel_hours_ago'
+    | 'diag.rel_days_ago'
+    | 'diag.rel_months_ago'
+    | 'diag.rel_years_ago'
+    | 'diag.mem_model_jvm_gen'
+    | 'diag.mem_model_req_scoped'
+    | 'diag.mem_model_clr'
+    | 'diag.mem_model_v8'
+    | 'diag.mem_model_unavailable',
+  vars?: Record<string, string | number>
+) => string;
+
+const MEMORY_MODEL_KEY_MAP: Record<
+  string,
+  | 'diag.mem_model_jvm_gen'
+  | 'diag.mem_model_req_scoped'
+  | 'diag.mem_model_clr'
+  | 'diag.mem_model_v8'
+  | 'diag.mem_model_unavailable'
+> = {
+  'jvm-generational': 'diag.mem_model_jvm_gen',
+  jvm_generational: 'diag.mem_model_jvm_gen',
+  request_scoped: 'diag.mem_model_req_scoped',
+  'request-scoped': 'diag.mem_model_req_scoped',
+  'clr-managed': 'diag.mem_model_clr',
+  clr_managed: 'diag.mem_model_clr',
+  'v8-heap': 'diag.mem_model_v8',
+  v8_heap: 'diag.mem_model_v8',
+  unavailable: 'diag.mem_model_unavailable',
+};
+
+export function formatMemoryModel(
+  model?: string | null,
+  t?: DiagnosticsFormatterTranslate
+): string {
+  if (!model) return '';
+  const i18nKey = MEMORY_MODEL_KEY_MAP[model.toLowerCase()];
+  if (i18nKey && t) return t(i18nKey);
+  return model.replace(/[_-]+/g, ' ');
+}
+
 export function formatTimestamp(ts?: string | null): string {
   if (!ts) return '-';
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return ts;
-  return d.toLocaleString('en-US', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function formatTimestampWithZone(ts?: string | null): string {
+  if (!ts) return '-';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  const tzOffsetMin = -d.getTimezoneOffset();
+  const sign = tzOffsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(tzOffsetMin);
+  const hh = String(Math.floor(absMin / 60)).padStart(2, '0');
+  const mm = String(absMin % 60).padStart(2, '0');
+  return `${formatTimestamp(ts)} (UTC${sign}${hh}:${mm})`;
+}
+
+export function formatRelativeTime(
+  ts: string | null | undefined,
+  t: DiagnosticsFormatterTranslate,
+  nowMs: number = Date.now()
+): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffSec = Math.round((nowMs - d.getTime()) / 1000);
+  if (diffSec < 45) return t('diag.rel_just_now');
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return t('diag.rel_mins_ago', { count: mins });
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return t('diag.rel_hours_ago', { count: hours });
+  const days = Math.floor(hours / 24);
+  if (days < 30) return t('diag.rel_days_ago', { count: days });
+  const months = Math.floor(days / 30);
+  if (months < 12) return t('diag.rel_months_ago', { count: months });
+  return t('diag.rel_years_ago', { count: Math.floor(months / 12) });
 }
 
 export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<string, string> {
@@ -464,4 +547,419 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
   }
 
   return out;
+}
+
+export const DIFF_EXCLUDED_META_KEYS = [
+  'meta.sample_id',
+  'meta.probe_duration_ms',
+  'meta.observed_at',
+] as const;
+
+const VOLATILE_DIFF_KEYS = new Set<string>([
+  'host.load_avg',
+  'host.free_memory',
+  'host.uptime',
+  'process.thread_count',
+  'process.handle_count',
+  'process.cpu_time',
+  'process.uptime',
+  'jvm.loaded_class_count',
+  'jvm.thread_peak',
+  'jvm.thread_daemon',
+  'node.active_handles_count',
+  'node.active_requests_count',
+  'node.external',
+  'node.array_buffers',
+  'container.cgroup_mem_usage',
+  'memory.heap_used',
+  'memory.heap_committed',
+  'memory.heap_utilization_pct',
+  'memory.non_heap_used',
+  'memory.rss',
+  'memory.request_allocated',
+  'memory.request_peak',
+  'memory.gc.total_count',
+  'memory.gc.total_pause',
+  'memory.gc.gen0_count',
+  'memory.gc.gen1_count',
+  'memory.gc.gen2_count',
+]);
+
+export type SnapshotDiffCategory = 'config' | 'volatile';
+
+export interface SnapshotDiffRow {
+  key: string;
+  before?: string;
+  after?: string;
+  kind: 'added' | 'removed' | 'changed';
+  category: SnapshotDiffCategory;
+}
+
+export function isVolatileDiffKey(key: string): boolean {
+  if (VOLATILE_DIFF_KEYS.has(key)) return true;
+  if (key.startsWith('fs.mount.') && key.endsWith('.free')) return true;
+  return false;
+}
+
+export function flattenSnapshotForDiff(data: SysInfoSnapshotData): Record<string, string> {
+  const out: Record<string, string> = { ...flattenRuntimeProperties(data) };
+
+  const host = data.host;
+  if (host) {
+    if (host.hostname) out['host.hostname'] = host.hostname;
+    if (host.os_name) out['host.os_name'] = host.os_name;
+    if (host.kernel_version) out['host.kernel_version'] = host.kernel_version;
+    if (host.arch) out['host.arch'] = host.arch;
+    if (host.cpu_cores !== undefined) out['host.cpu_cores'] = String(host.cpu_cores);
+    if (host.load_avg && host.load_avg.length > 0) {
+      out['host.load_avg'] = host.load_avg.map((n) => n.toFixed(2)).join(' / ');
+    }
+    if (host.total_memory_bytes !== undefined) {
+      out['host.total_memory'] = formatBytes(host.total_memory_bytes);
+    }
+    if (host.free_memory_bytes !== undefined) {
+      out['host.free_memory'] = formatBytes(host.free_memory_bytes);
+    }
+    if (host.uptime_sec !== undefined) {
+      out['host.uptime'] = formatUptimeSeconds(host.uptime_sec);
+    }
+  }
+
+  const proc = data.process;
+  if (proc) {
+    if (proc.pid !== undefined) out['process.pid'] = String(proc.pid);
+    if (proc.ppid !== undefined) out['process.ppid'] = String(proc.ppid);
+    if (proc.user) out['process.user'] = proc.user;
+    if (proc.group) out['process.group'] = proc.group;
+    if (proc.is_privileged !== undefined) {
+      out['process.is_privileged'] = String(proc.is_privileged);
+    }
+    if (proc.thread_count !== undefined) out['process.thread_count'] = String(proc.thread_count);
+    if (proc.handle_count !== undefined) out['process.handle_count'] = String(proc.handle_count);
+    if (proc.cpu_time_ms !== undefined)
+      out['process.cpu_time'] = formatDurationMs(proc.cpu_time_ms);
+    if (proc.uptime_sec !== undefined) out['process.uptime'] = formatUptimeSeconds(proc.uptime_sec);
+  }
+
+  const jvmArgs = data.runtime?.details?.jvm?.input_args;
+  if (jvmArgs && jvmArgs.length > 0) {
+    out['jvm.input_args'] = jvmArgs.join(' ');
+  }
+
+  const mem = data.memory;
+  if (mem) {
+    if (mem.model) out['memory.model'] = mem.model;
+    if (mem.heap_used_bytes !== undefined)
+      out['memory.heap_used'] = formatBytes(mem.heap_used_bytes);
+    if (mem.heap_committed_bytes !== undefined) {
+      out['memory.heap_committed'] = formatBytes(mem.heap_committed_bytes);
+    }
+    if (mem.heap_max_bytes !== undefined) out['memory.heap_max'] = formatBytes(mem.heap_max_bytes);
+    if (mem.heap_utilization_pct !== undefined) {
+      out['memory.heap_utilization_pct'] = `${mem.heap_utilization_pct.toFixed(1)}%`;
+    }
+    if (mem.non_heap_used_bytes !== undefined) {
+      out['memory.non_heap_used'] = formatBytes(mem.non_heap_used_bytes);
+    }
+    if (mem.rss_bytes !== undefined) out['memory.rss'] = formatBytes(mem.rss_bytes);
+    if (mem.request_allocated_bytes !== undefined) {
+      out['memory.request_allocated'] = formatBytes(mem.request_allocated_bytes);
+    }
+    if (mem.request_peak_bytes !== undefined) {
+      out['memory.request_peak'] = formatBytes(mem.request_peak_bytes);
+    }
+    if (mem.request_limit_bytes !== undefined) {
+      out['memory.request_limit'] = formatBytes(mem.request_limit_bytes);
+    }
+    if (mem.gc) {
+      if (mem.gc.collectors && mem.gc.collectors.length > 0) {
+        out['memory.gc.collectors'] = [...mem.gc.collectors].sort().join(', ');
+      }
+      if (mem.gc.total_count !== undefined) {
+        out['memory.gc.total_count'] = String(mem.gc.total_count);
+      }
+      if (mem.gc.total_pause_ms !== undefined) {
+        out['memory.gc.total_pause'] = formatDurationMs(mem.gc.total_pause_ms);
+      }
+      if (mem.gc.gen0_count !== undefined) out['memory.gc.gen0_count'] = String(mem.gc.gen0_count);
+      if (mem.gc.gen1_count !== undefined) out['memory.gc.gen1_count'] = String(mem.gc.gen1_count);
+      if (mem.gc.gen2_count !== undefined) out['memory.gc.gen2_count'] = String(mem.gc.gen2_count);
+    }
+  }
+
+  const fs = data.filesystem;
+  if (fs) {
+    if (fs.working_dir) out['fs.working_dir'] = fs.working_dir;
+    if (fs.app_root) out['fs.app_root'] = fs.app_root;
+    if (fs.temp_dir) out['fs.temp_dir'] = fs.temp_dir;
+    if (fs.temp_writable !== undefined) out['fs.temp_writable'] = String(fs.temp_writable);
+    if (fs.open_basedir) out['fs.open_basedir'] = fs.open_basedir;
+    if (fs.known_log_dirs && fs.known_log_dirs.length > 0) {
+      out['fs.known_log_dirs'] = [...fs.known_log_dirs].sort().join(', ');
+    }
+    if (fs.mounts && fs.mounts.length > 0) {
+      const sortedMounts = [...fs.mounts].sort((a, b) => a.path.localeCompare(b.path));
+      for (const m of sortedMounts) {
+        const prefix = `fs.mount.${m.path}`;
+        const parts: string[] = [];
+        if (m.total_bytes !== undefined) parts.push(`total ${formatBytes(m.total_bytes)}`);
+        if (m.writable !== undefined) parts.push(m.writable ? 'rw' : 'ro');
+        out[prefix] = parts.join(' · ') || 'mounted';
+        if (m.free_bytes !== undefined) {
+          out[`${prefix}.free`] = formatBytes(m.free_bytes);
+        }
+      }
+    }
+  }
+
+  const net = data.network;
+  if (net) {
+    if (net.http_server_software) out['network.http_server'] = net.http_server_software;
+    if (net.http_protocol) out['network.http_protocol'] = net.http_protocol;
+    if (net.http_listen_port !== undefined) {
+      out['network.http_listen_port'] = String(net.http_listen_port);
+    }
+    if (net.proxy_detected !== undefined) {
+      out['network.proxy_detected'] = String(net.proxy_detected);
+    }
+    if (net.proxy_header_names && net.proxy_header_names.length > 0) {
+      out['network.proxy_headers'] = [...net.proxy_header_names].sort().join(', ');
+    }
+    if (net.affinity_cookie_names && net.affinity_cookie_names.length > 0) {
+      out['network.affinity_cookies'] = [...net.affinity_cookie_names].sort().join(', ');
+    }
+    if (net.outbound_proxy_configured !== undefined) {
+      out['network.outbound_proxy'] = String(net.outbound_proxy_configured);
+    }
+    if (net.interfaces && net.interfaces.length > 0) {
+      const sortedIfaces = [...net.interfaces].sort((a, b) => a.name.localeCompare(b.name));
+      for (const ni of sortedIfaces) {
+        const state = ni.is_up === false ? 'DOWN' : 'UP';
+        const ips = [...(ni.ips ?? [])].sort().join(', ');
+        out[`network.iface.${ni.name}`] = ips ? `${state} (${ips})` : state;
+      }
+    } else if (net.local_ips && net.local_ips.length > 0) {
+      out['network.local_ips'] = [...net.local_ips].sort().join(', ');
+    }
+  }
+
+  const caps = data.capabilities;
+  if (caps) {
+    if (caps.capabilities_hash) out['capabilities.hash'] = caps.capabilities_hash;
+    if (caps.connection_mode) out['capabilities.connection_mode'] = caps.connection_mode;
+    if (caps.staging_mode) out['capabilities.staging_mode'] = caps.staging_mode;
+    if (caps.local_cache_store) out['capabilities.local_cache_store'] = caps.local_cache_store;
+    const boolCaps: Array<[string, boolean | undefined]> = [
+      ['memory_resident', caps.memory_resident],
+      ['collectible_plugin_loader', caps.collectible_plugin_loader],
+      ['non_blocking_only', caps.non_blocking_only],
+      ['websocket_upgrade', caps.websocket_upgrade],
+      ['http2_supported', caps.http2_supported],
+      ['downstream_chunked_streaming', caps.downstream_chunked_streaming],
+      ['outbound_http', caps.outbound_http],
+      ['outbound_tcp', caps.outbound_tcp],
+      ['dns_resolve', caps.dns_resolve],
+      ['exec_subprocess', caps.exec_subprocess],
+      ['fs_read', caps.fs_read],
+      ['fs_write_temp', caps.fs_write_temp],
+    ];
+    for (const [k, v] of boolCaps) {
+      if (v !== undefined) out[`capabilities.${k}`] = String(v);
+    }
+    if (caps.crypto_native && caps.crypto_native.length > 0) {
+      out['capabilities.crypto_native'] = [...caps.crypto_native].sort().join(', ');
+    }
+    if (caps.cached_plugins && caps.cached_plugins.length > 0) {
+      out['capabilities.cached_plugins'] = [...caps.cached_plugins].sort().join(', ');
+    }
+  }
+
+  const ext = data.extensions;
+  if (ext) {
+    if (ext.loaded_count !== undefined) out['extensions.loaded_count'] = String(ext.loaded_count);
+    if (ext.db_drivers && ext.db_drivers.length > 0) {
+      out['extensions.db_drivers'] = [...ext.db_drivers].sort().join(', ');
+    }
+    if (ext.web_frameworks && ext.web_frameworks.length > 0) {
+      out['extensions.web_frameworks'] = [...ext.web_frameworks].sort().join(', ');
+    }
+    if (ext.disabled_functions && ext.disabled_functions.length > 0) {
+      out['extensions.disabled_functions'] = [...ext.disabled_functions].sort().join(', ');
+    }
+    if (ext.modules && ext.modules.length > 0) {
+      out['extensions.modules'] = [...ext.modules].sort().join(', ');
+    }
+  }
+
+  if (data.env) {
+    for (const [k, v] of Object.entries(data.env)) {
+      out[`env.${k}`] = v;
+    }
+  }
+
+  return out;
+}
+
+const EXCLUDED_DIFF_KEY_SET = new Set<string>(DIFF_EXCLUDED_META_KEYS);
+
+export function computeSnapshotDiff(
+  baseRunId: string,
+  currRunId: string,
+  baseData: SysInfoSnapshotData | null,
+  currData: SysInfoSnapshotData | null
+): SnapshotDiffRow[] {
+  if (!baseRunId || !currRunId || baseRunId === currRunId || !baseData || !currData) {
+    return [];
+  }
+  const baseMap = flattenSnapshotForDiff(baseData);
+  const currMap = flattenSnapshotForDiff(currData);
+  const keys = Array.from(new Set([...Object.keys(baseMap), ...Object.keys(currMap)])).sort();
+  const diffs: SnapshotDiffRow[] = [];
+  for (const k of keys) {
+    if (EXCLUDED_DIFF_KEY_SET.has(k)) continue;
+    const b = baseMap[k];
+    const a = currMap[k];
+    if (b === a) continue;
+    const category: SnapshotDiffCategory = isVolatileDiffKey(k) ? 'volatile' : 'config';
+    if (b === undefined) diffs.push({ key: k, after: a, kind: 'added', category });
+    else if (a === undefined) diffs.push({ key: k, before: b, kind: 'removed', category });
+    else diffs.push({ key: k, before: b, after: a, kind: 'changed', category });
+  }
+  return diffs;
+}
+
+export function reconcileCompareBaseRunId(
+  snapshots: ReadonlyArray<{ run_id: string }>,
+  selectedRunId: string,
+  currentBaseRunId: string
+): string {
+  if (snapshots.length < 2) return '';
+  if (
+    currentBaseRunId &&
+    currentBaseRunId !== selectedRunId &&
+    snapshots.some((s) => s.run_id === currentBaseRunId)
+  ) {
+    return currentBaseRunId;
+  }
+  const fallback = snapshots.find((s) => s.run_id !== selectedRunId);
+  return fallback?.run_id ?? '';
+}
+
+export interface TriageSignal {
+  id: string;
+  severity: 'danger' | 'warn' | 'info';
+  kind:
+    | 'privileged'
+    | 'deadlock'
+    | 'disk_pressure'
+    | 'memory_pressure'
+    | 'proxy'
+    | 'probe_warnings'
+    | 'sandbox_restrictions';
+  detail: string;
+  count?: number;
+}
+
+export function extractTriageSignals(data: SysInfoSnapshotData): TriageSignal[] {
+  const signals: TriageSignal[] = [];
+
+  if (data.process?.is_privileged === true) {
+    signals.push({
+      id: 'privileged',
+      severity: 'danger',
+      kind: 'privileged',
+      detail: data.process.user || 'root',
+    });
+  }
+
+  const deadlocks = data.runtime?.details?.jvm?.deadlocked_thread_count ?? 0;
+  if (deadlocks > 0) {
+    signals.push({
+      id: 'deadlock',
+      severity: 'danger',
+      kind: 'deadlock',
+      detail: String(deadlocks),
+      count: deadlocks,
+    });
+  }
+
+  const mem = data.memory;
+  if (mem) {
+    let memPct = 0;
+    if (mem.model === 'request_scoped') {
+      const peak = mem.request_peak_bytes ?? mem.request_allocated_bytes ?? 0;
+      const limit = mem.request_limit_bytes ?? 0;
+      memPct = limit > 0 ? (peak / limit) * 100 : 0;
+    } else {
+      const used = mem.heap_used_bytes ?? 0;
+      const max = mem.heap_max_bytes ?? mem.heap_committed_bytes ?? mem.rss_bytes ?? 0;
+      memPct = mem.heap_utilization_pct ?? (max > 0 ? (used / max) * 100 : 0);
+    }
+    const level = getUsageThresholdLevel(memPct);
+    if (level !== 'ok') {
+      signals.push({
+        id: 'memory_pressure',
+        severity: level,
+        kind: 'memory_pressure',
+        detail: `${memPct.toFixed(1)}%`,
+      });
+    }
+  }
+
+  const mounts = data.filesystem?.mounts ?? [];
+  const pressuredMounts = mounts
+    .filter((m) => (m.total_bytes ?? 0) > 0)
+    .map((m) => {
+      const total = m.total_bytes ?? 0;
+      const free = m.free_bytes ?? 0;
+      const pct = Math.min(100, Math.round((Math.max(0, total - free) / total) * 100));
+      return { path: m.path, pct, level: getUsageThresholdLevel(pct) };
+    })
+    .filter((m) => m.level !== 'ok')
+    .sort((a, b) => b.pct - a.pct);
+
+  if (pressuredMounts.length > 0) {
+    const worst = pressuredMounts[0];
+    signals.push({
+      id: 'disk_pressure',
+      severity: worst.level === 'danger' ? 'danger' : 'warn',
+      kind: 'disk_pressure',
+      detail: pressuredMounts.map((m) => `${m.path} (${m.pct}%)`).join(', '),
+      count: pressuredMounts.length,
+    });
+  }
+
+  const warnings = data.meta?.probe_warnings ?? [];
+  if (warnings.length > 0) {
+    signals.push({
+      id: 'probe_warnings',
+      severity: 'warn',
+      kind: 'probe_warnings',
+      detail: warnings.join(' · '),
+      count: warnings.length,
+    });
+  }
+
+  if (data.network?.proxy_detected) {
+    const headers = data.network.proxy_header_names?.join(', ');
+    signals.push({
+      id: 'proxy',
+      severity: 'warn',
+      kind: 'proxy',
+      detail: headers || 'HTTP proxy',
+    });
+  }
+
+  const restrictions = data.security_context?.sandbox_restrictions ?? [];
+  if (restrictions.length > 0) {
+    signals.push({
+      id: 'sandbox_restrictions',
+      severity: 'info',
+      kind: 'sandbox_restrictions',
+      detail: restrictions.join(', '),
+      count: restrictions.length,
+    });
+  }
+
+  return signals;
 }

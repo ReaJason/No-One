@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { classifyError, type AppError } from '@/api';
+import { formatBytes } from '@/components/diagnostics/formatters';
 import { FailedState } from '@/components/empty/FailedState';
 import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
 import { JavaGenAdvancedForm } from '@/components/site-config/JavaGenAdvancedForm';
@@ -18,7 +19,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { TooltipLabel } from '@/components/ui/tooltip';
+import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { shortContractHash } from '@/lib/trafficProfile';
@@ -112,10 +113,12 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
 
   const primaryBinaryArtifact =
     script?.artifacts?.[0]?.encoding === 'base64' ? script.artifacts[0] : null;
-  const primaryBinaryByteSize = primaryBinaryArtifact
+  const isBinary = Boolean(primaryBinaryArtifact);
+  const artifactByteSize = primaryBinaryArtifact
     ? decodedBase64ByteLength(primaryBinaryArtifact.content)
-    : 0;
-  const previewSource = script?.content || '';
+    : script?.content
+      ? new TextEncoder().encode(script.content).length
+      : 0;
 
   const compiledHash = script?.traffic_profile_hash || script?.traffic_profile?.hash || '';
   const compiledProfileName = script?.traffic_profile?.name || '';
@@ -185,17 +188,21 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               {t('modal.new_psk')}
             </Button>
           )}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="create-site-copy-script"
-            disabled={!script || scriptLoading || script.artifacts?.[0]?.encoding === 'base64'}
-            onClick={onCopyScript}
+          <DisabledTooltipWrapper
+            reason={isBinary ? t('wizard.copy_binary_disabled_hint') : undefined}
           >
-            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('common.copy')}
-          </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="create-site-copy-script"
+              disabled={!script || scriptLoading || isBinary}
+              onClick={onCopyScript}
+            >
+              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('common.copy')}
+            </Button>
+          </DisabledTooltipWrapper>
           <Button
             type="button"
             size="xs"
@@ -303,7 +310,18 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-foreground">{script.filename}</span>
-              <span>SHA-256 {script.sha256.slice(0, 16)}</span>
+              {artifactByteSize > 0 && (
+                <span data-testid="script-artifact-size">{formatBytes(artifactByteSize)}</span>
+              )}
+              <TooltipLabel content={`SHA-256 ${script.sha256}`} touchBehavior="tap">
+                <span
+                  tabIndex={0}
+                  className="outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                  data-testid="script-artifact-sha256"
+                >
+                  SHA-256 {script.sha256.slice(0, 16)}
+                </span>
+              </TooltipLabel>
             </div>
             {javaGenMode === 'builtin' &&
               script.available_profiles &&
@@ -335,7 +353,6 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
 
           <Tabs value={guideTab} onValueChange={onGuideTabChange} className="flex flex-1 flex-col">
             <TabsList aria-label={t('modal.script_tabs_aria')}>
-              <TabsTrigger value="script">{t('modal.tab_source')}</TabsTrigger>
               <TabsTrigger value="deploy" data-testid="tab-deploy-guide">
                 {t('modal.tab_deploy')}
               </TabsTrigger>
@@ -344,75 +361,6 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="script" className="flex flex-1 flex-col gap-2">
-              {primaryBinaryArtifact ? (
-                <div
-                  className="flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/35 p-3 text-xs"
-                  data-testid="script-binary-manifest"
-                >
-                  <div className="font-medium text-foreground">
-                    {t('modal.binary_artifact', { filename: primaryBinaryArtifact.filename })}
-                  </div>
-                  <div
-                    className="font-mono text-[11px] text-muted-foreground"
-                    data-testid="script-binary-size"
-                  >
-                    {t('modal.binary_size', {
-                      bytes: primaryBinaryByteSize,
-                      kb: (primaryBinaryByteSize / 1024).toFixed(1),
-                    })}
-                  </div>
-                  <div className="font-mono text-[11px] text-muted-foreground">
-                    {t('modal.binary_content_type', {
-                      contentType: primaryBinaryArtifact.content_type,
-                    })}
-                  </div>
-                  <div className="font-mono text-[11px] text-muted-foreground">
-                    {t('modal.binary_sha256', { sha256: primaryBinaryArtifact.sha256 })}
-                  </div>
-                  <div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="script-binary-download-btn"
-                      onClick={onDownloadScript}
-                    >
-                      {t('modal.download_binary')}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <ScrollArea
-                    as="pre"
-                    orientation="both"
-                    className="max-h-72 rounded-md bg-muted/35"
-                    viewportClassName="noone-log-text p-3 pr-4 pb-4 font-mono leading-relaxed text-foreground"
-                    viewportProps={{
-                      'data-testid': 'script-content-box',
-                      tabIndex: 0,
-                      role: 'region',
-                      'aria-label': t('modal.script_preview_aria'),
-                    }}
-                    padContent={false}
-                  >
-                    {previewSource.slice(0, 3500)}
-                    {previewSource.length > 3500
-                      ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
-                      : ''}
-                  </ScrollArea>
-                  {previewSource.length > 3500 && (
-                    <p
-                      className="text-[11px] text-muted-foreground"
-                      data-testid="script-truncated-hint"
-                    >
-                      {t('modal.preview_truncated')}
-                    </p>
-                  )}
-                </>
-              )}
-            </TabsContent>
             <TabsContent value="deploy" className="flex-1">
               <GuideStepsBox
                 text={script.deploy_guide}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { cn } from 'cn';
 
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
@@ -30,6 +30,7 @@ interface Props {
   onChange: (patch: Partial<FileTransferSettings>) => void;
   compact?: boolean;
   idPrefix?: string;
+  activeCarrier?: string;
 }
 
 export const TransferSettingsFields: React.FC<Props> = ({
@@ -37,11 +38,69 @@ export const TransferSettingsFields: React.FC<Props> = ({
   onChange,
   compact = false,
   idPrefix = 'xfer-opt',
+  activeCarrier,
 }) => {
   const { t } = useI18n();
   const checksumMode = effectiveChecksumAlgorithm(settings);
   const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === settings.chunkSizeKiB);
   const matchedRetryPreset = CHUNK_MAX_RETRIES_PRESETS.find((p) => p === settings.chunkMaxRetries);
+
+  const [chunkDraft, setChunkDraft] = useState(String(settings.chunkSizeKiB));
+  const [chunkClamped, setChunkClamped] = useState(false);
+  const [retriesDraft, setRetriesDraft] = useState(String(settings.chunkMaxRetries));
+  const [retriesClamped, setRetriesClamped] = useState(false);
+
+  useEffect(() => {
+    setChunkDraft(String(settings.chunkSizeKiB));
+  }, [settings.chunkSizeKiB]);
+
+  useEffect(() => {
+    setRetriesDraft(String(settings.chunkMaxRetries));
+  }, [settings.chunkMaxRetries]);
+
+  function commitChunkDraft() {
+    const trimmed = chunkDraft.trim();
+    if (trimmed === '') {
+      setChunkDraft(String(settings.chunkSizeKiB));
+      setChunkClamped(false);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setChunkDraft(String(settings.chunkSizeKiB));
+      setChunkClamped(false);
+      return;
+    }
+    const clamped = clampChunkSizeKiB(parsed);
+    const wasClamped = Math.round(parsed) !== clamped;
+    setChunkClamped(wasClamped);
+    setChunkDraft(String(clamped));
+    if (clamped !== settings.chunkSizeKiB) {
+      onChange({ chunkSizeKiB: clamped });
+    }
+  }
+
+  function commitRetriesDraft() {
+    const trimmed = retriesDraft.trim();
+    if (trimmed === '') {
+      setRetriesDraft(String(settings.chunkMaxRetries));
+      setRetriesClamped(false);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setRetriesDraft(String(settings.chunkMaxRetries));
+      setRetriesClamped(false);
+      return;
+    }
+    const clamped = clampChunkMaxRetries(parsed);
+    const wasClamped = Math.round(parsed) !== clamped;
+    setRetriesClamped(wasClamped);
+    setRetriesDraft(String(clamped));
+    if (clamped !== settings.chunkMaxRetries) {
+      onChange({ chunkMaxRetries: clamped });
+    }
+  }
 
   return (
     <FieldGroup className={cn(compact ? 'gap-3' : 'gap-4')}>
@@ -58,6 +117,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
               onValueChange={(next) => {
                 const picked = next[0];
                 if (picked) {
+                  setChunkClamped(false);
                   onChange({ chunkSizeKiB: Number(picked) });
                 }
               }}
@@ -83,11 +143,23 @@ export const TransferSettingsFields: React.FC<Props> = ({
                 aria-label={t('fm.chunk_size_custom_kib')}
                 aria-describedby={`${idPrefix}-chunk-unit`}
                 className="h-7 w-24 font-mono text-xs tabular-nums"
-                value={settings.chunkSizeKiB}
+                value={chunkDraft}
                 onChange={(e) => {
-                  const n = Number(e.target.value);
-                  if (Number.isFinite(n) && n > 0) {
-                    onChange({ chunkSizeKiB: clampChunkSizeKiB(n) });
+                  const raw = e.target.value;
+                  setChunkDraft(raw);
+                  setChunkClamped(false);
+                  const trimmed = raw.trim();
+                  if (trimmed === '') return;
+                  const n = Number(trimmed);
+                  if (Number.isInteger(n) && n >= MIN_CHUNK_SIZE_KIB && n <= MAX_CHUNK_SIZE_KIB) {
+                    onChange({ chunkSizeKiB: n });
+                  }
+                }}
+                onBlur={commitChunkDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitChunkDraft();
                   }
                 }}
               />
@@ -99,37 +171,51 @@ export const TransferSettingsFields: React.FC<Props> = ({
               </span>
             </div>
           </div>
-          <FieldDescription>{t('fm.chunk_size_hint')}</FieldDescription>
+          {chunkClamped && (
+            <p className="text-[11px] text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
+              {t('xfer.chunk_clamped_hint', {
+                min: MIN_CHUNK_SIZE_KIB,
+                max: MAX_CHUNK_SIZE_KIB,
+              })}
+            </p>
+          )}
+          <FieldDescription>
+            {t('fm.chunk_size_hint')}
+            {activeCarrier ? ` ${t('xfer.carrier_context', { carrier: activeCarrier })}` : ''}
+          </FieldDescription>
         </Field>
 
         <Field>
           <FieldLabel id={`${idPrefix}-checksum-label`}>{t('fm.verify_checksum_label')}</FieldLabel>
-          <SegmentedControl
-            size="sm"
-            value={checksumMode}
-            data-testid={`${idPrefix}-checksum-algo`}
-            aria-labelledby={`${idPrefix}-checksum-label`}
-            aria-describedby={`${idPrefix}-checksum-hint`}
-            onValueChange={(next) => {
-              if (next === 'none') {
-                onChange({ verifyChecksum: false });
-              } else if (next === 'md5') {
-                onChange({ verifyChecksum: true, checksumAlgorithm: 'md5' });
-              } else if (next === 'sha256') {
-                onChange({ verifyChecksum: true, checksumAlgorithm: 'sha256' });
-              }
-            }}
-          >
-            <SegmentedControlItem value="none" data-testid={`${idPrefix}-checksum-none`}>
-              {t('fm.checksum_off')}
-            </SegmentedControlItem>
-            <SegmentedControlItem value="md5" data-testid={`${idPrefix}-checksum-md5`}>
-              {t('fm.checksum_md5')}
-            </SegmentedControlItem>
-            <SegmentedControlItem value="sha256" data-testid={`${idPrefix}-checksum-sha256`}>
-              {t('fm.checksum_sha256')}
-            </SegmentedControlItem>
-          </SegmentedControl>
+          <div className="flex items-center">
+            <SegmentedControl
+              size="sm"
+              className="w-fit"
+              value={checksumMode}
+              data-testid={`${idPrefix}-checksum-algo`}
+              aria-labelledby={`${idPrefix}-checksum-label`}
+              aria-describedby={`${idPrefix}-checksum-hint`}
+              onValueChange={(next) => {
+                if (next === 'none') {
+                  onChange({ verifyChecksum: false });
+                } else if (next === 'md5') {
+                  onChange({ verifyChecksum: true, checksumAlgorithm: 'md5' });
+                } else if (next === 'sha256') {
+                  onChange({ verifyChecksum: true, checksumAlgorithm: 'sha256' });
+                }
+              }}
+            >
+              <SegmentedControlItem value="none" data-testid={`${idPrefix}-checksum-none`}>
+                {t('fm.checksum_off')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="md5" data-testid={`${idPrefix}-checksum-md5`}>
+                {t('fm.checksum_md5')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="sha256" data-testid={`${idPrefix}-checksum-sha256`}>
+                {t('fm.checksum_sha256')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
           <FieldDescription id={`${idPrefix}-checksum-hint`}>
             {t('fm.verify_checksum_hint')}
           </FieldDescription>
@@ -148,6 +234,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
             onValueChange={(next) => {
               const picked = next[0];
               if (picked !== undefined) {
+                setRetriesClamped(false);
                 onChange({ chunkMaxRetries: clampChunkMaxRetries(Number(picked)) });
               }
             }}
@@ -173,13 +260,27 @@ export const TransferSettingsFields: React.FC<Props> = ({
               aria-label={t('fm.chunk_max_retries_custom')}
               aria-describedby={`${idPrefix}-retries-unit`}
               className="h-7 w-20 font-mono text-xs tabular-nums"
-              value={settings.chunkMaxRetries}
+              value={retriesDraft}
               onChange={(e) => {
-                const raw = e.target.value.trim();
-                if (raw === '') return;
-                const n = Number(raw);
-                if (Number.isFinite(n) && n >= MIN_CHUNK_MAX_RETRIES) {
-                  onChange({ chunkMaxRetries: clampChunkMaxRetries(n) });
+                const raw = e.target.value;
+                setRetriesDraft(raw);
+                setRetriesClamped(false);
+                const trimmed = raw.trim();
+                if (trimmed === '') return;
+                const n = Number(trimmed);
+                if (
+                  Number.isInteger(n) &&
+                  n >= MIN_CHUNK_MAX_RETRIES &&
+                  n <= MAX_CHUNK_MAX_RETRIES
+                ) {
+                  onChange({ chunkMaxRetries: n });
+                }
+              }}
+              onBlur={commitRetriesDraft}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRetriesDraft();
                 }
               }}
             />
@@ -191,6 +292,14 @@ export const TransferSettingsFields: React.FC<Props> = ({
             </span>
           </div>
         </div>
+        {retriesClamped && (
+          <p className="text-[11px] text-status-warn" data-testid={`${idPrefix}-retries-clamped`}>
+            {t('xfer.retries_clamped_hint', {
+              min: MIN_CHUNK_MAX_RETRIES,
+              max: MAX_CHUNK_MAX_RETRIES,
+            })}
+          </p>
+        )}
         <FieldDescription>{t('fm.chunk_max_retries_hint')}</FieldDescription>
       </Field>
 

@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { classifyError } from '@/api';
+import { formatBytes } from '@/components/diagnostics/formatters';
 import { FailedState } from '@/components/empty/FailedState';
 import { cn } from 'cn';
 
@@ -21,7 +22,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -63,10 +63,11 @@ const ArtifactAndGuideSection: React.FC<{
   const primaryBinaryArtifact =
     script?.artifacts?.[0]?.encoding === 'base64' ? script.artifacts[0] : null;
   const isBinary = Boolean(primaryBinaryArtifact);
-  const primaryBinaryByteSize = primaryBinaryArtifact
+  const artifactByteSize = primaryBinaryArtifact
     ? decodedBase64ByteLength(primaryBinaryArtifact.content)
-    : 0;
-  const previewSource = script?.content || '';
+    : script?.content
+      ? new TextEncoder().encode(script.content).length
+      : 0;
   const compiledHash = script?.traffic_profile_hash || script?.traffic_profile?.hash || '';
 
   return (
@@ -172,7 +173,18 @@ const ArtifactAndGuideSection: React.FC<{
                 </div>
                 <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
                   <span>{runtimeMeta.fullLabel}</span>
-                  <span>SHA-256 {script.sha256.slice(0, 16)}</span>
+                  {artifactByteSize > 0 && (
+                    <span data-testid="script-artifact-size">{formatBytes(artifactByteSize)}</span>
+                  )}
+                  <TooltipLabel content={`SHA-256 ${script.sha256}`} touchBehavior="tap">
+                    <span
+                      tabIndex={0}
+                      className="outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      data-testid="script-artifact-sha256"
+                    >
+                      SHA-256 {script.sha256.slice(0, 16)}
+                    </span>
+                  </TooltipLabel>
                 </div>
               </div>
 
@@ -217,121 +229,47 @@ const ArtifactAndGuideSection: React.FC<{
         )}
       </div>
 
-      {!c.scriptLoading && !awaitingGenerate && script && (
-        <Tabs
-          key={script.sha256}
-          defaultValue={script.deploy_guide ? 'deploy' : 'script'}
-          className="flex flex-col gap-2"
-        >
-          <TabsList className="w-fit" aria-label={t('modal.script_tabs_aria')}>
+      {!c.scriptLoading &&
+        !awaitingGenerate &&
+        script &&
+        (script.deploy_guide || script.rollback_guide) && (
+          <Tabs
+            key={script.sha256}
+            defaultValue={script.deploy_guide ? 'deploy' : 'rollback'}
+            className="flex flex-col gap-2"
+          >
+            <TabsList className="w-fit" aria-label={t('modal.script_tabs_aria')}>
+              {script.deploy_guide && (
+                <TabsTrigger value="deploy" data-testid="wizard-tab-deploy">
+                  {t('modal.tab_deploy')}
+                </TabsTrigger>
+              )}
+              {script.rollback_guide && (
+                <TabsTrigger value="rollback" data-testid="wizard-tab-rollback">
+                  {t('modal.tab_rollback')}
+                </TabsTrigger>
+              )}
+            </TabsList>
             {script.deploy_guide && (
-              <TabsTrigger value="deploy" data-testid="wizard-tab-deploy">
-                {t('modal.tab_deploy')}
-              </TabsTrigger>
+              <TabsContent value="deploy">
+                <GuideStepsBox
+                  text={script.deploy_guide}
+                  testId="wizard-inline-deploy-guide"
+                  maxHeightClass="max-h-none"
+                />
+              </TabsContent>
             )}
-            <TabsTrigger value="script" data-testid="wizard-tab-script">
-              {t('modal.tab_source')}
-            </TabsTrigger>
             {script.rollback_guide && (
-              <TabsTrigger value="rollback" data-testid="wizard-tab-rollback">
-                {t('modal.tab_rollback')}
-              </TabsTrigger>
+              <TabsContent value="rollback">
+                <GuideStepsBox
+                  text={script.rollback_guide}
+                  testId="wizard-inline-rollback-guide"
+                  maxHeightClass="max-h-60"
+                />
+              </TabsContent>
             )}
-          </TabsList>
-          {script.deploy_guide && (
-            <TabsContent value="deploy">
-              <GuideStepsBox
-                text={script.deploy_guide}
-                testId="wizard-inline-deploy-guide"
-                maxHeightClass="max-h-none"
-              />
-            </TabsContent>
-          )}
-          <TabsContent value="script">
-            {primaryBinaryArtifact ? (
-              <div
-                className="flex flex-col gap-2 rounded-md border border-border bg-muted/35 p-3 text-xs"
-                data-testid="script-binary-manifest"
-              >
-                <div className="font-medium text-foreground">
-                  {t('modal.binary_artifact', { filename: primaryBinaryArtifact.filename })}
-                </div>
-                <div
-                  className="font-mono text-[11px] text-muted-foreground"
-                  data-testid="script-binary-size"
-                >
-                  {t('modal.binary_size', {
-                    bytes: primaryBinaryByteSize,
-                    kb: (primaryBinaryByteSize / 1024).toFixed(1),
-                  })}
-                </div>
-                <div className="font-mono text-[11px] text-muted-foreground">
-                  {t('modal.binary_content_type', {
-                    contentType: primaryBinaryArtifact.content_type,
-                  })}
-                </div>
-                <div className="wrap-anywhere font-mono text-[11px] text-muted-foreground">
-                  {t('modal.binary_sha256', { sha256: primaryBinaryArtifact.sha256 })}
-                </div>
-                {!isStale && (
-                  <div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="script-binary-download-btn"
-                      disabled={c.scriptLoading}
-                      onClick={c.handleDownloadScript}
-                    >
-                      <HugeiconsIcon
-                        icon={Download01Icon}
-                        strokeWidth={2}
-                        data-icon="inline-start"
-                      />
-                      {t('modal.download_binary')}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                <ScrollArea
-                  as="pre"
-                  orientation="both"
-                  className="max-h-60 rounded-md border border-border bg-muted/35"
-                  viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
-                  viewportProps={{
-                    'data-testid': 'wizard-inline-script-preview',
-                    tabIndex: 0,
-                    role: 'region',
-                    'aria-label': t('modal.script_preview_aria'),
-                  }}
-                  padContent={false}
-                >
-                  {previewSource.slice(0, 4000)}
-                  {previewSource.length > 4000
-                    ? `\n${t('modal.preview_chars', { count: previewSource.length })}`
-                    : ''}
-                </ScrollArea>
-                {previewSource.length > 4000 && (
-                  <p className="text-[11px] text-muted-foreground">
-                    {t('modal.preview_truncated')}
-                  </p>
-                )}
-              </div>
-            )}
-          </TabsContent>
-          {script.rollback_guide && (
-            <TabsContent value="rollback">
-              <GuideStepsBox
-                text={script.rollback_guide}
-                testId="wizard-inline-rollback-guide"
-                maxHeightClass="max-h-60"
-              />
-            </TabsContent>
-          )}
-        </Tabs>
-      )}
+          </Tabs>
+        )}
     </div>
   );
 };

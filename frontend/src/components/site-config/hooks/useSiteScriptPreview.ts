@@ -91,7 +91,7 @@ export function useSiteScriptPreview({
   const [scriptLoading, setScriptLoading] = useState(false);
   const [scriptErrorRaw, setScriptErrorRaw] = useState<unknown>(null);
   const [scriptCompiledProfileJSON, setScriptCompiledProfileJSON] = useState('');
-  const [guideTab, setGuideTab] = useState('script');
+  const [guideTab, setGuideTab] = useState('deploy');
 
   const scriptError = useMemo(
     () => (scriptErrorRaw ? classifyError(scriptErrorRaw, locale) : null),
@@ -148,7 +148,7 @@ export function useSiteScriptPreview({
       setScript(null);
       setScriptLoading(false);
       setScriptErrorRaw(null);
-      setGuideTab('script');
+      setGuideTab('deploy');
       setRotateConfirmOpen(false);
       setRedeployRequiredFilename('');
       setRuntimeReexportNotice('');
@@ -160,7 +160,7 @@ export function useSiteScriptPreview({
     setJavaOpts(defaultJavaOptions());
     setScriptExported(false);
     setScriptErrorRaw(null);
-    setGuideTab('script');
+    setGuideTab('deploy');
     setJavaGenMode('builtin');
     setJavaGenPackers([]);
     setJavaGenServers([]);
@@ -465,7 +465,7 @@ export function useSiteScriptPreview({
       if (rotateJavaOpts) {
         onEditConnectionPatch?.(gen.connection_patch);
       }
-      setGuideTab('script');
+      setGuideTab('deploy');
       const refreshed = await api.getSite(localSite.id);
       setLocalSite(refreshed.site);
       await onUpdated?.(refreshed.site);

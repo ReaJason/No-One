@@ -1,0 +1,656 @@
+import React, { useMemo, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Alert02Icon,
+  ArrowDown01Icon,
+  Cancel01Icon,
+  Copy01Icon,
+  Globe02Icon,
+  NetworkIcon,
+  Search01Icon,
+  ShieldCheckIcon,
+} from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { pushToast } from '@/components/ui/toast';
+import { TooltipLabel } from '@/components/ui/tooltip';
+import { copyText } from '@/lib/clipboard';
+import type { TranslateFn } from '@/lib/i18n';
+import {
+  buildHttpUrlForPort,
+  formatHostPort,
+  formatPresetDisplayName,
+} from '@/lib/portScanPresets';
+import type { PortScanFinding, PortScanResponse, RiskPortLevel, RiskPortPreset } from '@/types';
+import { CATEGORY_LABEL_KEY, RISK_SORT_WEIGHT, RiskLevelBadge, RiskLevelIcon } from './portScanUi';
+
+type SortKey = 'risk' | 'port';
+type SortDir = 'asc' | 'desc';
+
+interface Props {
+  result: PortScanResponse;
+  formTargetIp: string;
+  scanning: boolean;
+  scanTargetIp: string;
+  scanPortCount: number;
+  scanElapsedSec: string;
+  staleDueToError: boolean;
+  localTargetSet: ReadonlySet<string>;
+  presetById: ReadonlyMap<string, RiskPortPreset>;
+  onCancelScan: () => void;
+  onInspectPortInProcNet?: (port: number) => void;
+  onOpenPortInHttpRepeater?: (url: string) => void;
+  t: TranslateFn;
+}
+
+function resolveCategoryLabel(
+  category: string,
+  presetById: ReadonlyMap<string, RiskPortPreset>,
+  t: TranslateFn
+): string {
+  const key = CATEGORY_LABEL_KEY[category];
+  if (key) return t(key);
+  const preset = presetById.get(category);
+  if (preset) return formatPresetDisplayName(preset, t);
+  return t('portscan.cat_custom');
+}
+
+function resolveServiceLabel(service: string, t: TranslateFn): string {
+  if (!service || service.trim().toLowerCase() === 'unknown') {
+    return t('portscan.service_unknown');
+  }
+  return service;
+}
+
+function isLocalResultIp(ip: string, localTargetSet: ReadonlySet<string>): boolean {
+  const normalized = ip
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (!normalized) return false;
+  if (normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1') {
+    return true;
+  }
+  return localTargetSet.has(normalized);
+}
+
+export const PortScanResultsPanel: React.FC<Props> = ({
+  result,
+  formTargetIp,
+  scanning,
+  scanTargetIp,
+  scanPortCount,
+  scanElapsedSec,
+  staleDueToError,
+  localTargetSet,
+  presetById,
+  onCancelScan,
+  onInspectPortInProcNet,
+  onOpenPortInHttpRepeater,
+  t,
+}) => {
+  const [riskFilter, setRiskFilter] = useState<RiskPortLevel | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('risk');
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+
+  const trimmedFormIp = formTargetIp.trim();
+  const hasTargetDrift = Boolean(trimmedFormIp && trimmedFormIp !== result.ip);
+  const canInspectProcNet = Boolean(
+    onInspectPortInProcNet && isLocalResultIp(result.ip, localTargetSet)
+  );
+  const showActionsCol = true;
+
+  const infoCount =
+    result.summary.info_count ??
+    Math.max(
+      0,
+      result.summary.open_count -
+        result.summary.critical_count -
+        result.summary.high_count -
+        result.summary.medium_count
+    );
+
+  const filteredFindings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const matched = result.findings.filter((item) => {
+      if (riskFilter !== 'all' && item.risk_level !== riskFilter) return false;
+      if (!q) return true;
+      const serviceText = resolveServiceLabel(item.service, t).toLowerCase();
+      const catText = resolveCategoryLabel(item.category, presetById, t).toLowerCase();
+      return (
+        String(item.port).includes(q) ||
+        serviceText.includes(q) ||
+        catText.includes(q) ||
+        item.risk_level.includes(q)
+      );
+    });
+
+    return matched.sort((a: PortScanFinding, b: PortScanFinding) => {
+      if (sortKey === 'port') {
+        const diff = a.port - b.port;
+        return sortDir === 'asc' ? diff : -diff;
+      }
+      const weightDiff = RISK_SORT_WEIGHT[a.risk_level] - RISK_SORT_WEIGHT[b.risk_level];
+      if (weightDiff !== 0) return sortDir === 'asc' ? weightDiff : -weightDiff;
+      return a.port - b.port;
+    });
+  }, [presetById, result.findings, riskFilter, searchQuery, sortDir, sortKey, t]);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    setSortKey(key);
+    setSortDir('asc');
+  };
+
+  const toggleRiskFilter = (level: RiskPortLevel) => {
+    setRiskFilter((prev) => (prev === level ? 'all' : level));
+  };
+
+  const handleCopyText = async (value: string) => {
+    const ok = await copyText(value);
+    if (!ok) {
+      pushToast(t('portscan.toast_copy_failed'), 'error');
+      return;
+    }
+    pushToast(t('portscan.toast_copied_single', { target: value }), 'success');
+  };
+
+  const hasActiveFilter = riskFilter !== 'all' || searchQuery.trim().length > 0;
+  const dimmed = scanning || staleDueToError;
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+      data-testid="portscan-results"
+    >
+      {scanning && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="portscan-inflight-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/8 px-3 py-2 text-xs text-foreground"
+        >
+          <div className="flex items-center gap-2">
+            <Spinner className="size-3.5 text-primary" />
+            <span className="font-medium tabular-nums">
+              {t('portscan.scanning_banner', {
+                ip: scanTargetIp,
+                count: scanPortCount,
+                elapsed: scanElapsedSec,
+              })}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="text-[11px] text-muted-foreground">
+              {t('portscan.stale_results_badge')}
+            </Badge>
+            <Button type="button" variant="outline" size="xs" onClick={onCancelScan}>
+              <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
+              <span>{t('portscan.cancel')}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className={cn(
+          'flex min-h-0 flex-1 flex-col gap-3 overflow-hidden transition-opacity',
+          dimmed && 'opacity-55',
+          scanning && 'pointer-events-none'
+        )}
+      >
+        <div className="@container shrink-0">
+          <div className="grid grid-cols-2 gap-2 @md:grid-cols-5">
+            <button
+              type="button"
+              aria-pressed={riskFilter === 'all'}
+              onClick={() => setRiskFilter('all')}
+              className={cn(
+                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'all'
+                  ? 'border-foreground/30 bg-card shadow-2xs'
+                  : 'border-border bg-card hover:bg-muted/40'
+              )}
+            >
+              <span className="truncate text-[11px] font-medium text-muted-foreground">
+                {t('portscan.summary_open')}
+              </span>
+              <span
+                className="shrink-0 font-mono text-sm font-semibold tabular-nums text-foreground"
+                data-testid="portscan-open-count"
+              >
+                {result.summary.open_count}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={riskFilter === 'critical'}
+              onClick={() => toggleRiskFilter('critical')}
+              data-testid="portscan-filter-critical"
+              className={cn(
+                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'critical'
+                  ? 'border-destructive/60 bg-destructive/12 ring-1 ring-destructive/25'
+                  : 'border-destructive/25 bg-destructive/5 hover:bg-destructive/10'
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-destructive">
+                <RiskLevelIcon level="critical" />
+                <span className="truncate">{t('portscan.summary_critical')}</span>
+              </span>
+              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-destructive">
+                {result.summary.critical_count}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={riskFilter === 'high'}
+              onClick={() => toggleRiskFilter('high')}
+              data-testid="portscan-filter-high"
+              className={cn(
+                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'high'
+                  ? 'border-status-warn/60 bg-status-warn/12 ring-1 ring-status-warn/25'
+                  : 'border-status-warn/30 bg-status-warn/5 hover:bg-status-warn/10'
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-status-warn">
+                <RiskLevelIcon level="high" />
+                <span className="truncate">{t('portscan.summary_high')}</span>
+              </span>
+              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-status-warn">
+                {result.summary.high_count}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={riskFilter === 'medium'}
+              onClick={() => toggleRiskFilter('medium')}
+              data-testid="portscan-filter-medium"
+              className={cn(
+                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'medium'
+                  ? 'border-status-info/60 bg-status-info/12 ring-1 ring-status-info/25'
+                  : 'border-status-info/25 bg-status-info/5 hover:bg-status-info/10'
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-status-info">
+                <RiskLevelIcon level="medium" />
+                <span className="truncate">{t('portscan.summary_medium')}</span>
+              </span>
+              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-status-info">
+                {result.summary.medium_count}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={riskFilter === 'info'}
+              onClick={() => toggleRiskFilter('info')}
+              data-testid="portscan-filter-info"
+              className={cn(
+                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'info'
+                  ? 'border-foreground/35 bg-muted/70'
+                  : 'border-border bg-card hover:bg-muted/40'
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-muted-foreground">
+                <RiskLevelIcon level="info" />
+                <span className="truncate">{t('portscan.summary_info')}</span>
+              </span>
+              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-foreground">
+                {infoCount}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {result.truncated && (
+          <Alert className="shrink-0 rounded-lg py-2">
+            <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
+            <AlertDescription className="text-xs">
+              {t('portscan.truncated_banner', {
+                checked: result.summary.checked_count,
+                total: result.summary.total_requested,
+              })}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3 py-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <div className="flex items-center gap-1" data-testid="portscan-result-target">
+                <span className="text-muted-foreground">{t('portscan.result_target')}:</span>
+                <span className="font-mono font-semibold text-foreground">{result.ip}</span>
+                <TooltipLabel content={t('portscan.action_copy_host_port', { target: result.ip })}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('portscan.action_copy_host_port', { target: result.ip })}
+                    onClick={() => void handleCopyText(result.ip)}
+                  >
+                    <HugeiconsIcon icon={Copy01Icon} size={12} strokeWidth={2} />
+                  </Button>
+                </TooltipLabel>
+              </div>
+
+              {hasTargetDrift && (
+                <Badge
+                  variant="outline"
+                  className="border-status-warn/35 bg-status-warn/10 text-[11px] text-status-warn"
+                  data-testid="portscan-target-drift"
+                >
+                  {t('portscan.result_target_drift', { ip: result.ip })}
+                </Badge>
+              )}
+
+              {staleDueToError && !scanning && (
+                <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                  {t('portscan.stale_results_badge')}
+                </Badge>
+              )}
+
+              <span className="text-border" aria-hidden="true">
+                |
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                {`${t('portscan.summary_checked')} ${result.summary.checked_count}/${result.summary.total_requested}`}
+              </span>
+              <span className="text-muted-foreground/50" aria-hidden="true">
+                ·
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                {`${result.duration_ms} ms`}
+              </span>
+              {result.backend && (
+                <>
+                  <span className="text-muted-foreground/50" aria-hidden="true">
+                    ·
+                  </span>
+                  <TooltipLabel content={t('portscan.result_backend_tooltip')}>
+                    <span
+                      tabIndex={0}
+                      className="rounded-sm font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    >
+                      {result.backend}
+                    </span>
+                  </TooltipLabel>
+                </>
+              )}
+            </div>
+
+            {result.findings.length > 0 && (
+              <div className="flex items-center gap-2">
+                {hasActiveFilter && (
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {t('portscan.filter_showing', {
+                      shown: filteredFindings.length,
+                      total: result.findings.length,
+                    })}
+                  </span>
+                )}
+                <div className="relative w-44 sm:w-52">
+                  <HugeiconsIcon
+                    icon={Search01Icon}
+                    size={13}
+                    strokeWidth={2}
+                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t('portscan.filter_placeholder')}
+                    className="h-7 pl-8 text-xs"
+                    data-testid="portscan-filter-input"
+                  />
+                </div>
+                {hasActiveFilter && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setRiskFilter('all');
+                      setSearchQuery('');
+                    }}
+                  >
+                    {t('portscan.filter_clear')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {result.findings.length === 0 ? (
+            <ScrollArea
+              orientation="both"
+              className="min-h-0 flex-1"
+              viewportClassName="flex flex-col items-center justify-center gap-2 py-8 text-center"
+              padContent={false}
+            >
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-col items-center justify-center gap-2 px-4"
+              >
+                <HugeiconsIcon
+                  icon={ShieldCheckIcon}
+                  size={28}
+                  strokeWidth={1.8}
+                  className="text-status-ok"
+                />
+                <div className="text-sm font-medium text-foreground">
+                  {t('portscan.no_open_title')}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {t('portscan.no_open_desc', {
+                    ip: result.ip,
+                    checked: result.summary.checked_count,
+                  })}
+                </div>
+              </div>
+            </ScrollArea>
+          ) : filteredFindings.length === 0 ? (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+              <div className="text-sm font-medium text-foreground">
+                {t('portscan.filter_empty_title')}
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {t('portscan.filter_empty_desc', { total: result.findings.length })}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  setRiskFilter('all');
+                  setSearchQuery('');
+                }}
+              >
+                {t('portscan.filter_clear')}
+              </Button>
+            </div>
+          ) : (
+            <ScrollArea
+              orientation="both"
+              className="min-h-0 flex-1"
+              viewportClassName="pr-4 pb-3"
+              viewportProps={{ 'data-testid': 'portscan-results-scroll' }}
+            >
+              <Table containerClassName="overflow-visible">
+                <TableHeader className="sticky top-0 z-10 bg-card">
+                  <TableRow>
+                    <TableHead
+                      className="w-24"
+                      aria-sort={
+                        sortKey === 'port'
+                          ? sortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('port')}
+                        aria-label={t('portscan.sort_port')}
+                        className="inline-flex items-center gap-1 font-medium text-foreground/90 hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                      >
+                        <span>{t('portscan.col_port')}</span>
+                        {sortKey === 'port' && (
+                          <HugeiconsIcon
+                            icon={ArrowDown01Icon}
+                            size={12}
+                            strokeWidth={2}
+                            className={cn(sortDir === 'asc' && 'rotate-180')}
+                          />
+                        )}
+                      </button>
+                    </TableHead>
+                    <TableHead>{t('portscan.col_service')}</TableHead>
+                    <TableHead>{t('portscan.col_category')}</TableHead>
+                    <TableHead
+                      className="w-28"
+                      aria-sort={
+                        sortKey === 'risk'
+                          ? sortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('risk')}
+                        aria-label={t('portscan.sort_risk')}
+                        className="inline-flex items-center gap-1 font-medium text-foreground/90 hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                      >
+                        <span>{t('portscan.col_risk')}</span>
+                        {sortKey === 'risk' && (
+                          <HugeiconsIcon
+                            icon={ArrowDown01Icon}
+                            size={12}
+                            strokeWidth={2}
+                            className={cn(sortDir === 'desc' && 'rotate-180')}
+                          />
+                        )}
+                      </button>
+                    </TableHead>
+                    <TableHead className="w-32">{t('portscan.col_source')}</TableHead>
+                    {showActionsCol && (
+                      <TableHead className="w-28 text-right">{t('portscan.col_actions')}</TableHead>
+                    )}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredFindings.map((finding) => {
+                    const hostPort = formatHostPort(result.ip, finding.port);
+                    const httpUrl = buildHttpUrlForPort(result.ip, finding.port);
+                    return (
+                      <TableRow key={finding.port} data-testid={`portscan-finding-${finding.port}`}>
+                        <TableCell className="font-mono font-semibold tabular-nums text-foreground">
+                          {finding.port}
+                        </TableCell>
+                        <TableCell className="font-medium text-foreground">
+                          {resolveServiceLabel(finding.service, t)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {resolveCategoryLabel(finding.category, presetById, t)}
+                        </TableCell>
+                        <TableCell>
+                          <RiskLevelBadge level={finding.risk_level} t={t} />
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {finding.common_risk
+                            ? t('portscan.source_common')
+                            : t('portscan.source_custom')}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <TooltipLabel
+                              content={t('portscan.action_copy_host_port', { target: hostPort })}
+                            >
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t('portscan.action_copy_host_port', {
+                                  target: hostPort,
+                                })}
+                                onClick={() => void handleCopyText(hostPort)}
+                              >
+                                <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+                              </Button>
+                            </TooltipLabel>
+                            {canInspectProcNet && onInspectPortInProcNet && (
+                              <TooltipLabel
+                                content={t('portscan.action_inspect_procnet', {
+                                  port: finding.port,
+                                })}
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={t('portscan.action_inspect_procnet', {
+                                    port: finding.port,
+                                  })}
+                                  onClick={() => onInspectPortInProcNet(finding.port)}
+                                >
+                                  <HugeiconsIcon icon={NetworkIcon} size={13} strokeWidth={2} />
+                                </Button>
+                              </TooltipLabel>
+                            )}
+                            {onOpenPortInHttpRepeater && (
+                              <TooltipLabel
+                                content={t('portscan.action_open_repeater', { url: httpUrl })}
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={t('portscan.action_open_repeater', { url: httpUrl })}
+                                  onClick={() => onOpenPortInHttpRepeater(httpUrl)}
+                                >
+                                  <HugeiconsIcon icon={Globe02Icon} size={13} strokeWidth={2} />
+                                </Button>
+                              </TooltipLabel>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </ScrollArea>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

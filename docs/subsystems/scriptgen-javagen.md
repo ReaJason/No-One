@@ -19,7 +19,7 @@
 
 ### 1. 内置五语言生成路径
 
-`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展，PHP 与 Classic ASP 始终仅支持 Unary HTTP。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`Content` 包含完整内联 PSK 并直接用于界面预览、复制与下载。
+`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展，PHP 与 Classic ASP 始终仅支持 Unary HTTP。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`Content` 包含完整内联 PSK 并直接用于复制与下载（前端不内联展示生成源码，内置与高级模式均通过复制或下载获取产物）。
 
 | 运行时 | 支持 profile | 默认产物文件 |
 | --- | --- | --- |

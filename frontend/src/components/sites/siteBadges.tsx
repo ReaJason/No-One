@@ -28,7 +28,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'archived':
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs text-muted-foreground"
+          className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground"
           data-testid={`site-status-${site.id}`}
         >
           <span
@@ -51,7 +51,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     default:
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs text-muted-foreground"
+          className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground"
           data-testid={`site-status-${site.id}`}
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
@@ -138,6 +138,7 @@ export function renderProxyBadge(site: Site, t: TranslateFn) {
     <TooltipLabel content={display} side="top" touchBehavior="tap">
       <span
         tabIndex={0}
+        aria-label={t('sites.proxy_aria', { scheme: normalizedScheme, proxy: display })}
         className="rounded-sm font-mono text-xs text-sidebar-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
         data-testid={`site-proxy-${site.id}`}
       >
@@ -145,6 +146,19 @@ export function renderProxyBadge(site: Site, t: TranslateFn) {
       </span>
     </TooltipLabel>
   );
+}
+
+export function formatTransportLabel(transport: string | undefined, t: TranslateFn): string {
+  switch (transport) {
+    case 'websocket':
+      return t('sites.transport_websocket');
+    case 'grpc_stream':
+      return t('sites.transport_grpc_stream');
+    case 'http_duplex':
+      return t('sites.transport_http_duplex');
+    default:
+      return t('sites.transport_unary_http');
+  }
 }
 
 export function renderCapabilityBadges(site: Site, t: TranslateFn) {
@@ -159,7 +173,7 @@ export function renderCapabilityBadges(site: Site, t: TranslateFn) {
   return (
     <span className="inline-flex items-center gap-1" data-testid={`site-capabilities-${site.id}`}>
       <span
-        className="rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground"
+        className="rounded-sm bg-muted px-2 py-1 font-mono text-xs text-muted-foreground"
         data-testid={`site-cap-mode-${site.id}`}
       >
         {resident ? t('sites.cap_resident') : t('sites.cap_stateless')}
@@ -167,22 +181,16 @@ export function renderCapabilityBadges(site: Site, t: TranslateFn) {
       <span
         className={
           transport === 'unary_http'
-            ? 'rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground'
-            : 'rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary'
+            ? 'rounded-sm bg-muted px-2 py-1 font-mono text-xs text-muted-foreground'
+            : 'rounded-sm bg-primary/15 px-2 py-1 font-mono text-xs font-medium text-primary'
         }
         data-testid={`site-cap-transport-${site.id}`}
       >
-        {transport === 'websocket'
-          ? t('sites.transport_websocket')
-          : transport === 'grpc_stream'
-            ? t('sites.transport_grpc_stream')
-            : transport === 'http_duplex'
-              ? t('sites.transport_http_duplex')
-              : t('sites.transport_unary_http')}
+        {formatTransportLabel(transport, t)}
       </span>
       {cacheStore && cacheStore !== 'none' && (
         <span
-          className="rounded-sm bg-muted px-2 py-1 font-mono text-[10px] text-muted-foreground"
+          className="rounded-sm bg-muted px-2 py-1 font-mono text-xs text-muted-foreground"
           data-testid={`site-cap-cache-${site.id}`}
         >
           {t('sites.cap_cache', { store: cacheStore })}
@@ -190,7 +198,7 @@ export function renderCapabilityBadges(site: Site, t: TranslateFn) {
       )}
       {reactive && (
         <span
-          className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary"
+          className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-xs font-medium text-primary"
           data-testid={`site-cap-reactive-${site.id}`}
         >
           {t('sites.cap_reactive')}

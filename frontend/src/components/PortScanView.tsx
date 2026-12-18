@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
+  ArrowDown01Icon,
   Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
+  InformationCircleIcon,
   PlayIcon,
   Radar01Icon,
   RefreshIcon,
   Settings01Icon,
-  ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
@@ -17,36 +20,52 @@ import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
+import {
+  PortScanCatalogDialog,
+  PortScanClearHistoryDialog,
+  PortScanDeleteHistoryDialog,
+  PortScanOptionsDialog,
+} from '@/components/portscan/PortScanDialogs';
+import { PortScanResultsPanel } from '@/components/portscan/PortScanResultsPanel';
+import { PortScanSkeleton, RiskLevelBadge } from '@/components/portscan/portScanUi';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Field, FieldLabel } from '@/components/ui/field';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
-import { useI18n, type I18nKey } from '@/lib/i18n';
-import { formatPresetDisplayName } from '@/lib/portScanPresets';
+import { useI18n } from '@/lib/i18n';
+import {
+  DEFAULT_SCAN_DEADLINE_MS,
+  MAX_PRESET_PORTS,
+  computeEffectivePortSelection,
+  deriveActivePresetId,
+  estimateWorstCaseScanMs,
+  formatPresetDisplayName,
+  parsePortsExprPreview,
+  validateScanTarget,
+} from '@/lib/portScanPresets';
 import { formatLocalDateTime } from '@/lib/time';
 import { subscribeSyncMessages } from '@/lib/windowSync';
 import type {
   PortScanHistoryEntry,
   PortScanResponse,
-  RiskPortLevel,
   RiskPortPreset,
   RiskPortSpec,
   Site,
@@ -58,6 +77,8 @@ interface Props {
   suggestedTargets?: string[];
   onOpenSettings?: () => void;
   onOpenPresetSettings?: () => void;
+  onInspectPortInProcNet?: (port: number) => void;
+  onOpenPortInHttpRepeater?: (url: string) => void;
   onBackToDiagnostics?: () => void;
   onReconnect?: () => void;
   reconnecting?: boolean;
@@ -73,35 +94,20 @@ function buildEmptyActions(
   return undefined;
 }
 
-const RISK_LABEL_KEY: Record<RiskPortLevel, I18nKey> = {
-  critical: 'portscan.risk_critical',
-  high: 'portscan.risk_high',
-  medium: 'portscan.risk_medium',
-  info: 'portscan.risk_info',
-};
-
-const CATEGORY_LABEL_KEY: Record<string, I18nKey> = {
-  remote_access: 'portscan.cat_remote_access',
-  file_sharing: 'portscan.cat_file_sharing',
-  database: 'portscan.cat_database',
-  middleware: 'portscan.cat_middleware',
-  container: 'portscan.cat_container',
-  directory: 'portscan.cat_directory',
-  web: 'portscan.cat_web',
-  custom: 'portscan.cat_custom',
-};
-
-function riskBadgeClass(level: RiskPortLevel): string {
-  switch (level) {
-    case 'critical':
-      return 'border-destructive/30 bg-destructive/15 text-destructive';
-    case 'high':
-      return 'border-status-warn/30 bg-status-warn/15 text-status-warn';
-    case 'medium':
-      return 'border-primary/30 bg-primary/15 text-primary';
-    default:
-      return 'border-border bg-muted/60 text-muted-foreground';
+function formatHistoryOptionLabel(
+  entry: PortScanHistoryEntry,
+  t: ReturnType<typeof useI18n>['t']
+): string {
+  const time = formatLocalDateTime(entry.created_at);
+  if (entry.error_message) {
+    return `${time} · ${entry.target_ip} · ${t('portscan.history_error_badge')}`;
   }
+  const openBadge = t('portscan.history_open_badge', { open: entry.open_count });
+  const criticalCount = entry.response?.summary?.critical_count ?? 0;
+  if (criticalCount > 0) {
+    return `${time} · ${entry.target_ip} · ${openBadge} (${t('portscan.history_critical_badge', { count: criticalCount })})`;
+  }
+  return `${time} · ${entry.target_ip} · ${openBadge}`;
 }
 
 export const PortScanView: React.FC<Props> = ({
@@ -110,27 +116,49 @@ export const PortScanView: React.FC<Props> = ({
   suggestedTargets = [],
   onOpenSettings,
   onOpenPresetSettings,
+  onInspectPortInProcNet,
+  onOpenPortInHttpRepeater,
   onBackToDiagnostics,
   onReconnect,
   reconnecting = false,
 }) => {
+  const isActiveRef = useTabActiveRef('portscan');
   const { t, locale } = useI18n();
+  const defaultConcurrency = site.runtime === 'asp' ? '16' : '64';
+
   const [catalog, setCatalog] = useState<RiskPortSpec[]>([]);
   const [presets, setPresets] = useState<RiskPortPreset[]>([]);
-  const [activePresetId, setActivePresetId] = useState<string>('__all__');
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState(false);
+
   const [targetIp, setTargetIp] = useState('127.0.0.1');
+  const [targetTouched, setTargetTouched] = useState(false);
   const [includeCommon, setIncludeCommon] = useState(true);
   const [portsExpr, setPortsExpr] = useState('');
+  const [portsTouched, setPortsTouched] = useState(false);
   const [timeoutMs, setTimeoutMs] = useState('800');
-  const [concurrency, setConcurrency] = useState(site.runtime === 'asp' ? '16' : '64');
+  const [concurrency, setConcurrency] = useState(defaultConcurrency);
+
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
+  const [deleteConfirmEntry, setDeleteConfirmEntry] = useState<PortScanHistoryEntry | null>(null);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [mutatingHistory, setMutatingHistory] = useState(false);
+
   const [scanning, setScanning] = useState(false);
+  const [scanMeta, setScanMeta] = useState<{ ip: string; count: number; startedAt: number } | null>(
+    null
+  );
+  const [scanElapsedMs, setScanElapsedMs] = useState(0);
   const showScanSpinner = useDelayedLoading(scanning);
+
   const [result, setResult] = useState<PortScanResponse | null>(null);
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
   const [history, setHistory] = useState<PortScanHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string>('');
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+
   const abortRef = useRef<AbortController | null>(null);
 
   const error: AppError | null = useMemo(
@@ -143,6 +171,8 @@ export const PortScanView: React.FC<Props> = ({
     setTargetIp(entry.target_ip || '127.0.0.1');
     setPortsExpr(entry.ports_expr || '');
     setIncludeCommon(entry.include_common);
+    setTargetTouched(false);
+    setPortsTouched(false);
     if (entry.timeout_ms) setTimeoutMs(String(entry.timeout_ms));
     if (entry.concurrency) setConcurrency(String(entry.concurrency));
     if (entry.response) {
@@ -183,13 +213,14 @@ export const PortScanView: React.FC<Props> = ({
 
   const loadCatalog = useCallback(async (showLoading = false) => {
     if (showLoading) setCatalogLoading(true);
+    setCatalogError(false);
     try {
       const res = await api.getPortScanCatalog();
       setCatalog(res.ports ?? []);
       setPresets(res.presets ?? []);
       if (res.default_ip) setTargetIp((prev) => prev || res.default_ip);
     } catch {
-      // Catalog is optional metadata; scan endpoint still works with backend defaults.
+      setCatalogError(true);
     } finally {
       setCatalogLoading(false);
     }
@@ -213,6 +244,18 @@ export const PortScanView: React.FC<Props> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!scanning || !scanMeta) {
+      setScanElapsedMs(0);
+      return;
+    }
+    setScanElapsedMs(Date.now() - scanMeta.startedAt);
+    const id = window.setInterval(() => {
+      setScanElapsedMs(Date.now() - scanMeta.startedAt);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [scanMeta, scanning]);
+
   const quickTargets = useMemo(() => {
     const out: string[] = ['127.0.0.1'];
     const seen = new Set<string>(out);
@@ -222,13 +265,39 @@ export const PortScanView: React.FC<Props> = ({
       seen.add(ip);
       out.push(ip);
     }
-    return out.slice(0, 6);
+    return out.slice(0, 4);
   }, [suggestedTargets]);
+
+  const localTargetSet = useMemo(() => {
+    const set = new Set<string>(['127.0.0.1', 'localhost', '::1']);
+    for (const raw of suggestedTargets) {
+      const ip = raw
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '');
+      if (ip) set.add(ip);
+    }
+    return set;
+  }, [suggestedTargets]);
+
+  const catalogPorts = useMemo(() => catalog.map((p) => p.port), [catalog]);
 
   const criticalPorts = useMemo(
     () => catalog.filter((p) => p.risk_level === 'critical').map((p) => p.port),
     [catalog]
   );
+
+  const catalogBreakdown = useMemo(() => {
+    let critical = 0;
+    let high = 0;
+    let medium = 0;
+    for (const item of catalog) {
+      if (item.risk_level === 'critical') critical += 1;
+      else if (item.risk_level === 'high') high += 1;
+      else if (item.risk_level === 'medium') medium += 1;
+    }
+    return { critical, high, medium };
+  }, [catalog]);
 
   const presetById = useMemo(() => {
     const map = new Map<string, RiskPortPreset>();
@@ -236,8 +305,91 @@ export const PortScanView: React.FC<Props> = ({
     return map;
   }, [presets]);
 
-  const applyPreset = useCallback((id: string, ports: number[] | null) => {
-    setActivePresetId(id);
+  const parsedPorts = useMemo(() => parsePortsExprPreview(portsExpr), [portsExpr]);
+
+  const effectiveSelection = useMemo(
+    () => computeEffectivePortSelection(catalogPorts, includeCommon, parsedPorts),
+    [catalogPorts, includeCommon, parsedPorts]
+  );
+
+  const activePresetId = useMemo(
+    () =>
+      deriveActivePresetId({
+        includeCommon,
+        portsExpr,
+        customParsed: parsedPorts,
+        criticalPorts,
+        presets,
+      }),
+    [criticalPorts, includeCommon, parsedPorts, portsExpr, presets]
+  );
+
+  const targetError = useMemo(() => validateScanTarget(targetIp), [targetIp]);
+
+  const targetErrorMessage = useMemo(() => {
+    if (!targetTouched && targetError !== 'invalid') return null;
+    if (targetError === 'empty') return t('portscan.target_required');
+    if (targetError === 'invalid') return t('portscan.target_invalid');
+    return null;
+  }, [t, targetError, targetTouched]);
+
+  const portsErrorMessage = useMemo(() => {
+    if (parsedPorts.errorKey === 'invalid_token') {
+      return t('portscan.ports_invalid_token', { token: parsedPorts.invalidToken ?? '' });
+    }
+    if (parsedPorts.errorKey === 'too_many' || effectiveSelection.exceedsLimit) {
+      return t('portscan.ports_too_many');
+    }
+    if (!includeCommon && !portsExpr.trim() && portsTouched) {
+      return t('portscan.need_ports');
+    }
+    return null;
+  }, [
+    effectiveSelection.exceedsLimit,
+    includeCommon,
+    parsedPorts.errorKey,
+    parsedPorts.invalidToken,
+    portsExpr,
+    portsTouched,
+    t,
+  ]);
+
+  const parsedTimeoutNum = Number.parseInt(timeoutMs, 10);
+  const parsedConcNum = Number.parseInt(concurrency, 10);
+  const displayTimeout = Number.isFinite(parsedTimeoutNum) ? parsedTimeoutNum : 800;
+  const displayConc = Number.isFinite(parsedConcNum) ? parsedConcNum : Number(defaultConcurrency);
+
+  const worstCaseMs = useMemo(
+    () => estimateWorstCaseScanMs(effectiveSelection.count, displayTimeout, displayConc),
+    [displayConc, displayTimeout, effectiveSelection.count]
+  );
+  const exceedsBudgetWarning =
+    !offlineCachedMode && !scanning && worstCaseMs > DEFAULT_SCAN_DEADLINE_MS;
+
+  const scanBlockReason = useMemo(() => {
+    if (offlineCachedMode) return t('portscan.offline');
+    if (targetError === 'empty') return t('portscan.target_required');
+    if (targetError === 'invalid') return t('portscan.target_invalid');
+    if (parsedPorts.errorKey === 'invalid_token') {
+      return t('portscan.ports_invalid_token', { token: parsedPorts.invalidToken ?? '' });
+    }
+    if (parsedPorts.errorKey === 'too_many' || effectiveSelection.exceedsLimit) {
+      return t('portscan.ports_too_many');
+    }
+    if (effectiveSelection.count === 0) return t('portscan.need_ports');
+    return null;
+  }, [
+    effectiveSelection.count,
+    effectiveSelection.exceedsLimit,
+    offlineCachedMode,
+    parsedPorts.errorKey,
+    parsedPorts.invalidToken,
+    t,
+    targetError,
+  ]);
+
+  const applyPreset = useCallback((ports: number[] | null) => {
+    setPortsTouched(true);
     if (ports === null) {
       setIncludeCommon(true);
       setPortsExpr('');
@@ -251,11 +403,13 @@ export const PortScanView: React.FC<Props> = ({
     async (e?: React.FormEvent) => {
       e?.preventDefault();
       if (scanning || offlineCachedMode) return;
+
+      setTargetTouched(true);
+      setPortsTouched(true);
+      if (scanBlockReason) return;
+
+      const trimmedIp = targetIp.trim();
       const trimmedExpr = portsExpr.trim();
-      if (!includeCommon && !trimmedExpr) {
-        pushToast(t('portscan.need_ports'), 'error');
-        return;
-      }
 
       abortRef.current?.abort();
       const ctrl = new AbortController();
@@ -263,36 +417,46 @@ export const PortScanView: React.FC<Props> = ({
 
       setScanning(true);
       setErrorRaw(null);
-
-      const parsedTimeout = Number.parseInt(timeoutMs, 10);
-      const parsedConc = Number.parseInt(concurrency, 10);
+      setScanMeta({
+        ip: trimmedIp,
+        count: effectiveSelection.count,
+        startedAt: Date.now(),
+      });
+      setLiveAnnouncement(
+        t('portscan.scanning_banner', {
+          ip: trimmedIp,
+          count: effectiveSelection.count,
+          elapsed: '0.0',
+        })
+      );
 
       try {
         const resp = await api.scanSitePorts(
           site.id,
           {
-            ip: targetIp.trim() || '127.0.0.1',
+            ip: trimmedIp,
             ports_expr: trimmedExpr || undefined,
             include_common_risk_ports: includeCommon,
-            timeout_ms: Number.isFinite(parsedTimeout) ? parsedTimeout : undefined,
-            concurrency: Number.isFinite(parsedConc) ? parsedConc : undefined,
+            timeout_ms: Number.isFinite(parsedTimeoutNum) ? parsedTimeoutNum : undefined,
+            concurrency: Number.isFinite(parsedConcNum) ? parsedConcNum : undefined,
           },
           ctrl.signal
         );
         setResult(resp);
         void loadHistory(true);
-        pushToast(
-          t('portscan.toast_done', {
-            ip: resp.ip,
-            open: resp.summary.open_count,
-            checked: resp.summary.checked_count,
-            ms: resp.duration_ms,
-          }),
-          'success'
-        );
+        const doneMsg = t('portscan.toast_done', {
+          ip: resp.ip,
+          open: resp.summary.open_count,
+          checked: resp.summary.checked_count,
+          ms: resp.duration_ms,
+        });
+        setLiveAnnouncement(doneMsg);
+        pushToast(doneMsg, 'success');
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
-          pushToast(t('portscan.toast_canceled'), 'info');
+          const canceledMsg = t('portscan.toast_canceled');
+          setLiveAnnouncement(canceledMsg);
+          pushToast(canceledMsg, 'info');
           return;
         }
         setErrorRaw(err);
@@ -302,61 +466,108 @@ export const PortScanView: React.FC<Props> = ({
           abortRef.current = null;
         }
         setScanning(false);
+        setScanMeta(null);
       }
     },
     [
-      concurrency,
+      effectiveSelection.count,
       includeCommon,
       loadHistory,
       offlineCachedMode,
+      parsedConcNum,
+      parsedTimeoutNum,
       portsExpr,
+      scanBlockReason,
       scanning,
       site.id,
       t,
       targetIp,
-      timeoutMs,
     ]
   );
 
-  const handleDeleteHistoryEntry = useCallback(
-    async (entryId: string) => {
-      if (offlineCachedMode || !entryId) return;
-      try {
-        await api.deleteSitePortScanHistory(site.id, entryId);
-        const next = history.filter((item) => item.id !== entryId);
-        setHistory(next);
-        if (selectedHistoryId === entryId) {
-          if (next.length > 0) {
-            applyHistoryEntry(next[0]);
-          } else {
-            setSelectedHistoryId('');
-            setResult(null);
-            setErrorRaw(null);
-          }
-        }
-      } catch (err) {
-        pushToast(formatErrorHint(err), 'error');
-      }
-    },
-    [applyHistoryEntry, history, offlineCachedMode, selectedHistoryId, site.id]
-  );
+  const handleCancel = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
 
-  const handleClearHistory = useCallback(async () => {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isActiveRef.current) return;
+      if (event.key === 'Escape' && scanning) {
+        event.preventDefault();
+        handleCancel();
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key === 'Enter' &&
+        !optionsOpen &&
+        !catalogDialogOpen
+      ) {
+        if (scanning || offlineCachedMode) return;
+        event.preventDefault();
+        void handleScan();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    catalogDialogOpen,
+    handleCancel,
+    handleScan,
+    isActiveRef,
+    offlineCachedMode,
+    optionsOpen,
+    scanning,
+  ]);
+
+  const handleConfirmDeleteHistory = useCallback(async () => {
+    if (offlineCachedMode || !deleteConfirmEntry) return;
+    const entryId = deleteConfirmEntry.id;
+    setMutatingHistory(true);
+    try {
+      await api.deleteSitePortScanHistory(site.id, entryId);
+      const next = history.filter((item) => item.id !== entryId);
+      setHistory(next);
+      setDeleteConfirmEntry(null);
+      if (selectedHistoryId === entryId) {
+        if (next.length > 0) {
+          applyHistoryEntry(next[0]);
+        } else {
+          setSelectedHistoryId('');
+          setResult(null);
+          setErrorRaw(null);
+        }
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setMutatingHistory(false);
+    }
+  }, [
+    applyHistoryEntry,
+    deleteConfirmEntry,
+    history,
+    offlineCachedMode,
+    selectedHistoryId,
+    site.id,
+  ]);
+
+  const handleConfirmClearHistory = useCallback(async () => {
     if (offlineCachedMode || history.length === 0) return;
+    setMutatingHistory(true);
     try {
       await api.clearSitePortScanHistory(site.id);
       setHistory([]);
       setSelectedHistoryId('');
       setResult(null);
       setErrorRaw(null);
+      setClearConfirmOpen(false);
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setMutatingHistory(false);
     }
   }, [history.length, offlineCachedMode, site.id]);
-
-  const handleCancel = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
 
   const handleCopyOpen = useCallback(async () => {
     if (!result || result.open_ports.length === 0) return;
@@ -418,13 +629,25 @@ export const PortScanView: React.FC<Props> = ({
 
   const activeHistoryEntry = history.find((item) => item.id === selectedHistoryId) ?? null;
   const inputsDisabled = scanning || offlineCachedMode;
+  const submitDisabled = inputsDisabled || Boolean(scanBlockReason);
+  const selectedCategoryPreset =
+    activePresetId && activePresetId !== '__all__' && activePresetId !== '__critical__'
+      ? (presetById.get(activePresetId) ?? null)
+      : null;
+  const scanElapsedSec = (scanElapsedMs / 1000).toFixed(1);
+  const shortcutLabel =
+    typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform) ? '⌘↵' : 'Ctrl+↵';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" data-testid="portscan-view">
-      <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-            <HugeiconsIcon icon={Radar01Icon} size={18} strokeWidth={2} className="text-primary" />
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden" data-testid="portscan-view">
+      <div className="sr-only" role="status" aria-live="polite">
+        {liveAnnouncement}
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 font-heading text-base font-semibold tracking-tight text-foreground">
+            <HugeiconsIcon icon={Radar01Icon} size={17} strokeWidth={2} className="text-primary" />
             <ZhHeadingText>{t('portscan.title')}</ZhHeadingText>
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -435,11 +658,13 @@ export const PortScanView: React.FC<Props> = ({
               : t('portscan.subtitle')}
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
           {history.length > 0 && (
             <div className="flex items-center gap-2" data-testid="portscan-history-bar">
               <NativeSelect
                 size="sm"
+                className="max-w-[260px]"
                 aria-label={t('portscan.history_title')}
                 data-testid="portscan-history-select"
                 value={selectedHistoryId}
@@ -450,25 +675,23 @@ export const PortScanView: React.FC<Props> = ({
               >
                 {history.map((item) => (
                   <NativeSelectOption key={item.id} value={item.id}>
-                    {`${formatLocalDateTime(item.created_at)} · ${item.target_ip} · ${
-                      item.error_message
-                        ? t('portscan.history_error_badge')
-                        : t('portscan.history_open_badge', { open: item.open_count })
-                    }`}
+                    {formatHistoryOptionLabel(item, t)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
-              {!offlineCachedMode && selectedHistoryId && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('portscan.history_delete')}
-                  data-testid="portscan-history-delete-btn"
-                  onClick={() => void handleDeleteHistoryEntry(selectedHistoryId)}
-                >
-                  <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={2} />
-                </Button>
+              {!offlineCachedMode && activeHistoryEntry && (
+                <TooltipLabel content={t('portscan.history_delete')}>
+                  <Button
+                    type="button"
+                    variant="destructive-ghost"
+                    size="icon-sm"
+                    aria-label={t('portscan.history_delete')}
+                    data-testid="portscan-history-delete-btn"
+                    onClick={() => setDeleteConfirmEntry(activeHistoryEntry)}
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={2} />
+                  </Button>
+                </TooltipLabel>
               )}
               {!offlineCachedMode && history.length > 1 && (
                 <Button
@@ -476,7 +699,7 @@ export const PortScanView: React.FC<Props> = ({
                   variant="ghost"
                   size="sm"
                   data-testid="portscan-history-clear-btn"
-                  onClick={() => void handleClearHistory()}
+                  onClick={() => setClearConfirmOpen(true)}
                 >
                   {t('portscan.history_clear')}
                 </Button>
@@ -500,370 +723,472 @@ export const PortScanView: React.FC<Props> = ({
 
       <form
         onSubmit={(ev) => void handleScan(ev)}
-        className="flex shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4"
+        className="@container flex shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3"
         data-testid="portscan-form"
       >
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-          <Field className="md:col-span-4">
-            <FieldLabel htmlFor="portscan-ip">{t('portscan.target_ip')}</FieldLabel>
-            <Input
-              id="portscan-ip"
-              value={targetIp}
-              onChange={(e) => setTargetIp(e.target.value)}
-              placeholder={t('portscan.target_ip_placeholder')}
-              disabled={inputsDisabled}
-              className="font-mono text-xs"
-              data-testid="portscan-ip-input"
-            />
-          </Field>
-
-          <Field className="md:col-span-4">
-            <FieldLabel htmlFor="portscan-ports">{t('portscan.custom_ports')}</FieldLabel>
-            <Input
-              id="portscan-ports"
-              value={portsExpr}
-              onChange={(e) => setPortsExpr(e.target.value)}
-              placeholder={t('portscan.custom_ports_placeholder')}
-              disabled={inputsDisabled}
-              className="font-mono text-xs"
-              data-testid="portscan-ports-input"
-            />
-          </Field>
-
-          <Field className="md:col-span-2">
-            <FieldLabel htmlFor="portscan-timeout">{t('portscan.timeout_ms')}</FieldLabel>
-            <Input
-              id="portscan-timeout"
-              type="number"
-              min={100}
-              max={5000}
-              value={timeoutMs}
-              onChange={(e) => setTimeoutMs(e.target.value)}
-              disabled={inputsDisabled}
-              className="font-mono text-xs"
-            />
-          </Field>
-
-          <Field className="md:col-span-2">
-            <FieldLabel htmlFor="portscan-conc">{t('portscan.concurrency')}</FieldLabel>
-            <Input
-              id="portscan-conc"
-              type="number"
-              min={1}
-              max={128}
-              value={concurrency}
-              onChange={(e) => setConcurrency(e.target.value)}
-              disabled={inputsDisabled}
-              className="font-mono text-xs"
-            />
-          </Field>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-              <Checkbox
-                checked={includeCommon}
-                onCheckedChange={(checked) => setIncludeCommon(checked)}
+        <div className="grid grid-cols-1 items-start gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto]">
+          <div className="flex min-w-0 flex-col gap-2">
+            <Field>
+              <FieldLabel htmlFor="portscan-ip">{t('portscan.target_ip')}</FieldLabel>
+              <Input
+                id="portscan-ip"
+                value={targetIp}
+                onChange={(e) => {
+                  setTargetIp(e.target.value);
+                  setTargetTouched(true);
+                }}
+                onBlur={() => setTargetTouched(true)}
+                placeholder={t('portscan.target_ip_placeholder')}
                 disabled={inputsDisabled}
-                data-testid="portscan-include-common"
+                aria-invalid={Boolean(targetErrorMessage) || undefined}
+                className="font-mono text-xs"
+                data-testid="portscan-ip-input"
               />
-              <span>{t('portscan.include_common', { count: catalog.length || 38 })}</span>
-            </label>
-
+              {targetErrorMessage && <FieldError>{targetErrorMessage}</FieldError>}
+            </Field>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-muted-foreground">
                 {t('portscan.quick_targets')}:
               </span>
-              {quickTargets.map((ip) => (
-                <button
-                  key={ip}
-                  type="button"
-                  disabled={inputsDisabled}
-                  onClick={() => setTargetIp(ip)}
-                  className={cn(
-                    'rounded-md border px-2 py-1 font-mono text-[11px] leading-none transition-colors disabled:opacity-50',
-                    targetIp.trim() === ip
-                      ? 'border-primary/40 bg-primary/10 text-primary'
-                      : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {ip}
-                </button>
-              ))}
+              {quickTargets.map((ip) => {
+                const isSelected = targetIp.trim() === ip;
+                return (
+                  <Button
+                    key={ip}
+                    type="button"
+                    size="xs"
+                    variant={isSelected ? 'secondary' : 'outline'}
+                    aria-pressed={isSelected}
+                    disabled={inputsDisabled}
+                    onClick={() => {
+                      setTargetIp(ip);
+                      setTargetTouched(true);
+                    }}
+                    className={cn(
+                      'h-6 px-2 font-mono text-[11px]',
+                      isSelected &&
+                        'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                    )}
+                  >
+                    {ip}
+                  </Button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {scanning && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleCancel}
-                data-testid="portscan-cancel-btn"
-              >
-                <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
-                <span>{t('portscan.cancel')}</span>
-              </Button>
-            )}
-            <Button
-              type="submit"
-              size="sm"
-              disabled={inputsDisabled}
-              data-testid="portscan-start-btn"
-            >
-              {showScanSpinner ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={2} />
+          <div className="flex min-w-0 flex-col gap-2">
+            <Field>
+              <div className="flex items-center justify-between gap-2">
+                <FieldLabel htmlFor="portscan-ports">{t('portscan.custom_ports')}</FieldLabel>
+                <span
+                  className={cn(
+                    'shrink-0 font-mono text-[11px] leading-snug tabular-nums',
+                    effectiveSelection.exceedsLimit || effectiveSelection.count === 0
+                      ? 'text-destructive'
+                      : 'text-muted-foreground'
+                  )}
+                  data-testid="portscan-effective-count"
+                >
+                  {t('portscan.effective_ports', {
+                    count: Math.min(effectiveSelection.count, MAX_PRESET_PORTS),
+                  })}
+                </span>
+              </div>
+              <Input
+                id="portscan-ports"
+                value={portsExpr}
+                onChange={(e) => {
+                  setPortsExpr(e.target.value);
+                  setPortsTouched(true);
+                }}
+                onBlur={() => setPortsTouched(true)}
+                placeholder={t('portscan.custom_ports_placeholder')}
+                disabled={inputsDisabled}
+                aria-invalid={Boolean(portsErrorMessage) || undefined}
+                className="font-mono text-xs"
+                data-testid="portscan-ports-input"
+              />
+              {portsErrorMessage && <FieldError>{portsErrorMessage}</FieldError>}
+            </Field>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  checked={includeCommon}
+                  onCheckedChange={(checked) => {
+                    setIncludeCommon(checked);
+                    setPortsTouched(true);
+                  }}
+                  disabled={inputsDisabled}
+                  data-testid="portscan-include-common"
+                />
+                <span>{t('portscan.include_common', { count: catalog.length || 38 })}</span>
+              </label>
+
+              {catalog.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={() => setCatalogDialogOpen(true)}
+                  data-testid="portscan-catalog-btn"
+                >
+                  <HugeiconsIcon icon={InformationCircleIcon} size={12} strokeWidth={2} />
+                  <span>{t('portscan.catalog_preview_btn')}</span>
+                </Button>
               )}
-              <span>{scanning ? t('portscan.scanning') : t('portscan.run_scan')}</span>
-            </Button>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-col gap-1">
+            <FieldLabel className="hidden select-none @2xl:invisible @2xl:flex" aria-hidden="true">
+              {'\u00A0'}
+            </FieldLabel>
+            <div className="flex items-center justify-end gap-2">
+              <TooltipLabel content={t('portscan.advanced_title')}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={inputsDisabled}
+                  onClick={() => setOptionsOpen(true)}
+                  data-testid="portscan-options-btn"
+                  className="h-8 gap-2 px-2 font-mono text-[11px] tabular-nums"
+                >
+                  <HugeiconsIcon icon={SlidersHorizontalIcon} size={13} strokeWidth={2} />
+                  <span>
+                    {t('portscan.advanced_summary', {
+                      timeout: displayTimeout,
+                      concurrency: displayConc,
+                    })}
+                  </span>
+                </Button>
+              </TooltipLabel>
+
+              {scanning ? (
+                <TooltipLabel content={t('portscan.cancel_shortcut_hint')}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8"
+                    onClick={handleCancel}
+                    data-testid="portscan-cancel-btn"
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
+                    <span>{t('portscan.cancel')}</span>
+                  </Button>
+                </TooltipLabel>
+              ) : (
+                <DisabledTooltipWrapper reason={scanBlockReason}>
+                  <TooltipLabel
+                    disabled={submitDisabled}
+                    content={t('portscan.shortcut_hint', { shortcut: shortcutLabel })}
+                  >
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="h-8"
+                      disabled={submitDisabled}
+                      data-testid="portscan-start-btn"
+                    >
+                      {showScanSpinner ? (
+                        <Spinner className="size-3.5" />
+                      ) : (
+                        <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={2} />
+                      )}
+                      <span>{scanning ? t('portscan.scanning') : t('portscan.run_scan')}</span>
+                    </Button>
+                  </TooltipLabel>
+                </DisabledTooltipWrapper>
+              )}
+            </div>
           </div>
         </div>
 
-        {!offlineCachedMode && !catalogLoading && (catalog.length > 0 || presets.length > 0) && (
-          <ScrollArea
-            className="max-h-20"
-            viewportClassName="flex flex-wrap items-center gap-2 pr-4"
-            viewportProps={{ 'data-testid': 'portscan-presets-bar' }}
+        {!offlineCachedMode && (
+          <div
+            className="flex min-h-6 flex-wrap items-center gap-1 border-t border-border/50 pt-2"
+            data-testid="portscan-presets-bar"
           >
-            {catalog.length > 0 && (
-              <Button
-                type="button"
-                variant={includeCommon && !portsExpr.trim() ? 'secondary' : 'ghost'}
-                size="xs"
-                disabled={scanning}
-                data-testid="portscan-preset-all"
-                onClick={() => applyPreset('__all__', null)}
-              >
-                {t('portscan.preset_all', { count: catalog.length })}
-              </Button>
+            {catalogLoading ? (
+              <Skeleton className="h-6 w-44 rounded-md" />
+            ) : catalogError ? (
+              <div className="flex items-center gap-2 text-[11px] text-status-warn">
+                <span>{t('portscan.catalog_load_error')}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => void loadCatalog(true)}
+                >
+                  {t('portscan.catalog_retry')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                {catalog.length > 0 && (
+                  <Button
+                    type="button"
+                    variant={activePresetId === '__all__' ? 'secondary' : 'ghost'}
+                    aria-pressed={activePresetId === '__all__'}
+                    size="xs"
+                    disabled={scanning}
+                    data-testid="portscan-preset-all"
+                    onClick={() => applyPreset(null)}
+                  >
+                    {t('portscan.preset_all', { count: catalog.length })}
+                  </Button>
+                )}
+                {criticalPorts.length > 0 && (
+                  <TooltipLabel content={t('portscan.presets_replace_hint')}>
+                    <Button
+                      type="button"
+                      variant={activePresetId === '__critical__' ? 'secondary' : 'ghost'}
+                      aria-pressed={activePresetId === '__critical__'}
+                      size="xs"
+                      disabled={scanning}
+                      data-testid="portscan-preset-critical"
+                      onClick={() => applyPreset(criticalPorts)}
+                    >
+                      {t('portscan.preset_critical', { count: criticalPorts.length })}
+                    </Button>
+                  </TooltipLabel>
+                )}
+                {presets.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant={selectedCategoryPreset ? 'secondary' : 'ghost'}
+                          aria-pressed={Boolean(selectedCategoryPreset)}
+                          size="xs"
+                          disabled={scanning}
+                          className="aria-expanded:border-border"
+                          data-testid="portscan-presets-dropdown-btn"
+                        />
+                      }
+                    >
+                      <span className="max-w-28 truncate">
+                        {selectedCategoryPreset
+                          ? `${formatPresetDisplayName(selectedCategoryPreset, t)} (${selectedCategoryPreset.ports.length})`
+                          : t('portscan.presets_more')}
+                      </span>
+                      <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={2} />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-72">
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                          {t('portscan.presets_replace_hint')}
+                        </DropdownMenuLabel>
+                        <DropdownMenuSeparator />
+                        {presets.map((preset) => {
+                          const selected = activePresetId === preset.id;
+                          return (
+                            <DropdownMenuItem
+                              key={preset.id}
+                              data-testid={`portscan-preset-${preset.id}`}
+                              onClick={() => applyPreset(preset.ports)}
+                              className="flex flex-col items-start gap-1 py-2"
+                            >
+                              <div className="flex w-full items-center justify-between gap-2">
+                                <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+                                  {selected && (
+                                    <HugeiconsIcon
+                                      icon={Tick02Icon}
+                                      size={12}
+                                      strokeWidth={2.2}
+                                      className="text-primary"
+                                    />
+                                  )}
+                                  <span>{formatPresetDisplayName(preset, t)}</span>
+                                </span>
+                                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                  {preset.ports.length}
+                                </span>
+                              </div>
+                              {preset.description && (
+                                <span className="line-clamp-1 text-[11px] text-muted-foreground">
+                                  {preset.description}
+                                </span>
+                              )}
+                            </DropdownMenuItem>
+                          );
+                        })}
+                      </DropdownMenuGroup>
+                      {onOpenPresetSettings && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            data-testid="portscan-preset-settings-btn"
+                            onClick={onOpenPresetSettings}
+                          >
+                            <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={2} />
+                            <span>{t('portscan.manage_presets')}</span>
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+                {presets.length === 0 && onOpenPresetSettings && (
+                  <TooltipLabel content={t('portscan.manage_presets')}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('portscan.manage_presets')}
+                      data-testid="portscan-preset-settings-btn"
+                      onClick={onOpenPresetSettings}
+                    >
+                      <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={2} />
+                    </Button>
+                  </TooltipLabel>
+                )}
+              </>
             )}
-            {criticalPorts.length > 0 && (
-              <Button
-                type="button"
-                variant={
-                  !includeCommon && activePresetId === '__critical__' ? 'secondary' : 'ghost'
-                }
-                size="xs"
-                disabled={scanning}
-                data-testid="portscan-preset-critical"
-                onClick={() => applyPreset('__critical__', criticalPorts)}
-              >
-                {t('portscan.preset_critical', { count: criticalPorts.length })}
-              </Button>
-            )}
-            {presets.map((preset) => (
-              <Button
-                key={preset.id}
-                type="button"
-                variant={!includeCommon && activePresetId === preset.id ? 'secondary' : 'ghost'}
-                size="xs"
-                disabled={scanning}
-                data-testid={`portscan-preset-${preset.id}`}
-                onClick={() => applyPreset(preset.id, preset.ports)}
-              >
-                {`${formatPresetDisplayName(preset, t)} (${preset.ports.length})`}
-              </Button>
-            ))}
-            {onOpenPresetSettings && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="ml-auto text-muted-foreground hover:text-foreground"
-                data-testid="portscan-preset-settings-btn"
-                onClick={onOpenPresetSettings}
-              >
-                <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={2} />
-                <span>{t('portscan.manage_presets')}</span>
-              </Button>
-            )}
-          </ScrollArea>
+          </div>
+        )}
+
+        {exceedsBudgetWarning && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-lg border border-status-warn/35 bg-status-warn/8 px-3 py-2 text-[11px] text-status-warn"
+            data-testid="portscan-budget-warning"
+          >
+            <HugeiconsIcon icon={Alert02Icon} size={13} strokeWidth={2} className="shrink-0" />
+            <span>{t('portscan.budget_warning', { seconds: Math.ceil(worstCaseMs / 1000) })}</span>
+          </div>
         )}
       </form>
 
       {error && (
-        <div className="shrink-0">
-          <ErrorFeedbackPanel error={error} />
-        </div>
-      )}
-
-      {scanning && !result && (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden rounded-xl border border-border bg-card p-4">
-          <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
+        <div className="flex shrink-0 flex-col gap-2">
+          <div className="relative">
+            <ErrorFeedbackPanel error={error} compact className="rounded-lg" />
+            {!offlineCachedMode && (
+              <div className="mt-2 flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={submitDisabled}
+                  onClick={() => void handleScan()}
+                  data-testid="portscan-retry-btn"
+                >
+                  <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                  <span>{t('portscan.retry_scan')}</span>
+                </Button>
+              </div>
+            )}
           </div>
-          <Skeleton className="min-h-0 w-full flex-1 rounded-lg" />
         </div>
       )}
 
-      {!scanning && !result && !error && (
-        <ScrollArea orientation="both" className="min-h-0 flex-1" padContent={false}>
+      {(scanning || historyLoading) && !result && <PortScanSkeleton />}
+
+      {!scanning && !historyLoading && !result && !error && (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-xl border border-border bg-card p-6">
           <EmptyState
-            size="card"
-            picture={<DiagnosticsWireframe accent locked={false} />}
+            size="page"
+            picture={
+              <div className="flex size-14 items-center justify-center rounded-2xl border border-primary/25 bg-primary/8 text-primary">
+                <HugeiconsIcon icon={Radar01Icon} size={28} strokeWidth={1.75} />
+              </div>
+            }
             title={t('portscan.empty_title')}
             description={t('portscan.empty_desc')}
-          />
-        </ScrollArea>
+            actions={
+              !offlineCachedMode
+                ? [
+                    {
+                      label: t('portscan.empty_quick_start', {
+                        ip: targetIp.trim() || '127.0.0.1',
+                      }),
+                      onClick: () => void handleScan(),
+                      variant: 'primary',
+                      icon: PlayIcon,
+                      disabled: submitDisabled,
+                      testId: 'portscan-empty-start-btn',
+                    },
+                  ]
+                : undefined
+            }
+          >
+            {catalog.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs text-muted-foreground">
+                <RiskLevelBadge level="critical" t={t} />
+                <span className="font-mono tabular-nums">{catalogBreakdown.critical}</span>
+                <RiskLevelBadge level="high" t={t} />
+                <span className="font-mono tabular-nums">{catalogBreakdown.high}</span>
+                <RiskLevelBadge level="medium" t={t} />
+                <span className="font-mono tabular-nums">{catalogBreakdown.medium}</span>
+                <span className="sr-only">
+                  {t('portscan.empty_catalog_breakdown', catalogBreakdown)}
+                </span>
+              </div>
+            )}
+          </EmptyState>
+        </div>
       )}
 
       {result && (
-        <div
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden"
-          data-testid="portscan-results"
-        >
-          <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">{t('portscan.summary_open')}</div>
-              <div
-                className="mt-1 font-mono text-lg font-semibold text-foreground"
-                data-testid="portscan-open-count"
-              >
-                {result.summary.open_count}
-              </div>
-            </div>
-            <div className="rounded-lg border border-destructive/25 bg-destructive/5 p-3">
-              <div className="text-[11px] text-destructive">{t('portscan.summary_critical')}</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-destructive">
-                {result.summary.critical_count}
-              </div>
-            </div>
-            <div className="rounded-lg border border-status-warn/25 bg-status-warn/5 p-3">
-              <div className="text-[11px] text-status-warn">{t('portscan.summary_high')}</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-status-warn">
-                {result.summary.high_count}
-              </div>
-            </div>
-            <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
-              <div className="text-[11px] text-primary">{t('portscan.summary_medium')}</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-primary">
-                {result.summary.medium_count}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">
-                {t('portscan.summary_checked')}
-              </div>
-              <div className="mt-1 font-mono text-lg font-semibold text-foreground">
-                {result.summary.checked_count}/{result.summary.total_requested}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">
-                {t('portscan.summary_duration')}
-              </div>
-              <div className="mt-1 font-mono text-lg font-semibold text-foreground">
-                {result.duration_ms} ms
-              </div>
-            </div>
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-[11px] text-muted-foreground">
-                {t('portscan.summary_backend')}
-              </div>
-              <div className="mt-1 truncate font-mono text-sm font-medium text-foreground">
-                {result.backend || '-'}
-              </div>
-            </div>
-          </div>
-
-          {result.truncated && (
-            <Alert className="shrink-0">
-              <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
-              <AlertDescription>
-                {t('portscan.truncated_banner', {
-                  checked: result.summary.checked_count,
-                  total: result.summary.total_requested,
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {result.findings.length === 0 ? (
-            <ScrollArea
-              orientation="both"
-              className="min-h-0 flex-1 rounded-xl border border-border bg-card"
-              viewportClassName="flex flex-col items-center justify-center gap-2 py-8 text-center"
-              padContent={false}
-            >
-              <HugeiconsIcon
-                icon={ShieldCheckIcon}
-                size={28}
-                strokeWidth={1.8}
-                className="text-status-ok"
-              />
-              <div className="text-sm font-medium text-foreground">
-                {t('portscan.no_open_title')}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                {t('portscan.no_open_desc', {
-                  ip: result.ip,
-                  checked: result.summary.checked_count,
-                })}
-              </div>
-            </ScrollArea>
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
-              <ScrollArea
-                orientation="both"
-                className="min-h-0 flex-1"
-                viewportClassName="pr-4 pb-4"
-                viewportProps={{ 'data-testid': 'portscan-results-scroll' }}
-              >
-                <Table containerClassName="overflow-visible">
-                  <TableHeader className="sticky top-0 z-10 bg-card">
-                    <TableRow>
-                      <TableHead className="w-24">{t('portscan.col_port')}</TableHead>
-                      <TableHead>{t('portscan.col_service')}</TableHead>
-                      <TableHead>{t('portscan.col_category')}</TableHead>
-                      <TableHead className="w-28">{t('portscan.col_risk')}</TableHead>
-                      <TableHead className="w-32">{t('portscan.col_source')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {result.findings.map((finding) => (
-                      <TableRow key={finding.port} data-testid={`portscan-finding-${finding.port}`}>
-                        <TableCell className="font-mono font-semibold text-foreground">
-                          {finding.port}
-                        </TableCell>
-                        <TableCell className="font-medium text-foreground">
-                          {finding.service}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {CATEGORY_LABEL_KEY[finding.category]
-                            ? t(CATEGORY_LABEL_KEY[finding.category])
-                            : presetById.has(finding.category)
-                              ? formatPresetDisplayName(presetById.get(finding.category)!, t)
-                              : t('portscan.cat_custom')}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={cn('text-[11px]', riskBadgeClass(finding.risk_level))}
-                          >
-                            {t(RISK_LABEL_KEY[finding.risk_level])}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {finding.common_risk
-                            ? t('portscan.source_common')
-                            : t('portscan.source_custom')}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </ScrollArea>
-            </div>
-          )}
-        </div>
+        <PortScanResultsPanel
+          result={result}
+          formTargetIp={targetIp}
+          scanning={scanning}
+          scanTargetIp={scanMeta?.ip ?? targetIp.trim()}
+          scanPortCount={scanMeta?.count ?? effectiveSelection.count}
+          scanElapsedSec={scanElapsedSec}
+          staleDueToError={Boolean(error)}
+          localTargetSet={localTargetSet}
+          presetById={presetById}
+          onCancelScan={handleCancel}
+          onInspectPortInProcNet={onInspectPortInProcNet}
+          onOpenPortInHttpRepeater={onOpenPortInHttpRepeater}
+          t={t}
+        />
       )}
+
+      <PortScanOptionsDialog
+        open={optionsOpen}
+        onOpenChange={setOptionsOpen}
+        timeoutMs={timeoutMs}
+        concurrency={concurrency}
+        defaultConcurrency={defaultConcurrency}
+        disabled={inputsDisabled}
+        onTimeoutChange={setTimeoutMs}
+        onConcurrencyChange={setConcurrency}
+        t={t}
+      />
+
+      <PortScanCatalogDialog
+        open={catalogDialogOpen}
+        onOpenChange={setCatalogDialogOpen}
+        catalog={catalog}
+        t={t}
+      />
+
+      <PortScanDeleteHistoryDialog
+        entry={deleteConfirmEntry}
+        busy={mutatingHistory}
+        onCancel={() => setDeleteConfirmEntry(null)}
+        onConfirm={() => void handleConfirmDeleteHistory()}
+        t={t}
+      />
+
+      <PortScanClearHistoryDialog
+        open={clearConfirmOpen}
+        count={history.length}
+        busy={mutatingHistory}
+        onOpenChange={setClearConfirmOpen}
+        onConfirm={() => void handleConfirmClearHistory()}
+        t={t}
+      />
     </div>
   );
 };

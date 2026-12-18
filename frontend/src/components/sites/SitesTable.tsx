@@ -473,16 +473,19 @@ export const SitesTable: React.FC<Props> = ({
                           </DropdownMenuTrigger>
                         </TooltipLabel>
                       )}
-                      <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuContent align="end" className="w-max min-w-44">
                         <DropdownMenuItem
+                          className="whitespace-nowrap"
                           data-testid={`open-cached-site-${st.id}`}
                           onClick={() => onEnterSiteCached(st)}
                         >
                           <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
                           {t('sites.open_cached_mode')}
                         </DropdownMenuItem>
+                        <DropdownMenuSeparator />
                         {canPing && (
                           <DropdownMenuItem
+                            className="whitespace-nowrap"
                             data-testid={`ping-site-${st.id}`}
                             disabled={isPinging}
                             onClick={() => onPingSite(st)}
@@ -492,6 +495,7 @@ export const SitesTable: React.FC<Props> = ({
                           </DropdownMenuItem>
                         )}
                         <DropdownMenuItem
+                          className="whitespace-nowrap"
                           data-testid={`edit-site-${st.id}`}
                           disabled={isRowBusy}
                           onClick={() => onEditSite(st)}
@@ -500,6 +504,7 @@ export const SitesTable: React.FC<Props> = ({
                           {t('sites.settings')}
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          className="whitespace-nowrap"
                           data-testid={`archive-site-${st.id}`}
                           disabled={isRowBusy}
                           onClick={() => onArchiveToggle(st)}
@@ -510,6 +515,7 @@ export const SitesTable: React.FC<Props> = ({
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           variant="destructive"
+                          className="whitespace-nowrap"
                           data-testid={`delete-site-${st.id}`}
                           disabled={isRowBusy}
                           onClick={() => onRequestDelete(st)}

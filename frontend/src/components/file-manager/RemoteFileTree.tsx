@@ -522,30 +522,32 @@ export const RemoteFileTree: React.FC<Props> = ({
               />
               {t('fm.cached_dirs')}
             </div>
-            <ScrollArea className="max-h-36" viewportClassName="flex flex-col gap-1 pr-4">
-              {cachedDirs.map((cd) => {
-                const active = isSameRemotePath(normalizedCurrent, cd.path);
-                return (
-                  <TooltipLabel
-                    key={cd.path}
-                    content={t('fm.cached_at_title', { time: formatLocalDateTime(cd.cachedAt) })}
-                    side="right"
-                  >
-                    <button
-                      type="button"
-                      data-active={active ? 'true' : 'false'}
-                      aria-current={active ? 'location' : undefined}
-                      onClick={() => handleNavigateLocation(cd.path)}
-                      className={cn(
-                        'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
-                        active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
-                      )}
+            <ScrollArea className="max-h-36" viewportClassName="pr-4">
+              <div className="flex min-w-0 flex-col gap-1">
+                {cachedDirs.map((cd) => {
+                  const active = isSameRemotePath(normalizedCurrent, cd.path);
+                  return (
+                    <TooltipLabel
+                      key={cd.path}
+                      content={t('fm.cached_at_title', { time: formatLocalDateTime(cd.cachedAt) })}
+                      side="right"
                     >
-                      {cd.path}
-                    </button>
-                  </TooltipLabel>
-                );
-              })}
+                      <button
+                        type="button"
+                        data-active={active ? 'true' : 'false'}
+                        aria-current={active ? 'location' : undefined}
+                        onClick={() => handleNavigateLocation(cd.path)}
+                        className={cn(
+                          'w-full shrink-0 truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                          active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
+                        )}
+                      >
+                        {cd.path}
+                      </button>
+                    </TooltipLabel>
+                  );
+                })}
+              </div>
             </ScrollArea>
           </div>
         )}
@@ -564,32 +566,34 @@ export const RemoteFileTree: React.FC<Props> = ({
               />
               {t('fm.cached_files_section')}
             </div>
-            <ScrollArea className="max-h-36" viewportClassName="flex flex-col gap-1 pr-4">
-              {cachedFiles.map((cf) => {
-                const active = Boolean(
-                  activeFilePath && isSameRemotePath(activeFilePath, cf.resolved_path)
-                );
-                return (
-                  <TooltipLabel
-                    key={cf.id}
-                    content={`${cf.resolved_path} · ${formatLocalDateTime(cf.cached_at)}`}
-                    side="right"
-                  >
-                    <button
-                      type="button"
-                      data-testid={`fs-cached-file-shortcut-${cf.path_key}`}
-                      data-active={active ? 'true' : 'false'}
-                      onClick={() => onOpenCachedFile(cf.resolved_path)}
-                      className={cn(
-                        'truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
-                        active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
-                      )}
+            <ScrollArea className="max-h-36" viewportClassName="pr-4">
+              <div className="flex min-w-0 flex-col gap-1">
+                {cachedFiles.map((cf) => {
+                  const active = Boolean(
+                    activeFilePath && isSameRemotePath(activeFilePath, cf.resolved_path)
+                  );
+                  return (
+                    <TooltipLabel
+                      key={cf.id}
+                      content={`${cf.resolved_path} · ${formatLocalDateTime(cf.cached_at)}`}
+                      side="right"
                     >
-                      {cf.resolved_path}
-                    </button>
-                  </TooltipLabel>
-                );
-              })}
+                      <button
+                        type="button"
+                        data-testid={`fs-cached-file-shortcut-${cf.path_key}`}
+                        data-active={active ? 'true' : 'false'}
+                        onClick={() => onOpenCachedFile(cf.resolved_path)}
+                        className={cn(
+                          'w-full shrink-0 truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                          active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
+                        )}
+                      >
+                        {cf.resolved_path}
+                      </button>
+                    </TooltipLabel>
+                  );
+                })}
+              </div>
             </ScrollArea>
           </div>
         )}

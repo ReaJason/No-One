@@ -822,10 +822,6 @@ export const api = {
     req<{ entries: CmdExecHistoryEntry[] }>(
       sitePath(siteId, `/cmd/history${limit ? `?limit=${limit}` : ''}`)
     ),
-  clearCmdExecHistory: (siteId: string) =>
-    req<{ ok: boolean }>(sitePath(siteId, '/cmd/history'), {
-      method: 'DELETE',
-    }),
 
   getPortScanCatalog: () => req<PortScanCatalogResponse>('/api/portscan/catalog'),
   listPortScanPresets: () => req<{ presets: RiskPortPreset[] }>('/api/portscan/presets'),

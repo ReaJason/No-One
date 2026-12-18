@@ -58,9 +58,9 @@ export const PROCESS_TAG_TONES: readonly ProcessTagTone[] = [
 const TONE_PRIORITY: Record<ProcessTagTone, number> = {
   danger: 0,
   warn: 1,
-  info: 2,
-  success: 3,
-  purple: 4,
+  purple: 2,
+  info: 3,
+  success: 4,
   neutral: 5,
 };
 
@@ -160,6 +160,9 @@ const MAIL_FILE_PATTERN =
   'qmgr|pickup|postdrop|smbd|nmbd|winbindd|nfsd\\w*|rpcbind|vsftpd|proftpd|pure-ftpd\\w*' +
   ')(?:\\.exe)?(?:[\\s./\\\\:]|$)';
 
+const MIDDLEWARE_PATTERN =
+  '(?:^|[\\s/\\\\])(?:rabbitmq\\w*|kafka\\w*|zookeeper\\w*|beam\\.smp)(?:\\.exe)?(?:[\\s:]|$)';
+
 const OPS_PATTERN =
   '(?:^|[\\s/\\\\])(?:' +
   'zabbix\\w*|nagios\\w*|nrpe\\w*|node_exporter|mysqld_exporter|redis_exporter|prometheus\\w*|grafana\\w*|' +
@@ -180,7 +183,7 @@ export const DEFAULT_PROCESS_TAG_RULES: readonly ProcessTagRule[] = [
     label: 'HIDS / EDR',
     pattern: HIDS_PATTERN,
     category: 'hids',
-    tone: 'danger',
+    tone: 'purple',
     caseSensitive: false,
     enabled: true,
     builtin: true,
@@ -190,7 +193,7 @@ export const DEFAULT_PROCESS_TAG_RULES: readonly ProcessTagRule[] = [
     label: 'Suspicious',
     pattern: SUSPICIOUS_PATTERN,
     category: 'suspicious',
-    tone: 'warn',
+    tone: 'danger',
     caseSensitive: false,
     enabled: true,
     builtin: true,
@@ -286,6 +289,16 @@ export const DEFAULT_PROCESS_TAG_RULES: readonly ProcessTagRule[] = [
     builtin: true,
   },
   {
+    id: 'builtin-middleware',
+    label: 'Middleware / MQ',
+    pattern: MIDDLEWARE_PATTERN,
+    category: 'service',
+    tone: 'purple',
+    caseSensitive: false,
+    enabled: true,
+    builtin: true,
+  },
+  {
     id: 'builtin-ops',
     label: 'Ops / Monitor',
     pattern: OPS_PATTERN,
@@ -305,70 +318,10 @@ export const DEFAULT_PROCESS_TAG_RULES: readonly ProcessTagRule[] = [
     enabled: true,
     builtin: true,
   },
-  {
-    id: 'builtin-java',
-    label: 'Java',
-    pattern: '(?:^|[\\s/\\\\])java(?:w|ws)?(?:\\.exe)?(?:\\s|$)',
-    category: 'runtime',
-    tone: 'info',
-    caseSensitive: false,
-    enabled: true,
-    builtin: true,
-  },
-  {
-    id: 'builtin-php',
-    label: 'PHP',
-    pattern: '(?:^|[\\s/\\\\])php(?:[0-9.]+|-fpm|-cgi)?(?:\\.exe)?(?:[\\s:]|$)',
-    category: 'runtime',
-    tone: 'purple',
-    caseSensitive: false,
-    enabled: true,
-    builtin: true,
-  },
-  {
-    id: 'builtin-nodejs',
-    label: 'Node.js',
-    pattern: '(?:^|[\\s/\\\\])(?:node|nodejs|deno|bun)(?:\\.exe)?(?:\\s|$)',
-    category: 'runtime',
-    tone: 'success',
-    caseSensitive: false,
-    enabled: true,
-    builtin: true,
-  },
-  {
-    id: 'builtin-python',
-    label: 'Python',
-    pattern: '(?:^|[\\s/\\\\])python(?:[23](?:\\.[0-9]+)?|w)?(?:\\.exe)?(?:\\s|$)',
-    category: 'runtime',
-    tone: 'info',
-    caseSensitive: false,
-    enabled: true,
-    builtin: true,
-  },
-  {
-    id: 'builtin-dotnet',
-    label: '.NET',
-    pattern: '(?:^|[\\s/\\\\])(?:dotnet|w3wp|iisexpress|smsvchost)(?:\\.exe)?(?:\\s|$)',
-    category: 'runtime',
-    tone: 'purple',
-    caseSensitive: false,
-    enabled: true,
-    builtin: true,
-  },
-  {
-    id: 'builtin-middleware',
-    label: 'Middleware / MQ',
-    pattern:
-      '(?:^|[\\s/\\\\])(?:rabbitmq\\w*|kafka\\w*|zookeeper\\w*|beam\\.smp|ruby\\d*|perl\\d*)(?:\\.exe)?(?:[\\s:]|$)',
-    category: 'runtime',
-    tone: 'purple',
-    caseSensitive: false,
-    enabled: true,
-    builtin: true,
-  },
 ];
 
-// Previous v1 7-rule built-in preset IDs and patterns, used to transparently upgrade untouched defaults.
+// Previous v1 (7-rule) and v2 (19-rule with language runtime presets) built-in preset IDs and patterns,
+// used to transparently upgrade untouched defaults.
 const LEGACY_V1_DEFAULT_RULES: readonly Pick<ProcessTagRule, 'id' | 'pattern'>[] = [
   {
     id: 'builtin-hids',
@@ -399,6 +352,41 @@ const LEGACY_V1_DEFAULT_RULES: readonly Pick<ProcessTagRule, 'id' | 'pattern'>[]
   {
     id: 'builtin-dotnet',
     pattern: '(?:^|[\\s/\\\\])(?:dotnet|w3wp|iisexpress)(?:\\.exe)?(?:\\s|$)',
+  },
+];
+
+const LEGACY_V2_DEFAULT_RULES: readonly Pick<ProcessTagRule, 'id' | 'pattern'>[] = [
+  { id: 'builtin-hids', pattern: HIDS_PATTERN },
+  { id: 'builtin-suspicious', pattern: SUSPICIOUS_PATTERN },
+  { id: 'builtin-security-tools', pattern: SECURITY_TOOLS_PATTERN },
+  { id: 'builtin-tunnel', pattern: TUNNEL_PATTERN },
+  { id: 'builtin-remote', pattern: REMOTE_PATTERN },
+  { id: 'builtin-vpn', pattern: VPN_PATTERN },
+  { id: 'builtin-cloud', pattern: CLOUD_PATTERN },
+  { id: 'builtin-web', pattern: WEB_PATTERN },
+  { id: 'builtin-database', pattern: DATABASE_PATTERN },
+  { id: 'builtin-container', pattern: CONTAINER_PATTERN },
+  { id: 'builtin-mail-file', pattern: MAIL_FILE_PATTERN },
+  { id: 'builtin-ops', pattern: OPS_PATTERN },
+  { id: 'builtin-vm', pattern: VM_PATTERN },
+  { id: 'builtin-java', pattern: '(?:^|[\\s/\\\\])java(?:w|ws)?(?:\\.exe)?(?:\\s|$)' },
+  {
+    id: 'builtin-php',
+    pattern: '(?:^|[\\s/\\\\])php(?:[0-9.]+|-fpm|-cgi)?(?:\\.exe)?(?:[\\s:]|$)',
+  },
+  { id: 'builtin-nodejs', pattern: '(?:^|[\\s/\\\\])(?:node|nodejs|deno|bun)(?:\\.exe)?(?:\\s|$)' },
+  {
+    id: 'builtin-python',
+    pattern: '(?:^|[\\s/\\\\])python(?:[23](?:\\.[0-9]+)?|w)?(?:\\.exe)?(?:\\s|$)',
+  },
+  {
+    id: 'builtin-dotnet',
+    pattern: '(?:^|[\\s/\\\\])(?:dotnet|w3wp|iisexpress|smsvchost)(?:\\.exe)?(?:\\s|$)',
+  },
+  {
+    id: 'builtin-middleware',
+    pattern:
+      '(?:^|[\\s/\\\\])(?:rabbitmq\\w*|kafka\\w*|zookeeper\\w*|beam\\.smp|ruby\\d*|perl\\d*)(?:\\.exe)?(?:[\\s:]|$)',
   },
 ];
 
@@ -519,16 +507,26 @@ function isValidTone(value: unknown): value is ProcessTagTone {
   );
 }
 
-export function isLegacyDefaultProcessTagRules(rules: readonly ProcessTagRule[]): boolean {
-  if (rules.length !== LEGACY_V1_DEFAULT_RULES.length) return false;
+function matchesLegacyPreset(
+  rules: readonly ProcessTagRule[],
+  preset: readonly Pick<ProcessTagRule, 'id' | 'pattern'>[]
+): boolean {
+  if (rules.length !== preset.length) return false;
   for (let i = 0; i < rules.length; i++) {
     const a = rules[i];
-    const b = LEGACY_V1_DEFAULT_RULES[i];
+    const b = preset[i];
     if (a.id !== b.id || a.pattern !== b.pattern || !a.enabled || a.caseSensitive) {
       return false;
     }
   }
   return true;
+}
+
+export function isLegacyDefaultProcessTagRules(rules: readonly ProcessTagRule[]): boolean {
+  return (
+    matchesLegacyPreset(rules, LEGACY_V1_DEFAULT_RULES) ||
+    matchesLegacyPreset(rules, LEGACY_V2_DEFAULT_RULES)
+  );
 }
 
 export function normalizeProcessTagRules(raw: unknown): ProcessTagRule[] {
@@ -652,20 +650,44 @@ export function matchProcessTags(
   return matched;
 }
 
+export interface ProcessTagMatchDetail {
+  rule: ProcessTagRule;
+  matchedText: string;
+}
+
+export function matchProcessTagDetails(
+  target: ProcessTagMatchTarget,
+  compiledRules: readonly CompiledProcessTagRule[]
+): ProcessTagMatchDetail[] {
+  if (compiledRules.length === 0) return [];
+  const haystack = buildProcessMatchText(target);
+  if (!haystack) return [];
+  const matched: ProcessTagMatchDetail[] = [];
+  for (const entry of compiledRules) {
+    const m = entry.regex.exec(haystack);
+    if (m) {
+      const raw = (m[0] ?? '').trim();
+      const matchedText = raw.length > 120 ? `${raw.slice(0, 117)}...` : raw;
+      matched.push({ rule: entry.rule, matchedText });
+    }
+  }
+  return matched;
+}
+
 export function processTagBadgeClass(tone: ProcessTagTone): string {
   switch (tone) {
     case 'danger':
-      return 'border-destructive/40 bg-destructive/15 text-destructive';
+      return 'border-destructive/35 bg-destructive/10 text-red-800 dark:border-destructive/40 dark:bg-destructive/15 dark:text-red-300';
     case 'warn':
-      return 'border-status-warn/40 bg-status-warn/15 text-status-warn';
+      return 'border-status-warn/35 bg-status-warn/12 text-amber-800 dark:border-status-warn/40 dark:bg-status-warn/15 dark:text-amber-300';
     case 'info':
-      return 'border-primary/35 bg-primary/12 text-primary';
+      return 'border-primary/35 bg-primary/10 text-sky-800 dark:border-primary/40 dark:bg-primary/15 dark:text-sky-300';
     case 'success':
-      return 'border-status-ok/35 bg-status-ok/15 text-status-ok';
+      return 'border-status-ok/35 bg-status-ok/10 text-emerald-800 dark:border-status-ok/40 dark:bg-status-ok/15 dark:text-emerald-300';
     case 'purple':
-      return 'border-violet-500/35 bg-violet-500/12 text-violet-600 dark:text-violet-400';
+      return 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:border-violet-400/40 dark:bg-violet-500/15 dark:text-violet-300';
     default:
-      return 'border-border bg-muted/70 text-muted-foreground';
+      return 'border-border bg-muted/70 text-foreground/80 dark:text-muted-foreground';
   }
 }
 
@@ -692,10 +714,13 @@ export function processTagRowAccentClass(
 ): string {
   const topTone = tags[0]?.tone;
   if (topTone === 'danger' || heuristicSeverity === 'high') {
-    return 'bg-destructive/[0.06] shadow-[inset_3px_0_0_var(--destructive)] hover:bg-destructive/[0.1]';
+    return 'bg-destructive/[0.06] hover:bg-destructive/[0.1]';
   }
   if (topTone === 'warn' || heuristicSeverity === 'warn') {
-    return 'bg-status-warn/[0.07] shadow-[inset_3px_0_0_var(--status-warn)] hover:bg-status-warn/[0.11]';
+    return 'bg-status-warn/[0.07] hover:bg-status-warn/[0.11]';
+  }
+  if (topTone === 'purple') {
+    return 'bg-violet-500/[0.06] hover:bg-violet-500/[0.1]';
   }
   return '';
 }

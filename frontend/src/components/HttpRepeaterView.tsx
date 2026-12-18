@@ -81,6 +81,7 @@ import type {
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  initialTargetUrl?: { url: string; nonce: number } | null;
   onOpenSettings?: () => void;
   onBackToDiagnostics?: () => void;
   onReconnect?: () => void;
@@ -250,13 +251,28 @@ function readStoredRepeaterSplitPct(): number {
 export const HttpRepeaterView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  initialTargetUrl = null,
   onOpenSettings,
   onBackToDiagnostics,
   onReconnect,
   reconnecting = false,
 }) => {
   const { t, locale } = useI18n();
-  const [draft, setDraft] = useState<RepeaterDraft>(() => createDefaultDraft());
+  const [draft, setDraft] = useState<RepeaterDraft>(() => {
+    const base = createDefaultDraft();
+    return initialTargetUrl?.url ? { ...base, url: initialTargetUrl.url } : base;
+  });
+
+  useEffect(() => {
+    if (!initialTargetUrl?.url) return;
+    setDraft((prev) => ({
+      ...createDefaultDraft(),
+      method: 'GET',
+      url: initialTargetUrl.url,
+      timeoutMs: prev.timeoutMs,
+      followRedirects: prev.followRedirects,
+    }));
+  }, [initialTargetUrl]);
   const [reqTab, setReqTab] = useState<RequestTab>('params');
   const [respTab, setRespTab] = useState<ResponseTab>('body');
   const [bodyRenderMode, setBodyRenderMode] = useState<BodyRenderMode>('tree');

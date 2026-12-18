@@ -1,0 +1,114 @@
+import React from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { Alert02Icon, AlertCircleIcon, InformationCircleIcon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import type { I18nKey, TranslateFn } from '@/lib/i18n';
+import type { RiskPortLevel } from '@/types';
+
+export const RISK_LABEL_KEY = {
+  critical: 'portscan.risk_critical',
+  high: 'portscan.risk_high',
+  medium: 'portscan.risk_medium',
+  info: 'portscan.risk_info',
+} as const satisfies Record<RiskPortLevel, I18nKey>;
+
+export const CATEGORY_LABEL_KEY: Record<string, I18nKey> = {
+  remote_access: 'portscan.cat_remote_access',
+  file_sharing: 'portscan.cat_file_sharing',
+  database: 'portscan.cat_database',
+  middleware: 'portscan.cat_middleware',
+  container: 'portscan.cat_container',
+  directory: 'portscan.cat_directory',
+  web: 'portscan.cat_web',
+  custom: 'portscan.cat_custom',
+};
+
+export const RISK_SORT_WEIGHT = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  info: 3,
+} as const satisfies Record<RiskPortLevel, number>;
+
+export function riskBadgeClass(level: RiskPortLevel): string {
+  switch (level) {
+    case 'critical':
+      return 'border-destructive/30 bg-destructive/10 text-destructive';
+    case 'high':
+      return 'border-status-warn/35 bg-status-warn/10 text-status-warn';
+    case 'medium':
+      return 'border-status-info/30 bg-status-info/10 text-status-info';
+    default:
+      return 'border-border bg-muted/60 text-muted-foreground';
+  }
+}
+
+export function RiskLevelIcon({ level }: { level: RiskPortLevel }) {
+  switch (level) {
+    case 'critical':
+      return <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2.2} aria-hidden="true" />;
+    case 'high':
+      return (
+        <HugeiconsIcon icon={AlertCircleIcon} size={11} strokeWidth={2.2} aria-hidden="true" />
+      );
+    case 'medium':
+      return (
+        <HugeiconsIcon
+          icon={InformationCircleIcon}
+          size={11}
+          strokeWidth={2.2}
+          aria-hidden="true"
+        />
+      );
+    default:
+      return <span className="size-1.5 rounded-full bg-muted-foreground/70" aria-hidden="true" />;
+  }
+}
+
+export function RiskLevelBadge({
+  level,
+  t,
+  className,
+}: {
+  level: RiskPortLevel;
+  t: TranslateFn;
+  className?: string;
+}) {
+  return (
+    <Badge
+      variant="outline"
+      className={cn(
+        'inline-flex items-center gap-1 text-[11px] font-medium',
+        riskBadgeClass(level),
+        className
+      )}
+    >
+      <RiskLevelIcon level={level} />
+      <span>{t(RISK_LABEL_KEY[level])}</span>
+    </Badge>
+  );
+}
+
+export function PortScanSkeleton() {
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+      data-testid="portscan-skeleton"
+    >
+      <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-5">
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 rounded-xl border border-border bg-card p-3">
+        <Skeleton className="h-7 w-full rounded-md" />
+        <Skeleton className="min-h-0 w-full flex-1 rounded-lg" />
+      </div>
+    </div>
+  );
+}

@@ -1,20 +1,28 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Activity01Icon,
   Alert02Icon,
   AppWindowIcon,
-  CheckmarkCircle02Icon,
   CommandLineIcon,
   CpuIcon,
   Database01Icon,
   Folder01Icon,
   Globe02Icon,
   Link01Icon,
-  PencilEdit01Icon,
   PuzzleIcon,
   Radar01Icon,
-  RefreshIcon,
+  Settings01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -33,13 +41,11 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
 import { MobileSidebarAutoClose, RouteErrorBoundary } from '@/components/RouteErrorBoundary';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { TabActiveProvider } from '@/hooks/useTabActive';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
-import {
-  renderCapabilityBadges,
-  renderStatusBadge,
-  renderTLSBadge,
-} from '@/components/sites/siteBadges';
+import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
+import { formatTransportLabel } from '@/components/sites/siteBadges';
 import {
   TerminalView,
   createInitialTerminalSession,
@@ -61,6 +67,7 @@ import { Button } from '@/components/ui/button';
 import { PageScrollProvider, usePageScrollRegistry } from '@/components/ui/page-scroll-context';
 import { PageScrollBar } from '@/components/ui/scroll-area';
 import { Progress } from '@/components/ui/progress';
+import { Separator } from '@/components/ui/separator';
 import {
   TooltipGroup,
   TooltipGroupStrip,
@@ -96,12 +103,7 @@ import { listCachedDirs } from '@/lib/fsCache';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
-import {
-  effectiveTrafficProtocol,
-  hasTrafficProfileDrift,
-  isNativeWebSocketSite,
-  shortContractHash,
-} from '@/lib/trafficProfile';
+import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
 import {
   buildSiteWindowUrl,
   focusControlHubWindow,
@@ -143,22 +145,66 @@ const CONFIG_ERROR_CATEGORIES: ReadonlySet<ErrorCategory> = new Set([
   'runtime_mismatch',
 ]);
 
+const loadFileManagerView = () => import('@/components/FileManagerView');
+const loadPortScanView = () => import('@/components/PortScanView');
+const loadProcNetView = () => import('@/components/ProcNetView');
+const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
+const loadPluginsView = () => import('@/components/PluginsView');
+
 const FileManagerView = lazy(() =>
-  import('@/components/FileManagerView').then((module) => ({ default: module.FileManagerView }))
+  loadFileManagerView().then((module) => ({ default: module.FileManagerView }))
 );
 const PortScanView = lazy(() =>
-  import('@/components/PortScanView').then((module) => ({ default: module.PortScanView }))
+  loadPortScanView().then((module) => ({ default: module.PortScanView }))
 );
 const ProcNetView = lazy(() =>
-  import('@/components/ProcNetView').then((module) => ({ default: module.ProcNetView }))
+  loadProcNetView().then((module) => ({ default: module.ProcNetView }))
 );
 const HttpRepeaterView = lazy(() =>
-  import('@/components/HttpRepeaterView').then((module) => ({
-    default: module.HttpRepeaterView,
-  }))
+  loadHttpRepeaterView().then((module) => ({ default: module.HttpRepeaterView }))
 );
 const PluginsView = lazy(() =>
-  import('@/components/PluginsView').then((module) => ({ default: module.PluginsView }))
+  loadPluginsView().then((module) => ({ default: module.PluginsView }))
+);
+
+const KeepAliveTabPanel = memo(
+  function KeepAliveTabPanel({
+    active,
+    viewportLocked,
+    children,
+  }: {
+    active: boolean;
+    viewportLocked: boolean;
+    children: ReactNode;
+  }) {
+    const ref = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+      const el = ref.current;
+      if (!el) return;
+      if (active) {
+        el.removeAttribute('inert');
+      } else {
+        el.setAttribute('inert', '');
+      }
+    }, [active]);
+
+    let panelClassName =
+      'pointer-events-none invisible absolute inset-0 overflow-hidden [content-visibility:hidden]';
+    if (viewportLocked) {
+      panelClassName = active
+        ? 'absolute inset-0 flex min-h-0 min-w-0 flex-col gap-6 overflow-hidden'
+        : 'pointer-events-none invisible absolute inset-0 flex min-h-0 min-w-0 flex-col gap-6 overflow-hidden [content-visibility:hidden]';
+    } else if (active) {
+      panelClassName = 'flex min-w-0 flex-1 flex-col gap-6';
+    }
+
+    return (
+      <div ref={ref} aria-hidden={!active || undefined} className={panelClassName}>
+        {children}
+      </div>
+    );
+  },
+  (prev, next) => !prev.active && !next.active
 );
 
 function WorkspacePageScrollBar({ enabled }: { enabled: boolean }) {
@@ -270,6 +316,50 @@ function statusDotClass(status: Site['status']): string {
   }
 }
 
+const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
+  'diagnostics',
+  'files',
+  'terminal',
+  'portscan',
+  'procnet',
+  'http_repeater',
+  'plugins',
+];
+
+const SHORTCUT_HOLD_DELAY_MS = 800;
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function renderShortcutKeys(shortcut: string) {
+  if (shortcut.startsWith('⌘') && shortcut.length > 1) {
+    return (
+      <>
+        <span>⌘</span>
+        <span aria-hidden="true" className="inline-block w-0.5" />
+        <span>{shortcut.slice(1)}</span>
+      </>
+    );
+  }
+  return shortcut;
+}
+
+function renderShortcutTooltip(label: string, shortcut?: string) {
+  if (!shortcut) return label;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span>{label}</span>
+      <kbd className="inline-flex items-center rounded border border-border/80 bg-muted/60 px-1 font-mono text-xs leading-none text-muted-foreground">
+        {renderShortcutKeys(shortcut)}
+      </kbd>
+    </span>
+  );
+}
+
 export function SiteWorkspaceWindow({ siteId }: Props) {
   const initialRouteFromUrl = useRef<InitialSiteRoute | null>(parseInitialRoute());
   const [site, setSite] = useState<Site | null>(null);
@@ -279,17 +369,57 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [transportChanging, setTransportChanging] = useState(false);
-  const showRefreshSpin = useDelayedLoading(refreshing);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorError, setInspectorError] = useState('');
+  const [shortcutPeekVisible, setShortcutPeekVisible] = useState(false);
+  const shortcutHoldTimerRef = useRef<number | null>(null);
+  const shortcutPeekVisibleRef = useRef(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<{ seq: number; text: string }>({
+    seq: 0,
+    text: '',
+  });
   const [loadError, setLoadError] = useState('');
   const [loadErrorRaw, setLoadErrorRaw] = useState<unknown>(null);
   const [siteDeleted, setSiteDeleted] = useState(false);
   const [tab, setTab] = useState<SiteTab>(() => initialRouteFromUrl.current?.tab ?? 'diagnostics');
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<SiteTab>>(
+    () => new Set([initialRouteFromUrl.current?.tab ?? 'diagnostics'])
+  );
+  const [filesResetNonce, setFilesResetNonce] = useState(0);
   const [filesSubView, setFilesSubView] = useState<FileManagerSubView>(
     () => initialRouteFromUrl.current?.filesView ?? 'browser'
   );
   const tabRef = useRef<SiteTab>(tab);
   tabRef.current = tab;
+  const filesSubViewRef = useRef<FileManagerSubView>(filesSubView);
+  filesSubViewRef.current = filesSubView;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+  const isMac = useMemo(() => /mac/i.test(navigator.platform || navigator.userAgent), []);
+  const modKeyLabel = isMac ? '⌘' : 'Ctrl+';
+  const ariaModKey = isMac ? 'Meta' : 'Control';
+  const gateFocusRef = useRef<HTMLDivElement | null>(null);
+  const prevGateStateRef = useRef<GateState>('none');
+
+  const announceLive = useCallback((text: string) => {
+    setLiveAnnouncement((prev) => ({ seq: prev.seq + 1, text }));
+  }, []);
+
+  const replaceSiteHistory = useCallback(
+    (nextTab: SiteTab, nextFilesView: FileManagerSubView, isCached: boolean) => {
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          buildSiteWindowUrl(siteId, nextTab, nextFilesView, isCached ? 'cached' : undefined)
+        );
+      } catch {
+        // ignore history API errors
+      }
+    },
+    [siteId]
+  );
   const { resolvedDark } = useSyncedTheme();
   useSyncedAppearance(resolvedDark);
   const { t, locale } = useI18n();
@@ -322,16 +452,27 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     gateStateRef.current = gateState;
   }, [gateState]);
 
-  // Cross-view bridge: Diagnostics -> File Manager & preserved tab state
+  // Cross-view bridge: Diagnostics -> File Manager, PortScan -> ProcNet / HTTP Repeater & preserved tab state
   const [fileNavTarget, setFileNavTarget] = useState<{ path: string; nonce: number } | null>(null);
+  const [procNetPortTarget, setProcNetPortTarget] = useState<{
+    port: string;
+    nonce: number;
+  } | null>(null);
+  const [httpRepeaterUrlTarget, setHttpRepeaterUrlTarget] = useState<{
+    url: string;
+    nonce: number;
+  } | null>(null);
   const [lastFileManagerPath, setLastFileManagerPath] = useState('');
   const [terminalSession, setTerminalSession] = useState<TerminalSessionState>(() =>
     createInitialTerminalSession()
   );
-  const [pendingTabSwitch, setPendingTabSwitch] = useState<{
-    tab: SiteTab;
-    filesView?: FileManagerSubView;
-  } | null>(null);
+  const [pendingTabSwitch, setPendingTabSwitch] = useState<
+    | { kind: 'tab'; tab: SiteTab; filesView?: FileManagerSubView }
+    | { kind: 'cached'; keepProbingInBackground: boolean }
+    | null
+  >(null);
+  const pendingTabSwitchRef = useRef(pendingTabSwitch);
+  pendingTabSwitchRef.current = pendingTabSwitch;
   const fileEditorDirtyRef = useRef<{ dirty: boolean; path: string }>({ dirty: false, path: '' });
   const deletedRef = useRef(false);
   const siteRef = useRef<Site | null>(null);
@@ -354,11 +495,24 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     setLastFileManagerPath('');
     if (siteChanged) {
       setFilesSubView('browser');
+      setVisitedTabs(new Set([tabRef.current]));
+      setFilesResetNonce(0);
     }
     setTerminalSession(createInitialTerminalSession());
     setPendingTabSwitch(null);
+    setInspectorError('');
     fileEditorDirtyRef.current = { dirty: false, path: '' };
   }, [siteId]);
+
+  useEffect(() => {
+    const prev = prevGateStateRef.current;
+    prevGateStateRef.current = gateState;
+    if (prev !== gateState && (gateState === 'failed' || gateState === 'probing')) {
+      window.requestAnimationFrame(() => {
+        gateFocusRef.current?.focus();
+      });
+    }
+  }, [gateState]);
 
   const handleFileEditorDirtyChange = useCallback((dirty: boolean, activeFilePath: string) => {
     fileEditorDirtyRef.current = { dirty, path: activeFilePath };
@@ -399,7 +553,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         next !== 'files' &&
         fileEditorDirtyRef.current.dirty
       ) {
-        setPendingTabSwitch({ tab: next, filesView: nextFilesView });
+        setPendingTabSwitch({ kind: 'tab', tab: next, filesView: nextFilesView });
         return;
       }
       commitSwitchTab(next, fromUser, nextFilesView);
@@ -477,10 +631,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           rtt = res.rtt_ms ?? Date.now() - started;
           runtimeReported = res.runtime_reported || '';
         }
+        const wasCached = gateStateRef.current === 'cached';
+        const isBg = Boolean(options.background) || wasCached;
         setSite(updatedSite);
         setLiveRttMs(rtt);
         setReportedRuntime(runtimeReported);
         setProbeError(null);
+        setInspectorError('');
         setGateState('connected');
         gateStateRef.current = 'connected';
         setReconnecting(false);
@@ -491,9 +648,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           } else {
             switchTab('diagnostics', false);
           }
+        } else if (wasCached || options.background) {
+          replaceSiteHistory(tabRef.current, filesSubViewRef.current, false);
         }
         postSyncMessage({ type: 'sites-changed', siteId: targetSite.id });
-        if (options.background) {
+        announceLive(tRef.current('ws.live_connected', { name: updatedSite.name, rtt }));
+        if (isBg) {
           pushToast(
             tRef.current('ws.toast_reconnected', { name: updatedSite.name, rtt }),
             'success'
@@ -504,8 +664,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         const code = err instanceof ApiError ? err.code : 'connection_failed';
         const rawMessage = err instanceof Error ? err.message : String(err);
         const status = err instanceof ApiError ? err.status : 0;
+        const hint = formatErrorHint(err);
         setProbeError({ code, message: rawMessage, status });
         setReconnecting(false);
+        announceLive(tRef.current('ws.live_failed', { message: hint }));
         try {
           const latest = await api.getSite(targetSite.id);
           if (probeAbortRef.current === ctrl) {
@@ -517,15 +679,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         if (probeAbortRef.current === ctrl) {
           postSyncMessage({ type: 'sites-changed', siteId: targetSite.id });
         }
-        if (options.background) {
+        const isBg = Boolean(options.background) || gateStateRef.current === 'cached';
+        if (isBg) {
           // Persistent cached-mode banner already displays probeErrorInfo with reconnect controls.
+          setInspectorError(hint);
         } else {
           setGateState('failed');
           gateStateRef.current = 'failed';
         }
       }
     },
-    [switchTab]
+    [announceLive, replaceSiteHistory, switchTab]
   );
 
   const fetchSite = useCallback(
@@ -772,7 +936,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const latestCachedAt = cacheSummary?.latest_at || site?.latest_snapshot_at || null;
 
   useEffect(() => {
-    if (!cachedSiteId) return;
+    if (!cachedSiteId || gateState === 'connected') return;
     let cancelled = false;
     void api
       .getSiteCacheSummary(cachedSiteId)
@@ -785,7 +949,48 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [cachedSiteId, tab, gateState]);
+  }, [cachedSiteId, gateState]);
+
+  const mountedTabs = useMemo(() => {
+    if (visitedTabs.has(tab)) return visitedTabs;
+    const next = new Set(visitedTabs);
+    next.add(tab);
+    return next;
+  }, [tab, visitedTabs]);
+
+  useEffect(() => {
+    if (gateActive) return;
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, [gateActive, tab]);
+
+  // Warm lazy workspace chunks once the initial view settles so first tab switches skip network/eval stalls.
+  useEffect(() => {
+    if (gateState !== 'connected' && gateState !== 'cached') return;
+    const warm = () => {
+      void Promise.allSettled([
+        loadFileManagerView(),
+        loadPortScanView(),
+        loadProcNetView(),
+        loadHttpRepeaterView(),
+        loadPluginsView(),
+      ]);
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warm, { timeout: 1200 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warm, 400);
+    return () => window.clearTimeout(timer);
+  }, [gateState]);
 
   const filesEnabled = !gateActive && canUseFileManager(site, cachedMode);
   const filesTooltip = fileManagerDisabledReason(site, cachedMode, t);
@@ -875,8 +1080,50 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     [cachedMode, site, switchTab]
   );
 
+  const handleInspectPortInProcNet = useCallback(
+    (port: number) => {
+      setProcNetPortTarget({ port: String(port), nonce: Date.now() });
+      switchTab('procnet', true);
+    },
+    [switchTab]
+  );
+
+  const handleOpenPortInHttpRepeater = useCallback(
+    (url: string) => {
+      setHttpRepeaterUrlTarget({ url, nonce: Date.now() });
+      switchTab('http_repeater', true);
+    },
+    [switchTab]
+  );
+
   const handleBackToHub = useCallback(() => {
     void focusControlHubWindow(workspace?.desktop_mode);
+  }, [workspace?.desktop_mode]);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const handleBackToDiagnostics = useCallback(() => {
+    switchTab('diagnostics');
+  }, [switchTab]);
+
+  const handleGoHomeDiagnostics = useCallback(() => {
+    switchTab('diagnostics', false);
+  }, [switchTab]);
+
+  const handleOpenPresetSettings = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode, {
+      tab: 'settings',
+      settingsTab: 'portscan',
+    });
+  }, [workspace?.desktop_mode]);
+
+  const handleOpenTagSettings = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode, {
+      tab: 'settings',
+      settingsTab: 'process_tags',
+    });
   }, [workspace?.desktop_mode]);
 
   const handleReconnect = useCallback(() => {
@@ -885,24 +1132,38 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     }
   }, [runLiveProbe, site]);
 
+  const commitEnterCachedMode = useCallback(
+    (keepProbingInBackground = false) => {
+      if (!keepProbingInBackground) {
+        probeAbortRef.current?.abort();
+      } else {
+        setReconnecting(true);
+      }
+      gateStateRef.current = 'cached';
+      setGateState('cached');
+      announceLive(tRef.current('ws.live_cached'));
+      const desiredTab = userSwitchedTabRef.current
+        ? tabRef.current
+        : (initialRouteFromUrl.current?.tab ?? tabRef.current ?? 'diagnostics');
+      const desiredFilesView =
+        desiredTab === 'files'
+          ? (initialRouteFromUrl.current?.filesView ?? filesSubViewRef.current)
+          : 'browser';
+      if (canUseSiteTab(siteRef.current, desiredTab, true)) {
+        commitSwitchTab(desiredTab, false, desiredFilesView);
+      } else {
+        commitSwitchTab('diagnostics', false);
+      }
+    },
+    [announceLive, commitSwitchTab]
+  );
+
   function handleEnterCachedMode(keepProbingInBackground = false) {
-    if (!keepProbingInBackground) {
-      probeAbortRef.current?.abort();
-    } else {
-      setReconnecting(true);
+    if (tabRef.current === 'files' && fileEditorDirtyRef.current.dirty) {
+      setPendingTabSwitch({ kind: 'cached', keepProbingInBackground });
+      return;
     }
-    gateStateRef.current = 'cached';
-    setGateState('cached');
-    const desiredTab = userSwitchedTabRef.current
-      ? tabRef.current
-      : (initialRouteFromUrl.current?.tab ?? tabRef.current ?? 'diagnostics');
-    const desiredFilesView =
-      desiredTab === 'files' ? (initialRouteFromUrl.current?.filesView ?? filesSubView) : 'browser';
-    if (canUseSiteTab(site, desiredTab, true)) {
-      switchTab(desiredTab, false, desiredFilesView);
-    } else {
-      switchTab('diagnostics', false);
-    }
+    commitEnterCachedMode(keepProbingInBackground);
   }
 
   async function handleConfirmCredentialInline() {
@@ -930,31 +1191,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     plugins: t('nav.plugins'),
   };
 
-  // Multi-stage visual indicator for the Connection Gate
-  const probeStages = useMemo(() => {
-    const ms = probeElapsedMs;
-    return [
-      {
-        label: t('ws.stage_psk'),
-        done: ms >= 120,
-        active: ms < 120,
-      },
-      {
-        label: site?.proxy_display
-          ? t('ws.stage_proxy', { proxy: site.proxy_display })
-          : t('ws.stage_http'),
-        done: ms >= 450,
-        active: ms >= 120 && ms < 450,
-      },
-      {
-        label: t('ws.stage_nnep'),
-        done: false,
-        active: ms >= 450,
-      },
-    ];
-  }, [probeElapsedMs, site?.proxy_display, t]);
-
-  const probeProgressPct = Math.min(92, Math.round(18 + (probeElapsedMs / 9500) * 74));
   const siteHasDrift = hasTrafficProfileDrift(site);
   const classifiedLoadError = useMemo(
     () => (loadErrorRaw ? classifyError(loadErrorRaw, locale) : null),
@@ -991,17 +1227,39 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   const handleRefreshStatus = useCallback(async () => {
     const current = siteRef.current;
+    if (gateStateRef.current === 'probing') {
+      return;
+    }
+    if (gateStateRef.current === 'cached') {
+      if (current) {
+        void runLiveProbe(current, { background: true });
+      }
+      return;
+    }
     if (current && !current.archived_at && Boolean(current.endpoint) && current.credential_bound) {
       setRefreshing(true);
+      setInspectorError('');
       const started = Date.now();
       try {
         const res = await api.checkConnection(current.id);
-        setLiveRttMs(res.rtt_ms ?? Date.now() - started);
+        const rtt = res.rtt_ms ?? Date.now() - started;
+        setLiveRttMs(rtt);
         setSite(res.site);
+        setReportedRuntime(res.runtime_reported || '');
+        setProbeError(null);
+        setGateState('connected');
+        gateStateRef.current = 'connected';
+        replaceSiteHistory(tabRef.current, filesSubViewRef.current, false);
         postSyncMessage({ type: 'sites-changed', siteId: current.id });
-      } catch {
+        announceLive(tRef.current('ws.live_connected', { name: res.site.name, rtt }));
+        pushToast(tRef.current('ws.toast_check_ok', { rtt }), 'success');
+      } catch (err) {
         setLiveRttMs(null);
-        await fetchSite(false);
+        const msg = formatErrorHint(err);
+        setInspectorError(msg);
+        announceLive(tRef.current('ws.live_failed', { message: msg }));
+        pushToast(tRef.current('ws.toast_check_failed', { message: msg }), 'error', 4500);
+        await fetchSite(true);
         postSyncMessage({ type: 'sites-changed', siteId: current.id });
       } finally {
         setRefreshing(false);
@@ -1009,7 +1267,525 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       return;
     }
     await fetchSite(false);
-  }, [fetchSite]);
+  }, [announceLive, fetchSite, replaceSiteHistory, runLiveProbe]);
+
+  const handleUpgradeTransport = useCallback(async () => {
+    const current = siteRef.current;
+    if (!current) return;
+    setTransportChanging(true);
+    setInspectorError('');
+    try {
+      const result = await api.upgradeSiteTransport(current.id);
+      setSite(result.site);
+      postSyncMessage({ type: 'sites-changed', siteId: current.id });
+      const modeLabel = formatTransportLabel(result.active_transport, tRef.current);
+      announceLive(tRef.current('ws.live_transport', { mode: modeLabel }));
+      pushToast(tRef.current('ws.toast_transport_upgraded', { mode: modeLabel }), 'success');
+    } catch (err) {
+      const msg = formatErrorHint(err);
+      setInspectorError(msg);
+      pushNotification({
+        title: tRef.current('ws.notif_transport_failed_title'),
+        body: msg,
+        tone: 'error',
+        requiresDecision: true,
+        actions: [
+          {
+            label: tRef.current('ws.connection_settings'),
+            onClick: () => setSettingsOpen(true),
+            primary: true,
+          },
+        ],
+      });
+    } finally {
+      setTransportChanging(false);
+    }
+  }, [announceLive]);
+
+  const handleDowngradeTransport = useCallback(async () => {
+    const current = siteRef.current;
+    if (!current) return;
+    setTransportChanging(true);
+    setInspectorError('');
+    try {
+      const result = await api.downgradeSiteTransport(current.id);
+      setSite(result.site);
+      postSyncMessage({ type: 'sites-changed', siteId: current.id });
+      const modeLabel = formatTransportLabel('unary_http', tRef.current);
+      announceLive(tRef.current('ws.live_transport', { mode: modeLabel }));
+      pushToast(tRef.current('ws.toast_transport_downgraded'), 'success');
+    } catch (err) {
+      const msg = formatErrorHint(err);
+      setInspectorError(msg);
+      pushNotification({
+        title: tRef.current('ws.notif_transport_failed_title'),
+        body: msg,
+        tone: 'error',
+        requiresDecision: true,
+        actions: [
+          {
+            label: tRef.current('ws.connection_settings'),
+            onClick: () => setSettingsOpen(true),
+            primary: true,
+          },
+        ],
+      });
+    } finally {
+      setTransportChanging(false);
+    }
+  }, [announceLive]);
+
+  useEffect(() => {
+    const modKeyName = isMac ? 'Meta' : 'Control';
+
+    const clearHoldTimer = () => {
+      if (shortcutHoldTimerRef.current !== null) {
+        window.clearTimeout(shortcutHoldTimerRef.current);
+        shortcutHoldTimerRef.current = null;
+      }
+    };
+
+    const hideShortcutPeek = () => {
+      clearHoldTimer();
+      if (shortcutPeekVisibleRef.current) {
+        shortcutPeekVisibleRef.current = false;
+        setShortcutPeekVisible(false);
+      }
+    };
+
+    const hasBlockingModal = () =>
+      Boolean(
+        document.querySelector(
+          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
+        )
+      );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) {
+        hideShortcutPeek();
+        return;
+      }
+
+      if (e.key === modKeyName) {
+        const otherModPressed = isMac ? e.ctrlKey : e.metaKey;
+        const gateIsActive =
+          gateStateRef.current === 'probing' || gateStateRef.current === 'failed';
+        if (
+          !e.repeat &&
+          !otherModPressed &&
+          !e.altKey &&
+          !e.shiftKey &&
+          !settingsOpenRef.current &&
+          pendingTabSwitchRef.current === null &&
+          !gateIsActive &&
+          Boolean(siteRef.current) &&
+          !hasBlockingModal() &&
+          shortcutHoldTimerRef.current === null &&
+          !shortcutPeekVisibleRef.current
+        ) {
+          shortcutHoldTimerRef.current = window.setTimeout(() => {
+            shortcutHoldTimerRef.current = null;
+            shortcutPeekVisibleRef.current = true;
+            setShortcutPeekVisible(true);
+          }, SHORTCUT_HOLD_DELAY_MS);
+        }
+        return;
+      }
+
+      // Cancel a pending hold timer on quick chords (e.g. Cmd+C), but once visible keep hints shown until modifier release.
+      if (!shortcutPeekVisibleRef.current) {
+        clearHoldTimer();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === modKeyName || (isMac ? !e.metaKey : !e.ctrlKey)) {
+        hideShortcutPeek();
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hideShortcutPeek();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', hideShortcutPeek);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      hideShortcutPeek();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', hideShortcutPeek);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isMac]);
+
+  useEffect(() => {
+    const hasBlockingModal = () =>
+      Boolean(
+        document.querySelector(
+          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
+        )
+      );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || pendingTabSwitch !== null) return;
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.altKey || e.shiftKey) return;
+
+      if (e.key === ',' && siteRef.current) {
+        e.preventDefault();
+        setInspectorOpen(false);
+        setSettingsOpen(true);
+        return;
+      }
+
+      if (settingsOpen || hasBlockingModal()) return;
+
+      if (e.key.toLowerCase() === 'i' && siteRef.current) {
+        if (!isMac && isEditableKeyboardTarget(e.target)) return;
+        e.preventDefault();
+        setInspectorOpen((prev) => !prev);
+        return;
+      }
+
+      if (gateActive) return;
+      if (/^[1-7]$/.test(e.key)) {
+        const targetTab = WORKSPACE_TAB_ORDER[Number(e.key) - 1];
+        if (
+          targetTab &&
+          canUseSiteTab(siteRef.current, targetTab, gateStateRef.current === 'cached')
+        ) {
+          e.preventDefault();
+          setInspectorOpen(false);
+          if (targetTab === 'files' && tabRef.current === 'files') {
+            handleFilesSubViewChange('browser');
+          } else {
+            switchTab(targetTab, true, targetTab === 'files' ? 'browser' : undefined);
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [gateActive, handleFilesSubViewChange, isMac, pendingTabSwitch, settingsOpen, switchTab]);
+
+  const renderSidebarKbd = (shortcut: string, show: boolean) => {
+    if (!show || !shortcutPeekVisible) return null;
+    return (
+      <kbd
+        aria-hidden="true"
+        className="ml-auto hidden h-4 items-center rounded border border-sidebar-border/80 bg-sidebar-accent/60 px-1 font-mono text-[10px] font-normal leading-none text-sidebar-muted sm:inline-flex"
+      >
+        {renderShortcutKeys(shortcut)}
+      </kbd>
+    );
+  };
+
+  const showDiagCountBadge = Boolean(site && site.snapshot_count > 0 && !shortcutPeekVisible);
+  const showFilesBadge =
+    !shortcutPeekVisible &&
+    (cachedMode ? cachedFilesTotalCount > 0 : filesNavTransferBadgeCount > 0);
+  let filesTransferBadgeLabel = t('ws.badge_transfers_export', {
+    count: filesNavTransferBadgeCount,
+  });
+  let filesTransferBadgeClass = 'bg-status-warn/15 font-semibold text-status-warn';
+  if (transfers.summary.failed > 0) {
+    filesTransferBadgeLabel = t('ws.badge_transfers_failed', {
+      count: filesNavTransferBadgeCount,
+    });
+    filesTransferBadgeClass = 'bg-destructive/15 font-semibold text-destructive';
+  } else if (transfers.summary.active > 0) {
+    filesTransferBadgeLabel = t('ws.badge_transfers_active', {
+      count: filesNavTransferBadgeCount,
+    });
+    filesTransferBadgeClass = 'bg-primary/15 font-semibold text-primary';
+  }
+  const showTerminalBadge =
+    !shortcutPeekVisible && cachedMode && (cacheSummary?.cmd_history ?? 0) > 0;
+  const showPortScanBadge =
+    !shortcutPeekVisible && cachedMode && (cacheSummary?.port_scans ?? 0) > 0;
+  const showProcNetBadge = !shortcutPeekVisible && cachedMode && (cacheSummary?.proc_net ?? 0) > 0;
+  const showRepeaterBadge =
+    !shortcutPeekVisible && cachedMode && (cacheSummary?.http_repeater ?? 0) > 0;
+  const pluginsBadgeCount =
+    (cacheSummary?.plugin_actions ?? 0) > 0 ? (cacheSummary?.plugin_actions ?? 0) : 1;
+  const showPluginsBadge =
+    !shortcutPeekVisible &&
+    cachedMode &&
+    ((cacheSummary?.plugin_actions ?? 0) > 0 || Boolean(cacheSummary?.plugins_snapshot));
+
+  let headerTitle = sectionTitles[tab];
+  if (gateState === 'probing') {
+    headerTitle = t('ws.connecting');
+  } else if (gateState === 'failed') {
+    headerTitle = t('ws.connection_failed');
+  } else if (tab === 'files' && filesSubView === 'transfers') {
+    headerTitle = `${sectionTitles.files} / ${t('nav.transfers')}`;
+  }
+
+  const canUseFm = canUseFileManager(site, cachedMode);
+  const handleConfirmCredentialInlineRef = useRef(handleConfirmCredentialInline);
+  handleConfirmCredentialInlineRef.current = handleConfirmCredentialInline;
+  const stableConfirmCredentialInline = useCallback(() => {
+    void handleConfirmCredentialInlineRef.current();
+  }, []);
+
+  const diagMounted = mountedTabs.has('diagnostics');
+  const filesMounted = mountedTabs.has('files');
+  const terminalMounted = mountedTabs.has('terminal');
+  const portScanMounted = mountedTabs.has('portscan');
+  const procNetMounted = mountedTabs.has('procnet');
+  const httpRepeaterMounted = mountedTabs.has('http_repeater');
+  const pluginsMounted = mountedTabs.has('plugins');
+
+  const diagnosticsPanelNode = useMemo(() => {
+    if (!site || !diagMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:diagnostics`} onGoHome={handleGoHomeDiagnostics}>
+        <DiagnosticsView
+          key={site.id}
+          site={site}
+          offlineCachedMode={cachedMode}
+          onRefreshSites={handleSiteMutated}
+          onLatestSnapshotLoaded={setLatestSnapData}
+          onOpenPathInFiles={canUseFm ? handleOpenPathInFiles : undefined}
+          onReconnect={cachedMode ? handleReconnect : undefined}
+          reconnecting={showReconnectSpinner}
+        />
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    canUseFm,
+    diagMounted,
+    handleGoHomeDiagnostics,
+    handleOpenPathInFiles,
+    handleReconnect,
+    handleSiteMutated,
+    showReconnectSpinner,
+    site,
+  ]);
+
+  const filesPanelNode = useMemo(() => {
+    if (!site || !filesMounted) return null;
+    return (
+      <RouteErrorBoundary
+        resetKey={`${site.id}:files:${filesSubView}:${filesResetNonce}`}
+        onGoHome={handleGoHomeDiagnostics}
+      >
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <FileManagerView
+            key={`${site.id}:${filesResetNonce}`}
+            site={site}
+            offlineCachedMode={cachedMode}
+            initialPathTarget={fileNavTarget}
+            defaultPath={defaultWorkingDir}
+            lastPath={lastFileManagerPath}
+            onPathChange={setLastFileManagerPath}
+            onEditorDirtyChange={handleFileEditorDirtyChange}
+            fileRoots={fileRoots}
+            quickPaths={quickPaths}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+            onOpenSettings={handleOpenSettings}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onConfirmCredential={stableConfirmCredentialInline}
+            confirmingCredential={confirmingBind}
+            transfers={transfers}
+            subView={filesSubView}
+            onSubViewChange={handleFilesSubViewChange}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    confirmingBind,
+    defaultWorkingDir,
+    fileNavTarget,
+    fileRoots,
+    filesMounted,
+    filesResetNonce,
+    filesSubView,
+    handleBackToDiagnostics,
+    handleFileEditorDirtyChange,
+    handleFilesSubViewChange,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleReconnect,
+    lastFileManagerPath,
+    quickPaths,
+    reconnecting,
+    site,
+    stableConfirmCredentialInline,
+    transfers,
+  ]);
+
+  const terminalPanelNode = useMemo(() => {
+    if (!site || !terminalMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:terminal`} onGoHome={handleGoHomeDiagnostics}>
+        <TerminalView
+          key={site.id}
+          site={site}
+          offlineCachedMode={cachedMode}
+          defaultCwd={defaultTerminalCwd}
+          osFamily={latestSnapData?.host?.os_family}
+          onOpenPathInFiles={canUseFm ? handleOpenPathInFiles : undefined}
+          onOpenSettings={handleOpenSettings}
+          onBackToDiagnostics={handleBackToDiagnostics}
+          onReconnect={handleReconnect}
+          reconnecting={reconnecting}
+          session={terminalSession}
+          onSessionChange={setTerminalSession}
+        />
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    canUseFm,
+    defaultTerminalCwd,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleOpenPathInFiles,
+    handleOpenSettings,
+    handleReconnect,
+    latestSnapData?.host?.os_family,
+    reconnecting,
+    site,
+    terminalMounted,
+    terminalSession,
+  ]);
+
+  const portScanPanelNode = useMemo(() => {
+    if (!site || !portScanMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:portscan`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <PortScanView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            suggestedTargets={latestSnapData?.network?.local_ips}
+            onOpenSettings={handleOpenSettings}
+            onOpenPresetSettings={handleOpenPresetSettings}
+            onInspectPortInProcNet={handleInspectPortInProcNet}
+            onOpenPortInHttpRepeater={handleOpenPortInHttpRepeater}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleInspectPortInProcNet,
+    handleOpenPortInHttpRepeater,
+    handleOpenPresetSettings,
+    handleOpenSettings,
+    handleReconnect,
+    latestSnapData?.network?.local_ips,
+    portScanMounted,
+    reconnecting,
+    site,
+  ]);
+
+  const procNetPanelNode = useMemo(() => {
+    if (!site || !procNetMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:procnet`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <ProcNetView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            initialPortFilter={procNetPortTarget}
+            onOpenSettings={handleOpenSettings}
+            onOpenTagSettings={handleOpenTagSettings}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleOpenTagSettings,
+    handleReconnect,
+    procNetMounted,
+    procNetPortTarget,
+    reconnecting,
+    site,
+  ]);
+
+  const httpRepeaterPanelNode = useMemo(() => {
+    if (!site || !httpRepeaterMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:http_repeater`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <HttpRepeaterView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            initialTargetUrl={httpRepeaterUrlTarget}
+            onOpenSettings={handleOpenSettings}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleReconnect,
+    httpRepeaterMounted,
+    httpRepeaterUrlTarget,
+    reconnecting,
+    site,
+  ]);
+
+  const pluginsPanelNode = useMemo(() => {
+    if (!site || !pluginsMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:plugins`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <PluginsView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            onOpenSettings={handleOpenSettings}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleReconnect,
+    pluginsMounted,
+    reconnecting,
+    site,
+  ]);
 
   return (
     <SidebarProvider>
@@ -1032,7 +1808,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 {site && (
                   <span
                     aria-hidden="true"
-                    className={cn('size-2 shrink-0 rounded-full', statusDotClass(site.status))}
+                    className={cn(
+                      'size-2 shrink-0 rounded-full',
+                      cachedMode ? 'bg-status-warn' : statusDotClass(site.status)
+                    )}
                   />
                 )}
                 <TruncatedTooltip
@@ -1045,7 +1824,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TruncatedTooltip>
               </div>
               <span
-                className="truncate pl-4 font-mono text-[11px] text-muted-foreground"
+                className="truncate pl-4 font-mono text-[11px] text-sidebar-muted"
                 data-testid="site-window-runtime"
               >
                 {site ? getRuntimeMeta(site.runtime, t).sidebarLabel : siteId}
@@ -1053,30 +1832,41 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </div>
           </div>
 
-          <SidebarGroup data-scroll-group={t('nav.site')}>
-            <SidebarGroupLabel>{t('nav.site')}</SidebarGroupLabel>
+          <SidebarGroup data-scroll-group={t('nav.site_core')}>
+            <SidebarGroupLabel>{t('nav.site_core')}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'diagnostics'}
                     aria-current={!gateActive && tab === 'diagnostics' ? 'page' : undefined}
-                    disabled={!site}
-                    tooltip={t('nav.diagnostics')}
+                    aria-keyshortcuts={`${ariaModKey}+1`}
+                    disabled={!site || gateActive}
+                    tooltip={
+                      gateActive
+                        ? t('ws.gate_nav_disabled_hint')
+                        : {
+                            children: renderShortcutTooltip(
+                              t('nav.diagnostics'),
+                              `${modKeyLabel}1`
+                            ),
+                          }
+                    }
                     data-testid="site-nav-diagnostics"
-                    onClick={() => {
-                      if (gateActive) {
-                        handleEnterCachedMode(gateState === 'probing');
-                      } else {
-                        switchTab('diagnostics');
-                      }
-                    }}
+                    onClick={() => switchTab('diagnostics')}
                   >
                     <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
                     <span>{t('nav.diagnostics')}</span>
+                    {renderSidebarKbd(
+                      `${modKeyLabel}1`,
+                      Boolean(site && !gateActive && !showDiagCountBadge)
+                    )}
                   </SidebarMenuButton>
-                  {site && (
-                    <SidebarMenuBadge data-testid="site-nav-diag-count">
+                  {showDiagCountBadge && site && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_diag_count', { count: site.snapshot_count })}
+                      data-testid="site-nav-diag-count"
+                    >
                       {site.snapshot_count}
                     </SidebarMenuBadge>
                   )}
@@ -1085,8 +1875,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'files'}
                     aria-current={!gateActive && tab === 'files' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+2`}
                     disabled={!filesEnabled}
-                    tooltip={filesTooltip}
+                    tooltip={
+                      filesEnabled
+                        ? { children: renderShortcutTooltip(filesTooltip, `${modKeyLabel}2`) }
+                        : filesTooltip
+                    }
                     data-testid="site-nav-files"
                     onClick={() => {
                       if (tab === 'files') {
@@ -1098,32 +1893,35 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} />
                     <span>{t('nav.files')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}2`, filesEnabled && !showFilesBadge)}
                   </SidebarMenuButton>
-                  {cachedMode
-                    ? cachedFilesTotalCount > 0 && (
-                        <SidebarMenuBadge data-testid="site-nav-files-cache-count">
-                          {cachedFilesTotalCount}
-                        </SidebarMenuBadge>
-                      )
-                    : filesNavTransferBadgeCount > 0 && (
-                        <SidebarMenuBadge
-                          data-testid="site-nav-files-transfers-badge"
-                          className={cn(
-                            transfers.summary.failed > 0
-                              ? 'bg-destructive/15 font-semibold text-destructive'
-                              : transfers.summary.active > 0
-                                ? 'bg-primary/15 font-semibold text-primary'
-                                : 'bg-status-warn/15 font-semibold text-status-warn'
-                          )}
-                        >
-                          {filesNavTransferBadgeCount}
-                        </SidebarMenuBadge>
-                      )}
+                  {!shortcutPeekVisible &&
+                    (cachedMode
+                      ? cachedFilesTotalCount > 0 && (
+                          <SidebarMenuBadge
+                            aria-label={t('ws.badge_cached_count', {
+                              count: cachedFilesTotalCount,
+                            })}
+                            data-testid="site-nav-files-cache-count"
+                          >
+                            {cachedFilesTotalCount}
+                          </SidebarMenuBadge>
+                        )
+                      : filesNavTransferBadgeCount > 0 && (
+                          <SidebarMenuBadge
+                            aria-label={filesTransferBadgeLabel}
+                            data-testid="site-nav-files-transfers-badge"
+                            className={filesTransferBadgeClass}
+                          >
+                            {filesNavTransferBadgeCount}
+                          </SidebarMenuBadge>
+                        ))}
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'terminal'}
                     aria-current={!gateActive && tab === 'terminal' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+3`}
                     disabled={!terminalEnabled}
                     tooltip={
                       site?.runtime === 'asp'
@@ -1131,7 +1929,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         : cachedMode
                           ? t('ws.cached_tool_tooltip')
                           : terminalEnabled
-                            ? t('nav.terminal')
+                            ? {
+                                children: renderShortcutTooltip(
+                                  t('nav.terminal'),
+                                  `${modKeyLabel}3`
+                                ),
+                              }
                             : t('term.offline')
                     }
                     data-testid="site-nav-terminal"
@@ -1139,23 +1942,40 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} />
                     <span>{t('nav.terminal')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}3`, terminalEnabled && !showTerminalBadge)}
                   </SidebarMenuButton>
-                  {cachedMode && (cacheSummary?.cmd_history ?? 0) > 0 && (
-                    <SidebarMenuBadge data-testid="site-nav-terminal-cache-count">
+                  {showTerminalBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', {
+                        count: cacheSummary?.cmd_history ?? 0,
+                      })}
+                      data-testid="site-nav-terminal-cache-count"
+                    >
                       {cacheSummary?.cmd_history}
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+
+          <SidebarGroup data-scroll-group={t('nav.site_tools')}>
+            <SidebarGroupLabel>{t('nav.site_tools')}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'portscan'}
                     aria-current={!gateActive && tab === 'portscan' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+4`}
                     disabled={!liveToolsEnabled}
                     tooltip={
                       cachedMode
                         ? t('ws.cached_tool_tooltip')
                         : liveToolsEnabled
-                          ? t('nav.portscan')
+                          ? {
+                              children: renderShortcutTooltip(t('nav.portscan'), `${modKeyLabel}4`),
+                            }
                           : t('portscan.offline')
                     }
                     data-testid="site-nav-portscan"
@@ -1163,9 +1983,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} />
                     <span>{t('nav.portscan')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}4`, liveToolsEnabled && !showPortScanBadge)}
                   </SidebarMenuButton>
-                  {cachedMode && (cacheSummary?.port_scans ?? 0) > 0 && (
-                    <SidebarMenuBadge data-testid="site-nav-portscan-cache-count">
+                  {showPortScanBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', {
+                        count: cacheSummary?.port_scans ?? 0,
+                      })}
+                      data-testid="site-nav-portscan-cache-count"
+                    >
                       {cacheSummary?.port_scans}
                     </SidebarMenuBadge>
                   )}
@@ -1174,12 +2000,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'procnet'}
                     aria-current={!gateActive && tab === 'procnet' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+5`}
                     disabled={!liveToolsEnabled}
                     tooltip={
                       cachedMode
                         ? t('ws.cached_tool_tooltip')
                         : liveToolsEnabled
-                          ? t('nav.procnet')
+                          ? { children: renderShortcutTooltip(t('nav.procnet'), `${modKeyLabel}5`) }
                           : t('procnet.offline')
                     }
                     data-testid="site-nav-procnet"
@@ -1187,9 +2014,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={CpuIcon} strokeWidth={2} />
                     <span>{t('nav.procnet')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}5`, liveToolsEnabled && !showProcNetBadge)}
                   </SidebarMenuButton>
-                  {cachedMode && (cacheSummary?.proc_net ?? 0) > 0 && (
-                    <SidebarMenuBadge data-testid="site-nav-procnet-cache-count">
+                  {showProcNetBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', {
+                        count: cacheSummary?.proc_net ?? 0,
+                      })}
+                      data-testid="site-nav-procnet-cache-count"
+                    >
                       {cacheSummary?.proc_net}
                     </SidebarMenuBadge>
                   )}
@@ -1198,12 +2031,18 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'http_repeater'}
                     aria-current={!gateActive && tab === 'http_repeater' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+6`}
                     disabled={!liveToolsEnabled}
                     tooltip={
                       cachedMode
                         ? t('ws.cached_tool_tooltip')
                         : liveToolsEnabled
-                          ? t('nav.http_repeater')
+                          ? {
+                              children: renderShortcutTooltip(
+                                t('nav.http_repeater'),
+                                `${modKeyLabel}6`
+                              ),
+                            }
                           : t('repeater.offline')
                     }
                     data-testid="site-nav-http-repeater"
@@ -1211,9 +2050,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} />
                     <span>{t('nav.http_repeater')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}6`, liveToolsEnabled && !showRepeaterBadge)}
                   </SidebarMenuButton>
-                  {cachedMode && (cacheSummary?.http_repeater ?? 0) > 0 && (
-                    <SidebarMenuBadge data-testid="site-nav-repeater-cache-count">
+                  {showRepeaterBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', {
+                        count: cacheSummary?.http_repeater ?? 0,
+                      })}
+                      data-testid="site-nav-repeater-cache-count"
+                    >
                       {cacheSummary?.http_repeater}
                     </SidebarMenuBadge>
                   )}
@@ -1222,129 +2067,34 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'plugins'}
                     aria-current={!gateActive && tab === 'plugins' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+7`}
                     disabled={!liveToolsEnabled}
-                    tooltip={cachedMode ? t('ws.cached_tool_tooltip') : t('nav.plugins')}
+                    tooltip={
+                      cachedMode
+                        ? t('ws.cached_tool_tooltip')
+                        : liveToolsEnabled
+                          ? { children: renderShortcutTooltip(t('nav.plugins'), `${modKeyLabel}7`) }
+                          : t('plugins.offline')
+                    }
                     data-testid="site-nav-plugins"
                     onClick={() => switchTab('plugins')}
                   >
                     <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
                     <span>{t('nav.plugins')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}7`, liveToolsEnabled && !showPluginsBadge)}
                   </SidebarMenuButton>
-                  {cachedMode &&
-                    ((cacheSummary?.plugin_actions ?? 0) > 0 || cacheSummary?.plugins_snapshot) && (
-                      <SidebarMenuBadge data-testid="site-nav-plugins-cache-count">
-                        {(cacheSummary?.plugin_actions ?? 0) > 0 ? cacheSummary?.plugin_actions : 1}
-                      </SidebarMenuBadge>
-                    )}
+                  {showPluginsBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', { count: pluginsBadgeCount })}
+                      data-testid="site-nav-plugins-cache-count"
+                    >
+                      {pluginsBadgeCount}
+                    </SidebarMenuBadge>
+                  )}
                 </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
-
-          {site && (
-            <SidebarGroup className="mt-auto" data-scroll-group={t('nav.target')}>
-              <SidebarGroupLabel>{t('nav.target')}</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <div className="flex flex-col gap-2 px-2 py-1 text-[11px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{t('ws.target_runtime')}</span>
-                    <span
-                      className="truncate font-mono text-foreground"
-                      data-testid="site-target-runtime"
-                    >
-                      {getRuntimeMeta(site.runtime, t).fullLabel}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-muted-foreground">{t('ws.target_endpoint')}</span>
-                    <TruncatedTooltip
-                      className="font-mono text-foreground"
-                      content={site.endpoint || t('common.not_configured')}
-                      side="right"
-                      data-testid="site-target-endpoint"
-                    >
-                      {site.endpoint || t('common.not_configured')}
-                    </TruncatedTooltip>
-                  </div>
-                  {site.traffic_profile && (
-                    <div className="flex flex-col gap-1" data-testid="site-target-traffic-profile">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-muted-foreground">{t('ws.target_profile')}</span>
-                        {siteHasDrift && (
-                          <TooltipLabel
-                            content={t('sites.profile_drift_tooltip', {
-                              active: shortContractHash(site.traffic_profile_hash),
-                              deployed: shortContractHash(site.deployed_traffic_hash),
-                            })}
-                            side="right"
-                            touchBehavior="tap"
-                          >
-                            <span
-                              tabIndex={0}
-                              className="rounded-sm bg-status-warn/15 px-1 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                              data-testid="site-target-drift-badge"
-                            >
-                              {t('sites.profile_drift')}
-                            </span>
-                          </TooltipLabel>
-                        )}
-                      </div>
-                      <TruncatedTooltip
-                        className="font-medium text-foreground"
-                        content={site.traffic_profile.name}
-                        side="right"
-                      >
-                        {site.traffic_profile.name}
-                      </TruncatedTooltip>
-                      <span className="truncate font-mono text-[10px] text-muted-foreground">
-                        {effectiveTrafficProtocol(site.traffic_profile) === 'ws'
-                          ? 'WS'
-                          : site.traffic_profile.request.method}{' '}
-                        · {site.traffic_profile.request.carrier.type} →{' '}
-                        {site.traffic_profile.response.carrier.type}
-                      </span>
-                      {(site.traffic_profile_hash || site.traffic_profile.hash) && (
-                        <TooltipLabel
-                          content={site.traffic_profile_hash || site.traffic_profile.hash}
-                          side="right"
-                          touchBehavior="tap"
-                        >
-                          <span
-                            tabIndex={0}
-                            className="truncate rounded-sm font-mono text-[10px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                          >
-                            {t('ws.target_hash')}{' '}
-                            {shortContractHash(
-                              site.traffic_profile_hash || site.traffic_profile.hash
-                            )}
-                          </span>
-                        </TooltipLabel>
-                      )}
-                    </div>
-                  )}
-                  {site.proxy_display && (
-                    <div className="flex flex-col gap-1">
-                      <span className="text-muted-foreground">{t('ws.target_proxy')}</span>
-                      <TruncatedTooltip
-                        className="font-mono text-foreground"
-                        content={site.proxy_display}
-                        side="right"
-                        data-testid="site-target-proxy"
-                      >
-                        {site.proxy_display}
-                      </TruncatedTooltip>
-                    </div>
-                  )}
-                  {liveRttMs !== null && gateState === 'connected' && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-muted-foreground">RTT</span>
-                      <span className="font-mono tabular-nums text-status-ok">{liveRttMs} ms</span>
-                    </div>
-                  )}
-                </div>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          )}
         </SidebarContent>
 
         <SidebarFooter className="border-t border-sidebar-border/70">
@@ -1376,188 +2126,88 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
             <div className="flex min-w-0 items-center gap-3">
               <SidebarTrigger />
-              <h1 className="truncate font-heading text-sm font-semibold">
-                {gateState === 'probing'
-                  ? t('ws.connecting')
-                  : gateState === 'failed'
-                    ? t('ws.connection_failed')
-                    : tab === 'files' && filesSubView === 'transfers'
-                      ? `${sectionTitles.files} / ${t('nav.transfers')}`
-                      : sectionTitles[tab]}
-                {site ? (
-                  <span className="font-normal text-muted-foreground"> · {site.name}</span>
+              <div className="flex min-w-0 items-baseline gap-2">
+                <h1 className="shrink-0 font-heading text-[15px] font-semibold">{headerTitle}</h1>
+                {site?.endpoint ? (
+                  <>
+                    <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+                      ·
+                    </span>
+                    <TruncatedTooltip
+                      className="min-w-0 font-mono text-xs text-muted-foreground select-text"
+                      content={site.endpoint}
+                      side="bottom"
+                      data-testid="site-header-endpoint"
+                    >
+                      {site.endpoint}
+                    </TruncatedTooltip>
+                  </>
                 ) : null}
-              </h1>
+              </div>
             </div>
 
-            <TooltipGroup side="bottom" sideOffset={4} className="flex shrink-0 items-center gap-3">
+            <TooltipGroup side="bottom" sideOffset={4} className="flex shrink-0 items-center gap-2">
               {site && (
-                <div className="hidden items-center gap-3 sm:flex">
-                  {cachedMode && (
-                    <span
-                      className="text-xs font-medium text-status-warn"
-                      data-testid="site-cached-badge"
-                    >
-                      {t('ws.cached_badge')}
-                    </span>
-                  )}
-                  {siteHasDrift && (
-                    <TooltipLabel
-                      content={t('sites.profile_drift_tooltip', {
-                        active: shortContractHash(site.traffic_profile_hash),
-                        deployed: shortContractHash(site.deployed_traffic_hash),
-                      })}
-                      side="bottom"
-                      touchBehavior="tap"
-                    >
-                      <span
-                        tabIndex={0}
-                        className="rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                        data-testid="site-header-drift-badge"
-                      >
-                        {t('sites.profile_drift')}
-                      </span>
-                    </TooltipLabel>
-                  )}
-                  {liveRttMs !== null && gateState === 'connected' && (
-                    <span
-                      className="font-mono text-xs tabular-nums text-status-ok"
-                      data-testid="site-live-rtt"
-                    >
-                      {liveRttMs} ms
-                    </span>
-                  )}
-                  {renderCapabilityBadges(site, t)}
-                  {gateState === 'connected' &&
-                    !site.archived_at &&
-                    !isNativeWebSocketSite(site) &&
-                    site.capabilities?.capabilities.memory_resident &&
-                    (site.candidate_transports?.length ?? 0) > 0 &&
-                    ((site.active_transport || 'unary_http') === 'unary_http' ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        data-testid="site-upgrade-transport-btn"
-                        disabled={transportChanging}
-                        onClick={async () => {
-                          setTransportChanging(true);
-                          try {
-                            const result = await api.upgradeSiteTransport(site.id);
-                            setSite(result.site);
-                            postSyncMessage({ type: 'sites-changed', siteId: site.id });
-                            pushToast(
-                              t('ws.toast_transport_upgraded', { mode: result.active_transport }),
-                              'success'
-                            );
-                          } catch (err) {
-                            pushNotification({
-                              title: t('ws.notif_transport_failed_title'),
-                              body: formatErrorHint(err),
-                              tone: 'error',
-                              requiresDecision: true,
-                              actions: [
-                                {
-                                  label: t('ws.connection_settings'),
-                                  onClick: () => setSettingsOpen(true),
-                                  primary: true,
-                                },
-                              ],
-                            });
-                          } finally {
-                            setTransportChanging(false);
-                          }
-                        }}
-                      >
-                        {transportChanging ? t('ws.transport_changing') : t('ws.upgrade_transport')}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        data-testid="site-downgrade-transport-btn"
-                        disabled={transportChanging}
-                        onClick={async () => {
-                          setTransportChanging(true);
-                          try {
-                            const result = await api.downgradeSiteTransport(site.id);
-                            setSite(result.site);
-                            postSyncMessage({ type: 'sites-changed', siteId: site.id });
-                            pushToast(t('ws.toast_transport_downgraded'), 'success');
-                          } catch (err) {
-                            pushNotification({
-                              title: t('ws.notif_transport_failed_title'),
-                              body: formatErrorHint(err),
-                              tone: 'error',
-                              requiresDecision: true,
-                              actions: [
-                                {
-                                  label: t('ws.connection_settings'),
-                                  onClick: () => setSettingsOpen(true),
-                                  primary: true,
-                                },
-                              ],
-                            });
-                          } finally {
-                            setTransportChanging(false);
-                          }
-                        }}
-                      >
-                        {transportChanging
-                          ? t('ws.transport_changing')
-                          : t('ws.downgrade_transport')}
-                      </Button>
-                    ))}
-                  {renderTLSBadge(site, t)}
-                  {renderStatusBadge(site, t)}
-                </div>
+                <ConnectionInspectorPopover
+                  site={site}
+                  open={inspectorOpen}
+                  onOpenChange={setInspectorOpen}
+                  gateState={gateState}
+                  cachedMode={cachedMode}
+                  gateActive={gateActive}
+                  liveRttMs={liveRttMs}
+                  refreshing={refreshing}
+                  reconnecting={reconnecting}
+                  transportChanging={transportChanging}
+                  siteHasDrift={siteHasDrift}
+                  inspectorError={inspectorError}
+                  shortcutLabel={`${modKeyLabel}I`}
+                  ariaKeyShortcut={`${ariaModKey}+I`}
+                  onDismissInspectorError={() => setInspectorError('')}
+                  onRefreshStatus={() => void handleRefreshStatus()}
+                  onReconnect={handleReconnect}
+                  onEnterCachedMode={() => handleEnterCachedMode(false)}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onUpgradeTransport={() => void handleUpgradeTransport()}
+                  onDowngradeTransport={() => void handleDowngradeTransport()}
+                  t={t}
+                />
               )}
+              {site && <Separator orientation="vertical" className="h-4" />}
               <TooltipGroupStrip className="flex items-center gap-1">
-                {site && !gateActive && !cachedMode && (
-                  <TooltipLabel content={t('ws.switch_to_cached_tooltip')} side="bottom">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t('ws.switch_to_cached_tooltip')}
-                      data-testid="site-enter-cached-btn"
-                      onClick={() => handleEnterCachedMode(false)}
-                    >
-                      <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
-                    </Button>
-                  </TooltipLabel>
-                )}
                 {site && (
-                  <TooltipLabel content={t('ws.settings_tooltip')} side="bottom">
+                  <TooltipLabel
+                    content={renderShortcutTooltip(t('ws.settings_tooltip'), `${modKeyLabel},`)}
+                    side="bottom"
+                  >
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       aria-label={t('ws.settings_tooltip')}
+                      aria-keyshortcuts={`${ariaModKey}+,`}
                       data-testid="site-settings-btn"
                       onClick={() => setSettingsOpen(true)}
                     >
-                      <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} />
+                      <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} />
                     </Button>
                   </TooltipLabel>
                 )}
-                <TooltipLabel content={t('ws.refresh_tooltip')} side="bottom">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t('ws.refresh_tooltip')}
-                    data-testid="site-refresh-status-btn"
-                    disabled={refreshing}
-                    onClick={() => void handleRefreshStatus()}
-                  >
-                    <HugeiconsIcon
-                      icon={RefreshIcon}
-                      strokeWidth={2}
-                      className={cn(showRefreshSpin && 'animate-spin')}
-                    />
-                  </Button>
-                </TooltipLabel>
                 <NotificationBell />
               </TooltipGroupStrip>
             </TooltipGroup>
           </header>
+
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="sr-only"
+            data-testid="site-live-status-region"
+          >
+            {liveAnnouncement.text
+              ? `${liveAnnouncement.text}${liveAnnouncement.seq % 2 === 1 ? '\u200B' : ''}`
+              : ''}
+          </div>
 
           <div
             className={cn(
@@ -1612,7 +2262,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             ) : gateState === 'probing' ? (
               /* Connection Intermediate Progress State */
               <div
-                className="flex flex-1 items-center justify-center py-8"
+                ref={gateFocusRef}
+                tabIndex={-1}
+                className="flex flex-1 items-center justify-center py-8 outline-none"
                 data-testid="site-connect-gate"
               >
                 <div className="flex w-full max-w-lg flex-col gap-6">
@@ -1631,37 +2283,21 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </span>
                   </div>
 
-                  <Progress value={probeProgressPct} aria-label={t('ws.connecting')} />
+                  <Progress
+                    value={null}
+                    indicatorClassName="w-1/3 animate-pulse motion-reduce:animate-none"
+                    aria-label={t('ws.connecting')}
+                  />
 
-                  <div className="flex flex-col gap-2">
-                    {probeStages.map((st, idx) => (
-                      <div
-                        key={st.label}
-                        className={cn(
-                          'flex items-center gap-3 text-xs',
-                          st.done
-                            ? 'text-status-ok'
-                            : st.active
-                              ? 'font-medium text-foreground'
-                              : 'text-muted-foreground'
-                        )}
-                      >
-                        {st.done ? (
-                          <HugeiconsIcon
-                            icon={CheckmarkCircle02Icon}
-                            strokeWidth={2}
-                            className="size-3.5 shrink-0"
-                          />
-                        ) : st.active ? (
-                          <Spinner className="size-3.5 shrink-0 text-primary" />
-                        ) : (
-                          <span className="inline-flex size-3.5 shrink-0 items-center justify-center font-mono text-[10px] text-muted-foreground">
-                            {idx + 1}
-                          </span>
-                        )}
-                        <span>{st.label}</span>
-                      </div>
-                    ))}
+                  <div className="flex flex-col gap-1 text-xs">
+                    <div className="font-medium text-foreground">
+                      {site.proxy_display
+                        ? t('ws.probing_status_proxy', { proxy: site.proxy_display })
+                        : t('ws.probing_status')}
+                    </div>
+                    {probeElapsedMs >= 3000 && (
+                      <div className="text-muted-foreground">{t('ws.probing_slow_hint')}</div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -1677,6 +2313,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                             message: t('ws.canceled_msg'),
                           });
                           setGateState('failed');
+                          gateStateRef.current = 'failed';
                         }}
                       >
                         {t('common.cancel')}
@@ -1686,6 +2323,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         variant="ghost"
                         onClick={() => {
                           probeAbortRef.current?.abort();
+                          setProbeError({
+                            code: 'canceled',
+                            message: t('ws.canceled_msg'),
+                          });
+                          setGateState('failed');
+                          gateStateRef.current = 'failed';
                           setSettingsOpen(true);
                         }}
                       >
@@ -1704,7 +2347,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         data-icon="inline-start"
                       />
                       {hasCachedData
-                        ? t('ws.cached_summary_total', { total: totalCachedRecords })
+                        ? t('ws.browse_cached_count', { total: totalCachedRecords })
                         : t('ws.enter_cached_anytime')}
                     </Button>
                   </div>
@@ -1713,7 +2356,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             ) : gateState === 'failed' ? (
               /* Connection Failed Gate with Cached Offline Fallback */
               <div
-                className="flex flex-1 flex-col items-center justify-center gap-3 pb-8"
+                ref={gateFocusRef}
+                tabIndex={-1}
+                className="flex flex-1 flex-col items-center justify-center gap-3 pb-8 outline-none"
                 data-testid="site-connect-failed"
               >
                 <FailedState
@@ -1970,131 +2615,56 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   </Alert>
                 )}
 
-                <div
-                  key={tab}
-                  className={cn(
-                    'noone-view-enter flex flex-1 flex-col gap-6',
-                    isViewportLocked && 'min-h-0 overflow-hidden'
-                  )}
-                >
-                  <RouteErrorBoundary
-                    resetKey={`${site.id}:${tab}:${filesSubView}`}
-                    onGoHome={() => switchTab('diagnostics', false)}
+                <TabActiveProvider activeKey={gateActive ? null : tab}>
+                  <div
+                    className={cn(
+                      'relative flex flex-1 flex-col',
+                      isViewportLocked && 'min-h-0 overflow-hidden'
+                    )}
                   >
-                    <Suspense fallback={<WorkspaceViewLoading />}>
-                      {tab === 'diagnostics' && (
-                        <DiagnosticsView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          onRefreshSites={handleSiteMutated}
-                          onLatestSnapshotLoaded={setLatestSnapData}
-                          onOpenPathInFiles={
-                            canUseFileManager(site, cachedMode) ? handleOpenPathInFiles : undefined
-                          }
-                        />
-                      )}
-                      {tab === 'files' && (
-                        <FileManagerView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          initialPathTarget={fileNavTarget}
-                          defaultPath={defaultWorkingDir}
-                          lastPath={lastFileManagerPath}
-                          onPathChange={setLastFileManagerPath}
-                          onEditorDirtyChange={handleFileEditorDirtyChange}
-                          fileRoots={fileRoots}
-                          quickPaths={quickPaths}
-                          onReconnect={handleReconnect}
-                          reconnecting={reconnecting}
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onBackToDiagnostics={() => switchTab('diagnostics')}
-                          onConfirmCredential={handleConfirmCredentialInline}
-                          confirmingCredential={confirmingBind}
-                          transfers={transfers}
-                          subView={filesSubView}
-                          onSubViewChange={handleFilesSubViewChange}
-                        />
-                      )}
-                      {tab === 'terminal' && (
-                        <TerminalView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          defaultCwd={defaultTerminalCwd}
-                          osFamily={latestSnapData?.host?.os_family}
-                          onOpenPathInFiles={
-                            canUseFileManager(site, cachedMode) ? handleOpenPathInFiles : undefined
-                          }
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onBackToDiagnostics={() => switchTab('diagnostics')}
-                          onReconnect={handleReconnect}
-                          reconnecting={reconnecting}
-                          session={terminalSession}
-                          onSessionChange={setTerminalSession}
-                        />
-                      )}
-                      {tab === 'portscan' && (
-                        <PortScanView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          suggestedTargets={latestSnapData?.network?.local_ips}
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onOpenPresetSettings={() =>
-                            void focusControlHubWindow(workspace?.desktop_mode, {
-                              tab: 'settings',
-                              settingsTab: 'portscan',
-                            })
-                          }
-                          onBackToDiagnostics={() => switchTab('diagnostics')}
-                          onReconnect={handleReconnect}
-                          reconnecting={reconnecting}
-                        />
-                      )}
-                      {tab === 'procnet' && (
-                        <ProcNetView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onOpenTagSettings={() =>
-                            void focusControlHubWindow(workspace?.desktop_mode, {
-                              tab: 'settings',
-                              settingsTab: 'process_tags',
-                            })
-                          }
-                          onBackToDiagnostics={() => switchTab('diagnostics')}
-                          onReconnect={handleReconnect}
-                          reconnecting={reconnecting}
-                        />
-                      )}
-                      {tab === 'http_repeater' && (
-                        <HttpRepeaterView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onBackToDiagnostics={() => switchTab('diagnostics')}
-                          onReconnect={handleReconnect}
-                          reconnecting={reconnecting}
-                        />
-                      )}
-                      {tab === 'plugins' && (
-                        <PluginsView
-                          key={site.id}
-                          site={site}
-                          offlineCachedMode={cachedMode}
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onBackToDiagnostics={() => switchTab('diagnostics')}
-                          onReconnect={handleReconnect}
-                          reconnecting={reconnecting}
-                        />
-                      )}
-                    </Suspense>
-                  </RouteErrorBoundary>
-                </div>
+                    {diagnosticsPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'diagnostics'} viewportLocked={false}>
+                        {diagnosticsPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {filesPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'files'} viewportLocked={true}>
+                        {filesPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {terminalPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'terminal'} viewportLocked={true}>
+                        {terminalPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {portScanPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'portscan'} viewportLocked={true}>
+                        {portScanPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {procNetPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'procnet'} viewportLocked={true}>
+                        {procNetPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {httpRepeaterPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'http_repeater'} viewportLocked={true}>
+                        {httpRepeaterPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {pluginsPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'plugins'} viewportLocked={false}>
+                        {pluginsPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+                  </div>
+                </TabActiveProvider>
               </>
             )}
           </div>
@@ -2125,6 +2695,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             ) {
               setGateState('connected');
               gateStateRef.current = 'connected';
+              setInspectorError('');
+              replaceSiteHistory(tabRef.current, filesSubViewRef.current, false);
             } else if (
               !updated.archived_at &&
               Boolean(updated.endpoint) &&
@@ -2165,7 +2737,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 const next = pendingTabSwitch;
                 setPendingTabSwitch(null);
                 fileEditorDirtyRef.current = { dirty: false, path: '' };
-                if (next) commitSwitchTab(next.tab, true, next.filesView);
+                setFilesResetNonce((n) => n + 1);
+                if (!next) return;
+                if (next.kind === 'cached') {
+                  commitEnterCachedMode(next.keepProbingInBackground);
+                } else {
+                  commitSwitchTab(next.tab, true, next.filesView);
+                }
               }}
             >
               {t('fm.discard_changes')}

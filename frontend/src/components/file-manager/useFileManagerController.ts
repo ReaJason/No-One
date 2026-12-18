@@ -32,6 +32,7 @@ import {
 } from '@/components/file-manager/viewerPagination';
 import { pushToast } from '@/components/ui/toast';
 import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTransfers';
+import { useTabActiveRef } from '@/hooks/useTabActive';
 import { getDirCache, listCachedDirs, saveDirCache, type CachedDirListing } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
 import type { CachedFSFileEntry, FsEntry, FsListResponse, FsReadResponse, Site } from '@/types';
@@ -65,6 +66,7 @@ export function useFileManagerController(
     transfers?: SiteTransfersController;
   }
 ) {
+  const isActiveRef = useTabActiveRef('files');
   const { t, locale } = useI18n();
   const [pathInput, setPathInput] = useState('');
   const [listing, setListing] = useState<FsListResponse | null>(null);
@@ -586,6 +588,7 @@ export function useFileManagerController(
   useEffect(() => {
     if (!editing) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isActiveRef.current) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void latestRef.current.handleSaveEdit();
@@ -593,7 +596,7 @@ export function useFileManagerController(
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editing]);
+  }, [editing, isActiveRef]);
 
   function selectCachedFileChunk(chunkId: string) {
     const found = cachedFileChunks.find((item) => item.id === chunkId);

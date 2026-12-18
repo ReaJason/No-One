@@ -606,6 +606,7 @@ export const FileManagerView: React.FC<Props> = ({
             settings={transfers.settings}
             onChange={transfers.updateSettings}
             onReset={transfers.resetSettings}
+            activeCarrier={site.traffic_profile?.request.carrier.type}
           />
         )}
       </div>
