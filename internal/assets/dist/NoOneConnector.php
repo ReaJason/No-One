@@ -434,6 +434,7 @@ class NoOneConnector
                 $entry = $this->cacheGet($id, true);
                 if ($entry === null) return self::errResp('plugin_not_staged', null);
                 if ($ver !== '' && $entry['ver'] !== $ver) return self::errResp('plugin_version_mismatch', null);
+                if (isset($req['sha256'])) { $exp = self::bytes($req['sha256']); if (strlen($exp) === 32 && !self::constantTimeEquals($entry['sha256'], $exp)) return self::errResp('plugin_version_mismatch', null); }
                 $this->cacheTouch($id); $hit = true;
             }
         }

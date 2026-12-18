@@ -397,8 +397,25 @@ func TestInstanceCacheLRUEviction(t *testing.T) {
 	ep2[15] = 2
 	ep3[15] = 3
 
+	sha1 := ComputePluginSHA256([]byte("plugin-v1-a"))
+	sha2 := ComputePluginSHA256([]byte("plugin-v1-b"))
+
 	ic.Observe(ep1, "b1", now)
-	ic.MarkPluginStaged(ep1, "p", "1.0", now)
+	ic.ObserveRemotePlugin(ep1, "p", "1.0", now)
+	if ic.IsPluginStaged(ep1, "p", "1.0", sha1) {
+		t.Fatal("handshake-observed plugin without verified digest must not bypass staging")
+	}
+	if !ic.HasRemotePlugin(ep1, "p") {
+		t.Fatal("expected handshake-observed plugin to be tracked as remote")
+	}
+	ic.MarkPluginStaged(ep1, "p", "1.0", sha1, now)
+	ic.ObserveRemotePlugin(ep1, "p", "1.0", now)
+	if !ic.IsPluginStaged(ep1, "p", "1.0", sha1) {
+		t.Fatal("verified digest must be preserved across subsequent handshakes")
+	}
+	if ic.IsPluginStaged(ep1, "p", "1.0", sha2) {
+		t.Fatal("changed digest with same version must miss plugin cache")
+	}
 	ic.Observe(ep2, "b2", now)
 	// Touch ep1 so ep2 becomes LRU
 	ic.Observe(ep1, "b1", now)
@@ -407,13 +424,13 @@ func TestInstanceCacheLRUEviction(t *testing.T) {
 	if ic.Len() != 2 {
 		t.Fatalf("Len = %d, want 2", ic.Len())
 	}
-	if !ic.IsPluginStaged(ep1, "p", "1.0") {
+	if !ic.IsPluginStaged(ep1, "p", "1.0", sha1) {
 		t.Fatal("ep1 should remain cached")
 	}
 	if !ic.Observe(ep1, "b1-restarted", now) {
 		t.Fatal("expected restart detection when boot_instance_id changes")
 	}
-	if ic.IsPluginStaged(ep1, "p", "1.0") {
+	if ic.IsPluginStaged(ep1, "p", "1.0", sha1) {
 		t.Fatal("staged plugins must be cleared after restart")
 	}
 	_ = bytes.Equal

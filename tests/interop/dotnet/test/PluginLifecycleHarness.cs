@@ -125,7 +125,32 @@ public static class PluginLifecycleHarness
         if ((string)result["status"] != "ok") return 7;
         result = RoundTrip(exec);
         if ((string)result["error_code"] != "plugin_not_staged") return 8;
-        Console.WriteLine("Verified real Assembly.Load plugin staging, nested NTLV execution, LRU access/capacity eviction, version update and unload");
+
+        // Verify SHA-256 digest checks on plugin_load and plugin_exec for same plugin_id@plugin_ver.
+        byte[] second = File.ReadAllBytes(args[2]);
+        byte[] firstSha = SHA256.Create().ComputeHash(first);
+        byte[] secondSha = SHA256.Create().ComputeHash(second);
+        var digestLoad = new Dictionary<string, object>
+        {
+            { "op", "plugin_load" }, { "plugin_id", "kv.digest" }, { "plugin_ver", "1.0.0" },
+            { "payload", first }, { "sha256", firstSha }
+        };
+        result = RoundTrip(digestLoad);
+        if ((string)result["status"] != "ok" || Convert.ToBoolean(result["already_loaded"])) return 18;
+        result = RoundTrip(digestLoad);
+        if ((string)result["status"] != "ok" || !Convert.ToBoolean(result["already_loaded"])) return 19;
+        var digestExec = new Dictionary<string, object>
+        {
+            { "op", "plugin_exec" }, { "plugin_id", "kv.digest" }, { "plugin_ver", "1.0.0" },
+            { "sha256", secondSha }, { "args", new Dictionary<string, object> { { "msg", "mismatch" } } }
+        };
+        result = RoundTrip(digestExec);
+        if ((string)result["status"] != "error" || (string)result["error_code"] != "plugin_version_mismatch") return 20;
+        digestExec["payload"] = second;
+        digestExec["cache"] = true;
+        result = RoundTrip(digestExec);
+        if ((string)result["status"] != "ok" || (string)((Dictionary<string, object>)result["data"])["ver"] != "2.0") return 21;
+        Console.WriteLine("Verified real Assembly.Load plugin staging, nested NTLV execution, LRU access/capacity eviction, version/digest update and unload");
         return 0;
     }
 

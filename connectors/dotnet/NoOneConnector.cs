@@ -715,10 +715,23 @@ public sealed class NoOneConnector
 
     private Dictionary<string, object> HandlePluginLoad(Dictionary<string, object> req)
     {
+        string id = GetString(req, "plugin_id");
+        string ver = GetString(req, "plugin_ver");
+        byte[] payload = GetBytes(req, "payload");
+        if (IsValidId(id) && IsValidIdentifier(ver, 32) && payload != null && payload.Length > 0 && payload.Length <= MaxPayloadBytes)
+        {
+            byte[] sha = Sha256(payload);
+            byte[] expected = GetBytes(req, "sha256");
+            if (expected != null && expected.Length > 0 && (expected.Length != 32 || !ConstantTimeEquals(sha, expected)))
+                return Error("load_failed", "payload sha256 mismatch");
+            PluginEntry existing = LookupPlugin(id, ver);
+            if (existing != null && string.Equals(existing.Sha256Hex, HexEncode(sha), StringComparison.OrdinalIgnoreCase))
+                return Success(Map().A("plugin_id", existing.Id).A("plugin_ver", existing.Version).A("already_loaded", true));
+        }
         PluginEntry entry;
         string message = LoadOrFetchPlugin(req, true, out entry);
         if (message != null) return Error("load_failed", message);
-        return Success(Map().A("plugin_id", entry.Id).A("plugin_ver", entry.Version));
+        return Success(Map().A("plugin_id", entry.Id).A("plugin_ver", entry.Version).A("already_loaded", false));
     }
 
     private Dictionary<string, object> HandlePluginExec(Dictionary<string, object> req)
@@ -729,6 +742,20 @@ public sealed class NoOneConnector
         PluginEntry entry = LookupPlugin(id, ver);
         bool ephemeral = false;
         byte[] payload = GetBytes(req, "payload");
+        byte[] expectedSha = GetBytes(req, "sha256");
+        if (payload != null && payload.Length > 0)
+        {
+            byte[] actualSha = Sha256(payload);
+            if (expectedSha != null && expectedSha.Length > 0 && (expectedSha.Length != 32 || !ConstantTimeEquals(actualSha, expectedSha)))
+                return Error("load_failed", "payload sha256 mismatch");
+            if (entry != null && !string.Equals(entry.Sha256Hex, HexEncode(actualSha), StringComparison.OrdinalIgnoreCase))
+                entry = null;
+        }
+        else if (entry != null && expectedSha != null && expectedSha.Length == 32 &&
+            !string.Equals(entry.Sha256Hex, HexEncode(expectedSha), StringComparison.OrdinalIgnoreCase))
+        {
+            return Error("plugin_version_mismatch", "cached plugin digest differs");
+        }
         if (entry == null && payload != null && payload.Length > 0)
         {
             bool cachePayload = GetBool(req, "cache", false);

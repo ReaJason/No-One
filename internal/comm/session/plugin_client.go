@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strconv"
@@ -163,24 +164,115 @@ func (s *endpointSession) InvokePlugin(ctx context.Context, req PluginExecReques
 		caps.Capabilities.LocalCacheStore == handshake.CacheAPCu ||
 		caps.Capabilities.LocalCacheStore == handshake.CacheAPC)
 
-	lastEP := s.EndpointID()
-	useCached := canCache && s.instances.IsPluginStaged(lastEP, req.PluginID, req.PluginVer)
+	expectedSHA := effectivePluginSHA256(req.Payload, req.SHA256)
+	execReq := req
+	if len(execReq.SHA256) == 0 && len(expectedSHA) > 0 {
+		execReq.SHA256 = expectedSHA
+	}
 
-	// Attempt 1: send without payload if believed staged; otherwise 1-RTT Stage+Exec or Inline.
-	resp, err := s.execPluginOnce(ctx, req, canCache, useCached)
+	lastEP := s.EndpointID()
+	useCached := canCache && s.instances.IsPluginStaged(lastEP, req.PluginID, req.PluginVer, expectedSHA)
+	if canCache && !useCached && len(req.Payload) > 0 && s.hasUnverifiedRemotePlugin(lastEP, caps, req.PluginID) {
+		switch outcome, loadErr := s.replaceStalePlugin(ctx, req, expectedSHA); {
+		case loadErr != nil:
+			return nil, loadErr
+		case outcome == staleReplaceLoaded:
+			useCached = true
+		case outcome == staleReplaceNoCache:
+			canCache = false
+		}
+	}
+
+	// Attempt 1: send without payload if verified staged; otherwise 1-RTT Stage+Exec or Inline.
+	resp, err := s.execPluginOnce(ctx, execReq, expectedSHA, canCache, useCached)
 	if err != nil {
 		return nil, err
 	}
-	if !resp.OK && useCached && len(req.Payload) > 0 &&
-		(resp.ErrorCode == ErrCodePluginNotStaged || resp.ErrorCode == "plugin_not_found" || resp.ErrorCode == "plugin_version_mismatch") {
-		// Another worker behind a load balancer or an evicted cache missed the plugin; stage+exec in 1 RTT.
-		s.instances.ClearPlugin(resp.EndpointID, req.PluginID)
-		return s.execPluginOnce(ctx, req, canCache, false)
+	if !resp.OK && useCached && len(req.Payload) > 0 && isRetryableStalePluginError(resp.ErrorCode) {
+		return s.retryStalePluginExec(ctx, execReq, expectedSHA, canCache, resp)
 	}
 	return resp, nil
 }
 
-func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequest, canCache, omitPayload bool) (*PluginExecResponse, error) {
+type staleReplaceOutcome int
+
+const (
+	staleReplaceFallbackExec staleReplaceOutcome = iota
+	staleReplaceLoaded
+	staleReplaceNoCache
+)
+
+func (s *endpointSession) hasUnverifiedRemotePlugin(epID [envelope.EndpointIDSize]byte, caps *handshake.EndpointCapabilities, pluginID string) bool {
+	return s.instances.HasRemotePlugin(epID, pluginID) || capsHasCachedPlugin(caps, pluginID)
+}
+
+// replaceStalePlugin refreshes an already-present remote plugin via plugin_load so
+// legacy connectors that ignore payload on plugin_exec cache hits cannot run stale code.
+func (s *endpointSession) replaceStalePlugin(ctx context.Context, req PluginExecRequest, expectedSHA []byte) (staleReplaceOutcome, error) {
+	_, err := s.pluginLoadWithCarrier(ctx, PluginLoadRequest{
+		PluginID:  req.PluginID,
+		PluginVer: req.PluginVer,
+		Payload:   req.Payload,
+		SHA256:    expectedSHA,
+		Entry:     req.Entry,
+	}, req.ForceUnary)
+	if err == nil {
+		return staleReplaceLoaded, nil
+	}
+	if se, ok := errors.AsType[*SessionError](err); ok {
+		switch se.Code {
+		case ErrCodeCacheUnsupported:
+			return staleReplaceNoCache, nil
+		case "unknown_op", "operation_denied", "unsupported_op":
+			return staleReplaceFallbackExec, nil
+		}
+	}
+	return staleReplaceFallbackExec, err
+}
+
+func (s *endpointSession) retryStalePluginExec(ctx context.Context, execReq PluginExecRequest, expectedSHA []byte, canCache bool, prev *PluginExecResponse) (*PluginExecResponse, error) {
+	s.instances.ClearPlugin(prev.EndpointID, execReq.PluginID)
+	if prev.ErrorCode == ErrCodePluginVersionMismatch || prev.ErrorCode == ErrCodeDigestMismatch {
+		if outcome, err := s.replaceStalePlugin(ctx, execReq, expectedSHA); err == nil && outcome == staleReplaceLoaded {
+			return s.execPluginOnce(ctx, execReq, expectedSHA, canCache, true)
+		}
+	}
+	return s.execPluginOnce(ctx, execReq, expectedSHA, canCache, false)
+}
+
+func effectivePluginSHA256(payload, explicitSHA []byte) []byte {
+	if len(explicitSHA) == sha256.Size {
+		return explicitSHA
+	}
+	if len(payload) > 0 {
+		return ComputePluginSHA256(payload)
+	}
+	return nil
+}
+
+func capsHasCachedPlugin(caps *handshake.EndpointCapabilities, pluginID string) bool {
+	if caps == nil || pluginID == "" {
+		return false
+	}
+	prefix := pluginID + "@"
+	for _, cp := range caps.CachedPlugins {
+		if cp == pluginID || strings.HasPrefix(cp, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRetryableStalePluginError(code string) bool {
+	switch code {
+	case ErrCodePluginNotStaged, ErrCodePluginNotFound, ErrCodePluginVersionMismatch, ErrCodeDigestMismatch:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequest, verifiedSHA []byte, canCache, omitPayload bool) (*PluginExecResponse, error) {
 	var flags uint8
 	reqMap := map[string]any{
 		"op":         "plugin_exec",
@@ -207,7 +299,7 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 		reqMap["timeout_ms"] = int64(req.TimeoutMS)
 	}
 
-	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, envelope.ModeUnaryRPC, flags, reqMap, req.ForceUnary && s.unary != nil)
+	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, flags, reqMap, req.ForceUnary && s.unary != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +329,7 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 	}
 
 	if canCache {
-		s.instances.MarkPluginStaged(respHdr.EndpointID, req.PluginID, req.PluginVer, now)
+		s.instances.MarkPluginStaged(respHdr.EndpointID, req.PluginID, req.PluginVer, verifiedSHA, now)
 	}
 
 	data, ok := ntlv.GetMap(respMap, "data")
@@ -258,6 +350,10 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 }
 
 func (s *endpointSession) PluginLoad(ctx context.Context, req PluginLoadRequest) (*PluginLoadResponse, error) {
+	return s.pluginLoadWithCarrier(ctx, req, false)
+}
+
+func (s *endpointSession) pluginLoadWithCarrier(ctx context.Context, req PluginLoadRequest, forceUnary bool) (*PluginLoadResponse, error) {
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
@@ -280,7 +376,7 @@ func (s *endpointSession) PluginLoad(ctx context.Context, req PluginLoadRequest)
 	if req.Entry != "" {
 		reqMap["entry"] = req.Entry
 	}
-	respHdr, respMap, err := s.unaryRPC(ctx, reqMap)
+	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, 0, reqMap, forceUnary && s.unary != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +385,7 @@ func (s *endpointSession) PluginLoad(ctx context.Context, req PluginLoadRequest)
 	}
 	now := s.mgr.nowFunc()
 	s.observeEndpoint(respHdr.EndpointID, stringField(respMap, "boot_instance_id"), now)
-	s.instances.MarkPluginStaged(respHdr.EndpointID, req.PluginID, req.PluginVer, now)
+	s.instances.MarkPluginStaged(respHdr.EndpointID, req.PluginID, req.PluginVer, effectivePluginSHA256(req.Payload, req.SHA256), now)
 	return &PluginLoadResponse{
 		Runtime:       stringField(respMap, "runtime"),
 		PluginID:      stringField(respMap, "plugin_id"),

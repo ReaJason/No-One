@@ -35,9 +35,10 @@ type pluginTestServer struct {
 	endpointID [envelope.EndpointIDSize]byte
 	keys       envelope.DerivedKeys
 
-	mu        sync.Mutex
-	requests  []pluginTestRequest
-	responses map[string][]map[string]any
+	mu            sync.Mutex
+	cachedPlugins []string
+	requests      []pluginTestRequest
+	responses     map[string][]map[string]any
 }
 
 func newPluginTestServer(t *testing.T) *pluginTestServer {
@@ -74,7 +75,10 @@ func newPluginTestServer(t *testing.T) *pluginTestServer {
 		}
 		response := map[string]any{"status": "ok", "boot_instance_id": "boot-plugin"}
 		if header.Mode == envelope.ModeHandshake {
-			response, err = handshakeResponse()
+			state.mu.Lock()
+			cached := append([]string(nil), state.cachedPlugins...)
+			state.mu.Unlock()
+			response, err = handshakeResponse(cached)
 		} else {
 			var request map[string]any
 			request, err = ntlv.DecodeMap(plain)
@@ -115,13 +119,14 @@ func newPluginTestServer(t *testing.T) *pluginTestServer {
 	return state
 }
 
-func handshakeResponse() (map[string]any, error) {
+func handshakeResponse(cachedPlugins []string) (map[string]any, error) {
 	raw, err := handshake.EncodeResponse(&handshake.EndpointCapabilities{
 		Status:         "ok",
 		BootInstanceID: "boot-plugin",
 		Runtime:        handshake.RuntimeInfo{Language: "nodejs", Version: "22.0.0", WorkerModel: "resident"},
 		Capabilities:   handshake.Capabilities{MemoryResident: true, LocalCacheStore: handshake.CacheVMContext},
 		Limits:         handshake.Limits{MaxPayloadBytes: 262144, MaxCacheBytes: 2097152, MaxCachedPlugins: 16},
+		CachedPlugins:  cachedPlugins,
 	})
 	if err != nil {
 		return nil, err
@@ -364,5 +369,81 @@ func TestPluginListFallbacksFromPluginsAndHandshakeLimits(t *testing.T) {
 	}
 	if len(listed.Plugins) != 2 || listed.Plugins[0].PluginID != "diag.sys_info" || listed.Plugins[1].PluginID != "cmd.exec" {
 		t.Fatalf("unexpected plugins: %+v", listed.Plugins)
+	}
+}
+
+func TestInvokePluginReplacesPreexistingAndChangedDigestPlugins(t *testing.T) {
+	srv := newPluginTestServer(t)
+	srv.cachedPlugins = []string{"sys.proc_net@1.0.0"}
+
+	// 1) Long-lived worker already reported sys.proc_net@1.0.0 in handshake:
+	// control plane must explicitly plugin_load before executing instead of skipping upload.
+	srv.respond("plugin_load", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "dotnet 4.0",
+		"plugin_id": "sys.proc_net", "plugin_ver": "1.0.0", "already_loaded": false,
+	})
+	srv.respond("plugin_exec", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "dotnet 4.0",
+		"plugin_id": "sys.proc_net", "plugin_ver": "1.0.0", "cache_hit": true,
+		"data": map[string]any{"gen": "v1"},
+	})
+	// 2) Second call with same digest hits cache directly (no plugin_load, no payload).
+	srv.respond("plugin_exec", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "dotnet 4.0",
+		"plugin_id": "sys.proc_net", "plugin_ver": "1.0.0", "cache_hit": true,
+		"data": map[string]any{"gen": "v1-cached"},
+	})
+	// 3) Third call with updated payload but same version 1.0.0 must trigger plugin_load replacement.
+	srv.respond("plugin_load", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "dotnet 4.0",
+		"plugin_id": "sys.proc_net", "plugin_ver": "1.0.0", "already_loaded": false,
+	})
+	srv.respond("plugin_exec", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "dotnet 4.0",
+		"plugin_id": "sys.proc_net", "plugin_ver": "1.0.0", "cache_hit": true,
+		"data": map[string]any{"gen": "v2"},
+	})
+
+	sess := srv.session(t)
+	ctx := context.Background()
+	payloadV1 := []byte("procnet-dll-v1")
+	shaV1 := ComputePluginSHA256(payloadV1)
+	payloadV2 := []byte("procnet-dll-v2-rebuilt")
+	shaV2 := ComputePluginSHA256(payloadV2)
+
+	res1, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID: "sys.proc_net", PluginVer: "1.0.0", Payload: payloadV1, SHA256: shaV1,
+	})
+	if err != nil || !res1.OK || res1.Data["gen"] != "v1" {
+		t.Fatalf("first invoke failed: %+v %v", res1, err)
+	}
+	if req := srv.request(t, 0); req.op != "plugin_load" || !bytes.Equal(req.payload, payloadV1) || !bytes.Equal(req.sha256, shaV1) {
+		t.Fatalf("expected plugin_load replacement on preexisting worker plugin, got %+v", req)
+	}
+	if req := srv.request(t, 1); req.op != "plugin_exec" || len(req.payload) != 0 || !bytes.Equal(req.sha256, shaV1) {
+		t.Fatalf("expected payload-less exec with sha256 after plugin_load, got %+v", req)
+	}
+
+	res2, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID: "sys.proc_net", PluginVer: "1.0.0", Payload: payloadV1, SHA256: shaV1,
+	})
+	if err != nil || !res2.OK || !res2.CacheHit || res2.Data["gen"] != "v1-cached" {
+		t.Fatalf("second invoke failed: %+v %v", res2, err)
+	}
+	if req := srv.request(t, 2); req.op != "plugin_exec" || len(req.payload) != 0 {
+		t.Fatalf("expected cached plugin_exec on matching digest, got %+v", req)
+	}
+
+	res3, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID: "sys.proc_net", PluginVer: "1.0.0", Payload: payloadV2, SHA256: shaV2,
+	})
+	if err != nil || !res3.OK || res3.Data["gen"] != "v2" {
+		t.Fatalf("third invoke failed: %+v %v", res3, err)
+	}
+	if req := srv.request(t, 3); req.op != "plugin_load" || !bytes.Equal(req.payload, payloadV2) || !bytes.Equal(req.sha256, shaV2) {
+		t.Fatalf("expected plugin_load replacement when digest changed, got %+v", req)
+	}
+	if req := srv.request(t, 4); req.op != "plugin_exec" || len(req.payload) != 0 || !bytes.Equal(req.sha256, shaV2) {
+		t.Fatalf("expected exec with new sha256 after replacement, got %+v", req)
 	}
 }

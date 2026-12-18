@@ -533,11 +533,25 @@ public final class NoOneConnector extends ClassLoader {
         }
         String id = stringValue(req.get("plugin_id"));
         String ver = stringValue(req.get("plugin_ver"));
-        Map invalid = validatePlugin(id, ver, bytesValue(req.get("payload")), req);
+        byte[] payload = bytesValue(req.get("payload"));
+        Map invalid = validatePlugin(id, ver, payload, req);
         if (invalid != null) return invalid;
+        byte[] digest = sha256(payload);
+        synchronized (pluginCache) {
+            Object[] existing = (Object[]) pluginCache.get(id);
+            if (existing != null && ver.equals(existing[1]) && constantTimeEquals((byte[]) existing[2], digest)) {
+                pluginCache.remove(id);
+                pluginCache.put(id, existing);
+                Map response = successResp();
+                response.put("plugin_id", id);
+                response.put("plugin_ver", ver);
+                response.put("already_loaded", "1");
+                return response;
+            }
+        }
         Object[] loaded;
         try {
-            loaded = loadPlugin(id, ver, bytesValue(req.get("payload")));
+            loaded = loadPlugin(id, ver, payload);
         } catch (Throwable t) {
             return errorResp("load_failed", t.toString());
         }
@@ -553,6 +567,7 @@ public final class NoOneConnector extends ClassLoader {
         String id = stringValue(req.get("plugin_id"));
         String ver = stringValue(req.get("plugin_ver"));
         byte[] payload = bytesValue(req.get("payload"));
+        byte[] expectedSha = bytesValue(req.get("sha256"));
         Object cacheValue = req.get("cache");
         boolean cache = !req.containsKey("cache");
         if (cacheValue instanceof Boolean) cache = ((Boolean) cacheValue).booleanValue();
@@ -566,6 +581,13 @@ public final class NoOneConnector extends ClassLoader {
             synchronized (pluginCache) {
                 entry = (Object[]) pluginCache.remove(id);
                 if (entry != null) pluginCache.put(id, entry);
+            }
+        }
+        if (entry != null) {
+            byte[] wantSha = (payload != null && payload.length > 0) ? sha256(payload) : (expectedSha != null && expectedSha.length == 32 ? expectedSha : null);
+            if (wantSha != null && !constantTimeEquals((byte[]) entry[2], wantSha)) {
+                if (payload != null && payload.length > 0) entry = null;
+                else return errorResp("plugin_version_mismatch", "cached digest differs");
             }
         }
         if (entry == null && payload != null && payload.length > 0) {

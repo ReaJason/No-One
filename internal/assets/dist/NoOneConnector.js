@@ -486,6 +486,7 @@ class NoOneConnector {
       entry = this.pluginCache.get(id);
       if (!entry) throw codedErr('plugin_not_staged');
       if (ver && entry.ver !== ver) throw codedErr('plugin_version_mismatch');
+      if (isBuf(req.sha256) && req.sha256.length === 32 && !safeEq(entry.sha256, req.sha256)) throw codedErr('plugin_version_mismatch');
       this.pluginCache.delete(id); this.pluginCache.set(id, entry); cacheHit = true;
     }
     const args = req.args || emptyMap();

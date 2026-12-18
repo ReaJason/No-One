@@ -366,7 +366,7 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 	if s.instances.BootInstanceID(respHdr.EndpointID) == ec.BootInstanceID {
 		for _, cp := range ec.CachedPlugins {
 			if idx := lastIndexByte(cp, '@'); idx > 0 && idx < len(cp)-1 {
-				s.instances.MarkPluginStaged(respHdr.EndpointID, cp[:idx], cp[idx+1:], now)
+				s.instances.ObserveRemotePlugin(respHdr.EndpointID, cp[:idx], cp[idx+1:], now)
 			}
 		}
 	}
@@ -791,15 +791,15 @@ func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID 
 }
 
 func (s *endpointSession) unaryRPC(ctx context.Context, payloadMap map[string]any) (envelope.Header, map[string]any, error) {
-	return s.unaryRPCWithCarrier(ctx, envelope.ModeUnaryRPC, 0, payloadMap, false)
+	return s.unaryRPCWithCarrier(ctx, 0, payloadMap, false)
 }
 
-func (s *endpointSession) unaryRPCWithCarrier(ctx context.Context, mode, flags uint8, payloadMap map[string]any, unaryOnly bool) (envelope.Header, map[string]any, error) {
+func (s *endpointSession) unaryRPCWithCarrier(ctx context.Context, flags uint8, payloadMap map[string]any, unaryOnly bool) (envelope.Header, map[string]any, error) {
 	reqBytes, err := ntlv.EncodeMap(payloadMap)
 	if err != nil {
 		return envelope.Header{}, nil, err
 	}
-	respHdr, respPlain, err := s.exchangeRawWithCarrier(ctx, mode, flags, reqBytes, unaryOnly)
+	respHdr, respPlain, err := s.exchangeRawWithCarrier(ctx, envelope.ModeUnaryRPC, flags, reqBytes, unaryOnly)
 	if err != nil {
 		return envelope.Header{}, nil, err
 	}
@@ -811,7 +811,7 @@ func (s *endpointSession) unaryRPCWithCarrier(ctx context.Context, mode, flags u
 }
 
 func (s *endpointSession) exchangeTransportRPC(ctx context.Context, args map[string]any) (envelope.Header, map[string]any, error) {
-	return s.unaryRPCWithCarrier(ctx, envelope.ModeUnaryRPC, 0, args, true)
+	return s.unaryRPCWithCarrier(ctx, 0, args, true)
 }
 
 func (s *endpointSession) exchangeRaw(ctx context.Context, mode, flags uint8, plaintext []byte) (envelope.Header, []byte, error) {

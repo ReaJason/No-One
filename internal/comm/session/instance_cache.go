@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,10 +11,15 @@ import (
 
 const MaxTrackedInstancesPerSite = 32
 
+type StagedPlugin struct {
+	Version   string
+	SHA256Hex string
+}
+
 type InstanceState struct {
 	EndpointID     [envelope.EndpointIDSize]byte
 	BootInstanceID string
-	StagedPlugins  map[string]string // plugin_id -> version
+	StagedPlugins  map[string]StagedPlugin // plugin_id -> staged version and verified sha256 hex
 	StreamStaged   bool
 	LastSeen       time.Time
 }
@@ -105,7 +111,7 @@ func (c *InstanceCache) Observe(epID [envelope.EndpointIDSize]byte, bootInstance
 		st.LastSeen = now
 		if bootInstanceID != "" && st.BootInstanceID != "" && st.BootInstanceID != bootInstanceID {
 			st.BootInstanceID = bootInstanceID
-			st.StagedPlugins = make(map[string]string)
+			st.StagedPlugins = make(map[string]StagedPlugin)
 			st.StreamStaged = false
 			return true
 		}
@@ -118,7 +124,7 @@ func (c *InstanceCache) Observe(epID [envelope.EndpointIDSize]byte, bootInstance
 	c.pushFrontLocked(&InstanceState{
 		EndpointID:     epID,
 		BootInstanceID: bootInstanceID,
-		StagedPlugins:  make(map[string]string),
+		StagedPlugins:  make(map[string]StagedPlugin),
 		LastSeen:       now,
 	})
 	return false
@@ -133,30 +139,75 @@ func (c *InstanceCache) BootInstanceID(epID [envelope.EndpointIDSize]byte) strin
 	return ""
 }
 
-func (c *InstanceCache) IsPluginStaged(epID [envelope.EndpointIDSize]byte, pluginID, version string) bool {
+func (c *InstanceCache) IsPluginStaged(epID [envelope.EndpointIDSize]byte, pluginID, version string, sha256 []byte) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	node, ok := c.entries[epID]
 	if !ok {
 		return false
 	}
-	return node.state.StagedPlugins[pluginID] == version
+	st, ok := node.state.StagedPlugins[pluginID]
+	if !ok || st.Version != version {
+		return false
+	}
+	if len(sha256) > 0 {
+		return st.SHA256Hex != "" && strings.EqualFold(st.SHA256Hex, hex.EncodeToString(sha256))
+	}
+	return true
 }
 
-func (c *InstanceCache) MarkPluginStaged(epID [envelope.EndpointIDSize]byte, pluginID, version string, now time.Time) {
+func (c *InstanceCache) HasRemotePlugin(epID [envelope.EndpointIDSize]byte, pluginID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	node, ok := c.entries[epID]
+	if !ok {
+		return false
+	}
+	_, exists := node.state.StagedPlugins[pluginID]
+	return exists
+}
+
+func (c *InstanceCache) MarkPluginStaged(epID [envelope.EndpointIDSize]byte, pluginID, version string, sha256 []byte, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := StagedPlugin{
+		Version:   version,
+		SHA256Hex: hex.EncodeToString(sha256),
+	}
+	node, ok := c.entries[epID]
+	if !ok {
+		c.pushFrontLocked(&InstanceState{
+			EndpointID:    epID,
+			StagedPlugins: map[string]StagedPlugin{pluginID: entry},
+			LastSeen:      now,
+		})
+		return
+	}
+	c.moveToFrontLocked(node)
+	node.state.StagedPlugins[pluginID] = entry
+	node.state.LastSeen = now
+}
+
+// ObserveRemotePlugin records a plugin_id@version reported by handshake without
+// treating its digest as verified, preserving any digest already verified in this session.
+func (c *InstanceCache) ObserveRemotePlugin(epID [envelope.EndpointIDSize]byte, pluginID, version string, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	node, ok := c.entries[epID]
 	if !ok {
 		c.pushFrontLocked(&InstanceState{
 			EndpointID:    epID,
-			StagedPlugins: map[string]string{pluginID: version},
+			StagedPlugins: map[string]StagedPlugin{pluginID: {Version: version}},
 			LastSeen:      now,
 		})
 		return
 	}
 	c.moveToFrontLocked(node)
-	node.state.StagedPlugins[pluginID] = version
+	if existing, exists := node.state.StagedPlugins[pluginID]; exists && existing.Version == version && existing.SHA256Hex != "" {
+		node.state.LastSeen = now
+		return
+	}
+	node.state.StagedPlugins[pluginID] = StagedPlugin{Version: version}
 	node.state.LastSeen = now
 }
 
@@ -188,7 +239,7 @@ func (c *InstanceCache) SetStreamStaged(epID [envelope.EndpointIDSize]byte, stag
 		}
 		c.pushFrontLocked(&InstanceState{
 			EndpointID:    epID,
-			StagedPlugins: make(map[string]string),
+			StagedPlugins: make(map[string]StagedPlugin),
 			StreamStaged:  true,
 			LastSeen:      now,
 		})
@@ -211,7 +262,7 @@ func (c *InstanceCache) ResetBootstrap(epID [envelope.EndpointIDSize]byte, stubB
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if node, ok := c.entries[epID]; ok {
-		node.state.StagedPlugins = make(map[string]string)
+		node.state.StagedPlugins = make(map[string]StagedPlugin)
 		node.state.StreamStaged = false
 		node.state.LastSeen = now
 		return
@@ -219,7 +270,7 @@ func (c *InstanceCache) ResetBootstrap(epID [envelope.EndpointIDSize]byte, stubB
 	c.pushFrontLocked(&InstanceState{
 		EndpointID:     epID,
 		BootInstanceID: "stub:" + hex.EncodeToString(stubBootID[:]),
-		StagedPlugins:  make(map[string]string),
+		StagedPlugins:  make(map[string]StagedPlugin),
 		LastSeen:       now,
 	})
 }
