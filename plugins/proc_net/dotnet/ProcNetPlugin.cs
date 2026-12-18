@@ -4,7 +4,11 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -21,6 +25,84 @@ public sealed class NoOnePlugin
     private const int MaxCmdChars = 1024 * 1024;
     private const int MaxCmdlineBytes = 4096;
     private const int MaxProcTextChars = 2 * 1024 * 1024;
+    private const uint Th32csSnapProcess = 0x00000002u;
+    private const uint ProcessQueryLimitedInfo = 0x1000u;
+    private const uint TokenQuery = 0x0008u;
+    private const int TokenUserClass = 1;
+    private const int ProcessCommandLineInfoClass = 60;
+    private const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
+    private const int StatusBufferOverflow = unchecked((int)0x80000005);
+    private const int StatusBufferTooSmall = unchecked((int)0xC0000023);
+    private const int ErrorInsufficientBuffer = 122;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UNICODE_STRING
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, uint TokenInformationLength, out uint ReturnLength);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint GetLengthSid(IntPtr pSid);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool LookupAccountSidW(
+        string lpSystemName,
+        IntPtr lpSid,
+        StringBuilder lpName,
+        ref uint cchName,
+        StringBuilder lpReferencedDomainName,
+        ref uint cchReferencedDomainName,
+        out int peUse);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        uint processInformationLength,
+        out uint returnLength);
 
     public override bool Equals(object obj)
     {
@@ -81,22 +163,38 @@ public sealed class NoOnePlugin
             }
             else if (isWin)
             {
-                backend = "win-cmd";
+                string procBackend = "win-cmd";
+                string netBackend = "netstat";
                 if (wantProc)
                 {
                     string procErr;
-                    procText = CollectWinProcs(timeoutMs, out pf, out procErr);
+                    procText = CollectWinProcs(timeoutMs, out pf, out procBackend, out procErr, ref truncated);
                     if (procErr != null) pw = procErr;
-                    if (pf == "wm") backend = "dotnet-proc+netstat";
                 }
                 if (wantNet)
                 {
                     nf = "wn";
                     string netErr;
                     string raw = ExecCmd("cmd.exe", "/c netstat -ano", timeoutMs, out netErr);
+                    if (netErr == null) netText = FilterNetstat(raw);
+                    if (netErr != null || netText.Length == 0)
+                    {
+                        string fb = CollectWinIpGlobal(ref truncated);
+                        if (fb.Length > 0)
+                        {
+                            netText = fb;
+                            netErr = null;
+                            netBackend = "ipglobal";
+                        }
+                    }
                     if (netErr != null) nw = netErr;
-                    else netText = FilterNetstat(raw);
                 }
+                if (wantProc && wantNet)
+                    backend = procBackend == "win-cmd" && netBackend == "netstat" ? "win-cmd" : (procBackend + "+" + netBackend);
+                else if (wantProc)
+                    backend = procBackend;
+                else
+                    backend = netBackend == "ipglobal" ? "dotnet-ipglobal" : "win-cmd";
             }
             else
             {
@@ -159,37 +257,394 @@ public sealed class NoOnePlugin
         if (nw.Length > 0) PutStr(objOut, binOut, "nw", nw);
     }
 
-    private static string CollectWinProcs(int timeoutMs, out string pf, out string err)
+    private static string CollectWinProcs(int timeoutMs, out string pf, out string procBackend, out string err, ref bool truncated)
     {
         err = null;
+        string win32Warn;
+        string win32Out = CollectWinProcsToolhelp(ref truncated, out win32Warn);
+        if (win32Out != null && win32Out.Length > 0)
+        {
+            pf = "wp";
+            procBackend = "dotnet-win32";
+            err = win32Warn;
+            return win32Out;
+        }
+
         try
         {
             Process[] procs = Process.GetProcesses();
             if (procs != null && procs.Length > 0)
             {
+                int curPid = 0;
+                try { curPid = Process.GetCurrentProcess().Id; } catch { }
+                string curUser = CurrentWinIdentity();
+                string curCmd = CleanTab(SafeCurrentCommandLine());
                 StringBuilder sb = new StringBuilder();
+                if (procs.Length > MaxProcs) truncated = true;
                 int limit = procs.Length > MaxProcs ? MaxProcs : procs.Length;
                 for (int i = 0; i < limit; i++)
                 {
                     Process p = procs[i];
                     try
                     {
+                        int pid = p.Id;
                         string name = "";
                         try { name = CleanTab(p.ProcessName); } catch { }
-                        sb.Append(p.Id).Append("\t0\t").Append(name).Append("\t\n");
+                        string user = pid == curPid ? curUser : "";
+                        string cmd = pid == curPid ? curCmd : "";
+                        sb.Append(pid).Append("\t0\t").Append(user).Append('\t').Append(name).Append('\t').Append(cmd).Append('\n');
                     }
                     catch { }
                     finally { try { p.Dispose(); } catch { } }
                 }
                 for (int i = limit; i < procs.Length; i++) { try { procs[i].Dispose(); } catch { } }
-                pf = "wm";
+                pf = "wp";
+                procBackend = "dotnet-proc";
                 return sb.ToString();
             }
         }
         catch { }
 
         pf = "wt";
+        procBackend = "win-cmd";
         return ExecCmd("cmd.exe", "/c tasklist /FO CSV /NH", timeoutMs, out err);
+    }
+
+    private static string CollectWinProcsToolhelp(ref bool truncated, out string warn)
+    {
+        warn = null;
+        IntPtr snap = IntPtr.Zero;
+        IntPtr tokenBuf = IntPtr.Zero;
+        IntPtr cmdBuf = IntPtr.Zero;
+        try
+        {
+            snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return null;
+
+            PROCESSENTRY32W pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (!Process32FirstW(snap, ref pe)) return null;
+
+            uint curPid = 0;
+            try { curPid = (uint)Process.GetCurrentProcess().Id; } catch { }
+            string curIdentity = CurrentWinIdentity();
+            string curCmd = CleanTab(SafeCurrentCommandLine());
+
+            int tokenBufSize = 512;
+            tokenBuf = Marshal.AllocHGlobal(tokenBufSize);
+            int cmdBufSize = 4096;
+            cmdBuf = Marshal.AllocHGlobal(cmdBufSize);
+            StringBuilder pathBuf = new StringBuilder(1024);
+            Dictionary<string, string> sidCache = new Dictionary<string, string>(StringComparer.Ordinal);
+            StringBuilder sb = new StringBuilder(8192);
+
+            int count = 0;
+            int inspectable = 0;
+            int restricted = 0;
+
+            do
+            {
+                if (count >= MaxProcs || sb.Length >= MaxProcTextChars)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                uint pid = pe.th32ProcessID;
+                uint ppid = pe.th32ParentProcessID;
+                string name = CleanTab(pe.szExeFile ?? "");
+                if (pid == 0 && name.Length == 0) name = "System Idle Process";
+
+                string user = "";
+                string cmd = "";
+                if (pid > 0)
+                {
+                    QueryWinProcessDetails(
+                        pid,
+                        ref tokenBuf, ref tokenBufSize,
+                        ref cmdBuf, ref cmdBufSize,
+                        pathBuf, sidCache,
+                        out user, out cmd);
+                }
+
+                if (pid == curPid && curPid > 0)
+                {
+                    if (user.Length == 0) user = curIdentity;
+                    if (cmd.Length == 0) cmd = curCmd;
+                }
+
+                if (pid > 4)
+                {
+                    inspectable++;
+                    if (user.Length == 0 && cmd.Length == 0) restricted++;
+                }
+
+                sb.Append(pid).Append('\t').Append(ppid).Append('\t')
+                    .Append(CleanTab(user)).Append('\t')
+                    .Append(name).Append('\t')
+                    .Append(CleanTab(cmd)).Append('\n');
+                count++;
+            } while (Process32NextW(snap, ref pe));
+
+            if (restricted > 0)
+            {
+                warn = "partial_proc_details_denied (" + restricted.ToString(CultureInfo.InvariantCulture)
+                    + "/" + inspectable.ToString(CultureInfo.InvariantCulture)
+                    + " processes restricted under " + (curIdentity.Length > 0 ? curIdentity : "current account") + ")";
+            }
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (cmdBuf != IntPtr.Zero) Marshal.FreeHGlobal(cmdBuf);
+            if (tokenBuf != IntPtr.Zero) Marshal.FreeHGlobal(tokenBuf);
+            if (snap != IntPtr.Zero && snap != new IntPtr(-1)) CloseHandle(snap);
+        }
+    }
+
+    private static void QueryWinProcessDetails(
+        uint pid,
+        ref IntPtr tokenBuf, ref int tokenBufSize,
+        ref IntPtr cmdBuf, ref int cmdBufSize,
+        StringBuilder pathBuf,
+        Dictionary<string, string> sidCache,
+        out string user, out string cmd)
+    {
+        user = "";
+        cmd = "";
+        IntPtr hProc = IntPtr.Zero;
+        try
+        {
+            hProc = OpenProcess(ProcessQueryLimitedInfo, false, pid);
+            if (hProc == IntPtr.Zero) return;
+
+            user = QueryWinProcessUser(hProc, ref tokenBuf, ref tokenBufSize, sidCache);
+            cmd = QueryWinProcessCmdline(hProc, ref cmdBuf, ref cmdBufSize);
+            if (cmd.Length == 0)
+                cmd = QueryWinProcessImagePath(hProc, pathBuf);
+        }
+        catch { }
+        finally
+        {
+            if (hProc != IntPtr.Zero) CloseHandle(hProc);
+        }
+    }
+
+    private static string QueryWinProcessImagePath(IntPtr hProc, StringBuilder pathBuf)
+    {
+        try
+        {
+            pathBuf.Length = 0;
+            uint cap = (uint)pathBuf.Capacity;
+            if (QueryFullProcessImageNameW(hProc, 0, pathBuf, ref cap) && cap > 0)
+                return TruncateCmd(pathBuf.ToString(0, (int)Math.Min(cap, (uint)pathBuf.Length)));
+        }
+        catch { }
+        return "";
+    }
+
+    private static string QueryWinProcessCmdline(IntPtr hProc, ref IntPtr cmdBuf, ref int cmdBufSize)
+    {
+        try
+        {
+            uint retLen = 0;
+            int status = NtQueryInformationProcess(hProc, ProcessCommandLineInfoClass, cmdBuf, (uint)cmdBufSize, out retLen);
+            if ((status == StatusInfoLengthMismatch || status == StatusBufferOverflow || status == StatusBufferTooSmall)
+                && retLen > (uint)cmdBufSize && retLen <= 32768u)
+            {
+                IntPtr grown = Marshal.AllocHGlobal((int)retLen);
+                Marshal.FreeHGlobal(cmdBuf);
+                cmdBuf = grown;
+                cmdBufSize = (int)retLen;
+                status = NtQueryInformationProcess(hProc, ProcessCommandLineInfoClass, cmdBuf, (uint)cmdBufSize, out retLen);
+            }
+            if (status != 0) return "";
+
+            UNICODE_STRING us = (UNICODE_STRING)Marshal.PtrToStructure(cmdBuf, typeof(UNICODE_STRING));
+            if (us.Length == 0 || us.Buffer == IntPtr.Zero) return "";
+
+            long bufStart = cmdBuf.ToInt64();
+            long bufEnd = bufStart + cmdBufSize;
+            long strStart = us.Buffer.ToInt64();
+            long strEnd = strStart + us.Length;
+            if (strStart < bufStart || strEnd > bufEnd) return "";
+
+            int chars = us.Length / 2;
+            if (chars <= 0) return "";
+            if (chars > MaxCmdlineBytes) chars = MaxCmdlineBytes;
+            return TruncateCmd(Marshal.PtrToStringUni(us.Buffer, chars));
+        }
+        catch { return ""; }
+    }
+
+    private static string QueryWinProcessUser(IntPtr hProc, ref IntPtr tokenBuf, ref int tokenBufSize, Dictionary<string, string> sidCache)
+    {
+        IntPtr hToken = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(hProc, TokenQuery, out hToken) || hToken == IntPtr.Zero) return "";
+            uint needLen = 0;
+            bool ok = GetTokenInformation(hToken, TokenUserClass, tokenBuf, (uint)tokenBufSize, out needLen);
+            if (!ok && needLen > (uint)tokenBufSize && needLen <= 65536u)
+            {
+                IntPtr grown = Marshal.AllocHGlobal((int)needLen);
+                Marshal.FreeHGlobal(tokenBuf);
+                tokenBuf = grown;
+                tokenBufSize = (int)needLen;
+                ok = GetTokenInformation(hToken, TokenUserClass, tokenBuf, (uint)tokenBufSize, out needLen);
+            }
+            if (!ok) return "";
+
+            IntPtr sidPtr = Marshal.ReadIntPtr(tokenBuf);
+            if (sidPtr == IntPtr.Zero) return "";
+            uint sidLen = GetLengthSid(sidPtr);
+            if (sidLen == 0 || sidLen > 128u) return "";
+
+            byte[] sidBytes = new byte[sidLen];
+            Marshal.Copy(sidPtr, sidBytes, 0, (int)sidLen);
+            string sidKey = HexBytes(sidBytes);
+            string cached;
+            if (sidCache.TryGetValue(sidKey, out cached)) return cached;
+
+            string resolved = ResolveSidName(sidPtr);
+            sidCache[sidKey] = resolved;
+            return resolved;
+        }
+        catch { return ""; }
+        finally
+        {
+            if (hToken != IntPtr.Zero) CloseHandle(hToken);
+        }
+    }
+
+    private static string ResolveSidName(IntPtr sidPtr)
+    {
+        try
+        {
+            uint nameLen = 256u;
+            uint domLen = 256u;
+            StringBuilder nameSb = new StringBuilder((int)nameLen);
+            StringBuilder domSb = new StringBuilder((int)domLen);
+            int use;
+            bool ok = LookupAccountSidW(null, sidPtr, nameSb, ref nameLen, domSb, ref domLen, out use);
+            if (!ok && Marshal.GetLastWin32Error() == ErrorInsufficientBuffer && nameLen <= 1024u && domLen <= 1024u)
+            {
+                nameSb = new StringBuilder((int)nameLen);
+                domSb = new StringBuilder((int)domLen);
+                ok = LookupAccountSidW(null, sidPtr, nameSb, ref nameLen, domSb, ref domLen, out use);
+            }
+            if (!ok) return "";
+            string name = nameSb.ToString().Trim();
+            string dom = domSb.ToString().Trim();
+            if (name.Length == 0) return "";
+            return dom.Length > 0 ? (dom + "\\" + name) : name;
+        }
+        catch { return ""; }
+    }
+
+    private static string CurrentWinIdentity()
+    {
+        try
+        {
+            string u = Environment.UserName ?? "";
+            string d = Environment.UserDomainName ?? "";
+            if (u.Length == 0) return "";
+            return d.Length > 0 ? (d + "\\" + u) : u;
+        }
+        catch { return ""; }
+    }
+
+    private static string SafeCurrentCommandLine()
+    {
+        try { return TruncateCmd(Environment.CommandLine ?? ""); }
+        catch { return ""; }
+    }
+
+    private static string TruncateCmd(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        string trimmed = s.Trim();
+        return trimmed.Length > MaxCmdlineBytes ? trimmed.Substring(0, MaxCmdlineBytes) : trimmed;
+    }
+
+    private static string HexBytes(byte[] data)
+    {
+        char[] hex = new char[data.Length * 2];
+        const string digits = "0123456789abcdef";
+        for (int i = 0; i < data.Length; i++)
+        {
+            hex[i * 2] = digits[data[i] >> 4];
+            hex[i * 2 + 1] = digits[data[i] & 0x0f];
+        }
+        return new string(hex);
+    }
+
+    private static string CollectWinIpGlobal(ref bool truncated)
+    {
+        try
+        {
+            IPGlobalProperties props = IPGlobalProperties.GetIPGlobalProperties();
+            StringBuilder sb = new StringBuilder();
+            int count = 0;
+            Dictionary<string, bool> listenSeen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+            IPEndPoint[] tcpListeners = props.GetActiveTcpListeners();
+            for (int i = 0; i < tcpListeners.Length; i++)
+            {
+                if (count >= MaxPorts) { truncated = true; return sb.ToString(); }
+                IPEndPoint ep = tcpListeners[i];
+                string epStr = ep.ToString();
+                if (listenSeen.ContainsKey(epStr)) continue;
+                listenSeen[epStr] = true;
+                string zeroRemote = ep.AddressFamily == AddressFamily.InterNetworkV6 ? "[::]:0" : "0.0.0.0:0";
+                sb.Append("TCP ").Append(epStr).Append(' ').Append(zeroRemote).Append(" LISTENING 0\n");
+                count++;
+            }
+
+            TcpConnectionInformation[] tcpConns = props.GetActiveTcpConnections();
+            for (int i = 0; i < tcpConns.Length; i++)
+            {
+                if (count >= MaxPorts) { truncated = true; return sb.ToString(); }
+                TcpConnectionInformation c = tcpConns[i];
+                sb.Append("TCP ").Append(c.LocalEndPoint).Append(' ').Append(c.RemoteEndPoint)
+                    .Append(' ').Append(MapTcpState(c.State)).Append(" 0\n");
+                count++;
+            }
+
+            IPEndPoint[] udpListeners = props.GetActiveUdpListeners();
+            for (int i = 0; i < udpListeners.Length; i++)
+            {
+                if (count >= MaxPorts) { truncated = true; return sb.ToString(); }
+                sb.Append("UDP ").Append(udpListeners[i]).Append(" *:* 0\n");
+                count++;
+            }
+
+            return sb.ToString();
+        }
+        catch { return ""; }
+    }
+
+    private static string MapTcpState(TcpState state)
+    {
+        switch (state)
+        {
+            case TcpState.Established: return "ESTABLISHED";
+            case TcpState.SynSent: return "SYN_SENT";
+            case TcpState.SynReceived: return "SYN_RECV";
+            case TcpState.FinWait1: return "FIN_WAIT1";
+            case TcpState.FinWait2: return "FIN_WAIT2";
+            case TcpState.TimeWait: return "TIME_WAIT";
+            case TcpState.Closed: return "CLOSED";
+            case TcpState.CloseWait: return "CLOSE_WAIT";
+            case TcpState.LastAck: return "LAST_ACK";
+            case TcpState.Listen: return "LISTENING";
+            case TcpState.Closing: return "CLOSING";
+            default: return "UNKNOWN";
+        }
     }
 
     private static void CollectLinuxProc(

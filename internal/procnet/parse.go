@@ -55,7 +55,7 @@ func parseUIDMap(raw string) map[string]string {
 
 func IsValidProcessFormat(format string) bool {
 	switch format {
-	case "lp", "wt", "wm", "ps":
+	case "lp", "wt", "wm", "wp", "ps":
 		return true
 	default:
 		return false
@@ -70,6 +70,8 @@ func ParseProcesses(format, raw, uidRaw string) []ProcessEntry {
 		return parseWindowsTasklistCSV(raw)
 	case "wm":
 		return parseWindowsWMITSV(raw)
+	case "wp":
+		return parseWindowsProcTSV(raw)
 	case "ps":
 		return parseUnixPS(raw)
 	default:
@@ -168,6 +170,38 @@ func parseWindowsWMITSV(raw string) []ProcessEntry {
 			PID:     pid,
 			PPID:    ppid,
 			Name:    name,
+			Command: cmd,
+		})
+	}
+	return out
+}
+
+func parseWindowsProcTSV(raw string) []ProcessEntry {
+	var out []ProcessEntry
+	for line := range strings.SplitSeq(raw, "\n") {
+		if line == "" {
+			continue
+		}
+		cols := strings.Split(line, "\t")
+		if len(cols) < 4 {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(cols[0]))
+		if err != nil || pid < 0 {
+			continue
+		}
+		ppid, _ := strconv.Atoi(strings.TrimSpace(cols[1]))
+		user := strings.TrimSpace(cols[2])
+		name := strings.TrimSpace(cols[3])
+		cmd := ""
+		if len(cols) >= 5 {
+			cmd = strings.TrimSpace(cols[4])
+		}
+		out = append(out, ProcessEntry{
+			PID:     pid,
+			PPID:    ppid,
+			Name:    name,
+			User:    user,
 			Command: cmd,
 		})
 	}

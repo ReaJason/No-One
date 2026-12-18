@@ -140,9 +140,71 @@ func TestParseLongCommandLinePreserved(t *testing.T) {
 		t.Fatalf("wm command mismatch: got %+v", wm)
 	}
 
+	wp := ParseProcesses("wp", "2048\t612\tIIS APPPOOL\\DefaultAppPool\tw3wp.exe\t"+longCmd+"\n", "")
+	if len(wp) != 1 || wp[0].PPID != 612 || wp[0].User != `IIS APPPOOL\DefaultAppPool` || wp[0].Name != "w3wp.exe" || wp[0].Command != longCmd {
+		t.Fatalf("wp command mismatch: got %+v", wp)
+	}
+
 	ps := ParseProcesses("ps", "  2048     1 root "+longCmd+"\n", "")
 	if len(ps) != 1 || ps[0].Command != longCmd {
 		t.Fatalf("ps command mismatch: got %+v", ps)
+	}
+}
+
+func TestParseWindowsProcTSVPartialPrivilegeAndWarning(t *testing.T) {
+	wpRaw := "0\t0\t\tSystem Idle Process\t\n" +
+		"4\t0\t\tSystem\t\n" +
+		"644\t520\t\tsvchost.exe\t\n" +
+		"5152\t1920\tIIS APPPOOL\\DefaultAppPool\tw3wp.exe\tc:\\windows\\system32\\inetsrv\\w3wp.exe -ap \"DefaultAppPool\"\n"
+	netstat := "TCP    0.0.0.0:80             0.0.0.0:0              LISTENING       4\n" +
+		"TCP    192.168.15.84:80       192.168.15.1:51234     ESTABLISHED     5152\n"
+
+	_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x56}, 32), func(_ context.Context, _ map[string]any) map[string]any {
+		return map[string]any{
+			"status":      "ok",
+			"runtime":     "dotnet",
+			"cache_mode":  "appdomain_mem",
+			"duration_ms": int64(9),
+			"data": map[string]any{
+				"ok": "1",
+				"os": "windows",
+				"pf": "wp",
+				"nf": "wn",
+				"p":  []byte(wpRaw),
+				"n":  []byte(netstat),
+				"z":  "0",
+				"b":  "dotnet-win32+netstat",
+				"ms": "9",
+				"pw": `partial_proc_details_denied (1/2 processes restricted under IIS APPPOOL\DefaultAppPool)`,
+			},
+		}
+	})
+
+	cli := NewClient(sess, []byte("proc-net-dotnet"), "")
+	snap, err := cli.CollectContext(context.Background(), SnapshotRequest{Mode: ModeAll})
+	if err != nil {
+		t.Fatalf("CollectContext: %v", err)
+	}
+	if snap.Backend != "dotnet-win32+netstat" || snap.Summary.ProcessCount != 4 || snap.Summary.CorrelatedPIDCount != 2 {
+		t.Fatalf("unexpected snapshot summary: %+v", snap)
+	}
+	if len(snap.Warnings) != 1 || !strings.Contains(snap.Warnings[0], "partial_proc_details_denied") {
+		t.Fatalf("expected partial_proc_details_denied warning, got %+v", snap.Warnings)
+	}
+	var w3wp, svchost *ProcessEntry
+	for i := range snap.Processes {
+		switch snap.Processes[i].PID {
+		case 5152:
+			w3wp = &snap.Processes[i]
+		case 644:
+			svchost = &snap.Processes[i]
+		}
+	}
+	if w3wp == nil || w3wp.PPID != 1920 || w3wp.User != `IIS APPPOOL\DefaultAppPool` || w3wp.Name != "w3wp.exe" || !strings.Contains(w3wp.Command, `-ap "DefaultAppPool"`) || w3wp.PortCount != 1 {
+		t.Fatalf("unexpected w3wp entry: %+v", w3wp)
+	}
+	if svchost == nil || svchost.PPID != 520 || svchost.Name != "svchost.exe" || svchost.User != "" || svchost.Command != "" {
+		t.Fatalf("unexpected restricted svchost entry: %+v", svchost)
 	}
 }
 
