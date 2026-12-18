@@ -41,7 +41,7 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
     // 1. Verify Settings -> Process Tags upgraded presets, live tester, and category/search filters
     await page.goto(`${server.baseURL}/?tab=settings&settingsTab=process_tags`);
     await expect(page.getByTestId('settings-pane-process_tags')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('settings-pane-process_tags')).toContainText('19/19');
+    await expect(page.getByTestId('settings-pane-process_tags')).toContainText('14/14');
 
     // Live tester: Alibaba Cloud HIDS -> rule + fingerprint
     await page.getByTestId('proc-tags-tester-input').fill('/usr/local/aegis/AliYunDun');
@@ -55,12 +55,12 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
       'Palo Alto Cortex XDR'
     );
 
-    // Live tester: Java + Burp Suite command keyword
+    // Live tester: Burp Suite command keyword + Java software fingerprint (no language tag preset)
     await page
       .getByTestId('proc-tags-tester-input')
       .fill('java -Xmx2g -jar /opt/tools/burpsuite_pro.jar');
     await expect(page.getByTestId('proc-tags-tester-result')).toContainText('Security Tools');
-    await expect(page.getByTestId('proc-tags-tester-result')).toContainText('Java');
+    await expect(page.getByTestId('proc-tags-tester-result')).not.toContainText('Java');
     await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText('Burp Suite');
 
     // Live tester: Typosquatted svch0st.exe -> heuristic alert
@@ -77,7 +77,7 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
 
     await page.getByTestId('proc-tags-search-input').fill('frpc');
     await expect(page.getByTestId('proc-tag-rule-builtin-tunnel')).toBeVisible();
-    await expect(page.getByTestId('proc-tag-rule-builtin-java')).toHaveCount(0);
+    await expect(page.getByTestId('proc-tag-rule-builtin-hids')).toHaveCount(0);
     await page.getByTestId('proc-tags-search-input').fill('');
 
     // Add custom danger rule for the live Node.js process flag
@@ -147,8 +147,8 @@ http.createServer((req, res) => mw(req, res, () => {
     const targetProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
     await expect(targetProcRow).toBeVisible({ timeout: 15_000 });
 
-    // Both built-in Node.js tag, custom danger tag, and built-in Node.js software fingerprint appear
-    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toBeVisible();
+    // Custom danger tag and built-in Node.js software fingerprint appear without language tag preset
+    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toHaveCount(0);
     await expect(targetProcRow).toHaveAttribute('data-tagged', 'danger');
     await expect(targetProcRow).toContainText('Custom Marker');
     await expect(page.getByTestId(`procnet-proc-software-${targetPid}`)).toContainText('Node.js');

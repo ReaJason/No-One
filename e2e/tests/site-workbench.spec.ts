@@ -190,18 +190,23 @@ http.createServer((req, res) => mw(req, res, () => {
     // 2. Navigate to Site Workspace -> Diagnostics -> Terminal
     await page.goto(`${server.baseURL}/sites/${siteId}`);
     await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('site-header-stream-badge')).toHaveCount(0);
+    await page.getByTestId('site-connection-trigger').click();
     await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
     await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
+    await page.keyboard.press('Escape');
 
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();
     await expect(page.getByTestId('terminal-cmd-input')).toBeFocused();
 
     await page.getByTestId('terminal-view').getByRole('button', { name: /id & uname/i }).click();
+    await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('id && uname -a');
+    await page.getByTestId('terminal-run-btn').click();
     await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', { timeout: 15_000 });
     await expect(page.getByTestId('terminal-entry')).toHaveCount(1);
 
-    // Inverted WKWebView sequence (mouseup before mousedown without click) triggers preset on first tap
+    // Inverted WKWebView sequence (mouseup before mousedown without click) triggers preset fill on first tap
     await page.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('[data-testid="terminal-view"] button')).find((b) =>
         /df -h/i.test(b.textContent || '')
@@ -212,6 +217,8 @@ http.createServer((req, res) => mw(req, res, () => {
       btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
       btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
     });
+    await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('df -h');
+    await page.getByTestId('terminal-run-btn').click();
     await expect(page.getByTestId('terminal-entry')).toHaveCount(2);
 
     // Overflowing terminal output must scroll inside terminal-transcript without scrolling the document
@@ -255,7 +262,9 @@ http.createServer((req, res) => mw(req, res, () => {
     // 3a. Non-UTF-8 (GBK/CP936) raw byte output auto-detection & explicit encoding override
     const gbkHexCmd =
       "node -e \"process.stdout.write(Buffer.from('c7fdb6afc6f7204320d6d0b5c4beedc3bbd3d0b1eac7a9a1a3','hex'))\"";
+    await page.getByTestId('terminal-options-trigger').click();
     await expect(page.getByTestId('terminal-encoding-select')).toHaveValue('auto');
+    await page.keyboard.press('Escape');
     await page.getByTestId('terminal-cmd-input').fill(gbkHexCmd);
     await page.getByTestId('terminal-run-btn').click();
     await expect(page.getByTestId('terminal-entry')).toHaveCount(6, { timeout: 15_000 });
@@ -263,7 +272,9 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(autoEntry).toContainText('驱动器 C 中的卷没有标签。');
     await expect(autoEntry.getByTestId('terminal-entry-encoding')).toHaveText('GBK');
 
+    await page.getByTestId('terminal-options-trigger').click();
     await page.getByTestId('terminal-encoding-select').selectOption('gbk');
+    await page.keyboard.press('Escape');
     await page.getByTestId('terminal-cmd-input').fill(gbkHexCmd);
     await page.getByTestId('terminal-run-btn').click();
     await expect(page.getByTestId('terminal-entry')).toHaveCount(7, { timeout: 15_000 });
@@ -274,8 +285,10 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible();
     await page.getByTestId('site-nav-terminal').click();
+    await page.getByTestId('terminal-options-trigger').click();
     await expect(page.getByTestId('terminal-encoding-select')).toHaveValue('gbk');
     await page.getByTestId('terminal-encoding-select').selectOption('auto');
+    await page.keyboard.press('Escape');
 
     // 3aa. Bash-style Ctrl+L clears current viewport while preserving scrollback history
     await page.getByTestId('terminal-cmd-input').focus();
@@ -321,13 +334,7 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('terminal-cmd-input').focus();
     await page.keyboard.press('ArrowUp');
     await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('echo after-ctrl-l');
-
-    // Explicit Clear History removes persisted entries across reload
-    await page.getByTestId('terminal-clear-btn').click();
-    await expect(page.getByTestId('terminal-entry')).toHaveCount(0, { timeout: 10_000 });
-    await page.reload();
-    await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId('terminal-entry')).toHaveCount(0);
+    await expect(page.getByTestId('terminal-clear-btn')).toHaveCount(0);
 
     // 3b. Risk Port Scan: scan live open target port and guaranteed-closed port via net.port_scan
     const closedPort = await allocateFreePort();
@@ -395,7 +402,7 @@ http.createServer((req, res) => mw(req, res, () => {
     expect(detailCopied).toContain(longProcArg);
 
     // Clear link hides detail card, then Port -> Process link reopens it and highlights matching process row
-    await page.getByTestId('procnet-clear-link-btn').click();
+    await page.getByTestId('procnet-selected-close-btn').click();
     await expect(targetProcRow).toHaveAttribute('data-selected', 'false');
     await expect(page.getByTestId('procnet-selected-proc-card')).toHaveCount(0);
     await targetPortRow.getByTestId(`procnet-port-link-${targetPid}`).click();
@@ -654,13 +661,9 @@ http.createServer((req, res) => mw(req, res, () => {
       await settingsPage.close();
     }
 
-    // 3d. Built-in process regex tag & software signature highlight Node.js process and support custom rules in Settings
-    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toBeVisible();
+    // 3d. Built-in software signature identifies Node.js process without language tag preset, and Settings supports custom rules
+    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toHaveCount(0);
     await expect(page.getByTestId(`procnet-proc-software-${targetPid}`)).toContainText('Node.js');
-    await expect(page.getByTestId('procnet-tag-filter-bar')).toBeVisible();
-    await page.getByTestId('procnet-tag-filter-builtin-nodejs').click();
-    await expect(targetProcRow).toBeVisible();
-    await page.getByTestId('procnet-tag-filter-builtin-nodejs').click();
 
     // Selecting the Node.js process displays its built-in software fingerprint details
     await targetProcRow.click();
@@ -700,13 +703,20 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('proc-tags-save-btn').click();
     await expect(page.getByTestId('settings-pane-process_tags')).toContainText('Custom Target');
 
-    // Re-open site ProcNet view -> custom danger tag highlights the target process row
+    // Re-open site ProcNet view -> custom danger tag highlights the target process row and filters cleanly
     await page.goto(`${server.baseURL}/sites/${siteId}?tab=procnet`);
     await expect(page.getByTestId('procnet-view')).toBeVisible({ timeout: 15_000 });
     const reloadedProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
     await expect(reloadedProcRow).toBeVisible({ timeout: 15_000 });
     await expect(reloadedProcRow).toHaveAttribute('data-tagged', 'danger');
     await expect(reloadedProcRow).toContainText('Custom Target');
+    await expect(page.getByTestId('procnet-tag-filter-bar')).toBeVisible();
+    const customTagFilter = page
+      .getByTestId('procnet-tag-filter-bar')
+      .getByRole('button', { name: /Custom Target/ });
+    await customTagFilter.click();
+    await expect(reloadedProcRow).toBeVisible();
+    await customTagFilter.click();
 
     // 4. Control Hub navigation returns to Home
     await page.getByTestId('focus-main-window-btn').click();
@@ -777,14 +787,18 @@ server.listen(${wsPort}, '127.0.0.1');
       // Opening the workspace auto-establishes WebSocket transport without manual upgrade.
       await page.goto(`${server.baseURL}/sites/${wsSiteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
+      await page.getByTestId('site-connection-trigger').click();
       await expect(page.getByTestId(`site-cap-transport-${wsSiteId}`)).toHaveText('WebSocket');
       await expect(page.getByTestId('site-upgrade-transport-btn')).toHaveCount(0);
       await expect(page.getByTestId('site-downgrade-transport-btn')).toHaveCount(0);
+      await page.keyboard.press('Escape');
 
       // Verify live terminal execution works directly over the auto-established WebSocket stream.
       await page.getByTestId('site-nav-terminal').click();
       await expect(page.getByTestId('terminal-view')).toBeVisible();
       await page.getByTestId('terminal-view').getByRole('button', { name: /id & uname/i }).click();
+      await page.getByTestId('terminal-run-btn').click();
       await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', {
         timeout: 15_000,
       });
@@ -859,15 +873,18 @@ http.createServer((req, res) => mw(req, res, () => {
       expect(createRes.status()).toBe(201);
       const siteId = ((await createRes.json()) as { site: { id: string } }).site.id;
 
-      // 1. Initial entry stays on HTTP; manually upgrade to stream.
+      // 1. Initial entry stays on HTTP; manually upgrade to stream inside Connection Inspector.
       await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveCount(0);
+      await page.getByTestId('site-connection-trigger').click();
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
       await page.getByTestId('site-upgrade-transport-btn').click();
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket', {
         timeout: 15_000,
       });
       await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
 
       // 2. Restart control-plane server on the same workspace and re-enter the site:
       //    stream transport should automatically resume without manual upgrade.
@@ -879,6 +896,8 @@ http.createServer((req, res) => mw(req, res, () => {
 
       await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
+      await page.getByTestId('site-connection-trigger').click();
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket');
       await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
 
@@ -888,6 +907,7 @@ http.createServer((req, res) => mw(req, res, () => {
         timeout: 15_000,
       });
       await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveCount(0);
 
       await persistServer.stop();
       persistServer = await startHeadlessServer('noone-stream-pref-', {
@@ -897,6 +917,8 @@ http.createServer((req, res) => mw(req, res, () => {
 
       await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveCount(0);
+      await page.getByTestId('site-connection-trigger').click();
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
       await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
     } finally {
@@ -1057,9 +1079,20 @@ http.createServer((req, res) => mw(req, res, () => {
       ]) {
         await page.setViewportSize(vp);
         await expectNoOuterPageScrollbar(page);
-        await expectInternalScrollContainer(page, 'procnet-proc-scroll');
-        await expectInternalScrollContainer(page, 'procnet-port-scroll');
-        await assertScrollableInside(page.getByTestId('procnet-proc-scroll'));
+        if (vp.width >= 1280) {
+          await expectInternalScrollContainer(page, 'procnet-proc-scroll');
+          await expectInternalScrollContainer(page, 'procnet-port-scroll');
+          await assertScrollableInside(page.getByTestId('procnet-proc-scroll'));
+        } else {
+          // Below 960px container width, ProcNetView switches to compact single-pane mode
+          await page.getByTestId('procnet-layout-proc-btn').click();
+          await expectNoOuterPageScrollbar(page);
+          await expectInternalScrollContainer(page, 'procnet-proc-scroll');
+          await assertScrollableInside(page.getByTestId('procnet-proc-scroll'));
+          await page.getByTestId('procnet-layout-port-btn').click();
+          await expectNoOuterPageScrollbar(page);
+          await expectInternalScrollContainer(page, 'procnet-port-scroll');
+        }
       }
 
       // 3. HTTP Repeater: overflow in params, JSON tree, response headers, and raw response all stay internal

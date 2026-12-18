@@ -572,6 +572,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await page.getByTestId('xfer-tab-all').click();
 
   // 11. Test mid-flight cancel + retry with updated settings (re-enable checksum + MD5 + 16 KiB) directly on Transfers page
+  await page.getByTestId('xfer-settings-toggle').click();
   await page.getByTestId('xfer-page-checksum-md5').click();
   await page.getByTestId('xfer-page-chunk-preset-16').click();
 
@@ -598,7 +599,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     });
     await expect(cancelBtn).toBeVisible();
     await cancelBtn.click();
-    await expect(page.getByTestId('xfer-stat-failed')).toHaveText('1', { timeout: 10_000 });
+    await expect(page.getByTestId('xfer-stat-canceled')).toHaveText('1', { timeout: 10_000 });
   } finally {
     targetDelayMs = 0;
   }
@@ -628,10 +629,13 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();
     await page.getByTestId('xfer-upload-dir-input').fill(sandboxDir);
     await page.getByTestId('xfer-upload-file-input').setInputFiles(conflictTmp);
-    await page.getByTestId('xfer-upload-overwrite-check').click();
+    await expect(page.getByTestId('xfer-upload-overwrite-check')).not.toBeChecked();
     await page.getByTestId('xfer-upload-submit-btn').click();
 
     await expect(page.getByTestId('xfer-overwrite-modal')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('xfer-overwrite-modal')).toContainText(conflictName);
+    await expect(page.getByTestId('xfer-overwrite-modal')).toContainText(sandboxDir);
+    await expect(page.getByTestId('xfer-overwrite-modal')).not.toContainText('{name}');
     await page.getByTestId('xfer-confirm-overwrite-btn').click();
     await expect(page.getByTestId('xfer-stat-completed')).toHaveText('4', { timeout: 15_000 });
     expect(fs.readFileSync(path.join(sandboxDir, conflictName), 'utf8')).toBe(overwrittenContent);
@@ -649,12 +653,12 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   }
   fs.writeFileSync(resumeUploadTmp, resumePayload);
   try {
-    // Set chunk size to 32 KiB (10 chunks for 320 KiB) and auto-retry limit to 1 so 6 chunks (192 KiB) succeed before simulated HTTP 503 outage
+    // Set chunk size to 32 KiB (10 chunks for 320 KiB) and auto-retry limit to 1 so 1 pre-upload stat probe (overwrite defaults to false) + 6 chunks (192 KiB) succeed before simulated HTTP 503 outage
     await page.getByTestId('xfer-page-chunk-input').fill('32');
     await page.getByTestId('xfer-page-retries-preset-1').click();
     await expect(page.getByTestId('xfer-page-retries-input')).toHaveValue('1');
     targetPassedCount = 0;
-    targetFailAfterPassCount = 6;
+    targetFailAfterPassCount = 7;
 
     await page.getByTestId('xfer-new-upload-btn').click();
     await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();

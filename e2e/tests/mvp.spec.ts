@@ -231,7 +231,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       endpointPlaceholder: 'http://127.0.0.1:28081/noone.php',
       endpoint: 'http://127.0.0.1:28081/noone.php',
       tlsBadge: 'HTTP',
-      expectedMemModel: 'request_scoped',
+      expectedMemModel: 'Request-Scoped',
     },
     {
       name: 'Lab Tomcat HTTPS',
@@ -246,7 +246,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       endpointPlaceholder: 'http://127.0.0.1:8080/noone.jsp',
       endpoint: 'https://127.0.0.1:28443/noone.jsp',
       tlsBadge: 'HTTPS (Skip Cert Verify)',
-      expectedMemModel: 'process_heap',
+      expectedMemModel: 'process heap',
     },
     {
       name: 'Lab DotNet CA',
@@ -262,7 +262,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       endpoint: 'https://127.0.0.1:28445/',
       tlsBadge: 'HTTPS (Custom CA Verified)',
       caPem: caCertPEM,
-      expectedMemModel: 'process_heap',
+      expectedMemModel: 'process heap',
     },
     {
       name: 'Lab Node22',
@@ -277,7 +277,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       endpointPlaceholder: 'http://127.0.0.1:3000/',
       endpoint: 'http://127.0.0.1:28084/',
       tlsBadge: 'HTTP',
-      expectedMemModel: 'process_heap',
+      expectedMemModel: 'process heap',
     },
   ];
 
@@ -309,10 +309,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     expect(scriptPayload.filename).toBe(spec.scriptFilename);
     expect(scriptPayload.content).toContain(spec.scriptMarker);
 
-    // Inspect deploy, source & rollback guides in inline Step 2 tabs
+    // Inspect deploy & rollback guides in inline Step 2 tabs (no inline source preview)
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(spec.deployGuideKeyword);
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText(spec.scriptMarker);
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
     await page.getByTestId('wizard-tab-rollback').click();
     await expect(page.getByTestId('wizard-inline-rollback-guide')).toContainText(spec.deployGuideKeyword);
 
@@ -380,23 +380,29 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage).toHaveTitle(`${spec.name} [${spec.runtimeLabel}] — NoOne`);
     await expect(sitePage.getByTestId('site-window-name')).toHaveText(spec.name);
     await expect(sitePage.getByTestId('site-window-runtime')).toHaveText(spec.sidebarRuntimeLabel);
-    await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeFullLabel);
 
     // Connection Gate connects & auto-collects initial diagnostic snapshot!
     await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
     await expect(sitePage.getByTestId(`site-status-${siteId}`)).toHaveCount(1);
     await expect(sitePage.getByTestId(`site-status-${siteId}`)).toHaveText('Connected');
+
+    // Open Connection Inspector Popover to verify full plaintext Target & TLS metadata
+    await sitePage.getByTestId('site-connection-trigger').click();
+    await expect(sitePage.getByTestId('site-connection-popover')).toBeVisible();
+    await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeFullLabel);
     await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveCount(1);
     await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
     await expect(sitePage.getByTestId('site-target-endpoint')).toHaveText(spec.endpoint);
-    await expect(sitePage.getByTestId('site-nav-files')).toBeEnabled();
-    await expect(sitePage.getByTestId('site-nav-diag-count')).toHaveText('1');
 
     if (spec.runtime === 'php') {
       expect(httpProxyHits).toBeGreaterThan(0);
       await expect(sitePage.getByTestId('site-target-proxy')).toHaveText(httpProxyUrl);
       await expect(page.getByTestId(`site-proxy-${siteId}`)).toHaveText('HTTP Proxy');
     }
+    await sitePage.keyboard.press('Escape');
+    await expect(sitePage.getByTestId('site-connection-popover')).toBeHidden();
+    await expect(sitePage.getByTestId('site-nav-files')).toBeEnabled();
+    await expect(sitePage.getByTestId('site-nav-diag-count')).toHaveText('1');
 
     // Cross-window live sync: Control Hub updates to Connected without manual refresh!
     await expect(page.getByTestId(`site-status-${siteId}`)).toHaveText('Connected');
@@ -644,6 +650,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
   await nodeRebindPage.getByTestId('create-site-proxy').fill('socks5://ops:supersecret@127.0.0.1:1080');
   await nodeRebindPage.getByTestId('create-site-submit').click();
+  await nodeRebindPage.getByTestId('site-connection-trigger').click();
   await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText('socks5://ops:supersecret@127.0.0.1:1080');
   await expect(page.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
   await nodeRebindPage.close();
@@ -742,11 +749,13 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   expect(previewData.psk_hex).toBeUndefined();
   expect(previewData.script.filename).toBe('noone.php');
   expect(previewData.script.content).toMatch(/[0-9a-f]{64}/);
+  expect(previewData.script.content).toContain('<?php');
+  expect(previewData.script.content).not.toContain('<SITE_PSK_REDACTED>');
   await expect(page.getByTestId('create-site-script-panel')).toContainText('noone.php');
-  await page.getByTestId('wizard-tab-script').click();
-  await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<?php');
-  await expect(page.getByTestId('wizard-inline-script-preview')).not.toContainText('<SITE_PSK_REDACTED>');
+  await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+  await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
   await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+  await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
   // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!
   deployGeneratedScript('php', previewData.script.content);

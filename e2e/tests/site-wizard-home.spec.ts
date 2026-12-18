@@ -357,6 +357,10 @@ test('Progressive 4-step site wizard, expandable script preview drawer, onboardi
   await expect(page.getByTestId('toggle-tls-options-btn')).toBeVisible();
   await switchEditSiteTab(page, 'script');
   await expect(page.getByTestId('create-site-script-panel')).toBeVisible();
+  await expect(page.getByTestId('script-content-box')).toHaveCount(0);
+  await expect(page.getByTestId('deploy-guide-box')).toBeVisible();
+  await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+  await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
   await switchEditSiteTab(page, 'maintenance');
   await expect(page.getByTestId('edit-site-modal')).toContainText(createdSiteId);
 

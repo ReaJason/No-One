@@ -338,12 +338,13 @@ test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用
     );
     await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
 
-    // Builtin Template preview works 100%
+    // Builtin Template generation succeeds without inline source display; users inspect via Copy or Download
     expect(previewData.script.filename).toBe('noone.jsp');
     expect(previewData.script.content).toContain('NN_PSK_HEX');
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('NN_PSK_HEX');
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-size')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
@@ -553,11 +554,9 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('wizard-panel-deploy')).not.toContainText('Quick Usage');
     await expect(page.getByTestId('wizard-tab-deploy')).toBeVisible();
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText(
-      defaultScript.content.slice(0, 32)
-    );
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-size')).toBeVisible();
     await page.getByTestId('wizard-tab-rollback').click();
     await expect(page.getByTestId('wizard-inline-rollback-guide')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
@@ -606,11 +605,10 @@ test.describe('Real build/javagen E2E', () => {
     const primaryArtifact = (await classResp.json()).script.artifacts[0];
     await expect(panel).toContainText(primaryArtifact.filename);
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('script-binary-manifest')).toContainText(
-      primaryArtifact.filename
-    );
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('script-binary-manifest')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-size')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
@@ -636,8 +634,8 @@ test.describe('Real build/javagen E2E', () => {
     expect(jspx.filename).toMatch(/\.jspx$/);
     expect(jspx.artifacts[0].encoding).toBe('utf8');
     expect(jspx.content).toContain('<jsp:root');
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
     await selectPacker(page, 'Base64', 'GzipBase64');
@@ -645,16 +643,16 @@ test.describe('Real build/javagen E2E', () => {
     expect(gzip.filename).toMatch(/\.b64\.txt$/);
     expect(gzip.artifacts[0].encoding).toBe('utf8');
     expect(Buffer.from(gzip.content.trim(), 'base64').subarray(0, 2).toString('hex')).toBe('1f8b');
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
     await selectPacker(page, 'Jar', 'Jar');
     const jar = await generateJavaArtifact(page);
     expect(jar.filename).toMatch(/Payload\.jar$/);
     expect(jar.artifacts[0].encoding).toBe('base64');
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('script-binary-manifest')).toContainText(jar.filename);
+    await expect(page.getByTestId('create-site-script-panel')).toContainText(jar.filename);
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
     await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
 
@@ -662,8 +660,8 @@ test.describe('Real build/javagen E2E', () => {
     const serialized = await generateJavaArtifact(page);
     expect(serialized.filename).toMatch(/\.serialized\.bin$/);
     expect(serialized.artifacts[0].encoding).toBe('base64');
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('script-binary-manifest')).toContainText(serialized.filename);
+    await expect(page.getByTestId('create-site-script-panel')).toContainText(serialized.filename);
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
 
     await page.getByTestId('javagen-component').selectOption('agent_filter_chain');
@@ -924,8 +922,10 @@ test.describe('Real build/javagen E2E', () => {
     expect((await restoredBuiltinResp.json()).script.profile).toBe('jsp');
 
     await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
-    await page.getByTestId('wizard-tab-script').click();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('NN_PSK_HEX');
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+    await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
     await expect(page.getByTestId('create-site-modal').locator('[role="alert"]')).toHaveCount(0);
 
     expect(consoleErrors).toEqual([]);
@@ -1268,11 +1268,42 @@ test.describe('Real build/javagen E2E', () => {
     expect(jspScript.content).toContain('<%');
     await expect(page.getByTestId('create-site-script-panel')).toContainText(jspScript.filename);
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
-    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('script-binary-manifest')).toHaveCount(0);
-    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText('<%');
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-size')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
+
+    // Verify Deploy Guide is selectable and supports per-field copy (without copy-all or Target/Packer/Deploy copy buttons)
+    const deployGuideUserSelect = await page
+      .getByTestId('wizard-inline-deploy-guide')
+      .evaluate((el) => getComputedStyle(el).userSelect);
+    expect(deployGuideUserSelect).toBe('text');
+    await expect(page.getByTestId('wizard-inline-deploy-guide-copy')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-deploy-guide-copy-target')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-deploy-guide-copy-packer')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-inline-deploy-guide-copy-deploy')).toHaveCount(0);
+
+    const connectorClassMatch = (jspScript.deploy_guide as string).match(
+      /^Connector Class:\s+(.+)$/m
+    );
+    const injectorClassMatch = (jspScript.deploy_guide as string).match(
+      /^Injector Class:\s+(.+)$/m
+    );
+    expect(connectorClassMatch?.[1]).toBeTruthy();
+    expect(injectorClassMatch?.[1]).toBeTruthy();
+
+    await page.getByTestId('wizard-inline-deploy-guide-copy-connector-class').click();
+    const copiedConnectorClass = await page.evaluate(
+      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+    );
+    expect(copiedConnectorClass).toBe(connectorClassMatch![1].trim());
+
+    await page.getByTestId('wizard-inline-deploy-guide-copy-injector-class').click();
+    const copiedInjectorClass = await page.evaluate(
+      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+    );
+    expect(copiedInjectorClass).toBe(injectorClassMatch![1].trim());
 
     await page.getByTestId('create-site-copy-script').click();
     await expect(page.getByTestId('toast-container')).toContainText(
@@ -1289,7 +1320,7 @@ test.describe('Real build/javagen E2E', () => {
     const jspBytes = await readDownloadBuffer(jspDownload);
     expect(jspBytes.toString('utf8')).toBe(jspScript.content);
 
-    // --- 4b. packer = base64: source preview, copy, download ---
+    // --- 4b. packer = base64: no inline source, copy & download ---
     await selectPacker(page, 'Base64', 'DefaultBase64');
     const b64GenPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -1303,12 +1334,10 @@ test.describe('Real build/javagen E2E', () => {
     const decodedFromB64Text = Buffer.from(b64Script.content.trim(), 'base64');
     expect(decodedFromB64Text.subarray(0, 4).toString('hex')).toBe('cafebabe');
 
-    await page.getByTestId('wizard-tab-script').click();
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('script-binary-manifest')).toHaveCount(0);
-    await expect(page.getByTestId('wizard-inline-script-preview')).toBeVisible();
-    await expect(page.getByTestId('wizard-inline-script-preview')).toContainText(
-      b64Script.content.slice(0, 32)
-    );
+    await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
+    await expect(page.getByTestId('script-artifact-size')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
     await page.getByTestId('create-site-copy-script').click();
@@ -1326,7 +1355,7 @@ test.describe('Real build/javagen E2E', () => {
     const b64Bytes = await readDownloadBuffer(b64Download);
     expect(b64Bytes.toString('utf8')).toBe(b64Script.content);
 
-    // --- 4c. packer = class: binary manifest (filename, size, SHA-256), Copy disabled, download starts with 0xCAFEBABE ---
+    // --- 4c. packer = class: metadata in card (filename, size, SHA-256), Copy disabled, download starts with 0xCAFEBABE ---
     await selectPacker(page, 'class', 'class');
     const classGenPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -1342,14 +1371,14 @@ test.describe('Real build/javagen E2E', () => {
     const expectedClassBytes = Buffer.from(primaryArt.content, 'base64');
     expect(expectedClassBytes.length).toBeGreaterThan(100);
 
-    // Binary manifest card displays filename, byte size, and SHA-256 in inline Source tab; source box hidden; Copy disabled
-    await page.getByTestId('wizard-tab-script').click();
+    // Artifact card displays filename, size, and SHA-256; source tab & box removed; Copy disabled
+    await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
-    const manifestCard = page.getByTestId('script-binary-manifest');
-    await expect(manifestCard).toBeVisible();
-    await expect(manifestCard).toContainText(primaryArt.filename);
-    await expect(page.getByTestId('script-binary-size')).toContainText(`${expectedClassBytes.length} bytes`);
-    await expect(manifestCard).toContainText(primaryArt.sha256);
+    await expect(page.getByTestId('script-binary-manifest')).toHaveCount(0);
+    const artifactPanel = page.getByTestId('create-site-script-panel');
+    await expect(artifactPanel).toContainText(primaryArt.filename);
+    await expect(page.getByTestId('script-artifact-size')).toBeVisible();
+    await expect(page.getByTestId('script-artifact-sha256')).toContainText(primaryArt.sha256.slice(0, 16));
     await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
@@ -1514,7 +1543,7 @@ test.describe('Real build/javagen E2E', () => {
         // 5a. Diagnostics auto-connects & collects initial snapshot
         await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
         await expect(sitePage.getByTestId('site-nav-diag-count')).toHaveText('1');
-        await expect(sitePage.getByTestId('snap-memory-model')).toContainText('process_heap');
+        await expect(sitePage.getByTestId('snap-memory-model')).toContainText('process heap');
         await expect(sitePage.getByTestId('ai-summary-box')).toContainText('run_id=');
         await sitePage.getByTestId('diag-tab-env').click();
         await expect(sitePage.getByTestId('snap-env-tags')).toContainText('lab-tomcat10');
