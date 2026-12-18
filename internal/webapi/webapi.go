@@ -1524,14 +1524,6 @@ func (s *Server) handleListCmdExecHistory(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
-func (s *Server) handleClearCmdExecHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.ClearCmdExecHistory(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 func (s *Server) handlePortScanCatalog(w http.ResponseWriter, r *http.Request) {
 	ports, presets, err := s.app.EffectiveRiskPortCatalog(r.Context())
 	if err != nil {

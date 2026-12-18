@@ -148,7 +148,6 @@ func (s *Server) Routes() []RouteSpec {
 
 		{Method: http.MethodPost, Path: "/api/sites/{id}/cmd/exec", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"cmd.exec"}, Handler: s.handleCmdExec},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/cmd/history", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListCmdExecHistory},
-		{Method: http.MethodDelete, Path: "/api/sites/{id}/cmd/history", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleClearCmdExecHistory},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/logs/tail", Category: "terminal", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"log.tail"}, Handler: s.handleLogTail},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/plugins", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.list"}, Handler: s.handleListSitePlugins},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/plugins/cache", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetSitePluginsCache},

@@ -160,8 +160,3 @@ func (s *Store) AppendCmdExecHistory(ctx context.Context, entry CmdExecHistoryEn
 	}
 	return &entry, nil
 }
-
-func (s *Store) ClearCmdExecHistory(ctx context.Context, siteID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM cmd_exec_history WHERE site_id = ?`, siteID)
-	return err
-}

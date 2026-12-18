@@ -3206,13 +3206,6 @@ func (s *Service) ListCmdExecHistory(ctx context.Context, siteID string, limit i
 	return s.store.ListCmdExecHistory(ctx, siteID, limit)
 }
 
-func (s *Service) ClearCmdExecHistory(ctx context.Context, siteID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.ClearCmdExecHistory(ctx, siteID)
-}
-
 func (s *Service) latestSiteCharset(ctx context.Context, siteID string) string {
 	if siteID == "" || ctx.Err() != nil {
 		return ""

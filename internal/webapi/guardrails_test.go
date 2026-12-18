@@ -316,7 +316,6 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/save-desktop": {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/save-desktop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/cmd/exec":                              {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/cmd/history":                            {http.MethodGet, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/cmd/history":                         {http.MethodDelete, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins":                                {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins/cache":                          {http.MethodGet, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}/plugins/cache":                       {http.MethodDelete, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},

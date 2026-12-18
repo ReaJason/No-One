@@ -68,17 +68,6 @@ func TestCmdExecHistoryCRUDTrimAndCascadeDelete(t *testing.T) {
 		}
 	}
 
-	if err := st.ClearCmdExecHistory(ctx, site.ID); err != nil {
-		t.Fatalf("ClearCmdExecHistory: %v", err)
-	}
-	cleared, err := st.ListCmdExecHistory(ctx, site.ID, 10)
-	if err != nil {
-		t.Fatalf("ListCmdExecHistory after clear: %v", err)
-	}
-	if len(cleared) != 0 {
-		t.Fatalf("len(cleared) = %d, want 0", len(cleared))
-	}
-
 	if _, err := st.AppendCmdExecHistory(ctx, CmdExecHistoryEntry{
 		ID:           "cmdh-err",
 		SiteID:       site.ID,
