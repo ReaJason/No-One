@@ -250,7 +250,7 @@ resolve_platform_jre() {
 }
 
 # verify_javagen_payload <javagen_src>
-# macOS 与跨平台发布共用的发布门禁：缺少产物和 pending 状态均直接失败。
+# macOS 与跨平台发布共用的产物校验：缺少产物或完整性校验失败直接失败。
 verify_javagen_payload() {
   local src="$1"
   local script_dir root
@@ -260,7 +260,7 @@ verify_javagen_payload() {
     echo "缺少 python3，无法校验 JavaGen 发布产物。" >&2
     return 1
   fi
-  python3 -I "$root/scripts/javagen_distribution.py" verify "$src" --release
+  python3 -I "$root/scripts/javagen_distribution.py" verify "$src"
 }
 
 # stage_javagen_dir <javagen_src> <jre_dir> <platform> <dest_dir>

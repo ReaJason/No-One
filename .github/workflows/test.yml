@@ -370,8 +370,8 @@ jobs:
       - name: Run distribution script unit tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-      - name: Stage and verify pending javagen payload
-        run: ./scripts/build-javagen.sh build/javagen pending
+      - name: Stage and verify javagen payload
+        run: ./scripts/build-javagen.sh build/javagen
 
   e2e-headless:
     name: e2e (headless, ${{ matrix.project }})

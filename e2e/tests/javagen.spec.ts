@@ -87,7 +87,7 @@ function prepareRealJavaGenDir(): { dir: string; cleanup: () => void } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-javagen-dist-'));
   const dir = path.join(tmpDir, 'runtime');
   execFileSync('python3', [
-    '-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir, 'pending',
+    '-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir,
   ], { cwd: REPO_ROOT, stdio: 'pipe' });
   return {
     dir,

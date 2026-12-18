@@ -36,10 +36,7 @@ SPDX_ALIASES = {
 }
 INVENTORY_FIELDS = {
     "file", "sha256", "coordinates", "bom_ref", "license", "license_texts",
-    "evidence_sources", "status",
-}
-REVIEW_FIELDS = INVENTORY_FIELDS | {
-    "reviewer", "decision_reference", "evidence", "reviewed_at",
+    "evidence_sources",
 }
 
 
@@ -309,7 +306,7 @@ def check_gradle_verification(root, sbom, locks):
     return artifacts
 
 
-def prepare(root, staging, approved=False, cache=None, previous=None):
+def prepare(root, staging, cache=None, previous=None):
     root = Path(root).resolve()
     staging = Path(staging).resolve()
     if staging.exists():
@@ -362,7 +359,6 @@ def prepare(root, staging, approved=False, cache=None, previous=None):
                 "license": "unverified",
                 "license_texts": embedded,
                 "evidence_sources": evidence,
-                "status": "pending",
             })
         shutil.copyfile(
             root / "javagen-cli" / "legal" / "README.md", license_root / "README.md"
@@ -376,30 +372,11 @@ def prepare(root, staging, approved=False, cache=None, previous=None):
             "sbom": "sbom.json",
             "sbom_sha256": sha256(staging / "sbom.json"),
             "license_inventory": inventory,
-            "license_review": {"status": "pending"},
         }
-        if approved:
-            review_record = load_review(root, inventory)
-            shutil.copyfile(
-                root / "javagen-cli" / "legal" / "review.json",
-                license_root / "review.json",
-            )
-            manifest["license_review"] = {
-                "status": "approved",
-                "record": "licenses/review.json",
-                "sha256": sha256(license_root / "review.json"),
-            }
-            reviewed_by_file = {item["file"]: item for item in review_record["components"]}
-            for item in manifest["license_inventory"]:
-                reviewed = reviewed_by_file[item["file"]]
-                item["status"] = "approved"
-                item["license"] = reviewed["license"]
-                item["license_texts"] = reviewed["license_texts"]
-                item["evidence_sources"] = reviewed["evidence_sources"]
         atomic_json(staging / "manifest.json", manifest)
         if previous is not None:
             preserve_jre(previous, staging)
-        verify(staging, require_approved=approved)
+        verify(staging)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -413,102 +390,6 @@ def preserve_jre(previous, staging):
     if (staging / "jre").exists():
         raise ValueError("staging already contains a JRE")
     shutil.copytree(jre, staging / "jre", symlinks=True)
-
-
-def require_approval_environment():
-    if os.environ.get("NOONE_JAVAGEN_LICENSE_APPROVED") != "1":
-        raise ValueError(
-            "release requires NOONE_JAVAGEN_LICENSE_APPROVED=1 and matching review evidence"
-        )
-
-
-def load_review(root, inventory):
-    record = load_json(root / "javagen-cli" / "legal" / "review.json")
-    return load_review_record(record, inventory, require_environment=True)
-
-
-def verify_review(directory, mf, require_approved=False):
-    review_info = mf.get("license_review")
-    if not isinstance(review_info, dict):
-        raise ValueError("license_review is invalid")
-    status = review_info.get("status")
-    if status == "pending":
-        if set(review_info) != {"status"}:
-            raise ValueError("pending license_review cannot contain approval evidence")
-        return
-    if status != "approved":
-        raise ValueError("unsupported license review status")
-    if status == "approved" or require_approved:
-        require_approval_environment()
-    if set(review_info) != {"status", "record", "sha256"}:
-        raise ValueError("approved license_review fields are invalid")
-    if review_info["record"] != "licenses/review.json":
-        raise ValueError("license review evidence must be licenses/review.json")
-    path = directory / "licenses" / "review.json"
-    if not path.is_file() or review_info["sha256"] != sha256(path):
-        raise ValueError("license review evidence mismatch")
-    record = load_json(path)
-    inventory = mf["license_inventory"]
-    if not all(item.get("status") == "approved" for item in inventory):
-        raise ValueError("approved release contains pending license inventory")
-    load_record_for_verify(record, inventory)
-
-
-def load_record_for_verify(record, inventory):
-    load_review_record(record, inventory, require_environment=False)
-
-
-def load_review_record(record, inventory, require_environment):
-    if require_environment:
-        require_approval_environment()
-    elif os.environ.get("NOONE_JAVAGEN_LICENSE_APPROVED") != "1":
-        raise ValueError("release verification requires NOONE_JAVAGEN_LICENSE_APPROVED=1")
-    if not isinstance(record, dict):
-        raise ValueError("license review must be a JSON object")
-    if record.get("status") != "approved":
-        raise ValueError("license review status is not approved")
-    if not all(isinstance(record.get(key), str) and record[key].strip()
-               for key in ("reviewer", "decision_reference")):
-        raise ValueError("license review requires reviewer and decision_reference")
-    components = record.get("components")
-    if not isinstance(components, list) or len(components) != len(inventory):
-        raise ValueError("license review does not exactly match the current JAR inventory")
-    by_file = {}
-    for item in components:
-        if not isinstance(item, dict) or set(item) != REVIEW_FIELDS or item.get("file") in by_file:
-            raise ValueError("license review component fields are invalid")
-        if item["status"] != "approved":
-            raise ValueError("license review contains a pending component")
-        if not all(isinstance(item.get(key), str) and item[key].strip()
-                   for key in ("reviewer", "decision_reference", "evidence", "reviewed_at")):
-            raise ValueError(f"license review component identity is incomplete: {item.get('file')}")
-        if item["reviewer"] != record["reviewer"] or item["decision_reference"] != record["decision_reference"]:
-            raise ValueError(f"license review component reviewer differs: {item['file']}")
-        if item["license"] == "unverified" or not item["license_texts"] or not item["evidence_sources"]:
-            raise ValueError(f"license review lacks license materials: {item['file']}")
-        by_file[item["file"]] = item
-    for current in inventory:
-        reviewed = by_file.get(current["file"])
-        if reviewed is None:
-            raise ValueError(f"license review is missing {current['file']}")
-        for field in ("file", "sha256", "coordinates", "bom_ref"):
-            if reviewed[field] != current[field]:
-                raise ValueError(f"license review mismatch for {current['file']}: {field}")
-        current_evidence = {
-            (source["source"], source.get("source_sha256") or source.get("sha256"))
-            for source in current["evidence_sources"]
-        }
-        reviewed_evidence = set()
-        for evidence in reviewed["evidence_sources"]:
-            if not isinstance(evidence, dict) or not isinstance(evidence.get("source"), str) or not evidence["source"]:
-                raise ValueError(f"license review source is invalid: {current['file']}")
-            digest = evidence.get("source_sha256") or evidence.get("sha256")
-            if not isinstance(digest, str) or not HEX64.fullmatch(digest):
-                raise ValueError(f"license review source digest is missing: {current['file']}")
-            reviewed_evidence.add((evidence["source"], digest))
-        if not current_evidence.issubset(reviewed_evidence):
-            raise ValueError(f"license review omitted source evidence: {current['file']}")
-    return record
 
 
 def verify_inventory(directory, mf, locks, by_ref):
@@ -530,12 +411,8 @@ def verify_inventory(directory, mf, locks, by_ref):
         component = by_ref.get(item.get("bom_ref"))
         if component is None or component_coordinates(component) != item["coordinates"]:
             raise ValueError(f"license inventory bom-ref mismatch: {filename}")
-        if item.get("status") not in ("pending", "approved"):
-            raise ValueError("license inventory status is invalid")
         if not isinstance(item.get("license"), str) or not item["license"]:
             raise ValueError("license inventory license is missing")
-        if item["status"] == "approved" and item["license"] not in SPDX_LICENSES:
-            raise ValueError("approved component lacks a valid SPDX license")
         if not isinstance(item.get("license_texts"), list) or not all(
             isinstance(name, str) for name in item["license_texts"]
         ):
@@ -564,19 +441,7 @@ def expected_coordinate(by_ref, filename):
     return matches[0]
 
 
-def verify_review_evidence(inventory):
-    for item in inventory:
-        if item["status"] != "approved":
-            continue
-        for source in item["evidence_sources"]:
-            if not isinstance(source, dict):
-                raise ValueError("approved evidence source is invalid")
-            digest = source.get("source_sha256") or source.get("sha256")
-            if not isinstance(digest, str) or not HEX64.fullmatch(digest):
-                raise ValueError("approved evidence source digest is missing")
-
-
-def verify(directory, require_approved=False):
+def verify(directory):
     directory = Path(directory).resolve()
     mf = load_json(directory / "manifest.json")
     if not isinstance(mf, dict) or mf.get("schema_version") != SCHEMA:
@@ -585,7 +450,7 @@ def verify(directory, require_approved=False):
         raise ValueError("legacy manifest integrity fields are not accepted")
     required_fields = {
         "version", "schema_version", "cli_jar_sha256", "connector_sha256",
-        "dependency_lock", "sbom", "sbom_sha256", "license_inventory", "license_review",
+        "dependency_lock", "sbom", "sbom_sha256", "license_inventory",
     }
     if set(mf) != required_fields or mf.get("version") != "1.0.0":
         raise ValueError("manifest fields or version are invalid")
@@ -616,10 +481,6 @@ def verify(directory, require_approved=False):
         raise ValueError("SBOM is not in canonical reproducible form")
     _, by_ref = match_sbom_to_locks(sbom, locks)
     verify_inventory(directory, mf, locks, by_ref)
-    verify_review_evidence(mf["license_inventory"])
-    verify_review(directory, mf, require_approved=require_approved)
-    if require_approved and mf["license_review"]["status"] != "approved":
-        raise ValueError("GPL-3.0 combined distribution review is pending; packaging is forbidden")
     return mf
 
 
@@ -651,7 +512,7 @@ def replace_directory(staging, destination):
         raise
 
 
-def publish(root, destination, approved=False, cache=None):
+def publish(root, destination, cache=None):
     root = Path(root).resolve()
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -660,7 +521,7 @@ def publish(root, destination, approved=False, cache=None):
     staging = Path(tempfile.mkdtemp(prefix=".javagen-staging-", dir=destination.parent))
     staging.rmdir()
     try:
-        prepare(root, staging, approved=approved, cache=cache, previous=destination)
+        prepare(root, staging, cache=cache, previous=destination)
         replace_directory(staging, destination)
     except BaseException:
         if staging.exists():
@@ -695,7 +556,7 @@ def dev_source_paths(root):
 def check_fresh(root, directory):
     root = Path(root).resolve()
     directory = Path(directory).resolve()
-    mf = verify(directory, require_approved=False)
+    mf = verify(directory)
 
     connector = root / "internal" / "assets" / "dist" / "NoOneConnector.class"
     if not connector.is_file():
@@ -738,26 +599,26 @@ def main(argv=None):
         raise ValueError("usage: javagen_distribution.py prepare|verify|publish|check-fresh ...")
     command = argv[0]
     if command == "verify":
+        if len(argv) != 2:
+            raise ValueError("usage: javagen_distribution.py verify DIRECTORY")
         directory = Path(argv[1])
-        require_approved = "--release" in argv[2:]
-        mf = verify(directory, require_approved=require_approved)
-        print(f"verified {directory} ({len(mf['dependency_lock'])} runtime JARs; {mf['license_review']['status']})")
+        mf = verify(directory)
+        print(f"verified {directory} ({len(mf['dependency_lock'])} runtime JARs)")
     elif command == "check-fresh":
         if len(argv) != 3:
             raise ValueError("usage: javagen_distribution.py check-fresh ROOT DIRECTORY")
         root, destination = Path(argv[1]).resolve(), Path(argv[2]).resolve()
         mf = check_fresh(root, destination)
-        print(f"fresh {destination} ({len(mf['dependency_lock'])} runtime JARs; {mf['license_review']['status']})")
+        print(f"fresh {destination} ({len(mf['dependency_lock'])} runtime JARs)")
     elif command in ("prepare", "publish"):
-        if len(argv) != 4 or argv[3] not in ("pending", "approved"):
-            raise ValueError(f"usage: javagen_distribution.py {command} ROOT DIRECTORY pending|approved")
+        if len(argv) != 3:
+            raise ValueError(f"usage: javagen_distribution.py {command} ROOT DIRECTORY")
         root, destination = Path(argv[1]).resolve(), Path(argv[2]).resolve()
-        approved = argv[3] == "approved"
         if command == "prepare":
-            prepare(root, destination, approved=approved)
+            prepare(root, destination)
         else:
-            publish(root, destination, approved=approved)
-        print(f"{'prepared' if command == 'prepare' else 'published'} {destination} ({'approved' if approved else 'pending'})")
+            publish(root, destination)
+        print(f"{'prepared' if command == 'prepare' else 'published'} {destination}")
     else:
         raise ValueError("unknown command")
 

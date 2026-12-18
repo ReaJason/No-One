@@ -74,7 +74,7 @@ check_java_available() {
 if ! python3 -I "$ROOT/scripts/javagen_distribution.py" check-fresh "$ROOT" "$OUT_DIR" >/dev/null 2>&1; then
   echo "==> build/javagen 缺失或已过期，正在同步开发态 JavaGen 运行时..."
   (cd "$ROOT/javagen-cli" && ./gradlew stageDist --console=plain)
-  python3 -I "$ROOT/scripts/javagen_distribution.py" publish "$ROOT" "$OUT_DIR" pending
+  python3 -I "$ROOT/scripts/javagen_distribution.py" publish "$ROOT" "$OUT_DIR"
   python3 -I "$ROOT/scripts/javagen_distribution.py" check-fresh "$ROOT" "$OUT_DIR" >/dev/null
 fi
 

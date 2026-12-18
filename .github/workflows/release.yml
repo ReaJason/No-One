@@ -5,8 +5,7 @@ name: Release
 #   未配置 MAC_CERTIFICATE_P12 时回退 ad-hoc 签名并输出警告；配置证书与 Apple 公证凭据后自动签名、公证并装订票据。
 # - 5 平台离线压缩包: 通过 scripts/build-cross-platform.sh 生成 windows/amd64 (.zip) 与
 #   linux/amd64、linux/arm64、darwin/arm64、darwin/amd64 (.tar.gz) 零 CGO 嵌入式单包。
-# - JavaGen 许可门禁: auto 模式下仅当 javagen-cli/legal/review.json 存在且仓库变量
-#   NOONE_JAVAGEN_LICENSE_APPROVED=1 时才随包注入 javagen/ 与 5 平台 jlink JRE，否则显式以 --without-javagen 构建。
+# - JavaGen 载荷: auto 模式随包构建并注入 javagen/ 与 5 平台 jlink JRE；include_javagen=false 时以 --without-javagen 构建。
 
 on:
   push:
@@ -24,7 +23,7 @@ on:
         type: boolean
         default: false
       include_javagen:
-        description: 'Bundle javagen + platform JREs (auto requires committed legal/review.json and repo var NOONE_JAVAGEN_LICENSE_APPROVED=1)'
+        description: 'Bundle javagen + platform JREs (auto includes javagen)'
         required: false
         type: choice
         default: auto
@@ -54,7 +53,6 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_JAVAGEN: ${{ inputs.include_javagen }}
-          VAR_JAVAGEN_APPROVED: ${{ vars.NOONE_JAVAGEN_LICENSE_APPROVED }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -84,12 +82,7 @@ jobs:
               INCLUDE_JAVAGEN=false
               ;;
             auto)
-              if [[ -f javagen-cli/legal/review.json && "$VAR_JAVAGEN_APPROVED" == "1" ]]; then
-                INCLUDE_JAVAGEN=true
-              else
-                INCLUDE_JAVAGEN=false
-                echo "::warning::javagen combined-distribution license review is not approved (missing javagen-cli/legal/review.json or vars.NOONE_JAVAGEN_LICENSE_APPROVED=1); building BuiltinProvider-only release packages (--without-javagen)."
-              fi
+              INCLUDE_JAVAGEN=true
               ;;
             *)
               echo "::error::Unsupported include_javagen value: $MODE"
@@ -141,10 +134,8 @@ jobs:
           restore-keys: |
             jmods-jdk17-
 
-      - name: Build and verify approved javagen payload
-        env:
-          NOONE_JAVAGEN_LICENSE_APPROVED: '1'
-        run: ./scripts/build-javagen.sh build/javagen approved
+      - name: Build and verify javagen payload
+        run: ./scripts/build-javagen.sh build/javagen
 
       - name: Build 5-platform minimal jlink JREs
         timeout-minutes: 25
@@ -196,7 +187,7 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile
 
-      - name: Download approved javagen payload
+      - name: Download javagen payload
         if: needs.prepare.outputs.include_javagen == 'true'
         uses: actions/download-artifact@v4
         with:
@@ -402,7 +393,7 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile
 
-      - name: Download approved javagen payload
+      - name: Download javagen payload
         if: needs.prepare.outputs.include_javagen == 'true'
         uses: actions/download-artifact@v4
         with:

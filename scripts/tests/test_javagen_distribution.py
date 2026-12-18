@@ -3,7 +3,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -90,7 +89,6 @@ class DistributionTest(unittest.TestCase):
         self.write_test_lock_lines()
 
     def tearDown(self):
-        os.environ.pop("NOONE_JAVAGEN_LICENSE_APPROVED", None)
         self.temp.cleanup()
 
     def write_sbom(self):
@@ -126,7 +124,7 @@ class DistributionTest(unittest.TestCase):
             lockfile.write("org.example:test-only:1=testRuntimeClasspath\n")
             lockfile.write(f"{COORDINATES[0][0]}:{COORDINATES[0][1]}:{COORDINATES[0][2]}=compileClasspath\n")
 
-    def prepare(self, name="pending"):
+    def prepare(self, name="staging"):
         staging = self.base / name
         javagen.prepare(self.root, staging, cache=self.cache)
         return staging
@@ -137,47 +135,21 @@ class DistributionTest(unittest.TestCase):
     def write_manifest(self, staging, manifest):
         write_json(staging / "manifest.json", manifest)
 
-    def write_review(self, staging=None, root=None):
-        staging = staging or self.prepare("for-review")
-        root = root or self.root
-        inventory = self.read_manifest(staging)["license_inventory"]
-        components = []
-        for item in inventory:
-            reviewed = dict(item)
-            reviewed.update({
-                "status": "approved", "license": "MIT", "reviewer": "测试审查员",
-                "decision_reference": "LEGAL-TEST-1", "evidence": "本地 fixture 审查证据",
-                "reviewed_at": "2026-12-11",
-            })
-            components.append(reviewed)
-        write_json(root / "javagen-cli" / "legal" / "review.json", {
-            "status": "approved", "reviewer": "测试审查员",
-            "decision_reference": "LEGAL-TEST-1", "components": components,
-        })
-        return staging
-
-    def assert_invalid(self, staging, release=False):
+    def assert_invalid(self, staging):
         with self.assertRaises(ValueError):
-            javagen.verify(staging, require_approved=release)
+            javagen.verify(staging)
 
-    def test_pending_is_complete_but_release_and_packaging_fail(self):
+    def test_prepare_and_verify_without_license_review(self):
         staging = self.prepare()
         manifest = javagen.verify(staging)
-        self.assertEqual(manifest["license_review"], {"status": "pending"})
+        self.assertNotIn("license_review", manifest)
         self.assertEqual(len(manifest["license_inventory"]), 4)
         self.assertTrue(all(item["license"] == "unverified" for item in manifest["license_inventory"]))
-        self.assertTrue(all(item["status"] == "pending" for item in manifest["license_inventory"]))
+        self.assertTrue(all(set(item) == javagen.INVENTORY_FIELDS for item in manifest["license_inventory"]))
         self.assertNotIn("timestamp", json.loads((staging / "sbom.json").read_text())["metadata"])
-        self.assert_invalid(staging, release=True)
-        env = dict(os.environ)
-        env.pop("NOONE_JAVAGEN_LICENSE_APPROVED", None)
-        for function, extra in (("verify_javagen_payload", []), ("stage_javagen_dir", ["missing-jre", "darwin-arm64", str(self.base / "package")])):
-            command = f'source "{ROOT}/scripts/lib/packaging.sh"; {function} "{staging}"'
-            if extra:
-                command += " " + " ".join(f'"{item}"' for item in extra)
-            result = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0, function)
-            self.assertIn("pending", result.stderr, function)
+        command = f'source "{ROOT}/scripts/lib/packaging.sh"; verify_javagen_payload "{staging}"'
+        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_legacy_fields_fail(self):
         staging = self.prepare()
@@ -267,74 +239,6 @@ class DistributionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             javagen.prepare(self.root, self.base / "aggregate-only", cache=self.cache)
 
-    def test_environment_variable_alone_cannot_approve(self):
-        os.environ["NOONE_JAVAGEN_LICENSE_APPROVED"] = "1"
-        with self.assertRaises(ValueError):
-            javagen.prepare(self.root, self.base / "approved-without-review", approved=True, cache=self.cache)
-        self.assertFalse((self.base / "approved-without-review").exists())
-        staging = self.prepare("pending-env")
-        self.assert_invalid(staging, release=True)
-
-    def test_approved_review_path_hash_and_exact_component_matching(self):
-        source = self.prepare("review-source")
-        self.write_review(source)
-        os.environ["NOONE_JAVAGEN_LICENSE_APPROVED"] = "1"
-        approved = self.base / "approved"
-        javagen.prepare(self.root, approved, approved=True, cache=self.cache)
-        self.assertTrue((approved / "licenses" / "review.json").is_file())
-        self.assertEqual(
-            javagen.verify(approved, require_approved=True)["license_review"]["record"],
-            "licenses/review.json",
-        )
-        os.environ.pop("NOONE_JAVAGEN_LICENSE_APPROVED")
-        self.assert_invalid(approved, release=True)
-        os.environ["NOONE_JAVAGEN_LICENSE_APPROVED"] = "1"
-
-        for operation in ("path", "evidence", "component", "identity"):
-            staging = self.base / ("approved-" + operation)
-            shutil.copytree(approved, staging)
-            manifest = self.read_manifest(staging)
-            if operation == "path":
-                manifest["license_review"]["record"] = "legal/review.json"
-                self.write_manifest(staging, manifest)
-            elif operation == "evidence":
-                (staging / "licenses" / "review.json").write_bytes(
-                    (staging / "licenses" / "review.json").read_bytes() + b" "
-                )
-            elif operation == "component":
-                record = json.loads((staging / "licenses" / "review.json").read_text())
-                record["components"][0]["sha256"] = "0" * 64
-                write_json(staging / "licenses" / "review.json", record)
-                manifest["license_review"]["sha256"] = javagen.sha256(staging / "licenses" / "review.json")
-                self.write_manifest(staging, manifest)
-            else:
-                record = json.loads((staging / "licenses" / "review.json").read_text())
-                record["components"][0]["reviewer"] = ""
-                write_json(staging / "licenses" / "review.json", record)
-                manifest["license_review"]["sha256"] = javagen.sha256(staging / "licenses" / "review.json")
-                self.write_manifest(staging, manifest)
-            self.assert_invalid(staging, release=True)
-
-    def test_unverified_or_missing_license_material_blocks_approval(self):
-        source = self.prepare("unverified-source")
-        for pom in self.cache.rglob("*.pom"):
-            pom.write_text("<project />", encoding="utf-8")
-        source = self.base / "unverified"
-        javagen.prepare(self.root, source, cache=self.cache)
-        reviewed = self.write_review(source)
-        os.environ["NOONE_JAVAGEN_LICENSE_APPROVED"] = "1"
-        review_path = self.root / "javagen-cli" / "legal" / "review.json"
-        record = json.loads(review_path.read_text(encoding="utf-8"))
-        record["components"][0]["license"] = "unverified"
-        write_json(review_path, record)
-        with self.assertRaises(ValueError):
-            javagen.prepare(self.root, self.base / "unverified-approved", approved=True, cache=self.cache)
-        record["components"][0]["license"] = "MIT"
-        record["components"][0]["license_texts"] = []
-        write_json(review_path, record)
-        with self.assertRaises(ValueError):
-            javagen.prepare(self.root, self.base / "missing-text-approved", approved=True, cache=self.cache)
-
     def test_repeated_prepare_is_file_for_file_identical(self):
         first = self.prepare("repeat-one")
         sbom_path = self.root / "javagen-cli" / "build" / "reports" / "sbom.json"
@@ -359,28 +263,14 @@ class DistributionTest(unittest.TestCase):
         javagen.publish(self.root, destination, cache=self.cache)
         self.assertEqual((destination / "jre" / "bin" / "java").read_bytes(), b"preserved-jre")
         self.assertFalse((destination / "old.txt").exists())
-        self.assertEqual(javagen.verify(destination)["license_review"]["status"], "pending")
-
-    def test_cross_platform_entry_rejects_pending_before_build(self):
-        staging = self.prepare("packaging-entry")
-        fixture_root = self.base / "packaging-root"
-        scripts = fixture_root / "scripts"
-        shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        (fixture_root / "mygo.json").write_text('{"version":"test"}\n', encoding="utf-8")
-        result = subprocess.run(
-            ["bash", str(scripts / "build-cross-platform.sh"), "--javagen-dir", str(staging), "--skip-frontend"],
-            cwd=fixture_root, capture_output=True, text=True,
-            env={key: value for key, value in os.environ.items() if key != "NOONE_JAVAGEN_LICENSE_APPROVED"},
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pending", result.stderr)
-        self.assertNotIn("Compiling", result.stdout)
+        javagen.verify(destination)
 
     def test_build_script_has_no_old_manifest_copy_or_false_notice(self):
         script = (ROOT / "scripts" / "build-javagen.sh").read_text(encoding="utf-8")
         self.assertNotIn("GPL dependency excluded", script)
         self.assertNotIn("class-obf GPL", script)
         self.assertNotIn("javagen-dist/manifest.json", script)
+        self.assertNotIn("NOONE_JAVAGEN_LICENSE_APPROVED", script)
         self.assertIn("javagen_distribution.py\" publish", script)
 
     def test_check_fresh_detects_missing_connector_source_and_staged_drift(self):

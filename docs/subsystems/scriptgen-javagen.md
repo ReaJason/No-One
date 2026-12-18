@@ -80,7 +80,7 @@ WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法�
 ## 约束与失败行为
 
 1. **单一协议源**：`internal/assets/dist/NoOneConnector.class`（由 `./scripts/build-assets.sh` 编译 `connectors/java/NoOneConnector.java` 产出，Java 1.5 / major 49.0 单类）是唯一内置来源。CLI 构建期将其打入 `META-INF/noone/NoOneConnector.class` 与 `connector.sha256`，用于分发完整性校验；生成适配器不接收或嵌入核心字节码，运行时由 Go 控制面读取同一事实源、重写随机类名并下发，端点校验原始 SHA-256 后装载。
-2. **上游依赖全量保留与许可证门槛**：`memshell-party-core`、对应 `server` 与 `packer` 模块及其全部直接/传递依赖（含 `class-obf`、Byte Buddy、ASM）按原始 JAR 保留在独立 `lib/*.jar` classpath 中，禁止精简 fat JAR、排除依赖或删改字节码。`jlink` 仅用于裁剪平台 JRE 模块。`manifest.json`、`sbom.json` 与 `licenses/` 随构建生成；许可证审查状态为 `pending` 时仅允许本地调试产物，发布打包拒绝。
+2. **上游依赖全量保留与许可证清单**：`memshell-party-core`、对应 `server` 与 `packer` 模块及其全部直接/传递依赖（含 `class-obf`、Byte Buddy、ASM）按原始 JAR 保留在独立 `lib/*.jar` classpath 中，禁止精简 fat JAR、排除依赖或删改字节码。`jlink` 仅用于裁剪平台 JRE 模块。`manifest.json`、`sbom.json` 与 `licenses/` 随构建生成；`manifest.json` 的 `license_inventory` 记录每个 JAR 的坐标、SHA-256、SBOM bom-ref、许可证声明与内嵌许可证文本，打包前校验 JAR 哈希、SBOM 与清单的一致性。
 3. **完整明文输出**：`psk_hex` 通过 `stdin` JSON 传入子进程；生成结果 `Content` 与异常 `stderr` 直接保留原始完整内容，不执行占位符脱敏。
 4. **严格拒绝语义**：不支持的容器/组件/JDK/Packer/载体/编码/规则组合在启动生成器前直接失败，不回退到相近组件或截取第一条规则；生成失败不替换旧产物、不改写站点生效配置与密钥。
 5. **适配器字节码版本**：`compileJava` 后将 `NoOneAdapterBase.class` 重写为 Java 6 / major 50，并禁用该任务输出缓存；WebFlux 与 Netty 基类及其桥接器保持 major 52。按需下发的 Connector 与 `NoOneMuxEngine` 保持 major 49，Servlet 与 Jakarta Servlet 桥接器保持 major 50。每个动态桥接产物必须恰好包含一个顶层 `.class`，禁止 `$` 附属类。

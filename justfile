@@ -50,7 +50,7 @@ frontend-build:
 build-assets:
     ./scripts/build-assets.sh
 
-# 构建并校验 JavaGen 分发产物（参数：[输出目录] [pending|approved]）
+# 构建并校验 JavaGen 分发产物（参数：[输出目录]）
 [group('build')]
 build-javagen *args:
     ./scripts/build-javagen.sh "$@"

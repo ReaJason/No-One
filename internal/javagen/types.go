@@ -25,9 +25,6 @@ type Manifest struct {
 	JarSHA256       string            `json:"cli_jar_sha256"`
 	ConnectorSHA256 string            `json:"connector_sha256"`
 	LibsSHA256      map[string]string `json:"dependency_lock"`
-	LicenseReview   struct {
-		Status string `json:"status"`
-	} `json:"license_review"`
 }
 
 // TrafficMatch configures the O(1) HTTP traffic gate on the generated Java adapter.

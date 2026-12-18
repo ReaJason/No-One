@@ -127,7 +127,7 @@ jobs:
             -run '^Test(JavaSingleClassAndBytecodeVersions|DistSourceParityAndZeroExternalNodeDeps|CompiledAndScriptAssetsMatchSourceManifest)$'
 
   javagen-stage:
-    name: stage pending javagen & host JRE
+    name: stage javagen & host JRE
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -152,11 +152,11 @@ jobs:
         with:
           cache-disabled: true
 
-      - name: Stage pending javagen payload and host JRE
+      - name: Stage javagen payload and host JRE
         timeout-minutes: 20
         run: |
           for attempt in 1 2 3 4; do
-            if ./scripts/build-javagen.sh build/javagen pending; then
+            if ./scripts/build-javagen.sh build/javagen; then
               break
             fi
             if [ "$attempt" -eq 4 ]; then
