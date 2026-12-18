@@ -165,6 +165,9 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   invalid_endpoint: 'invalid_config',
   invalid_headers: 'invalid_config',
   invalid_input: 'invalid_config',
+  invalid_ip: 'invalid_config',
+  invalid_ports: 'invalid_config',
+  port_scan_failed: 'plugin_error',
   conflict: 'invalid_config',
   already_running: 'invalid_config',
   idempotency_conflict: 'invalid_config',
@@ -954,6 +957,57 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
       title: '高级 Java 生成器不可用',
       summary: '未检测到可用的本地高级 Java 生成器运行环境。',
       nextSteps: ['切换为「内置模板」模式，或检查本地 JRE/javagen 组件完整性。'],
+    },
+  },
+  invalid_ip: {
+    en: {
+      title: 'Invalid Scan Target',
+      summary: 'The target IP address or hostname is empty or malformed.',
+      nextSteps: [
+        'Enter a valid IPv4, IPv6, or hostname without protocol prefix or path (for example 127.0.0.1 or 10.0.0.12).',
+      ],
+    },
+    zh: {
+      title: '目标地址无效',
+      summary: '扫描目标 IP 或主机名为空或格式不正确。',
+      nextSteps: [
+        '请输入合法的 IPv4、IPv6 或主机名，勿包含协议前缀或路径（例如 127.0.0.1 或 10.0.0.12）。',
+      ],
+    },
+  },
+  invalid_ports: {
+    en: {
+      title: 'Invalid Port Expression',
+      summary:
+        'The port list contains invalid syntax, out-of-range numbers, or exceeds the 1024-port limit.',
+      nextSteps: [
+        'Use comma-separated ports or ascending ranges between 1 and 65535 (for example 22, 80, 8000-8010) within 1024 unique ports.',
+      ],
+    },
+    zh: {
+      title: '端口表达式无效',
+      summary: '端口列表中存在非法字符、越界端口号，或去重后超过 1024 个端口上限。',
+      nextSteps: [
+        '请使用逗号分隔的端口或升序区间（1-65535，例如 22, 80, 8000-8010），且总端口数不超过 1024。',
+      ],
+    },
+  },
+  port_scan_failed: {
+    en: {
+      title: 'Risk Port Scan Failed',
+      summary: 'The remote site could not complete the TCP port probe.',
+      nextSteps: [
+        'Verify the target host is reachable from the site and retry with fewer ports or lower concurrency.',
+        'Check whether host firewall rules or runtime execution limits interrupted the probe.',
+      ],
+    },
+    zh: {
+      title: '风险端口检测失败',
+      summary: '受管站点未能完成本次 TCP 端口探测。',
+      nextSteps: [
+        '确认目标主机可从该站点网络连通，并尝试缩小端口范围或降低并发数后重试。',
+        '检查目标防火墙策略或运行时单次执行上限是否中断了探测任务。',
+      ],
     },
   },
 };

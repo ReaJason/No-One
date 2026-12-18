@@ -10,7 +10,9 @@ import {
   estimateEtaSeconds,
   formatChunkSize,
   formatEta,
+  formatTransferDuration,
   formatTransferSpeed,
+  isDefaultTransferSettings,
   normalizeTransferSettings,
 } from './transferSettings.ts';
 
@@ -90,4 +92,16 @@ test('formats chunk sizes, speeds, and ETA cleanly', () => {
   assert.equal(estimateEtaSeconds(5120, 5120, 1024), null);
   assert.equal(formatEta(45), '45s');
   assert.equal(formatEta(125), '2m 5s');
+  assert.equal(formatTransferDuration('2026-12-18T03:25:01Z', '2026-12-18T03:26:12Z'), '1m 11s');
+  assert.equal(
+    formatTransferDuration('2026-12-18T03:25:01.000Z', '2026-12-18T03:25:01.400Z'),
+    '<1s'
+  );
+  assert.equal(formatTransferDuration('2026-12-18T03:26:12Z', '2026-12-18T03:25:01Z'), null);
+  assert.equal(formatTransferDuration(undefined, '2026-12-18T03:26:12Z'), null);
+  assert.equal(isDefaultTransferSettings(DEFAULT_TRANSFER_SETTINGS), true);
+  assert.equal(
+    isDefaultTransferSettings({ ...DEFAULT_TRANSFER_SETTINGS, chunkSizeKiB: 512 }),
+    false
+  );
 });

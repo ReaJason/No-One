@@ -131,6 +131,31 @@ export function estimateEtaSeconds(
   return Math.max(1, Math.ceil((totalBytes - transferredBytes) / speedBytesPerSec));
 }
 
+export function isDefaultTransferSettings(settings: FileTransferSettings): boolean {
+  const norm = normalizeTransferSettings(settings);
+  return (
+    norm.chunkSizeKiB === DEFAULT_TRANSFER_SETTINGS.chunkSizeKiB &&
+    norm.chunkMaxRetries === DEFAULT_TRANSFER_SETTINGS.chunkMaxRetries &&
+    norm.verifyChecksum === DEFAULT_TRANSFER_SETTINGS.verifyChecksum &&
+    norm.checksumAlgorithm === DEFAULT_TRANSFER_SETTINGS.checksumAlgorithm &&
+    norm.createParents === DEFAULT_TRANSFER_SETTINGS.createParents &&
+    norm.autoSaveBrowserDownloads === DEFAULT_TRANSFER_SETTINGS.autoSaveBrowserDownloads
+  );
+}
+
+export function formatTransferDuration(
+  startedAt?: string | null,
+  finishedAt?: string | null
+): string | null {
+  if (!startedAt || !finishedAt) return null;
+  const startMs = Date.parse(startedAt);
+  const endMs = Date.parse(finishedAt);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
+  const elapsedSec = (endMs - startMs) / 1000;
+  if (elapsedSec < 1) return '<1s';
+  return formatEta(elapsedSec);
+}
+
 export function formatEta(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '<1s';
   if (seconds < 60) return `${Math.ceil(seconds)}s`;

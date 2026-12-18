@@ -453,15 +453,22 @@ export function attachSidebarHighlight(
   container.addEventListener('click', onClickCapture, { capture: true, passive: true });
   container.addEventListener('scroll', updateScrollFade, { passive: true });
 
-  // Observe active-attribute changes and subtree insertions/removals (e.g. group expand/collapse)
+  // Observe active-attribute changes and subtree insertions/removals (e.g. group expand/collapse).
+  // Coalesce into rAF so DOM reads do not force a synchronous layout during React's commit microtask.
+  let mutationRaf = 0;
   const mutationObserver = new MutationObserver(() => {
-    updateScrollFade();
-    const active = getActiveRow();
-    // If React committed a new active item, clear preview if it matches
-    if (state.preview && state.preview === active) {
-      state.preview = null;
-    }
-    sync(true);
+    if (mutationRaf) return;
+    mutationRaf = requestAnimationFrame(() => {
+      mutationRaf = 0;
+      if (state.destroyed) return;
+      updateScrollFade();
+      const active = getActiveRow();
+      // If React committed a new active item, clear preview if it matches
+      if (state.preview && state.preview === active) {
+        state.preview = null;
+      }
+      sync(true);
+    });
   });
   mutationObserver.observe(container, {
     subtree: true,
@@ -507,6 +514,10 @@ export function attachSidebarHighlight(
     sync,
     destroy() {
       state.destroyed = true;
+      if (mutationRaf) {
+        cancelAnimationFrame(mutationRaf);
+        mutationRaf = 0;
+      }
       stopSpring();
       document.removeEventListener('pointerdown', onDocDown, true);
       document.removeEventListener('mousedown', onDocDown, true);

@@ -1,0 +1,140 @@
+import type { CmdExecResponse } from '@/types';
+
+export interface ExportableTerminalEntry {
+  cmd: string;
+  cwdBefore: string;
+  cwdAfter?: string;
+  timestamp: string;
+  response?: CmdExecResponse;
+  error?: string;
+  aborted?: boolean;
+}
+
+const ENCODING_LABELS = {
+  'utf-8': 'UTF-8',
+  gbk: 'GBK',
+  gb18030: 'GB18030',
+  big5: 'Big5',
+  shift_jis: 'Shift_JIS',
+  'euc-kr': 'EUC-KR',
+  'utf-16le': 'UTF-16LE',
+  'utf-16be': 'UTF-16BE',
+  'windows-1252': 'Windows-1252',
+  'windows-1251': 'Windows-1251',
+  'windows-1250': 'Windows-1250',
+  ibm850: 'CP850',
+  ibm866: 'CP866',
+  ibm437: 'CP437',
+} satisfies Record<string, string>;
+
+const BACKEND_LABELS = {
+  processbuilder: 'Java ProcessBuilder',
+  runtime_exec: 'Java Runtime.exec',
+  proc_open: 'PHP proc_open',
+  popen: 'PHP popen',
+  exec: 'PHP exec',
+  shell_exec: 'PHP shell_exec',
+  passthru: 'PHP passthru',
+  system: 'PHP system',
+  child_process: 'Node.js child_process',
+  process_start: '.NET Process.Start',
+} satisfies Record<string, string>;
+
+export function formatEncodingLabel(enc?: string): string {
+  if (!enc) return '';
+  const key = enc.toLowerCase();
+  return key in ENCODING_LABELS
+    ? ENCODING_LABELS[key as keyof typeof ENCODING_LABELS]
+    : enc.toUpperCase();
+}
+
+export function formatBackendLabel(backend?: string): string {
+  if (!backend) return '';
+  const key = backend.trim().toLowerCase();
+  return key in BACKEND_LABELS ? BACKEND_LABELS[key as keyof typeof BACKEND_LABELS] : backend;
+}
+
+export function formatTranscriptExport(entries: ExportableTerminalEntry[]): string {
+  return entries
+    .map((e) => {
+      const cwdPart =
+        e.cwdAfter && e.cwdAfter !== e.cwdBefore
+          ? `${e.cwdBefore || '~'} -> ${e.cwdAfter}`
+          : e.cwdBefore || '~';
+      const metaParts: string[] = [];
+      if (e.aborted) {
+        metaParts.push('status=aborted');
+      } else if (e.error) {
+        metaParts.push('status=error');
+      } else if (e.response) {
+        metaParts.push(e.response.timed_out ? 'status=timeout' : `exit=${e.response.exit_code}`);
+        metaParts.push(`duration=${e.response.duration_ms}ms`);
+        if (e.response.backend) metaParts.push(`backend=${e.response.backend}`);
+        if (e.response.encoding)
+          metaParts.push(`encoding=${formatEncodingLabel(e.response.encoding)}`);
+        if (e.response.truncated) metaParts.push('truncated=true');
+      }
+      const metaSuffix = metaParts.length > 0 ? `  # ${metaParts.join(' | ')}` : '';
+      const header = `[${e.timestamp}] ${cwdPart} $ ${e.cmd}${metaSuffix}`;
+      if (e.aborted) return `${header}\nABORTED: ${e.error || 'cancelled locally'}`;
+      if (e.error) return `${header}\nERROR: ${e.error}`;
+      const sections: string[] = [];
+      if (e.response?.stdout) sections.push(e.response.stdout.replace(/\n$/, ''));
+      if (e.response?.stderr) sections.push(`[stderr]\n${e.response.stderr.replace(/\n$/, '')}`);
+      if (e.response?.truncated) sections.push('[truncated at safety cap]');
+      return sections.length > 0 ? `${header}\n${sections.join('\n')}` : header;
+    })
+    .join('\n\n');
+}
+
+export function stepHistoryUp(
+  history: string[],
+  currentIdx: number,
+  currentInput: string,
+  savedDraft: string
+): { nextIdx: number; nextInput: string; nextDraft: string } | null {
+  if (history.length === 0) return null;
+  if (currentIdx < 0) {
+    const nextIdx = history.length - 1;
+    return {
+      nextIdx,
+      nextInput: history[nextIdx] || '',
+      nextDraft: currentInput,
+    };
+  }
+  const nextIdx = Math.max(0, currentIdx - 1);
+  return {
+    nextIdx,
+    nextInput: history[nextIdx] || '',
+    nextDraft: savedDraft,
+  };
+}
+
+export function stepHistoryDown(
+  history: string[],
+  currentIdx: number,
+  savedDraft: string
+): { nextIdx: number; nextInput: string } | null {
+  if (currentIdx < 0) return null;
+  if (currentIdx >= history.length - 1) {
+    return {
+      nextIdx: -1,
+      nextInput: savedDraft,
+    };
+  }
+  const nextIdx = currentIdx + 1;
+  return {
+    nextIdx,
+    nextInput: history[nextIdx] || '',
+  };
+}
+
+export function isCursorOnFirstLine(value: string, selectionStart: number | null): boolean {
+  if (selectionStart === null) return true;
+  return !value.slice(0, selectionStart).includes('\n');
+}
+
+export function isCursorOnLastLine(value: string, selectionEnd: number | null): boolean {
+  if (selectionEnd === null) return true;
+  return !value.slice(selectionEnd).includes('\n');
+}
