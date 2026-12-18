@@ -295,6 +295,8 @@ export const FileTransfersView: React.FC<Props> = ({
   const [deletingSelected, setDeletingSelected] = useState(false);
   const [clearFinishedConfirmOpen, setClearFinishedConfirmOpen] = useState(false);
   const [clearingFinished, setClearingFinished] = useState(false);
+  const [retryingTaskIds, setRetryingTaskIds] = useState<Set<string>>(() => new Set());
+  const retryingTaskIdsRef = useRef<Set<string>>(new Set());
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const showRefreshSpin = useDelayedLoading(transfers.loading);
@@ -530,14 +532,30 @@ export const FileTransfersView: React.FC<Props> = ({
     });
   }
 
+  async function handleRetrySingleTask(taskId: string, useCurrentSettings = true, restart = false) {
+    if (!readyForTransfers || retryingTaskIdsRef.current.has(taskId)) return;
+    retryingTaskIdsRef.current.add(taskId);
+    setRetryingTaskIds(new Set(retryingTaskIdsRef.current));
+    try {
+      await transfers.retryTask(taskId, useCurrentSettings, restart);
+    } finally {
+      retryingTaskIdsRef.current.delete(taskId);
+      setRetryingTaskIds(new Set(retryingTaskIdsRef.current));
+    }
+  }
+
   async function handleRetryAllFailed() {
     if (!readyForTransfers || retryableFailedTasks.length === 0 || retryingFailedBatch) return;
     setRetryingFailedBatch(true);
     try {
+      let succeededCount = 0;
       for (const task of retryableFailedTasks) {
-        await transfers.retryTask(task.id, true, false);
+        const ok = await transfers.retryTask(task.id, true, false);
+        if (ok) succeededCount++;
       }
-      pushToast(t('xfer.retry_failed_started', { count: retryableFailedTasks.length }), 'info');
+      if (succeededCount > 0) {
+        pushToast(t('xfer.retry_failed_started', { count: succeededCount }), 'info');
+      }
     } finally {
       setRetryingFailedBatch(false);
     }
@@ -548,16 +566,22 @@ export const FileTransfersView: React.FC<Props> = ({
     setDeletingSelected(true);
     try {
       const targetIds = [...selectedFinishedIds];
+      const deletedIds: string[] = [];
       for (const id of targetIds) {
-        await transfers.deleteTask(id);
+        const ok = await transfers.deleteTask(id);
+        if (ok) deletedIds.push(id);
       }
-      setSelectedTaskIds((prev) => {
-        const next = new Set(prev);
-        for (const id of targetIds) next.delete(id);
-        return next;
-      });
-      setDeleteSelectedConfirmOpen(false);
-      pushToast(t('xfer.toast_removed_selected', { count: targetIds.length }), 'success');
+      if (deletedIds.length > 0) {
+        setSelectedTaskIds((prev) => {
+          const next = new Set(prev);
+          for (const id of deletedIds) next.delete(id);
+          return next;
+        });
+        pushToast(t('xfer.toast_removed_selected', { count: deletedIds.length }), 'success');
+      }
+      if (deletedIds.length === targetIds.length) {
+        setDeleteSelectedConfirmOpen(false);
+      }
     } finally {
       setDeletingSelected(false);
     }
@@ -1377,14 +1401,18 @@ export const FileTransfersView: React.FC<Props> = ({
                                     size="xs"
                                     variant="outline"
                                     data-testid={`xfer-retry-${task.id}`}
-                                    disabled={!readyForTransfers}
-                                    onClick={() => void transfers.retryTask(task.id, true, false)}
+                                    disabled={!readyForTransfers || retryingTaskIds.has(task.id)}
+                                    onClick={() => void handleRetrySingleTask(task.id, true, false)}
                                   >
-                                    <HugeiconsIcon
-                                      icon={task.resumable ? PlayIcon : RefreshIcon}
-                                      strokeWidth={2}
-                                      data-icon="inline-start"
-                                    />
+                                    {retryingTaskIds.has(task.id) ? (
+                                      <Spinner data-icon="inline-start" />
+                                    ) : (
+                                      <HugeiconsIcon
+                                        icon={task.resumable ? PlayIcon : RefreshIcon}
+                                        strokeWidth={2}
+                                        data-icon="inline-start"
+                                      />
+                                    )}
                                     {task.resumable
                                       ? t('xfer.action_resume')
                                       : t('xfer.action_retry')}
@@ -1399,8 +1427,10 @@ export const FileTransfersView: React.FC<Props> = ({
                                       variant="ghost"
                                       aria-label={t('xfer.action_restart')}
                                       data-testid={`xfer-restart-${task.id}`}
-                                      disabled={!readyForTransfers}
-                                      onClick={() => void transfers.retryTask(task.id, true, true)}
+                                      disabled={!readyForTransfers || retryingTaskIds.has(task.id)}
+                                      onClick={() =>
+                                        void handleRetrySingleTask(task.id, true, true)
+                                      }
                                     >
                                       <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                                     </Button>
@@ -1818,8 +1848,10 @@ export const FileTransfersView: React.FC<Props> = ({
                 const targetId = deleteTarget.id;
                 setDeletingTask(true);
                 try {
-                  await transfers.deleteTask(targetId);
-                  setDeleteTarget(null);
+                  const ok = await transfers.deleteTask(targetId);
+                  if (ok) {
+                    setDeleteTarget(null);
+                  }
                 } finally {
                   setDeletingTask(false);
                 }
@@ -1896,9 +1928,11 @@ export const FileTransfersView: React.FC<Props> = ({
               onClick={async () => {
                 setClearingFinished(true);
                 try {
-                  await transfers.clearFinished();
-                  setSelectedTaskIds(new Set());
-                  setClearFinishedConfirmOpen(false);
+                  const ok = await transfers.clearFinished();
+                  if (ok) {
+                    setSelectedTaskIds(new Set());
+                    setClearFinishedConfirmOpen(false);
+                  }
                 } finally {
                   setClearingFinished(false);
                 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon, Folder01Icon, FolderAddIcon } from '@hugeicons/core-free-icons';
 
@@ -49,17 +49,22 @@ export const GroupModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const showSavingSpinner = useDelayedLoading(saving);
   const [error, setError] = useState('');
+  const savingRef = useRef(false);
+  const sessionSeqRef = useRef(0);
 
   useEffect(() => {
+    sessionSeqRef.current++;
     if (!open) {
       setName('');
       setParentId('');
       setSaving(false);
+      savingRef.current = false;
       setError('');
       return;
     }
     setError('');
     setSaving(false);
+    savingRef.current = false;
     if (editingGroup) {
       setName(editingGroup.name);
       setParentId(editingGroup.parent_id || '');
@@ -82,11 +87,14 @@ export const GroupModal: React.FC<Props> = ({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (savingRef.current) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setError(t('groups.name_required'));
       return;
     }
+    const sessionSeq = sessionSeqRef.current;
+    savingRef.current = true;
     setSaving(true);
     setError('');
     let savedGroup: SiteGroup;
@@ -106,13 +114,19 @@ export const GroupModal: React.FC<Props> = ({
         savedGroup = res.group;
       }
     } catch (err) {
-      setError(formatErrorHint(err));
-      setSaving(false);
+      if (sessionSeq === sessionSeqRef.current) {
+        setError(formatErrorHint(err));
+        savingRef.current = false;
+        setSaving(false);
+      }
       return;
     }
 
-    onOpenChange(false);
-    setSaving(false);
+    if (sessionSeq === sessionSeqRef.current) {
+      savingRef.current = false;
+      setSaving(false);
+      onOpenChange(false);
+    }
 
     const syncAfterSave = async () => {
       try {
@@ -143,7 +157,13 @@ export const GroupModal: React.FC<Props> = ({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && savingRef.current) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent className="sm:max-w-md" data-testid="group-modal">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">

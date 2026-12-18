@@ -297,8 +297,12 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     [visibleCategories, profiles]
   );
 
+  const previewSeqRef = useRef(0);
+
   const loadEditorFromProfile = useCallback(
     (profile: TrafficProfile | null) => {
+      previewSeqRef.current++;
+      setPreviewLoading(false);
       if (!profile) {
         setEditName('');
         setEditDesc('');
@@ -427,6 +431,8 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   }
 
   function handleChangeStructuredProfile(next: TrafficProfile) {
+    previewSeqRef.current++;
+    setPreviewLoading(false);
     const merged: TrafficProfile = {
       ...next,
       name: editName,
@@ -440,6 +446,8 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   }
 
   function handleChangeRawJSON(raw: string) {
+    previewSeqRef.current++;
+    setPreviewLoading(false);
     setRawJSON(raw);
     setPreview(null);
     if (!raw.trim()) {
@@ -460,8 +468,11 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   }
 
   function handleResetJSON() {
+    previewSeqRef.current++;
+    setPreviewLoading(false);
     setRawJSON(lastValidJSON);
     setJsonError('');
+    setPreview(null);
   }
 
   async function handlePreview() {
@@ -469,6 +480,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       setError(t('tp.json_error_title'));
       return;
     }
+    const seq = ++previewSeqRef.current;
     setPreviewLoading(true);
     setError('');
     try {
@@ -476,15 +488,19 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
         traffic_profile: parsedEditingProfile,
         sample: previewSample,
       });
+      if (seq !== previewSeqRef.current) return;
       setPreview(res);
       pushToast(
         t('tp.toast_preview_ready', { hash: shortContractHash(res.contract_hash) }),
         'success'
       );
     } catch (err) {
+      if (seq !== previewSeqRef.current) return;
       setError(formatErrorHint(err));
     } finally {
-      setPreviewLoading(false);
+      if (seq === previewSeqRef.current) {
+        setPreviewLoading(false);
+      }
     }
   }
 

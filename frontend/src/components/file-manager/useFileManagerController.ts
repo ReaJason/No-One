@@ -122,6 +122,7 @@ export function useFileManagerController(
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
+  const foregroundDirSeqRef = useRef(0);
   const fileReadSeqRef = useRef(0);
   const dirtyPathRef = useRef(false);
   const listingRef = useRef<FsListResponse | null>(null);
@@ -339,6 +340,7 @@ export function useFileManagerController(
 
     if (!isAutoInit && !silent) dirtyPathRef.current = false;
     const seq = ++loadSeqRef.current;
+    const fgSeq = silent ? 0 : ++foregroundDirSeqRef.current;
     if (!silent) {
       setBusy(true);
       setRefreshingDir(true);
@@ -351,7 +353,7 @@ export function useFileManagerController(
         sort: targetSort,
         order: targetOrder,
       });
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || latestRef.current.offlineCachedMode) return;
       setListing(res);
       setDirError(null);
       setListErrorRaw(null);
@@ -380,7 +382,7 @@ export function useFileManagerController(
       }
       setPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || latestRef.current.offlineCachedMode) return;
       if (!silent) {
         const classified = classifyError(err, locale);
         const failedPath = targetPath || listingRef.current?.resolved_path || pathInput || null;
@@ -401,7 +403,7 @@ export function useFileManagerController(
         }
       }
     } finally {
-      if (!silent && seq === loadSeqRef.current) {
+      if (!silent && fgSeq === foregroundDirSeqRef.current) {
         setBusy(false);
         setRefreshingDir(false);
       }
@@ -470,7 +472,11 @@ export function useFileManagerController(
   };
 
   useEffect(() => {
+    loadSeqRef.current++;
+    foregroundDirSeqRef.current++;
     fileReadSeqRef.current++;
+    setBusy(false);
+    setRefreshingDir(false);
     setListing(null);
     setResolvedPathAliases({});
     setAutoInitResolvedPath('');
@@ -810,7 +816,11 @@ export function useFileManagerController(
     }
     void api
       .fileDownloadBrowser(site.id, entry.path)
-      .then(() => pushToast(t('fm.toast_downloaded', { name: entry.name }), 'success'))
+      .then((res) => {
+        if (res.status === 'saved') {
+          pushToast(t('fm.toast_downloaded', { name: entry.name }), 'success');
+        }
+      })
       .catch((err) => pushToast(formatErrorHint(err), 'error'));
   }
 
@@ -822,6 +832,7 @@ export function useFileManagerController(
       return;
     }
     if (activeFile.offset !== 0 || !activeFile.eof || readMode !== 'bytes') {
+      const seq = fileReadSeqRef.current;
       setBusy(true);
       try {
         const full = await api.fileRead(site.id, {
@@ -830,6 +841,7 @@ export function useFileManagerController(
           offset: 0,
           limit: 512 * 1024,
         });
+        if (seq !== fileReadSeqRef.current) return;
         if (full.is_binary) {
           setActiveFile(full);
           setViewerError(t('fm.toast_edit_binary'));
@@ -845,6 +857,7 @@ export function useFileManagerController(
         setEditorText(full.content_text || '');
         setEditing(true);
       } catch (err) {
+        if (seq !== fileReadSeqRef.current) return;
         setViewerError(formatErrorHint(err));
       } finally {
         setBusy(false);
@@ -860,28 +873,37 @@ export function useFileManagerController(
       setViewerError(t('fm.toast_edit_partial'));
       return;
     }
+    const seq = fileReadSeqRef.current;
+    const targetPath = activeFile.resolved_path;
     setViewerError('');
     setBusy(true);
     try {
       const res = await api.fileWrite(site.id, {
-        path: activeFile.resolved_path,
+        path: targetPath,
         content: editorText,
         create_parents: false,
         overwrite: true,
       });
-      setEditing(false);
-      await readFileChunk(
-        activeFile.resolved_path,
-        { mode: 'bytes', offset: 0, startLine: 1, limit: bytesChunkLimit },
-        []
-      );
-      await loadDir(listing?.resolved_path || pathInput, page);
+      if (seq === fileReadSeqRef.current) {
+        setEditing(false);
+        await readFileChunk(
+          targetPath,
+          { mode: 'bytes', offset: 0, startLine: 1, limit: bytesChunkLimit },
+          []
+        );
+      }
+      await loadDir(listingRef.current?.resolved_path || pathInput, page);
       pushToast(
         t('fm.toast_saved_file', { path: res.resolved_path, bytes: res.bytes_written }),
         'success'
       );
     } catch (err) {
-      setViewerError(formatErrorHint(err));
+      const hint = formatErrorHint(err);
+      if (seq === fileReadSeqRef.current) {
+        setViewerError(hint);
+      } else {
+        pushToast(hint, 'error');
+      }
     } finally {
       setBusy(false);
     }

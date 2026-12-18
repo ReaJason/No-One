@@ -167,10 +167,10 @@ export interface SiteTransfersController {
     saveAs?: string;
     overrideSettings?: FileTransferSettings;
   }) => Promise<FileTransferTask | null>;
-  cancelTask: (taskId: string) => Promise<void>;
-  retryTask: (taskId: string, useCurrentSettings?: boolean, restart?: boolean) => Promise<void>;
-  deleteTask: (taskId: string) => Promise<void>;
-  clearFinished: () => Promise<void>;
+  cancelTask: (taskId: string) => Promise<boolean>;
+  retryTask: (taskId: string, useCurrentSettings?: boolean, restart?: boolean) => Promise<boolean>;
+  deleteTask: (taskId: string) => Promise<boolean>;
+  clearFinished: () => Promise<boolean>;
   exportArtifact: (task: FileTransferTask, autoTrigger?: boolean) => Promise<void>;
 }
 
@@ -295,8 +295,8 @@ export function useSiteTransfers(
   );
 
   const retryTaskRef = useRef<
-    (taskId: string, useCurrentSettings?: boolean, restart?: boolean) => Promise<void>
-  >(async () => {});
+    (taskId: string, useCurrentSettings?: boolean, restart?: boolean) => Promise<boolean>
+  >(async () => false);
 
   const shouldUseNotification = useCallback(() => {
     const hidden = typeof document !== 'undefined' && document.hidden;
@@ -845,23 +845,25 @@ export function useSiteTransfers(
   );
 
   const cancelTask = useCallback(
-    async (taskId: string) => {
-      if (!siteId) return;
+    async (taskId: string): Promise<boolean> => {
+      if (!siteId) return false;
       try {
         const { transfer } = await api.cancelFileTransfer(siteId, taskId);
         pushToast(t('xfer.toast_transfer_canceled', { name: transfer.file_name }), 'info');
         postSyncMessage({ type: 'transfers-changed', siteId });
         await refresh(true);
+        return true;
       } catch (err) {
         pushToast(formatErrorHint(err), 'error');
+        return false;
       }
     },
     [refresh, siteId, t]
   );
 
   const retryTask = useCallback(
-    async (taskId: string, useCurrentSettings = true, restart = false) => {
-      if (!siteId) return;
+    async (taskId: string, useCurrentSettings = true, restart = false): Promise<boolean> => {
+      if (!siteId) return false;
       const activeSettings = settingsRef.current;
       const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
       const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
@@ -898,8 +900,10 @@ export function useSiteTransfers(
         );
         postSyncMessage({ type: 'transfers-changed', siteId });
         await refresh(true);
+        return true;
       } catch (err) {
         pushToast(formatErrorHint(err), 'error', 5000);
+        return false;
       }
     },
     [refresh, siteId, t]
@@ -908,8 +912,8 @@ export function useSiteTransfers(
   retryTaskRef.current = retryTask;
 
   const deleteTask = useCallback(
-    async (taskId: string) => {
-      if (!siteId) return;
+    async (taskId: string): Promise<boolean> => {
+      if (!siteId) return false;
       try {
         await api.deleteFileTransfer(siteId, taskId);
         dismissNotificationFromScreen(`xfer-failed-${taskId}`);
@@ -919,15 +923,17 @@ export function useSiteTransfers(
         releaseStoredAutoExport(taskId);
         postSyncMessage({ type: 'transfers-changed', siteId });
         await refresh(true);
+        return true;
       } catch (err) {
         pushToast(formatErrorHint(err), 'error');
+        return false;
       }
     },
     [refresh, siteId]
   );
 
-  const clearFinished = useCallback(async () => {
-    if (!siteId) return;
+  const clearFinished = useCallback(async (): Promise<boolean> => {
+    if (!siteId) return false;
     try {
       const res = await api.clearFinishedFileTransfers(siteId);
       if (res.removed_count > 0) {
@@ -935,8 +941,10 @@ export function useSiteTransfers(
       }
       postSyncMessage({ type: 'transfers-changed', siteId });
       await refresh(true);
+      return true;
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
+      return false;
     }
   }, [refresh, siteId, t]);
 

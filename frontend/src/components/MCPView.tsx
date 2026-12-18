@@ -478,6 +478,7 @@ export const MCPView: React.FC<Props> = ({
 
   const [busyAction, setBusyAction] = useState<MCPBusyAction>('none');
   const spinnerAction = useDelayedAction<MCPBusyAction>(busyAction, 'none');
+  const permModalSeqRef = useRef(0);
 
   async function loadAll(refreshSites = false) {
     if (!loadedOnce && !initialError) {
@@ -595,6 +596,7 @@ export const MCPView: React.FC<Props> = ({
   }
 
   function openSitePermModal(site: Site) {
+    const seq = ++permModalSeqRef.current;
     const existing = permissions[site.id];
     setEditingSite(site);
     setSelectedScopes([...(existing?.scopes || [])]);
@@ -608,11 +610,13 @@ export const MCPView: React.FC<Props> = ({
       api
         .listSnapshots(site.id)
         .then((res) => {
+          if (seq !== permModalSeqRef.current) return;
           const latest = res.snapshots?.[0];
           if (!latest) return;
           return api.getSnapshot(site.id, latest.run_id);
         })
         .then((snapRes) => {
+          if (seq !== permModalSeqRef.current) return;
           if (!snapRes?.snapshot?.body_json) return;
           const parsed = JSON.parse(snapRes.snapshot.body_json) as SysInfoSnapshotData;
           const candidates = [
@@ -640,6 +644,7 @@ export const MCPView: React.FC<Props> = ({
   }
 
   function closeSitePermModal() {
+    permModalSeqRef.current++;
     setEditingSite(null);
     setSelectedScopes([]);
     setAllowedRootsInput('');

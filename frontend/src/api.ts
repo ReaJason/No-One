@@ -12,7 +12,7 @@ import {
 } from './lib/errors.ts';
 import { getRemoteBaseName } from './components/file-manager/pathUtils.ts';
 import { getCurrentLocale, type LocaleMode } from './lib/locale.ts';
-import { saveBlobWithPicker } from './lib/saveFile.ts';
+import { saveBlobWithPicker, type SaveFileResult } from './lib/saveFile.ts';
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
@@ -370,9 +370,13 @@ export const api = {
     const count = Number(headers.get('x-export-count') || '0');
     const truncated = headers.get('x-export-truncated') === 'true';
 
-    await saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+    const saveResult = await saveBlobWithPicker(
+      filename,
+      blob,
+      headers.get('content-type') || undefined
+    );
 
-    return { filename, count, truncated };
+    return { filename, count, truncated, status: saveResult.status };
   },
 
   javagenStatus: () => req<JavaGenStatus>('/api/javagen/status'),
@@ -662,13 +666,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path: remotePath, save_as: saveAs }),
     }),
-  fileDownloadBrowser: async (siteId: string, remotePath: string): Promise<void> => {
+  fileDownloadBrowser: async (siteId: string, remotePath: string): Promise<SaveFileResult> => {
     const q = new URLSearchParams({ path: remotePath });
     const { blob, headers } = await reqBlobResponse(
       sitePath(siteId, `/files/download?${q.toString()}`)
     );
     const filename = getRemoteBaseName(remotePath);
-    await saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+    return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
   },
   fileDelete: (siteId: string, path: string, recursive: boolean) =>
     req<FsDeleteResponse>(sitePath(siteId, '/files/delete'), {

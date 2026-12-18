@@ -109,6 +109,9 @@ export function useSiteConnectionTest({
   }, [testState.status]);
 
   const resetTestState = useCallback(() => {
+    const active = testAbortRef.current;
+    testAbortRef.current = null;
+    active?.abort();
     setTestState({ status: 'idle', elapsedMs: 0 });
   }, []);
 
@@ -124,6 +127,7 @@ export function useSiteConnectionTest({
     testAbortRef.current?.abort();
     const ctrl = new AbortController();
     testAbortRef.current = ctrl;
+    const isStale = () => testAbortRef.current !== ctrl || ctrl.signal.aborted;
     setError('');
     setTestState({ status: 'testing', elapsedMs: 0 });
 
@@ -165,6 +169,7 @@ export function useSiteConnectionTest({
             updatePayload.traffic_profile_id = selectedTrafficProfileID || undefined;
           }
           const { site: updated } = await api.updateSite(localSite.id, updatePayload);
+          if (isStale()) return;
           targetSite = updated;
           setLocalSite(updated);
           if (headersDirty) setInitialHeadersJSON(JSON.stringify(customHeadersRec));
@@ -173,6 +178,7 @@ export function useSiteConnectionTest({
             setInitialTrafficProfileJSON(trafficProfileJSON);
           }
           await onUpdated?.(updated);
+          if (isStale()) return;
           if (!updated.credential_bound) {
             setTestState({
               status: 'error',
@@ -184,8 +190,10 @@ export function useSiteConnectionTest({
         }
         checkedSiteId = targetSite.id;
         const res = await api.checkConnection(targetSite.id, ctrl.signal);
+        if (isStale()) return;
         setLocalSite(res.site);
         await onUpdated?.(res.site);
+        if (isStale()) return;
         setTestState({
           status: 'ok',
           elapsedMs: Date.now() - started,
@@ -199,12 +207,13 @@ export function useSiteConnectionTest({
           const prev = await api.previewScript(
             runtime,
             undefined,
-            undefined,
+            ctrl.signal,
             scriptProfile || undefined,
             undefined,
             parsedTrafficProfile,
             selectedTrafficProfileID || undefined
           );
+          if (isStale()) return;
           activeDraftId = prev.draft_id;
           setDraftId(prev.draft_id);
           setScript(prev.script);
@@ -230,6 +239,7 @@ export function useSiteConnectionTest({
           testPayload.traffic_profile_id = selectedTrafficProfileID;
         }
         const res = await api.testDraftConnection(testPayload, ctrl.signal);
+        if (isStale()) return;
         setTestState({
           status: 'ok',
           elapsedMs: Date.now() - started,
@@ -239,25 +249,29 @@ export function useSiteConnectionTest({
         });
       }
     } catch (err) {
-      if (ctrl.signal.aborted) {
-        setTestState({ status: 'idle', elapsedMs: 0 });
-        return;
-      }
+      if (isStale()) return;
       if (checkedSiteId) {
         try {
           const latest = await api.getSite(checkedSiteId);
+          if (isStale()) return;
           setLocalSite(latest.site);
           await onUpdated?.(latest.site, { skipAutoProbe: true });
+          if (isStale()) return;
         } catch {
           postSyncMessage({ type: 'sites-changed', siteId: checkedSiteId });
         }
       }
+      if (isStale()) return;
       setTestState({
         status: 'error',
         elapsedMs: Date.now() - started,
         errorText: formatErrorHint(err),
         errorRaw: err,
       });
+    } finally {
+      if (testAbortRef.current === ctrl) {
+        testAbortRef.current = null;
+      }
     }
   }, [
     endpoint,

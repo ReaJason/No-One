@@ -1486,8 +1486,10 @@ export const DiagnosticsView: React.FC<Props> = ({
   localeRef.current = locale;
   const historyLoadedOnceRef = useRef(historyLoadedOnce);
   historyLoadedOnceRef.current = historyLoadedOnce;
+  const historySeqRef = useRef(0);
 
   const loadHistory = useCallback(async () => {
+    const seq = ++historySeqRef.current;
     if (!historyLoadedOnceRef.current) {
       setHistoryLoading(true);
     }
@@ -1496,6 +1498,7 @@ export const DiagnosticsView: React.FC<Props> = ({
         api.listSnapshots(site.id),
         api.listRuns(site.id),
       ]);
+      if (seq !== historySeqRef.current) return;
       const list = snRes.snapshots || [];
       setSnapshots(list);
       setRuns(runRes.runs || []);
@@ -1514,13 +1517,18 @@ export const DiagnosticsView: React.FC<Props> = ({
         setCompareBaseRunId('');
       }
     } catch (err) {
+      if (seq !== historySeqRef.current) return;
       setHistoryError(classifyError(err, localeRef.current));
     } finally {
-      setHistoryLoading(false);
+      if (seq === historySeqRef.current) {
+        setHistoryLoading(false);
+      }
     }
   }, [site.id]);
 
   useEffect(() => {
+    const seqRef = historySeqRef;
+    seqRef.current++;
     setSnapshotBodies({});
     setSelectedRunId('');
     setCompareMode(false);
@@ -1532,6 +1540,9 @@ export const DiagnosticsView: React.FC<Props> = ({
     setCompareBaseLoading(false);
     setCompareBaseErrorRaw(null);
     void loadHistory();
+    return () => {
+      seqRef.current++;
+    };
   }, [loadHistory]);
 
   // Prevent self-comparison whenever the active snapshot or snapshot list changes.

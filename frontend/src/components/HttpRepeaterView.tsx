@@ -290,6 +290,11 @@ export const HttpRepeaterView: React.FC<Props> = ({
   const [activeHistoryId, setActiveHistoryId] = useState<string>('');
   const historyRef = useRef<RepeaterHistoryEntry[]>(history);
   const historyLoadRef = useRef<RepeaterHistoryLoadResult>(historyLoad);
+  const loadedHistorySiteIdRef = useRef<string>('');
+  const clearedDuringLoadRef = useRef(false);
+  const deletedDuringLoadRef = useRef<Set<string>>(new Set());
+  const activeHistoryIdRef = useRef(activeHistoryId);
+  activeHistoryIdRef.current = activeHistoryId;
   const [respSearch, setRespSearch] = useState('');
   const [respMatchIndex, setRespMatchIndex] = useState(0);
   const [respMatchCount, setRespMatchCount] = useState(0);
@@ -368,6 +373,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
   const applyHistoryEntry = useCallback(
     (entry: RepeaterHistoryEntry, showToast = false) => {
+      const active = abortRef.current;
+      abortRef.current = null;
+      active?.abort();
+      setSending(false);
       setActiveHistoryId(entry.id);
       setDraft({
         ...entry.draft,
@@ -411,8 +420,16 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
+    const switchedSite = loadedHistorySiteIdRef.current !== site.id;
+    loadedHistorySiteIdRef.current = site.id;
+    clearedDuringLoadRef.current = false;
+    deletedDuringLoadRef.current = new Set();
     setHistoryLoaded(false);
-    setActiveHistoryId('');
+    if (switchedSite) {
+      historyRef.current = [];
+      setHistory([]);
+      setActiveHistoryId('');
+    }
     void (async () => {
       try {
         const res = await api.listSiteHttpRepeaterHistory(site.id);
@@ -449,31 +466,44 @@ export const HttpRepeaterView: React.FC<Props> = ({
           }
         }
         if (!active) return;
+        const deletedIds = deletedDuringLoadRef.current;
+        const currentEntries = historyRef.current;
+        const merged = clearedDuringLoadRef.current
+          ? currentEntries
+          : [
+              ...currentEntries,
+              ...entries.filter(
+                (item) =>
+                  !deletedIds.has(item.id) &&
+                  !currentEntries.some((existing) => existing.id === item.id)
+              ),
+            ].slice(0, 50);
         const cleanLoad: RepeaterHistoryLoadResult = {
-          entries,
+          entries: merged,
           invalidCount: 0,
           corrupted: false,
         };
         historyLoadRef.current = cleanLoad;
-        historyRef.current = entries;
+        historyRef.current = merged;
         setHistoryLoad(cleanLoad);
-        setHistory(entries);
+        setHistory(merged);
         setHistoryLoaded(true);
-        if (offlineCachedMode && entries.length > 0) {
-          applyHistoryEntry(entries[0], false);
+        if (offlineCachedMode && merged.length > 0 && !activeHistoryIdRef.current) {
+          applyHistoryEntry(merged[0], false);
         }
       } catch {
         if (!active) return;
+        const preserved = historyRef.current;
         const failedLoad: RepeaterHistoryLoadResult = {
-          entries: [],
+          entries: preserved,
           invalidCount: 0,
           corrupted: false,
-          error: 'storage_unavailable',
+          error: preserved.length === 0 ? 'storage_unavailable' : undefined,
         };
         historyLoadRef.current = failedLoad;
-        historyRef.current = [];
+        historyRef.current = preserved;
         setHistoryLoad(failedLoad);
-        setHistory([]);
+        setHistory(preserved);
         setHistoryLoaded(true);
       }
     })();
@@ -717,6 +747,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     void (async () => {
       try {
         await api.deleteSiteHttpRepeaterHistory(site.id, id);
+        deletedDuringLoadRef.current.add(id);
         const next = historyRef.current.filter((item) => item.id !== id);
         historyRef.current = next;
         setHistory(next);
@@ -730,6 +761,8 @@ export const HttpRepeaterView: React.FC<Props> = ({
     void (async () => {
       try {
         await api.clearSiteHttpRepeaterHistory(site.id);
+        clearedDuringLoadRef.current = true;
+        deletedDuringLoadRef.current.clear();
         clearRepeaterHistoryStorage(site.id);
         const cleanLoad: RepeaterHistoryLoadResult = {
           entries: [],
@@ -771,6 +804,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
       if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
 
       setResponse(res);
+      setErrorRaw(null);
       setRawSide(res.decompressed && res.decoded_raw_response ? 'decoded_response' : 'response');
       const detected = detectResponseFormat(res.content_type || '', res.body_text || '');
       if (detected === 'json') setBodyRenderMode('tree');

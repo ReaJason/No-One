@@ -259,6 +259,9 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
     setExportingAudit(true);
     try {
       const res = await api.exportActivity(format, filterParams);
+      if (res.status !== 'saved') {
+        return;
+      }
       pushToast(
         t(res.truncated ? 'local.toast_audit_exported_truncated' : 'local.toast_audit_exported', {
           count: res.count,
@@ -266,7 +269,12 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
         }),
         'success'
       );
-      void loadActivity({ filters: activeFilters, page: hadPendingSearch ? 1 : page });
+      const latestFilters = filtersRef.current;
+      const filtersChanged = latestFilters !== activeFilters;
+      void loadActivity({
+        filters: latestFilters,
+        page: hadPendingSearch || filtersChanged ? 1 : page,
+      });
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     } finally {

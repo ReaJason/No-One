@@ -60,11 +60,11 @@ export function useSiteFormState({
   const [caCertPem, setCaCertPem] = useState('');
   const [showAdvancedTLS, setShowAdvancedTLS] = useState(false);
 
-  const [headerRows, setHeaderRows] = useState<KeyValueRow[]>([]);
+  const [headerRows, setHeaderRowsRaw] = useState<KeyValueRow[]>([]);
   const [initialHeadersJSON, setInitialHeadersJSON] = useState('{}');
   const [showCustomHeaders, setShowCustomHeaders] = useState(false);
 
-  const [queryParamRows, setQueryParamRows] = useState<KeyValueRow[]>([]);
+  const [queryParamRows, setQueryParamRowsRaw] = useState<KeyValueRow[]>([]);
   const [initialQueryParamsJSON, setInitialQueryParamsJSON] = useState('{}');
   const [showCustomQueryParams, setShowCustomQueryParams] = useState(false);
 
@@ -75,7 +75,7 @@ export function useSiteFormState({
   const [initialTrafficProfileJSON, setInitialTrafficProfileJSON] = useState('');
   const [trafficJsonError, setTrafficJsonError] = useState('');
   const [trafficProfileMode, setTrafficProfileMode] = useState<'structured' | 'json'>('structured');
-  const [selectedTrafficProfileID, setSelectedTrafficProfileID] = useState('');
+  const [selectedTrafficProfileID, setSelectedTrafficProfileIDRaw] = useState('');
   const [showTrafficProfile, setShowTrafficProfile] = useState(false);
 
   const [savingMode, setSavingMode] = useState<'none' | 'save' | 'enter'>('none');
@@ -85,9 +85,27 @@ export function useSiteFormState({
 
   const rowIdRef = useRef(1);
   const detailSeqRef = useRef(0);
+  const headersTouchedRef = useRef(false);
+  const queryTouchedRef = useRef(false);
+  const trafficTouchedRef = useRef(false);
   const pendingCloseActionRef = useRef<(() => void) | null>(null);
   const lastSyncedGatePatchRef = useRef<ConnectionPatch | undefined>(undefined);
   const nextRowId = useCallback(() => rowIdRef.current++, []);
+
+  const setHeaderRows = useCallback((value: React.SetStateAction<KeyValueRow[]>) => {
+    headersTouchedRef.current = true;
+    setHeaderRowsRaw(value);
+  }, []);
+
+  const setQueryParamRows = useCallback((value: React.SetStateAction<KeyValueRow[]>) => {
+    queryTouchedRef.current = true;
+    setQueryParamRowsRaw(value);
+  }, []);
+
+  const setSelectedTrafficProfileID = useCallback((value: React.SetStateAction<string>) => {
+    trafficTouchedRef.current = true;
+    setSelectedTrafficProfileIDRaw(value);
+  }, []);
 
   const endpointError = useMemo(() => {
     const err = validateEndpointUrl(endpoint);
@@ -145,6 +163,9 @@ export function useSiteFormState({
 
   const setValidTrafficProfile = useCallback(
     (profile: TrafficProfile | undefined, syncInitial = false) => {
+      if (!syncInitial) {
+        trafficTouchedRef.current = true;
+      }
       const raw = serializeTrafficProfile(profile);
       setTrafficProfileJSON(raw);
       setLastValidTrafficJSON(raw);
@@ -162,6 +183,7 @@ export function useSiteFormState({
   );
 
   const handleChangeTrafficRawJSON = useCallback((raw: string) => {
+    trafficTouchedRef.current = true;
     setTrafficProfileJSON(raw);
     if (!raw.trim()) {
       setTrafficJsonError('');
@@ -177,6 +199,7 @@ export function useSiteFormState({
   }, []);
 
   const handleResetToLastValidJSON = useCallback(() => {
+    trafficTouchedRef.current = true;
     setTrafficProfileJSON(lastValidTrafficJSON);
     setTrafficJsonError('');
   }, [lastValidTrafficJSON]);
@@ -188,6 +211,9 @@ export function useSiteFormState({
   useEffect(() => {
     if (!open) {
       detailSeqRef.current++;
+      headersTouchedRef.current = false;
+      queryTouchedRef.current = false;
+      trafficTouchedRef.current = false;
       setName('');
       setGroupId(DEFAULT_GROUP_ID);
       setRuntime(initialRuntime);
@@ -196,10 +222,10 @@ export function useSiteFormState({
       setTlsVerify(false);
       setCaCertPem('');
       setShowAdvancedTLS(false);
-      setHeaderRows([]);
+      setHeaderRowsRaw([]);
       setInitialHeadersJSON('{}');
       setShowCustomHeaders(false);
-      setQueryParamRows([]);
+      setQueryParamRowsRaw([]);
       setInitialQueryParamsJSON('{}');
       setShowCustomQueryParams(false);
       setTrafficProfiles([]);
@@ -209,7 +235,7 @@ export function useSiteFormState({
       setInitialTrafficProfileJSON('');
       setTrafficJsonError('');
       setShowTrafficProfile(false);
-      setSelectedTrafficProfileID('');
+      setSelectedTrafficProfileIDRaw('');
       setTrafficProfileMode('structured');
       setError('');
       setSavingMode('none');
@@ -220,6 +246,9 @@ export function useSiteFormState({
       return;
     }
 
+    headersTouchedRef.current = false;
+    queryTouchedRef.current = false;
+    trafficTouchedRef.current = false;
     setError('');
     setTrafficJsonError('');
     setProfilesErrorRaw(null);
@@ -232,13 +261,13 @@ export function useSiteFormState({
         const list = res.traffic_profiles || [];
         setTrafficProfiles(list);
         setProfilesErrorRaw(null);
-        if (!siteRef.current && list.length > 0) {
+        if (!siteRef.current && list.length > 0 && !trafficTouchedRef.current) {
           const defaultProfile =
             list.find((item) => item.id === 'nnep-http-raw-v1') ||
             list.find((item) => item.builtin) ||
             list[0];
           setValidTrafficProfile(defaultProfile, true);
-          setSelectedTrafficProfileID(defaultProfile.id);
+          setSelectedTrafficProfileIDRaw(defaultProfile.id);
         }
       })
       .catch((err) => {
@@ -260,18 +289,18 @@ export function useSiteFormState({
       setCaCertPem(currentSite.ca_cert_pem || '');
       setShowAdvancedTLS(Boolean(currentSite.tls_verify || currentSite.ca_cert_pem));
       const initialRec = currentSite.custom_headers || {};
-      setHeaderRows(recordToKeyValueRows(initialRec, nextRowId));
+      setHeaderRowsRaw(recordToKeyValueRows(initialRec, nextRowId));
       setInitialHeadersJSON(JSON.stringify(initialRec));
       setShowCustomHeaders((currentSite.custom_header_names?.length || 0) > 0);
       const initialQRec = currentSite.custom_query_params || {};
-      setQueryParamRows(recordToKeyValueRows(initialQRec, nextRowId));
+      setQueryParamRowsRaw(recordToKeyValueRows(initialQRec, nextRowId));
       setInitialQueryParamsJSON(JSON.stringify(initialQRec));
       setShowCustomQueryParams(
         (currentSite.custom_query_param_names?.length || Object.keys(initialQRec).length) > 0
       );
       setValidTrafficProfile(currentSite.traffic_profile, true);
       setShowTrafficProfile(Boolean(currentSite.traffic_profile));
-      setSelectedTrafficProfileID(
+      setSelectedTrafficProfileIDRaw(
         currentSite.traffic_profile_id || currentSite.traffic_profile?.id || ''
       );
 
@@ -281,18 +310,26 @@ export function useSiteFormState({
           if (loadSeq !== detailSeqRef.current) return;
           setLocalSite(detail);
           const rec = detail.custom_headers || {};
-          setHeaderRows(recordToKeyValueRows(rec, nextRowId));
           setInitialHeadersJSON(JSON.stringify(rec));
-          if (Object.keys(rec).length > 0) setShowCustomHeaders(true);
+          if (!headersTouchedRef.current) {
+            setHeaderRowsRaw(recordToKeyValueRows(rec, nextRowId));
+            if (Object.keys(rec).length > 0) setShowCustomHeaders(true);
+          }
           const qrec = detail.custom_query_params || {};
-          setQueryParamRows(recordToKeyValueRows(qrec, nextRowId));
           setInitialQueryParamsJSON(JSON.stringify(qrec));
-          if (Object.keys(qrec).length > 0) setShowCustomQueryParams(true);
-          setValidTrafficProfile(detail.traffic_profile, true);
-          setShowTrafficProfile(Boolean(detail.traffic_profile));
-          setSelectedTrafficProfileID(
-            detail.traffic_profile_id || detail.traffic_profile?.id || ''
-          );
+          if (!queryTouchedRef.current) {
+            setQueryParamRowsRaw(recordToKeyValueRows(qrec, nextRowId));
+            if (Object.keys(qrec).length > 0) setShowCustomQueryParams(true);
+          }
+          const detailTrafficRaw = serializeTrafficProfile(detail.traffic_profile);
+          setInitialTrafficProfileJSON(detailTrafficRaw);
+          if (!trafficTouchedRef.current) {
+            setValidTrafficProfile(detail.traffic_profile, true);
+            setShowTrafficProfile(Boolean(detail.traffic_profile));
+            setSelectedTrafficProfileIDRaw(
+              detail.traffic_profile_id || detail.traffic_profile?.id || ''
+            );
+          }
         })
         .catch(() => {});
     } else {
@@ -305,15 +342,15 @@ export function useSiteFormState({
       setTlsVerify(false);
       setCaCertPem('');
       setShowAdvancedTLS(false);
-      setHeaderRows([]);
+      setHeaderRowsRaw([]);
       setInitialHeadersJSON('{}');
       setShowCustomHeaders(false);
-      setQueryParamRows([]);
+      setQueryParamRowsRaw([]);
       setInitialQueryParamsJSON('{}');
       setShowCustomQueryParams(false);
       setValidTrafficProfile(undefined, true);
       setShowTrafficProfile(false);
-      setSelectedTrafficProfileID('');
+      setSelectedTrafficProfileIDRaw('');
     }
   }, [open, site?.id, defaultGroupId, initialRuntime, nextRowId, setValidTrafficProfile]);
 
@@ -381,7 +418,7 @@ export function useSiteFormState({
 
       lastSyncedGatePatchRef.current = patch;
     },
-    [nextRowId]
+    [nextRowId, setHeaderRows, setQueryParamRows]
   );
 
   const handleConfirmCredential = useCallback(async () => {

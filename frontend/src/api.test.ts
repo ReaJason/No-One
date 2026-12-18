@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import {
+  api,
   ApiError,
   clearDevBrowserSessionToken,
   getSessionSource,
@@ -196,4 +197,124 @@ test('api requestJson enforces JSON decoding, preserves structured errors, FormD
   assert.match(formEcho.content_type, /^multipart\/form-data;\s*boundary=/i);
   assert.match(formEcho.body, /name="field"/);
   assert.match(formEcho.body, /hello/);
+});
+
+test('api.exportActivity and api.fileDownloadBrowser propagate save picker saved and canceled status', async (t) => {
+  let saveDesktopBehavior: 'canceled' | 'saved' = 'canceled';
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.url?.startsWith('/api/activity/export')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Disposition': 'attachment; filename="noone-audit-test.json"',
+          'X-Export-Count': '13',
+          'X-Export-Truncated': 'false',
+        });
+        res.end('[{"id":"a1"}]');
+        return;
+      }
+      if (req.url?.startsWith('/api/sites/s1/files/download')) {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('probe-payload');
+        return;
+      }
+      if (req.url === '/api/desktop/save-file') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (saveDesktopBehavior === 'canceled') {
+          res.end(JSON.stringify({ saved: false, canceled: true }));
+        } else {
+          res.end(JSON.stringify({ saved: true, canceled: false, path: '/tmp/exported.json' }));
+        }
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error_code: 'not_found', error_message: 'not found' }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+
+  const fakeWindow: {
+    location: { hostname: string; hash: string; pathname: string; search: string };
+    history: { replaceState: () => void };
+    __NOONE__?: { apiBaseURL: string; token: string };
+    showSaveFilePicker?: () => Promise<never>;
+  } = {
+    location: { hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+    history: { replaceState: () => {} },
+    __NOONE__: { apiBaseURL, token: 'tok-export' },
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    value: fakeWindow,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: { querySelector: () => null },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { webdriver: false },
+    configurable: true,
+    writable: true,
+  });
+
+  t.after(async () => {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else
+      Object.defineProperty(globalThis, 'document', {
+        value: prevDocument,
+        configurable: true,
+        writable: true,
+      });
+    if (prevNavigator === undefined) delete (globalThis as { navigator?: unknown }).navigator;
+    else
+      Object.defineProperty(globalThis, 'navigator', {
+        value: prevNavigator,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  // Desktop save dialog canceled
+  saveDesktopBehavior = 'canceled';
+  const canceledExport = await api.exportActivity('json', { action: 'mcp.start' });
+  assert.deepEqual(canceledExport, {
+    filename: 'noone-audit-test.json',
+    count: 13,
+    truncated: false,
+    status: 'canceled',
+  });
+  const canceledDownload = await api.fileDownloadBrowser('s1', '/tmp/probe.txt');
+  assert.deepEqual(canceledDownload, { status: 'canceled' });
+
+  // Desktop save dialog confirmed
+  saveDesktopBehavior = 'saved';
+  const savedExport = await api.exportActivity('json', { action: 'mcp.start' });
+  assert.deepEqual(savedExport, {
+    filename: 'noone-audit-test.json',
+    count: 13,
+    truncated: false,
+    status: 'saved',
+  });
+  const savedDownload = await api.fileDownloadBrowser('s1', '/tmp/probe.txt');
+  assert.deepEqual(savedDownload, { status: 'saved', path: '/tmp/exported.json' });
 });

@@ -414,7 +414,11 @@ export const ProcNetView: React.FC<Props> = ({
 
   const effectiveOnlyAnomalous = onlyAnomalous && anomalousCount > 0;
 
+  const historySeqRef = useRef(0);
+  const viewVersionRef = useRef(0);
+
   const applyHistoryEntry = useCallback((entry: ProcNetHistoryEntry) => {
+    viewVersionRef.current++;
     setSelectedHistoryId(entry.id);
     const nextProcesses = entry.response?.processes ?? [];
     const { selectedPid: nextSelectedPid, resetLinkedFilters } = resolveSelectedPidForSnapshot(
@@ -455,20 +459,25 @@ export const ProcNetView: React.FC<Props> = ({
   }, []);
 
   const loadHistory = useCallback(
-    async (selectLatest = false): Promise<ProcNetHistoryEntry[]> => {
+    async (selectLatest = false): Promise<ProcNetHistoryEntry[] | null> => {
+      const seq = ++historySeqRef.current;
+      const viewVersionAtStart = viewVersionRef.current;
       try {
         const res = await api.listSiteProcNetHistory(site.id);
+        if (seq !== historySeqRef.current) return null;
         const list = res.entries ?? [];
         setHistory(list);
-        if (selectLatest && list.length > 0) {
+        if (selectLatest && list.length > 0 && viewVersionRef.current === viewVersionAtStart) {
           applyHistoryEntry(list[0]);
         }
         return list;
       } catch {
         // non-blocking history fetch
-        return [];
+        return seq === historySeqRef.current ? [] : null;
       } finally {
-        setHistoryLoading(false);
+        if (seq === historySeqRef.current) {
+          setHistoryLoading(false);
+        }
       }
     },
     [applyHistoryEntry, site.id]
@@ -480,10 +489,12 @@ export const ProcNetView: React.FC<Props> = ({
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      const collectViewVersion = ++viewVersionRef.current;
       setLoadingMode(mode);
       setErrorRaw(null);
       try {
         const resp = await api.collectSiteProcNet(site.id, { mode }, ctrl.signal);
+        if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
         if (mode === 'all' || mode === 'proc') {
           setRawProcesses(resp.processes ?? []);
         }
@@ -497,16 +508,10 @@ export const ProcNetView: React.FC<Props> = ({
           truncated: Boolean(resp.truncated),
           warnings: resp.warnings ?? [],
         }));
-        void loadHistory(false).then(() => {
-          // Select newest persisted record after live refresh.
-          void api
-            .listSiteProcNetHistory(site.id, 1)
-            .then((latest) => {
-              if (latest.entries?.[0]) {
-                setSelectedHistoryId(latest.entries[0].id);
-              }
-            })
-            .catch(() => {});
+        void loadHistory(false).then((list) => {
+          if (list?.[0] && viewVersionRef.current === collectViewVersion) {
+            setSelectedHistoryId(list[0].id);
+          }
         });
         if (!silentToast) {
           if (mode === 'proc') {
@@ -537,6 +542,7 @@ export const ProcNetView: React.FC<Props> = ({
           }
         }
       } catch (err) {
+        if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setErrorRaw(err);
         void loadHistory(false);
@@ -556,6 +562,7 @@ export const ProcNetView: React.FC<Props> = ({
     setClearingHistory(true);
     try {
       await api.clearSiteProcNetHistory(site.id);
+      historySeqRef.current++;
       setHistory([]);
       setSelectedHistoryId('');
       setClearHistoryDialogOpen(false);
@@ -569,6 +576,11 @@ export const ProcNetView: React.FC<Props> = ({
 
   useEffect(() => {
     let cancelled = false;
+    const seqRef = historySeqRef;
+    const versionRef = viewVersionRef;
+    seqRef.current++;
+    versionRef.current++;
+    const initialViewVersion = versionRef.current;
     setHistory([]);
     setSelectedHistoryId('');
     setHistoryLoading(true);
@@ -577,13 +589,20 @@ export const ProcNetView: React.FC<Props> = ({
       return;
     }
     void loadHistory(true).then((list) => {
-      if (cancelled) return;
-      if (!offlineCachedMode && !isArchived && list.length === 0) {
+      if (cancelled || list === null) return;
+      if (
+        !offlineCachedMode &&
+        !isArchived &&
+        list.length === 0 &&
+        versionRef.current === initialViewVersion
+      ) {
         void runCollect('all', true);
       }
     });
     return () => {
       cancelled = true;
+      seqRef.current++;
+      versionRef.current++;
       abortRef.current?.abort();
     };
   }, [isArchived, loadHistory, offlineCachedMode, runCollect]);

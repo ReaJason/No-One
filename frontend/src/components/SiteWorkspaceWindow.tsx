@@ -441,6 +441,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const showReconnectSpinner = useDelayedLoading(reconnecting);
   const showConfirmBindSpinner = useDelayedLoading(confirmingBind);
   const probeAbortRef = useRef<AbortController | null>(null);
+  const refreshCheckAbortRef = useRef<AbortController | null>(null);
   const initialProbeDoneRef = useRef(false);
   const fetchSeqRef = useRef(0);
   const lastFetchAtRef = useRef(0);
@@ -822,6 +823,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       fetchSeqRef.current++;
       probeAbortRef.current?.abort();
       probeAbortRef.current = null;
+      refreshCheckAbortRef.current?.abort();
+      refreshCheckAbortRef.current = null;
     };
   }, [fetchSite, siteId]);
 
@@ -840,6 +843,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         fetchSeqRef.current++;
         probeAbortRef.current?.abort();
         probeAbortRef.current = null;
+        refreshCheckAbortRef.current?.abort();
+        refreshCheckAbortRef.current = null;
+        setRefreshing(false);
         setSite(null);
         setSiteDeleted(true);
         setLoadErrorRaw(null);
@@ -877,6 +883,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       ).detail;
       if (detail?.mode === 'cached') {
         probeAbortRef.current?.abort();
+        refreshCheckAbortRef.current?.abort();
+        refreshCheckAbortRef.current = null;
+        setRefreshing(false);
         gateStateRef.current = 'cached';
         setGateState('cached');
       }
@@ -1139,6 +1148,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       } else {
         setReconnecting(true);
       }
+      refreshCheckAbortRef.current?.abort();
+      refreshCheckAbortRef.current = null;
+      setRefreshing(false);
       gateStateRef.current = 'cached';
       setGateState('cached');
       announceLive(tRef.current('ws.live_cached'));
@@ -1237,11 +1249,21 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       return;
     }
     if (current && !current.archived_at && Boolean(current.endpoint) && current.credential_bound) {
+      refreshCheckAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      refreshCheckAbortRef.current = ctrl;
+      const isRefreshStale = () =>
+        refreshCheckAbortRef.current !== ctrl ||
+        ctrl.signal.aborted ||
+        gateStateRef.current === 'cached';
       setRefreshing(true);
       setInspectorError('');
       const started = Date.now();
       try {
-        const res = await api.checkConnection(current.id);
+        const res = await api.checkConnection(current.id, ctrl.signal);
+        if (isRefreshStale()) {
+          return;
+        }
         const rtt = res.rtt_ms ?? Date.now() - started;
         setLiveRttMs(rtt);
         setSite(res.site);
@@ -1254,6 +1276,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         announceLive(tRef.current('ws.live_connected', { name: res.site.name, rtt }));
         pushToast(tRef.current('ws.toast_check_ok', { rtt }), 'success');
       } catch (err) {
+        if (isRefreshStale()) {
+          return;
+        }
         setLiveRttMs(null);
         const msg = formatErrorHint(err);
         setInspectorError(msg);
@@ -1262,7 +1287,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         await fetchSite(true);
         postSyncMessage({ type: 'sites-changed', siteId: current.id });
       } finally {
-        setRefreshing(false);
+        if (refreshCheckAbortRef.current === ctrl) {
+          refreshCheckAbortRef.current = null;
+          setRefreshing(false);
+        }
       }
       return;
     }

@@ -877,6 +877,7 @@ export interface ActivityExportResult {
   filename: string;
   count: number;
   truncated: boolean;
+  status: 'saved' | 'canceled';
 }
 
 export interface ExportResult {
