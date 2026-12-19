@@ -31,7 +31,9 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.clock.install();
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
-    await page.clock.pauseAt(Date.now());
+    // Use the browser clock and leave margin for the protocol round trip before pausing timers.
+    const pauseAt = await page.evaluate(() => Date.now() + 1_000);
+    await page.clock.pauseAt(pauseAt);
 
     const bellBtn = page.getByTestId('notification-bell-btn');
     const settingsBtn = page.getByTestId('header-settings-btn');

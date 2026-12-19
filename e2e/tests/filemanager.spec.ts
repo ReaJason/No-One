@@ -18,7 +18,7 @@ let activeMiddleware: ((req: http.IncomingMessage, res: http.ServerResponse, nex
 let targetDelayMs = 0;
 let targetFailAfterPassCount = -1;
 let targetPassedCount = 0;
-let targetRequestCount = 0;
+let targetUploadChunkRequestCount = 0;
 
 function loadNodeMiddleware(code: string) {
   const mod = new (Module as any)('noone-middleware.js');
@@ -76,14 +76,18 @@ test.beforeAll(async () => {
   // Local Node target server hosting the generated NNEP/2.0 middleware
   targetServer = http.createServer((req, res) => {
     const dispatch = () => {
-      targetRequestCount++;
-      if (targetFailAfterPassCount >= 0) {
-        if (targetPassedCount >= targetFailAfterPassCount) {
-          res.writeHead(503);
-          res.end('simulated transient outage');
-          return;
+      // Exclude stat probes and directory refreshes from chunk failures and resume assertions.
+      const isUploadChunkRequest = Number(req.headers['content-length'] ?? 0) >= 16 * 1024;
+      if (isUploadChunkRequest) {
+        targetUploadChunkRequestCount++;
+        if (targetFailAfterPassCount >= 0) {
+          if (targetPassedCount >= targetFailAfterPassCount) {
+            res.writeHead(503);
+            res.end('simulated transient outage');
+            return;
+          }
+          targetPassedCount++;
         }
-        targetPassedCount++;
       }
       if (activeMiddleware) {
         activeMiddleware(req, res, () => {
@@ -533,7 +537,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await page.getByTestId('xfer-page-checksum-md5').click();
   await page.getByTestId('xfer-page-chunk-preset-16').click();
 
-  targetDelayMs = 900;
+  targetDelayMs = 2_000;
   try {
     await page.getByTestId('xfer-new-download-btn').click();
     await expect(page.getByTestId('xfer-download-modal')).toBeVisible();
@@ -558,7 +562,15 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     const cancelTestId = await cancelBtn.getAttribute('data-testid');
     const canceledTaskId = cancelTestId?.slice('xfer-cancel-'.length);
     expect(canceledTaskId).toBeTruthy();
+    const cancelResponsePromise = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(
+          `/api/sites/${createdSiteId}/files/transfers/${canceledTaskId}/cancel`
+        ) && r.request().method() === 'POST'
+    );
     await cancelBtn.click();
+    const cancelResponse = await cancelResponsePromise;
+    expect(cancelResponse.status(), await cancelResponse.text()).toBe(200);
     await expect(page.getByTestId('xfer-stat-canceled')).toHaveText('1', { timeout: 10_000 });
 
     await page.getByTestId(`xfer-expand-${canceledTaskId}`).click();
@@ -625,12 +637,12 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   }
   fs.writeFileSync(resumeUploadTmp, resumePayload);
   try {
-    // Set chunk size to 32 KiB (10 chunks for 320 KiB) and auto-retry limit to 1 so 1 pre-upload stat probe (overwrite defaults to false) + 6 chunks (192 KiB) succeed before simulated HTTP 503 outage
+    // Use 32 KiB chunks and one retry: 6 chunks (192 KiB) succeed before the simulated 503 outage.
     await page.getByTestId('xfer-page-chunk-input').fill('32');
     await page.getByTestId('xfer-page-retries-preset-1').click();
     await expect(page.getByTestId('xfer-page-retries-input')).toHaveValue('1');
     targetPassedCount = 0;
-    targetFailAfterPassCount = 7;
+    targetFailAfterPassCount = 6;
 
     await page.getByTestId('xfer-new-upload-btn').click();
     await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();
@@ -651,7 +663,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
     // Restore target server and resume from the failed chunk (192 KiB -> 320 KiB = 4 remaining chunks)
     targetFailAfterPassCount = -1;
-    const reqsBeforeResume = targetRequestCount;
+    const chunksBeforeResume = targetUploadChunkRequestCount;
     await failedRow.locator('[data-testid^="xfer-retry-"]').click();
 
     await expect(failedRow.locator('[data-testid^="xfer-status-"]')).toContainText(/Completed|已完成/, {
@@ -659,10 +671,8 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     });
     await expect(page.getByTestId('xfer-stat-completed')).toHaveText('5', { timeout: 10_000 });
     expect(fs.readFileSync(path.join(sandboxDir, resumeUploadName)).equals(resumePayload)).toBe(true);
-    // 1 probe + 4 remaining chunks (+ at most 1 post-upload directory refresh) << 10 chunks for full re-upload
-    const resumeReqs = targetRequestCount - reqsBeforeResume;
-    expect(resumeReqs).toBeGreaterThanOrEqual(5);
-    expect(resumeReqs).toBeLessThanOrEqual(7);
+    const resumeChunks = targetUploadChunkRequestCount - chunksBeforeResume;
+    expect(resumeChunks).toBe(4);
   } finally {
     targetFailAfterPassCount = -1;
     fs.rmSync(path.dirname(resumeUploadTmp), { recursive: true, force: true });

@@ -330,35 +330,27 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toContainText('exec_command');
   await expect(page.getByTestId('mcp-tools-group-plugin:manage')).toContainText('exec_plugin');
 
-  await page.evaluate(() => {
-    const btn = document.querySelector('[data-testid="mcp-toggle-btn"]');
-    if (!btn) return;
-    (window as unknown as { __mcpToggleSpinnerSeen?: boolean }).__mcpToggleSpinnerSeen = false;
-    const obs = new MutationObserver(() => {
-      if (btn.querySelector('[data-slot="spinner"]')) {
-        (window as unknown as { __mcpToggleSpinnerSeen?: boolean }).__mcpToggleSpinnerSeen = true;
-      }
-    });
-    obs.observe(btn, { childList: true, subtree: true, attributes: true });
-    (window as unknown as { __mcpToggleObs?: MutationObserver }).__mcpToggleObs = obs;
+  const mcpToggleBtn = page.getByTestId('mcp-toggle-btn');
+  const mcpToggleSpinner = mcpToggleBtn.locator('[data-slot="spinner"]');
+  await page.route('**/api/mcp/stop', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.continue();
+  });
+  await page.route('**/api/mcp/start', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.continue();
   });
 
-  await page.getByTestId('mcp-toggle-btn').click();
+  await mcpToggleBtn.click();
+  await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
+  await expect(mcpToggleSpinner).toHaveCount(0);
   await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
-  await page.getByTestId('mcp-toggle-btn').click();
+  await mcpToggleBtn.click();
+  await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
+  await expect(mcpToggleSpinner).toHaveCount(0);
   await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
-
-  const spinnerFlashed = await page.evaluate(() => {
-    const w = window as unknown as {
-      __mcpToggleSpinnerSeen?: boolean;
-      __mcpToggleObs?: MutationObserver;
-    };
-    w.__mcpToggleObs?.disconnect();
-    return Boolean(w.__mcpToggleSpinnerSeen);
-  });
-  expect(spinnerFlashed).toBe(false);
 
   // 5. Audit Log View: verify new audit events logged
   await page.getByTestId('nav-local').click();
