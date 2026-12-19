@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   allocateFreePort,
+  flushBrowserTasks,
   startHeadlessServer,
   stopChildProcess,
   waitForHTTPReady,
@@ -124,6 +125,17 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('portscan-ports-input').fill(String(nodePort));
     await page.getByTestId('portscan-start-btn').click();
     await expect(page.getByTestId(`portscan-finding-${nodePort}`)).toBeVisible({ timeout: 15_000 });
+    const summaryButtonIds = [
+      'portscan-filter-all',
+      'portscan-filter-critical',
+      'portscan-filter-high',
+      'portscan-filter-medium',
+      'portscan-filter-info',
+    ];
+    const summaryBoxes = await Promise.all(
+      summaryButtonIds.map((id) => page.getByTestId(id).boundingBox())
+    );
+    expect(summaryBoxes.map((box) => box?.height)).toEqual([36, 36, 36, 36, 36]);
 
     // 2d. Process & Ports (auto-collects once on first entry; re-entering uses cached snapshot without re-fetching)
     let procNetLivePosts = 0;
@@ -145,7 +157,7 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('site-nav-procnet').click();
     await expect(page.getByTestId('procnet-history-select')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('procnet-proc-count')).not.toHaveText('0');
-    await page.waitForTimeout(300);
+    await flushBrowserTasks(page);
     expect(procNetLivePosts).toBe(1);
     page.off('request', onProcNetReq);
 

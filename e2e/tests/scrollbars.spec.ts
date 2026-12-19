@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  flushBrowserTasks,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
 
 let server: HeadlessServerHandle | null = null;
 let baseURL = '';
@@ -28,8 +32,20 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     const settingsBody = page.getByTestId('settings-body');
     await expect(settingsBody).toBeVisible();
 
-    // Wait a frame for rAF loop to measure
-    await page.waitForTimeout(120);
+    const bar = settingsBody
+      .locator('xpath=ancestor::*[@data-slot="scroll-area"][1]')
+      .locator('[data-slot="scroll-bar"][data-axis="y"]');
+    await expect(bar).toHaveAttribute('aria-hidden', 'true');
+    await expect
+      .poll(() =>
+        settingsBody.evaluate((el) => {
+          const host = el.closest('[data-slot="scroll-area"]') as HTMLElement | null;
+          const b = host?.querySelector('[data-slot="scroll-bar"][data-axis="y"]') as HTMLElement | null;
+          const overflows = el.scrollHeight > el.clientHeight + 2;
+          return !overflows || b?.getAttribute('data-scrollable') === 'true';
+        })
+      )
+      .toBe(true);
 
     const metrics = await settingsBody.evaluate((el) => {
       const host = el.closest('[data-slot="scroll-area"]') as HTMLElement;
@@ -64,26 +80,24 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       expect(metrics.thumbHeight).toBeLessThanOrEqual(usableTrack * 0.4 + 1.5);
 
       // Hover hit zone expands thumb to 8px
-      const bar = settingsBody
-        .locator('xpath=ancestor::*[@data-slot="scroll-area"][1]')
-        .locator('[data-slot="scroll-bar"][data-axis="y"]');
       const barBox = await bar.boundingBox();
       expect(barBox).not.toBeNull();
 
       await page.mouse.move(barBox!.x + barBox!.width / 2, barBox!.y + 30);
       await expect(bar).toHaveAttribute('data-hovered', 'true');
-      await page.waitForTimeout(200);
-      const hoveredThumbWidth = await bar
-        .locator('[data-slot="scroll-thumb"]')
-        .evaluate((el) => el.getBoundingClientRect().width);
-      expect(hoveredThumbWidth).toBeGreaterThanOrEqual(7.5);
+      await expect
+        .poll(() =>
+          bar.locator('[data-slot="scroll-thumb"]').evaluate((el) => el.getBoundingClientRect().width)
+        )
+        .toBeGreaterThanOrEqual(7.5);
 
       // Track click below thumb pages down smoothly
       const beforeScroll = await settingsBody.evaluate((el) => el.scrollTop);
       await page.mouse.click(barBox!.x + barBox!.width / 2, barBox!.y + barBox!.height - 16);
-      await page.waitForTimeout(360);
+      await expect
+        .poll(() => settingsBody.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(beforeScroll);
       const afterTrackClick = await settingsBody.evaluate((el) => el.scrollTop);
-      expect(afterTrackClick).toBeGreaterThan(beforeScroll);
 
       // Drag thumb back toward top
       const thumb = bar.locator('[data-slot="scroll-thumb"]');
@@ -93,9 +107,9 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       await page.mouse.down();
       await page.mouse.move(thumbBox!.x + thumbBox!.width / 2, barBox!.y + 10, { steps: 6 });
       await page.mouse.up();
-      await page.waitForTimeout(80);
-      const afterDragUp = await settingsBody.evaluate((el) => el.scrollTop);
-      expect(afterDragUp).toBeLessThan(afterTrackClick);
+      await expect
+        .poll(() => settingsBody.evaluate((el) => el.scrollTop))
+        .toBeLessThan(afterTrackClick);
     }
 
     // Emulate forced-colors: active -> native scrollbar restored, custom bar hidden
@@ -175,9 +189,19 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
 
     await page.reload();
     await expect(page.getByTestId('sites-table')).toBeVisible();
-    await page.waitForTimeout(150);
+    await flushBrowserTasks(page);
 
     // Verify sticky horizontal scrollbar on SitesTable when table is wider & taller than viewport
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const table = document.querySelector('[data-testid="sites-table"]') as HTMLElement | null;
+          const host = table?.closest('[data-slot="table-host"]') as HTMLElement | null;
+          const rail = host?.querySelector('.noone-scroll-sticky-rail') as HTMLElement | null;
+          return Boolean(host && rail);
+        })
+      )
+      .toBe(true);
     const tableMetrics = await page.evaluate(() => {
       const table = document.querySelector('[data-testid="sites-table"]') as HTMLElement;
       const host = table?.closest('[data-slot="table-host"]') as HTMLElement;
@@ -202,7 +226,6 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     // Open QuickSwitcher and drag thumb to verify Section 7 group position bubble
     await page.getByTestId('quick-switcher-trigger').click();
     await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
-    await page.waitForTimeout(120);
 
     const quickScrollArea = page
       .locator('#quick-switcher-listbox')
@@ -211,6 +234,13 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     await expect(quickBar).toHaveAttribute('data-scrollable', 'true');
 
     const thumb = quickBar.locator('[data-slot="scroll-thumb"]');
+    await expect
+      .poll(async () => {
+        const box = await thumb.boundingBox();
+        return box ? box.height : 0;
+      })
+      .toBeGreaterThanOrEqual(24);
+    await flushBrowserTasks(page);
     const thumbBox = await thumb.boundingBox();
     const barBox = await quickBar.boundingBox();
     expect(thumbBox).not.toBeNull();

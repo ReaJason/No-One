@@ -80,13 +80,16 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
     await expect(page.getByTestId('proc-tag-rule-builtin-hids')).toHaveCount(0);
     await page.getByTestId('proc-tags-search-input').fill('');
 
-    // Add custom danger rule for the live Node.js process flag
-    await page.getByTestId('proc-tags-add-btn').click();
-    await page.getByTestId('proc-tags-input-label').fill('Custom Marker');
-    await page.getByTestId('proc-tags-input-pattern').fill('e2e-proc-tag-marker');
-    await page.getByTestId('proc-tags-tone-danger').click();
-    await page.getByTestId('proc-tags-save-btn').click();
-    await expect(page.getByTestId('settings-pane-process_tags')).toContainText('Custom Marker');
+    // Add custom danger rules for the live Node.js process flag
+    const customMarkerLabels = ['Custom Marker', 'Marker 2', 'Marker 3', 'Marker 4'];
+    for (const label of customMarkerLabels) {
+      await page.getByTestId('proc-tags-add-btn').click();
+      await page.getByTestId('proc-tags-input-label').fill(label);
+      await page.getByTestId('proc-tags-input-pattern').fill('e2e-proc-tag-marker');
+      await page.getByTestId('proc-tags-tone-danger').click();
+      await page.getByTestId('proc-tags-save-btn').click();
+      await expect(page.getByTestId('settings-pane-process_tags')).toContainText(label);
+    }
 
     // 2. Spin up a real local Node.js site and inspect ProcNetView end-to-end
     await page.goto(server.baseURL);
@@ -146,6 +149,12 @@ http.createServer((req, res) => mw(req, res, () => {
 
     const targetProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
     await expect(targetProcRow).toBeVisible({ timeout: 15_000 });
+
+    const tagFilterBar = page.getByTestId('procnet-tag-filter-bar');
+    for (const label of customMarkerLabels) {
+      await expect(tagFilterBar).toContainText(label);
+    }
+    await expect(page.getByTestId('procnet-tag-more-btn')).toHaveCount(0);
 
     // Custom danger tag and built-in Node.js software fingerprint appear without language tag preset
     await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toHaveCount(0);

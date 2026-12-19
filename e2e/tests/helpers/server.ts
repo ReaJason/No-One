@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -33,6 +34,19 @@ export async function allocateFreePort(): Promise<number> {
     });
     srv.on('error', reject);
   });
+}
+
+export async function flushBrowserTasks(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setTimeout(resolve, 0);
+          });
+        });
+      })
+  );
 }
 
 export async function waitForHTTPReady(

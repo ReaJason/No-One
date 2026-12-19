@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  flushBrowserTasks,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
 
 test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
   let server: HeadlessServerHandle;
@@ -24,12 +28,15 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
       if (m.type() === 'error') consoleErrors.push(m.text());
     });
 
+    await page.clock.install();
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+    await page.clock.pauseAt(Date.now());
 
     const bellBtn = page.getByTestId('notification-bell-btn');
     const settingsBtn = page.getByTestId('header-settings-btn');
     const tooltip = page.getByRole('tooltip');
+    const tooltipContent = page.locator('[data-slot="tooltip-content"]');
 
     const bellBox = (await bellBtn.boundingBox())!;
     const settingsBox = (await settingsBtn.boundingBox())!;
@@ -41,19 +48,20 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
 
     // 1. Fast sweep across the toolbar opens no labels.
     await page.mouse.move(center(bellBox).x, center(bellBox).y);
-    await page.waitForTimeout(80);
+    await page.clock.runFor(80);
     await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
-    await page.waitForTimeout(80);
+    await page.clock.runFor(80);
     await page.mouse.move(20, 200);
-    await page.waitForTimeout(120);
+    await page.clock.runFor(120);
     await expect(tooltip).toHaveCount(0);
 
     // 2. Resting on one button opens after 500ms (not yet open at 260ms).
     await page.mouse.move(center(bellBox).x, center(bellBox).y);
-    await page.waitForTimeout(260);
+    await page.clock.runFor(260);
     await expect(tooltip).toHaveCount(0);
 
-    await expect(tooltip).toBeVisible({ timeout: 1_000 });
+    await page.clock.runFor(260);
+    await expect(tooltip).toBeVisible();
     const firstPopupId = await tooltip.getAttribute('id');
     expect(firstPopupId).toBeTruthy();
     await expect(bellBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
@@ -67,27 +75,33 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
 
     // 4. Leaving the group hides immediately; re-entering within 400ms shows immediately.
     await page.mouse.move(20, 200);
-    await expect(tooltip).toHaveCount(0, { timeout: 500 });
+    await expect(tooltip).toHaveCount(0);
 
-    await page.waitForTimeout(150);
+    await page.clock.runFor(150);
+    await expect(tooltipContent).toHaveCount(0);
     await page.mouse.move(center(bellBox).x, center(bellBox).y);
-    await expect(tooltip).toBeVisible({ timeout: 220 });
+    await expect(tooltip).toBeVisible();
 
     // 5. Leaving for more than 400ms restores the 500ms wait.
     await page.mouse.move(20, 200);
-    await expect(tooltip).toHaveCount(0, { timeout: 500 });
-    await page.waitForTimeout(520);
+    await expect(tooltip).toHaveCount(0);
+    await page.clock.runFor(100);
+    await expect(tooltipContent).toHaveCount(0);
+    await page.clock.runFor(420);
 
     await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
-    await page.waitForTimeout(260);
+    await page.clock.runFor(260);
     await expect(tooltip).toHaveCount(0);
-    await expect(tooltip).toBeVisible({ timeout: 1_000 });
+    await page.clock.runFor(260);
+    await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText(/settings|设置/i);
 
     // 6. Pressing the trigger hides its label and keeps it hidden until the pointer leaves.
     await settingsBtn.click();
-    await expect(tooltip).toHaveCount(0, { timeout: 500 });
-    await page.waitForTimeout(650);
+    await expect(tooltip).toHaveCount(0);
+    await page.clock.runFor(100);
+    await expect(tooltipContent).toHaveCount(0);
+    await page.clock.runFor(550);
     await expect(tooltip).toHaveCount(0);
 
     expect(consoleErrors).toEqual([]);
@@ -132,7 +146,7 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     const groupId: string = (await (await createRespPromise).json()).group.id;
 
     await page.getByTestId(`group-select-${groupId}`).hover();
-    await page.waitForTimeout(200);
+    await flushBrowserTasks(page);
     await expect(page.getByTestId(`group-count-${groupId}`)).toBeVisible();
     await expect(page.getByTestId(`group-edit-${groupId}`)).toHaveCount(0);
 

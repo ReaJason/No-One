@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   allocateFreePort,
+  flushBrowserTasks,
   startHeadlessServer,
   stopChildProcess,
   waitForHTTPReady,
@@ -200,22 +201,35 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('terminal-view')).toBeVisible();
     await expect(page.getByTestId('terminal-cmd-input')).toBeFocused();
 
-    await page.getByTestId('terminal-view').getByRole('button', { name: /id & uname/i }).click();
+    await page
+      .getByTestId('terminal-view')
+      .getByRole('button', { name: /id & uname/i })
+      .click();
     await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('id && uname -a');
     await page.getByTestId('terminal-run-btn').click();
-    await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', { timeout: 15_000 });
+    await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', {
+      timeout: 15_000,
+    });
     await expect(page.getByTestId('terminal-entry')).toHaveCount(1);
 
     // Inverted WKWebView sequence (mouseup before mousedown without click) triggers preset fill on first tap
     await page.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('[data-testid="terminal-view"] button')).find((b) =>
-        /df -h/i.test(b.textContent || '')
-      );
+      const btn = Array.from(
+        document.querySelectorAll('[data-testid="terminal-view"] button')
+      ).find((b) => /df -h/i.test(b.textContent || ''));
       if (!btn) throw new Error('df -h preset button not found');
-      btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0 }));
-      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, detail: 0 }));
-      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
-      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+      btn.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0 })
+      );
+      btn.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, detail: 0 })
+      );
+      btn.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      );
+      btn.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 })
+      );
     });
     await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('df -h');
     await page.getByTestId('terminal-run-btn').click();
@@ -223,7 +237,9 @@ http.createServer((req, res) => mw(req, res, () => {
 
     // Overflowing terminal output must scroll inside terminal-transcript without scrolling the document
     for (let i = 1; i <= 3; i++) {
-      await page.getByTestId('terminal-cmd-input').fill(`node -e "for(let i=0;i<40;i++)console.log('burst-${i}-'+i)"`);
+      await page
+        .getByTestId('terminal-cmd-input')
+        .fill(`node -e "for(let i=0;i<40;i++)console.log('burst-${i}-'+i)"`);
       await page.getByTestId('terminal-run-btn').click();
       await expect(page.getByTestId('terminal-entry')).toHaveCount(2 + i, { timeout: 15_000 });
     }
@@ -242,7 +258,9 @@ http.createServer((req, res) => mw(req, res, () => {
       };
     });
     expect(scrollMetrics.docScrollHeight).toBeLessThanOrEqual(scrollMetrics.viewportHeight);
-    expect(scrollMetrics.transcriptScrollHeight).toBeGreaterThan(scrollMetrics.transcriptClientHeight);
+    expect(scrollMetrics.transcriptScrollHeight).toBeGreaterThan(
+      scrollMetrics.transcriptClientHeight
+    );
     expect(scrollMetrics.promptBottom).toBeLessThanOrEqual(scrollMetrics.viewportHeight);
 
     // 3. Switch to Plugins and back to Terminal -> transcript entries are preserved (P0-3)
@@ -329,7 +347,9 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.reload();
     await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('terminal-entry')).toHaveCount(8, { timeout: 15_000 });
-    await expect(page.getByTestId('terminal-transcript')).toContainText('驱动器 C 中的卷没有标签。');
+    await expect(page.getByTestId('terminal-transcript')).toContainText(
+      '驱动器 C 中的卷没有标签。'
+    );
     await expect(page.getByTestId('terminal-transcript')).toContainText('after-ctrl-l');
     await page.getByTestId('terminal-cmd-input').focus();
     await page.keyboard.press('ArrowUp');
@@ -346,8 +366,58 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('portscan-start-btn').click();
     await expect(page.getByTestId('portscan-results')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('portscan-open-count')).toHaveText('1');
+    for (const level of ['critical', 'high', 'medium', 'info']) {
+      const centerDelta = await page.getByTestId(`portscan-filter-${level}`).evaluate((button) => {
+        const content = button.querySelector(':scope > span:first-child');
+        const mark = content?.firstElementChild;
+        const text = content?.lastElementChild;
+        if (!mark || !text) return Number.POSITIVE_INFINITY;
+        const markRect = mark.getBoundingClientRect();
+        const textRect = text.getBoundingClientRect();
+        return Math.abs(
+          markRect.top + markRect.height / 2 - (textRect.top + textRect.height / 2)
+        );
+      });
+      expect(centerDelta).toBeLessThanOrEqual(1);
+    }
+    for (const filter of ['all', 'critical', 'high', 'medium', 'info']) {
+      const metrics = await page.getByTestId(`portscan-filter-${filter}`).evaluate((button) => {
+        const label = button.querySelector(':scope > span:first-child');
+        const count = button.querySelector(':scope > span:last-child');
+        if (!label || !count) return null;
+        const buttonRect = button.getBoundingClientRect();
+        const labelRect = label.getBoundingClientRect();
+        const countRect = count.getBoundingClientRect();
+        return {
+          pairGap: countRect.left - labelRect.right,
+          fontSizeDelta: Math.abs(
+            Number.parseFloat(getComputedStyle(label).fontSize) -
+              Number.parseFloat(getComputedStyle(count).fontSize)
+          ),
+          horizontalCenterDelta: Math.abs(
+            (labelRect.left + countRect.right) / 2 - (buttonRect.left + buttonRect.right) / 2
+          ),
+          verticalCenterDelta: Math.abs(
+            labelRect.top + labelRect.height / 2 - (countRect.top + countRect.height / 2)
+          ),
+        };
+      });
+      expect(metrics).not.toBeNull();
+      expect(Math.abs(metrics!.pairGap - 8)).toBeLessThanOrEqual(1);
+      expect(metrics!.fontSizeDelta).toBe(0);
+      expect(metrics!.horizontalCenterDelta).toBeLessThanOrEqual(1);
+      expect(metrics!.verticalCenterDelta).toBeLessThanOrEqual(1);
+    }
     await expect(page.getByTestId(`portscan-finding-${nodePort}`)).toBeVisible();
     await expect(page.getByTestId(`portscan-finding-${closedPort}`)).toHaveCount(0);
+    const secondPortScanPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/portscan`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('portscan-start-btn').click();
+    expect((await secondPortScanPromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('portscan-history-select').locator('option')).toHaveCount(2);
+    await expect(page.getByTestId('portscan-history-clear-btn')).toHaveCount(0);
+    await expect(page.getByTestId('portscan-history-delete-btn')).toHaveCount(0);
     await expectNoOuterPageScrollbar(page);
     await expectInternalScrollContainer(page, 'portscan-results-scroll');
 
@@ -363,6 +433,25 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('procnet-view')).toBeVisible();
     await expect(page.getByTestId('procnet-proc-panel')).toBeVisible();
     await expect(page.getByTestId('procnet-port-panel')).toBeVisible();
+    const filterRowHeights = await Promise.all(
+      ['procnet-proc-search', 'procnet-port-search'].map((testId) =>
+        page
+          .getByTestId(testId)
+          .locator('xpath=../..')
+          .evaluate((row) => row.getBoundingClientRect().height)
+      )
+    );
+    expect(Math.abs(filterRowHeights[0] - filterRowHeights[1])).toBeLessThanOrEqual(1);
+    for (const testId of ['procnet-only-anomalous-btn', 'procnet-only-with-ports-btn']) {
+      const button = page.getByTestId(testId);
+      const initialWidth = await button.evaluate((element) => element.getBoundingClientRect().width);
+      await button.click();
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+      const selectedWidth = await button.evaluate((element) => element.getBoundingClientRect().width);
+      expect(selectedWidth).toBe(initialWidth);
+      await button.click();
+      await expect(button).toHaveAttribute('aria-pressed', 'false');
+    }
 
     const targetProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
     const targetPortRow = page.getByTestId(`procnet-port-row-${nodePort}-${targetPid}`).first();
@@ -422,6 +511,8 @@ http.createServer((req, res) => mw(req, res, () => {
     const refreshProcRes = await refreshProcPromise;
     expect(refreshProcRes.ok()).toBeTruthy();
     await expect(targetPortRow).toBeVisible();
+    await expect(page.getByTestId('procnet-history-select').locator('option')).toHaveCount(2);
+    await expect(page.getByTestId('procnet-history-clear-btn')).toHaveCount(0);
 
     // 3d. HTTP Repeater: import cURL + toggle query param + send PATCH JSON + inspect JSON Tree/Headers/Raw + import Burp Raw XML + search & restore history
     await page.getByTestId('site-nav-http-repeater').click();
@@ -575,7 +666,10 @@ http.createServer((req, res) => mw(req, res, () => {
         await route.fulfill({
           status: 500,
           contentType: 'application/json',
-          body: JSON.stringify({ error_code: 'internal_error', error_message: 'history write failed' }),
+          body: JSON.stringify({
+            error_code: 'internal_error',
+            error_message: 'history write failed',
+          }),
         });
         return;
       }
@@ -598,16 +692,20 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('http-repeater-view')).toBeVisible();
     await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(2);
     await expect(page.getByTestId('http-repeater-history-memory-badge')).toHaveCount(0);
+    expect(
+      await page.evaluate(() =>
+        Object.keys(localStorage).filter(
+          (key) => key.includes('http_repeater') && key.includes('history')
+        )
+      )
+    ).toEqual([]);
 
-    // Clear resets SQLite history cleanly
-    const clearHistoryPromise = page.waitForResponse(
-      (r) =>
-        r.url().endsWith(`/api/sites/${siteId}/http-repeater/history`) &&
-        r.request().method() === 'DELETE'
-    );
-    await page.getByTestId('http-repeater-history-clear-btn').click();
-    expect((await clearHistoryPromise).ok()).toBeTruthy();
-    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(0);
+    // Persisted history remains available without clear or delete actions
+    await expect(page.getByTestId('http-repeater-history-clear-btn')).toHaveCount(0);
+    await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(2);
+    await expect(
+      page.getByTestId('http-repeater-history-item').first().locator('button')
+    ).toHaveCount(1);
 
     // Return to procnet tab -> replays cached snapshot without firing a redundant live POST collection
     let returnProcPostCount = 0;
@@ -618,13 +716,14 @@ http.createServer((req, res) => mw(req, res, () => {
     };
     page.on('request', onReturnProcRequest);
     const returnHistoryPromise = page.waitForResponse(
-      (r) => r.url().endsWith(`/api/sites/${siteId}/procnet/history`) && r.request().method() === 'GET'
+      (r) =>
+        r.url().endsWith(`/api/sites/${siteId}/procnet/history`) && r.request().method() === 'GET'
     );
     await page.getByTestId('site-nav-procnet').click();
     await returnHistoryPromise;
     await expect(page.getByTestId('procnet-refresh-all-btn')).toBeVisible();
     await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible();
-    await page.waitForTimeout(250);
+    await flushBrowserTasks(page);
     page.off('request', onReturnProcRequest);
     expect(returnProcPostCount).toBe(0);
 
@@ -653,7 +752,7 @@ http.createServer((req, res) => mw(req, res, () => {
       await settingsPage.getByTestId('locale-option-en').click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
       await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('Refresh All');
-      await page.waitForTimeout(300);
+      await flushBrowserTasks(page);
       expect(unexpectedProcNetRequests).toBe(0);
       expect(unexpectedProbeRequests).toBe(0);
     } finally {
@@ -797,7 +896,10 @@ server.listen(${wsPort}, '127.0.0.1');
       // Verify live terminal execution works directly over the auto-established WebSocket stream.
       await page.getByTestId('site-nav-terminal').click();
       await expect(page.getByTestId('terminal-view')).toBeVisible();
-      await page.getByTestId('terminal-view').getByRole('button', { name: /id & uname/i }).click();
+      await page
+        .getByTestId('terminal-view')
+        .getByRole('button', { name: /id & uname/i })
+        .click();
       await page.getByTestId('terminal-run-btn').click();
       await expect(page.getByTestId('terminal-transcript')).toContainText('uid=', {
         timeout: 15_000,
@@ -1119,6 +1221,34 @@ http.createServer((req, res) => mw(req, res, () => {
         { width: 1024, height: 680 },
       ]) {
         await page.setViewportSize(vp);
+        const clippedControls = await page
+          .getByTestId('http-repeater-request-panel')
+          .evaluate((panel, testIds) => {
+            const panelRect = panel.getBoundingClientRect();
+            return testIds.filter((testId) => {
+              const element = panel.querySelector(`[data-testid="${testId}"]`);
+              if (!element) return true;
+              const rect = element.getBoundingClientRect();
+              return (
+                rect.left < panelRect.left - 1 ||
+                rect.right > panelRect.right + 1 ||
+                rect.width === 0
+              );
+            });
+          }, [
+            'http-repeater-method-select',
+            'http-repeater-url-input',
+            'http-repeater-send-btn',
+            'http-repeater-follow-redirects',
+            'http-repeater-insecure-tls',
+            'http-repeater-tab-params',
+            'http-repeater-tab-headers',
+            'http-repeater-tab-body',
+            'http-repeater-tab-auth',
+            'http-repeater-tab-req-raw',
+            'http-repeater-add-param-btn',
+          ]);
+        expect(clippedControls).toEqual([]);
         await expectNoOuterPageScrollbar(page);
         await expectInternalScrollContainer(page, 'http-repeater-history-scroll');
         await expect(page.getByTestId('http-repeater-add-param-btn')).toBeVisible();
@@ -1141,6 +1271,74 @@ http.createServer((req, res) => mw(req, res, () => {
 
         await page.getByTestId('http-repeater-resp-tab-body').click();
       }
+
+      const diagnosticMessage = 'upstream plugin failed while decoding the response frame';
+      await page.getByTestId('http-repeater-url-input').fill('https://t.cn');
+      const failureApiUrl = `**/api/sites/${siteId}/http-repeater`;
+      await page.route(failureApiUrl, async (route) => {
+        if (route.request().method() !== 'POST') {
+          await route.continue();
+          return;
+        }
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error_code: 'http_repeater_failed',
+            error_message: diagnosticMessage,
+          }),
+        });
+      });
+      await page.setViewportSize({ width: 2000, height: 994 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.getByTestId('http-repeater-send-btn').click();
+      const errorHeading = page.getByText('Request Failed', { exact: true });
+      await expect(errorHeading).toBeVisible();
+      await expect(page.getByText('No response yet', { exact: true })).toHaveCount(0);
+      const errorCard = page.getByTestId('connection-error-card');
+      await expect(errorCard).toBeVisible();
+      const errorLayout = await errorCard.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 2);
+        return {
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          bottom: rect.bottom,
+          viewportHeight: window.innerHeight,
+          occluded: hit !== el && !el.contains(hit),
+        };
+      });
+      expect(errorLayout.scrollHeight).toBeLessThanOrEqual(errorLayout.clientHeight + 1);
+      expect(errorLayout.bottom).toBeLessThanOrEqual(errorLayout.viewportHeight);
+      expect(errorLayout.occluded).toBe(false);
+      await expect(page.getByText(diagnosticMessage, { exact: false })).toBeVisible();
+      for (const vp of [
+        { width: 1280, height: 720 },
+        { width: 1024, height: 680 },
+      ]) {
+        await page.setViewportSize(vp);
+        await expectNoOuterPageScrollbar(page);
+        const errorViewport = page
+          .getByTestId('http-repeater-response-panel')
+          .locator('[data-slot="scroll-area-viewport"]');
+        const dimensions = await errorViewport.evaluate((el) => ({
+          bottom: el.getBoundingClientRect().bottom,
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          viewportHeight: window.innerHeight,
+        }));
+        expect(dimensions.bottom).toBeLessThanOrEqual(dimensions.viewportHeight + 1);
+        if (dimensions.scrollHeight > dimensions.clientHeight) {
+          await errorViewport.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          await expect.poll(() => errorViewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        }
+      }
+      await page.unroute(failureApiUrl);
+      expect(consoleErrors).toHaveLength(1);
+      expect(consoleErrors[0]).toContain('500');
+      consoleErrors.length = 0;
 
       expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);

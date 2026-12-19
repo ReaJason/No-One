@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync, spawn, ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -7,15 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
 
+import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-const E2E_PORT = 18782;
-const E2E_MCP_PORT = 18787;
-const BASE_URL = `http://127.0.0.1:${E2E_PORT}`;
-
-let serverProc: ChildProcess | null = null;
-let workspaceDir = '';
+let server: HeadlessServerHandle | null = null;
+let baseURL = '';
 let sandboxDir = '';
 let targetServer: http.Server | null = null;
 let targetUrl = '';
@@ -36,33 +31,7 @@ function loadNodeMiddleware(code: string) {
   throw new Error('Could not resolve middleware export from generated script');
 }
 
-async function waitForServer(url: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${url}/api/workspace`);
-      if (r.ok) return;
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((res) => setTimeout(res, 150));
-  }
-  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
-  throw new Error(`Timed out waiting for NoOne server at ${url}${suffix}`);
-}
-
 test.beforeAll(async () => {
-  const binPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
-  if (!fs.existsSync(binPath)) {
-    execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, CGO_ENABLED: '0' },
-      stdio: 'inherit',
-    });
-  }
-
-  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-fm-ws-'));
   sandboxDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-fm-sandbox-')));
 
   // Seed rich directory structure to test tree, file icons, preview, and batch delete
@@ -137,29 +106,16 @@ test.beforeAll(async () => {
   if (!addr || typeof addr === 'string') throw new Error('unexpected target server address');
   targetUrl = `http://127.0.0.1:${addr.port}/`;
 
-  serverProc = spawn(
-    binPath,
-    [
-      '-headless',
-      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
-      '-workspace', workspaceDir,
-      '-http-addr', `127.0.0.1:${E2E_PORT}`,
-      '-mcp-addr', `127.0.0.1:${E2E_MCP_PORT}`,
-    ],
-    { cwd: REPO_ROOT, stdio: 'pipe' }
-  );
-  await waitForServer(BASE_URL);
+  server = await startHeadlessServer('noone-e2e-fm-ws-');
+  baseURL = server.baseURL;
 });
 
 test.afterAll(async () => {
   if (targetServer) {
     targetServer.close();
   }
-  if (serverProc) {
-    serverProc.kill('SIGTERM');
-    await new Promise((res) => setTimeout(res, 300));
-  }
-  if (workspaceDir) fs.rmSync(workspaceDir, { recursive: true, force: true });
+  await server?.stop();
+  server = null;
   if (sandboxDir) fs.rmSync(sandboxDir, { recursive: true, force: true });
 });
 
@@ -170,7 +126,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     if (m.type() === 'error') consoleErrors.push(m.text());
   });
 
-  await page.goto(BASE_URL);
+  await page.goto(baseURL);
 
   // 1. Create a Node.js site via 4-step wizard, grab generated inline-PSK script, load into local Node target
   await page.getByTestId('open-create-site-btn').click();
@@ -198,7 +154,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   const createdSiteId: string = (await (await createPromise).json()).site.id;
 
   // 2. Navigate directly to the site workspace window -> wait for live gate -> switch to File Manager
-  await page.goto(`${BASE_URL}/sites/${createdSiteId}?tab=files`);
+  await page.goto(`${baseURL}/sites/${createdSiteId}?tab=files`);
   await expect(page.getByTestId('file-manager-view')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('fs-workbench')).toBeVisible();
   await expect(page.getByTestId('fs-file-tree')).toBeVisible();
@@ -500,7 +456,8 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   // 9. Async non-blocking upload under throttled target latency: browse & view another file WHILE upload runs!
   const asyncUploadName = 'async_md5_payload.bin';
-  const asyncUploadTmp = path.join(os.tmpdir(), asyncUploadName);
+  const asyncUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-fm-async-'));
+  const asyncUploadTmp = path.join(asyncUploadDir, asyncUploadName);
   const asyncBuf = crypto.randomBytes(96 * 1024); // 6 chunks at 16 KiB
   const asyncMd5 = crypto.createHash('md5').update(asyncBuf).digest('hex');
   fs.writeFileSync(asyncUploadTmp, asyncBuf);
@@ -526,7 +483,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     await expect(page.getByTestId('toast-container')).toContainText(asyncMd5.slice(0, 16), { timeout: 20_000 });
   } finally {
     targetDelayMs = 0;
-    fs.rmSync(asyncUploadTmp, { force: true });
+    fs.rmSync(asyncUploadDir, { recursive: true, force: true });
   }
 
   // Verify uploaded file bytes on sandbox disk match exactly
@@ -598,8 +555,23 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
       timeout: 7_000,
     });
     await expect(cancelBtn).toBeVisible();
+    const cancelTestId = await cancelBtn.getAttribute('data-testid');
+    const canceledTaskId = cancelTestId?.slice('xfer-cancel-'.length);
+    expect(canceledTaskId).toBeTruthy();
     await cancelBtn.click();
     await expect(page.getByTestId('xfer-stat-canceled')).toHaveText('1', { timeout: 10_000 });
+
+    await page.getByTestId(`xfer-expand-${canceledTaskId}`).click();
+    const canceledDetail = page.getByTestId(`xfer-detail-${canceledTaskId}`);
+    await expect(canceledDetail).toBeVisible();
+    await expect(canceledDetail.locator('dt')).toContainText([
+      'Created',
+      'Started',
+      'Finished',
+      'Duration',
+      'Task ID',
+      'Chunk Policy',
+    ]);
   } finally {
     targetDelayMs = 0;
   }
@@ -620,8 +592,8 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   // 12. Upload from Transfers page with overwrite unchecked against existing file -> conflict modal -> confirm overwrite
   const conflictName = 'README.md';
-  const conflictTmp = path.join(os.tmpdir(), `xfer-conflict-${Date.now()}`, conflictName);
-  fs.mkdirSync(path.dirname(conflictTmp), { recursive: true });
+  const conflictDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-fm-conflict-'));
+  const conflictTmp = path.join(conflictDir, conflictName);
   const overwrittenContent = '# Overwritten via Transfers Conflict Modal\n';
   fs.writeFileSync(conflictTmp, overwrittenContent, 'utf8');
   try {
@@ -640,13 +612,13 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     await expect(page.getByTestId('xfer-stat-completed')).toHaveText('4', { timeout: 15_000 });
     expect(fs.readFileSync(path.join(sandboxDir, conflictName), 'utf8')).toBe(overwrittenContent);
   } finally {
-    fs.rmSync(path.dirname(conflictTmp), { recursive: true, force: true });
+    fs.rmSync(conflictDir, { recursive: true, force: true });
   }
 
   // 12b. Mid-transfer failure preserves checkpoint -> UI shows resumable checkpoint & chunk retry count -> Resume finishes only remaining chunks
   const resumeUploadName = 'resumed_upload.bin';
-  const resumeUploadTmp = path.join(os.tmpdir(), `xfer-resume-${Date.now()}`, resumeUploadName);
-  fs.mkdirSync(path.dirname(resumeUploadTmp), { recursive: true });
+  const resumeUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-fm-resume-'));
+  const resumeUploadTmp = path.join(resumeUploadDir, resumeUploadName);
   const resumePayload = Buffer.alloc(320 * 1024); // 10 chunks at 32 KiB
   for (let i = 0; i < resumePayload.length; i++) {
     resumePayload[i] = (i * 31 + 7) & 0xff;

@@ -379,6 +379,7 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
 });
 
 test('LocalDataView cancels stale request-id debounce when filters change rapidly and matches exported audit records', async ({ page }) => {
+  await page.clock.install();
   await page.goto(baseURL);
   // Seed at least one admin allow activity entry via Settings -> Local Data so the audit table is populated independently of test order
   await page.getByTestId('nav-settings').click();
@@ -394,10 +395,28 @@ test('LocalDataView cancels stale request-id debounce when filters change rapidl
   await requestIdInput.fill('nonexistent-req-token-xyz');
   await page.getByTestId('activity-actor-admin').click();
   await requestIdInput.fill('');
+  const filteredActivityPromise = page.waitForResponse((r) => {
+    if (r.request().method() !== 'GET' || !r.url().includes('/api/activity')) return false;
+    const params = new URL(r.url()).searchParams;
+    return (
+      params.get('actor') === 'admin' &&
+      params.get('decision') === 'allow' &&
+      !params.get('q')
+    );
+  });
   await page.getByTestId('activity-decision-allow').click();
+  await filteredActivityPromise;
 
-  // Wait past the 250ms debounce window and verify the table reflects the latest filters (not the stale nonexistent query)
-  await page.waitForTimeout(400);
+  // Advance virtual clock past the 250ms debounce window and confirm no stale debounced query fires afterwards
+  const lateActivityQueries: string[] = [];
+  const onLateActivityRequest = (req: { url: () => string; method: () => string }) => {
+    if (req.method() !== 'GET' || !req.url().includes('/api/activity')) return;
+    lateActivityQueries.push(req.url());
+  };
+  page.on('request', onLateActivityRequest);
+  await page.clock.fastForward(400);
+  page.off('request', onLateActivityRequest);
+  expect(lateActivityQueries).toEqual([]);
   await expect(page.getByTestId('activity-table').locator('tbody tr')).not.toHaveCount(0);
 
   // Trigger audit JSON export and confirm downloaded payload matches the latest filtered query
