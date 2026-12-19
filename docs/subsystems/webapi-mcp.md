@@ -24,7 +24,7 @@ NoOne 对本机前端提供基于 Go 标准库 `net/http` 的回环 WebAPI，对
   - `RouteAuthPublic`：仅限 `GET /api/workspace`。
   - `RouteAuthDevOrigin`：仅限 `POST /api/dev/session`，且仅在启用 `-dev-url` 时开放，要求请求 `Origin` 匹配配置的回环开发地址并携带 `X-NoOne-Dev-Entry` 头。
   - `RouteAuthSession`：其余全部 API 路由，要求以恒定时间比对通过会话令牌（`X-NoOne-Token` 请求头或会话 Cookie）。
-- **Host 与 Origin 护栏**：非回环 `Host` 返回 `403 forbidden_host`；非回环且非 `mygo://localhost` 的 `Origin` 返回 `403 forbidden_origin`；`OPTIONS` 预检仅面向桌面端 `mygo://localhost` 放行。
+- **Host 与 Origin 护栏**：非回环 `Host` 返回 `403 forbidden_host`；非回环且非桌面端来源（macOS/Linux 为 `mygo://localhost`，Windows WebView2 为 `http://mygo.localhost`）的 `Origin` 返回 `403 forbidden_origin`；`OPTIONS` 预检仅面向上述桌面端来源放行。
 
 ### 2. 应用业务会话
 

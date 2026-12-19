@@ -23,7 +23,7 @@
 3. **平台离线 JRE**：`just build-jre --platform <platform>` 或 `just build-jre --all --fetch-jmods` 生成各平台精简 JRE 至 `build/jre/<platform>/jre`。
 4. **平台安装包**：
    - macOS 桌面包：`just build-macos --arch arm64`（或 `arm64,amd64`）调用 `mygo build`、注入 `NoOne.app/Contents/Resources/javagen/`、执行 `codesign` 与 DMG 校验。
-   - Windows 原生桌面应用：`just build-windows`（默认 `amd64`，`--without-javagen` 构建仅内置模式）调用 `mygo build -platform windows/amd64`，产出 GUI 子系统、内嵌前端与 `mygo://localhost` 页面的 `build/windows-amd64/NoOne.exe`，并将 `resources/windows-amd64/javagen/` 注入为同级 `javagen/` 目录；默认跳过 NSIS 安装包，传 `--installer` 启用。
+   - Windows 原生桌面应用：`just build-windows`（默认 `amd64`，`--without-javagen` 构建仅内置模式）调用 `mygo build -platform windows/amd64`，产出 GUI 子系统、内嵌前端的 `build/windows-amd64/NoOne.exe`（WebView2 将 `mygo://localhost` 映射至 `http://mygo.localhost` 源），并将 `resources/windows-amd64/javagen/` 注入为同级 `javagen/` 目录；默认跳过 NSIS 安装包，传 `--installer` 启用。
    - 五平台离线压缩包：`just build-release` 产出 `windows/amd64`（`.zip`）与 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`darwin/amd64`（`.tar.gz`）以及 `SHA256SUMS.txt`；每个压缩包解压为零 CGO 二进制（含 `-tags embedui` 前端资源）及同级 `javagen/` 目录（可使用 `--without-javagen` 显式构建仅内置模式包）。
 
 ### 2. 四语言 Docker 靶场拓扑与测试闭环

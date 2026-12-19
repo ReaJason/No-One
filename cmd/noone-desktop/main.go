@@ -76,7 +76,8 @@ func frontendPreload(devOrigin, apiBaseURL, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	allowedOrigins := []string{"mygo://localhost"}
+	// WebView2 on Windows maps custom schemes (mygo://localhost) to http://mygo.localhost.
+	allowedOrigins := []string{"mygo://localhost", "http://mygo.localhost"}
 	if devOrigin != "" {
 		allowedOrigins = append(allowedOrigins, devOrigin)
 	}

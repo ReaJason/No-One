@@ -11,48 +11,69 @@ import (
 func TestDesktopOriginCORSAndAuthentication(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
-	req.Header.Set("Origin", "mygo://localhost")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("without token: status = %d", rec.Code)
-	}
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "mygo://localhost" {
-		t.Fatalf("Access-Control-Allow-Origin = %q", got)
-	}
+	for _, origin := range []string{"mygo://localhost", "http://mygo.localhost"} {
+		t.Run(origin, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("without token: status = %d", rec.Code)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+				t.Fatalf("Access-Control-Allow-Origin = %q, want %q", got, origin)
+			}
 
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
-	req.Header.Set("Origin", "mygo://localhost")
-	req.Header.Set("X-NoOne-Token", token)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("with token: status = %d, body = %s", rec.Code, rec.Body.String())
+			req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			req.Header.Set("X-NoOne-Token", token)
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("with token: status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+				t.Fatalf("Access-Control-Allow-Origin = %q, want %q", got, origin)
+			}
+		})
 	}
 }
 
 func TestDesktopOriginPreflight(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	h := srv.Handler()
-	req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1/api/sites", http.NoBody)
-	req.Header.Set("Origin", "mygo://localhost")
-	req.Header.Set("Access-Control-Request-Method", "POST")
-	req.Header.Set("Access-Control-Request-Headers", "content-type,x-noone-token")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "mygo://localhost" {
-		t.Fatalf("Access-Control-Allow-Origin = %q", got)
+	for _, origin := range []string{"mygo://localhost", "http://mygo.localhost"} {
+		t.Run(origin, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1/api/sites", http.NoBody)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			req.Header.Set("Access-Control-Request-Method", "POST")
+			req.Header.Set("Access-Control-Request-Headers", "content-type,x-noone-token")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+				t.Fatalf("Access-Control-Allow-Origin = %q, want %q", got, origin)
+			}
+		})
 	}
 }
 
 func TestForeignOriginsRejected(t *testing.T) {
 	srv, _, token := newTestServer(t)
 	h := srv.Handler()
-	for _, origin := range []string{"https://example.com", "mygo://evil.test", "null"} {
+	for _, origin := range []string{
+		"https://example.com",
+		"mygo://evil.test",
+		"https://mygo.localhost",
+		"http://evil.mygo.localhost",
+		"http://mygo.localhost:8080",
+		"null",
+	} {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sites", http.NoBody)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-NoOne-Token", token)

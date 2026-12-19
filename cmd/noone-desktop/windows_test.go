@@ -24,7 +24,7 @@ func TestFrontendPreload(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`["mygo://localhost","http://127.0.0.1:5173"]`,
+		`["mygo://localhost","http://mygo.localhost","http://127.0.0.1:5173"]`,
 		`window.top !== window`,
 		`"apiBaseURL":""`,
 		`"token":"0123456789abcdef0123456789abcdef0123456789abcdef"`,
@@ -42,7 +42,7 @@ func TestFrontendPreload(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`["mygo://localhost"]`,
+		`["mygo://localhost","http://mygo.localhost"]`,
 		`"apiBaseURL":"http://127.0.0.1:54321"`,
 		`"token":"0123456789abcdef0123456789abcdef0123456789abcdef"`,
 	} {

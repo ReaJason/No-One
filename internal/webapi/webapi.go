@@ -36,11 +36,16 @@ import (
 )
 
 const (
-	sessionCookieName  = "noone_session"
-	sessionHeaderName  = "X-NoOne-Token"
-	devEntryHeaderName = "X-NoOne-Dev-Entry"
-	desktopOrigin      = "mygo://localhost"
+	sessionCookieName    = "noone_session"
+	sessionHeaderName    = "X-NoOne-Token"
+	devEntryHeaderName   = "X-NoOne-Dev-Entry"
+	desktopOrigin        = "mygo://localhost"
+	windowsDesktopOrigin = "http://mygo.localhost"
 )
+
+func isDesktopOrigin(origin string) bool {
+	return origin == desktopOrigin || origin == windowsDesktopOrigin
+}
 
 type WindowManager interface {
 	OpenSiteWindow(siteID, title, tab, mode string) (focusedExisting bool, err error)
@@ -211,19 +216,20 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin != "" && origin != desktopOrigin && !isLoopbackOrigin(origin) {
+		desktopReq := isDesktopOrigin(origin)
+		if origin != "" && !desktopReq && !isLoopbackOrigin(origin) {
 			writeErrCode(w, http.StatusForbidden, "forbidden_origin", "cross-origin request rejected")
 			return
 		}
-		if origin == desktopOrigin {
-			w.Header().Set("Access-Control-Allow-Origin", desktopOrigin)
+		if desktopReq {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 		} else if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
 			writeErrCode(w, http.StatusForbidden, "forbidden_origin", "cross-site request rejected")
 			return
 		}
 
-		if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") && origin == desktopOrigin {
+		if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") && desktopReq {
 			if r.Header.Get("Access-Control-Request-Method") == "" {
 				writeErrCode(w, http.StatusBadRequest, "invalid_input", "missing Access-Control-Request-Method")
 				return
