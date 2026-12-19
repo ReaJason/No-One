@@ -1025,6 +1025,7 @@ func NormalizeSnapshot(snap *SysInfoSnapshot, opts ParseDiagOptions) {
 	}
 	snap.RawLinux = nil
 	snap.RawPHPIni = nil
+	SanitizeSnapshot(snap)
 
 	// 2. Normalize Runtime version, OS family, arch, bitness
 	if snap.Runtime.Major < 1 {

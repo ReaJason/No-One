@@ -489,6 +489,15 @@ public class StagedBridge {
 
 	if staged {
 		profile := profiles[jsonIdx]
+		// Keep bridge assertions independent of JDK-specific HTTP keep-alive timing.
+		defaultTransport, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			t.Fatalf("unexpected default HTTP transport %T", http.DefaultTransport)
+		}
+		stagedTransport := defaultTransport.Clone()
+		stagedTransport.DisableKeepAlives = true
+		defer stagedTransport.CloseIdleConnections()
+		stagedClient := &http.Client{Transport: stagedTransport}
 		endpoint, headers, query := runtimeTestConnection(jsonEP, profile)
 		if len(query) > 0 {
 			values := make([]string, 0, len(query))
@@ -505,7 +514,7 @@ public class StagedBridge {
 			request.Header.Set(key, value)
 		}
 		request.Header.Set("X-Stream-Test", "yes")
-		response, err := http.DefaultClient.Do(request)
+		response, err := stagedClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -517,7 +526,7 @@ public class StagedBridge {
 		if response.StatusCode != 299 || string(body) != "bridge" {
 			t.Fatalf("staged bridge response = %d %q (stderr=%s)", response.StatusCode, body, stderr.String())
 		}
-		verify, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/__bridge_verify", port))
+		verify, err := stagedClient.Get(fmt.Sprintf("http://127.0.0.1:%s/__bridge_verify", port))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -531,7 +540,7 @@ public class StagedBridge {
 		} {
 			blockedRequest := request.Clone(ctx)
 			blocked(blockedRequest)
-			blockedResponse, err := http.DefaultClient.Do(blockedRequest)
+			blockedResponse, err := stagedClient.Do(blockedRequest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -544,7 +553,7 @@ public class StagedBridge {
 				t.Fatalf("blocked staged request = %d %q", blockedResponse.StatusCode, blockedBody)
 			}
 		}
-		uninstall, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/__bridge_uninstall", port))
+		uninstall, err := stagedClient.Get(fmt.Sprintf("http://127.0.0.1:%s/__bridge_uninstall", port))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -552,7 +561,7 @@ public class StagedBridge {
 		if uninstall.StatusCode != http.StatusOK {
 			t.Fatalf("bridge uninstall status = %d", uninstall.StatusCode)
 		}
-		uninstalledResponse, err := http.DefaultClient.Do(request)
+		uninstalledResponse, err := stagedClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
