@@ -19,6 +19,7 @@
 | 产物与源码一致性 | `internal/assets/dist/` 与 `sources.sha256` 同源，Node 产物零外部依赖，`.gitignore` 不屏蔽嵌入式产物 | `TestDistSourceParityAndZeroExternalNodeDeps`、`TestCompiledAndScriptAssetsMatchSourceManifest`、`TestGitignoreDoesNotIgnoreEmbeddedDist`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |
 | 内置插件全量集成测试覆盖 | `internal/assets/variants.go` 中注册的每个内置插件必须同步加入所支持运行时（Java / .NET / Node.js / PHP）的全量插件集成测试矩阵（变体映射、`run*FullPluginsSuite` 子用例、`assert*PluginLifecycle` 缓存检查与 PHP APCu 场景） | `TestBuiltinPluginsCoveredByFullPluginIntegrationSuites`（[`plugin_matrix_guardrails_test.go`](../internal/guardrails/plugin_matrix_guardrails_test.go)）、`Test(Java\|Node\|PHP\|DotNet)MatrixTargetGroupingAndIsolation`（[`plugin_matrix_assertions_test.go`](../tests/integration/plugin_matrix_assertions_test.go)） |
 | 沙箱清理方式 | `scripts/seed-sandbox.sh` 原地清空挂载目录，保留 Docker bind-mount inode | `TestSeedSandboxClearsInPlace`（[`arch_test.go`](../internal/guardrails/arch_test.go)） |
+| E2E CI 覆盖、确定性与测试契约保护 | `e2e/tests/` 下所有 `*.spec.ts` 必须唯一归属于 `test.yml`（`e2e-headless`）或 `interop-lab.yml`（`lab-e2e`）；禁止在 E2E 用例中使用 `waitForTimeout(`；无头配置 `playwright.headless.config.ts` 保持无锁并行并排除靶场用例；`.github/CODEOWNERS` 保护 `e2e/`、`internal/guardrails/`、`.github/workflows/` 与本规范文档 | `TestAllE2ESpecsCoveredByWorkflows`、`TestProtectedTestPathsOwnedByCodeowners`、`TestNoWaitForTimeoutInE2ESpecs`、`TestHeadlessPlaywrightConfigDecoupledFromLabLock`（[`e2e_guardrails_test.go`](../internal/guardrails/e2e_guardrails_test.go)） |
 | 前端请求收口与双语一致 | 禁止在 `frontend/src/api.ts` 之外直接调用 `fetch`/`XMLHttpRequest`；中英文 i18n 键与模板参数完全一致 | `TestFrontendFetchCentralizedInAPITS`（[`arch_test.go`](../internal/guardrails/arch_test.go)）、`TestI18nCatalogCompleteness`（[`i18n_guardrails_test.go`](../internal/guardrails/i18n_guardrails_test.go)） |
 | 前端 4px 空间体系与语义配对 | `styles.css` 定义 `--sp-1` 至 `--sp-8` 令牌并绑定 `@theme inline`；禁止非网格/非令牌间距与扁平卡片嵌套；`Field`/`FieldGroup` 满足 >= 1:3 接近性比例并经 `useFieldDescribedBy` 绑定 `aria-describedby` | `TestFrontendSpatialTokensDefined`、`TestFrontendNoOffGridOrNonTokenSpacing`、`TestFrontendMonotonicNestingAndFieldDescribedBy`（[`spatial_guardrails_test.go`](../internal/guardrails/spatial_guardrails_test.go)） |
 | 前端静态分析与格式 | 前端须通过 `oxlint --type-aware`（含 React Hooks、Promise 正确性与类型感知规则）及 `oxfmt --check` | `just frontend-lint`、`just frontend-fmt-check`（[`frontend/.oxlintrc.json`](../frontend/.oxlintrc.json)、[`frontend/.oxfmtrc.json`](../frontend/.oxfmtrc.json)） |
@@ -46,10 +47,11 @@
 | 变更范围 | 必跑命令 |
 | --- | --- |
 | 任意代码或文档变更 | `just check` |
-| 并发、锁或生命周期相关改动 | `just check-full`（含 `-race` 竞态检测） |
+| 并发、锁或生命周期相关改动 | `just check-full`（含 `-race` 竞态检测与 `mux`/`transfers`/`session` 状态机随机交错测试） |
+| 修改编解码、协议信封、流量模板、路径边界或诊断清洗 | `just check`、`just fuzz`（遍历全仓 Go 原生 `Fuzz*` 与属性不变量测试，发现的反例固化进 `testdata/fuzz/`） |
 | 修改 `connectors/` 或 `plugins/` | `just build-assets`、`just check`、`just test-interop` |
 | 新增内置插件 | 按 [新增内置插件规范](subsystems/connectors-plugins.md#4-新增内置插件规范) 同步接入五语言互通与四语言全量插件集成测试矩阵，并执行 `just build-assets`、`just check`、`just test-interop` 及目标运行时的 `fullPlugins` 真实容器矩阵回归 |
 | 修改 `javagen-cli/` 或 `internal/javagen/` | `just test-javagen`、`just build-javagen build/javagen`、`just check` |
-| 修改 `frontend/` UI 或交互流程 | `just check`、`just e2e`（或定向 `just e2e-smoke` / `just e2e-javagen`） |
+| 修改 `frontend/` UI 或交互流程 | `just check`、`just e2e-headless`（或定向 `just e2e-smoke` / `just e2e-javagen`） |
 | 修改传输协议、脚本生成或靶场脚本 | `just lab-up`、`just lab-seed`、`just test-integration`（四语言共享靶场常规回归，持锁、`-timeout 20m`）、`just e2e` |
 | 修改独立容器矩阵或跨版本运行时兼容 | 按目标运行时执行无锁矩阵入口 `just test-matrix-java` / `just test-matrix-node` / `just test-matrix-nextjs-cve` / `just test-matrix-dotnet` / `just test-matrix-php` |

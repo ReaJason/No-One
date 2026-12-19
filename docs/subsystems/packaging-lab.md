@@ -12,7 +12,7 @@
 | 桌面与五平台发包 | 构建注入 `Contents/Resources/javagen/` 的 macOS `.app` 与 DMG 并做 `codesign` 校验；构建注入同级 `javagen/` 的 Windows 原生桌面应用 `NoOne.exe`；构建 5 平台离线压缩包与 `SHA256SUMS.txt` | [`build-macos.sh`](../../scripts/build-macos.sh)、[`build-windows.sh`](../../scripts/build-windows.sh)、[`build-cross-platform.sh`](../../scripts/build-cross-platform.sh) |
 | 四语言 Docker 靶场 | 编排 PHP 8.4 FPM、Tomcat 10.1（JDK 17）、Node.js 22、ASP.NET Core 8 与 Nginx 反向代理靶场，提供沙箱重置与回滚脚本；`lab_lock` 串行化共享靶场的测试与变更 | [`compose.yaml`](../../lab/compose.yaml)、[`deploy-lab.sh`](../../scripts/deploy-lab.sh)、[`seed-sandbox.sh`](../../scripts/seed-sandbox.sh)、[`rollback-lab.sh`](../../scripts/rollback-lab.sh)、[`with_lab_lock.py`](../../scripts/with_lab_lock.py) |
 | 互通、集成与 E2E 套件 | 五语言协议/插件互通测试、四语言真实容器集成测试与 Playwright 浏览器 E2E 测试 | [`run-interop.sh`](../../scripts/run-interop.sh)、[`tests/interop`](../../tests/interop)、[`tests/integration`](../../tests/integration)、[`e2e/tests`](../../e2e/tests) |
-| GitHub Actions CI/CD | 跨平台快速护栏与无头 E2E、五语言互通与四语言 Docker 靶场验证、多平台打包与签名公证发布流水线 | [`test.yml`](../../.github/workflows/test.yml)、[`interop-lab.yml`](../../.github/workflows/interop-lab.yml)、[`release.yml`](../../.github/workflows/release.yml) |
+| GitHub Actions CI/CD | 跨平台快速护栏与无头 E2E、五语言互通与四语言 Docker 靶场验证、多平台打包与签名公证发布流水线及测试契约代码所有者保护 | [`test.yml`](../../.github/workflows/test.yml)、[`interop-lab.yml`](../../.github/workflows/interop-lab.yml)、[`release.yml`](../../.github/workflows/release.yml)、[`CODEOWNERS`](../../.github/CODEOWNERS) |
 
 ## 主运行路径与状态流转
 
@@ -48,7 +48,7 @@
    - Go 跨平台矩阵（`ubuntu-latest`、`ubuntu-latest` `-race`、`macos-latest`、`windows-latest`），覆盖全仓库 `gofmt`、`scripts/*.sh` 语法检查（`bash -n`）、`go vet ./...`、`tests/integration` 编译校验与无 Docker 矩阵分组/门禁/超时预算测试（`Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation`、`TestContainerMatrixGateAndTimeoutBudget`）、零 CGO 全量单测与架构护栏；其中 `ubuntu-latest` 安装 `mono-devel` 以启用真实 Mono `System.Web` 的 `.ashx` 集成测试，`windows-latest` 自动探测系统自带 .NET Framework 4.x `csc.exe` 运行同一套 `.ashx` 集成测试，并在 macOS 与 Windows 原生执行二进制无头启动冒烟；主分支推送按 `(OS, Arch, Part)` 滚动刷新并清理旧 Go 缓存。
    - 前端单测、i18n 校验、TypeScript 与 Vite 构建，随后执行五平台零 CGO `nogui,embedui` 交叉编译与 Linux 二进制无头冒烟启动。
    - `javagen-cli` Gradle 锁依赖测试、分发脚本单测与清单校验。
-   - 无靶场 Playwright 浏览器 E2E：在 Linux 上以 Chromium 与 WebKit 双引擎运行全部隔离工作区用例，并在 `macos-latest` 上执行真实 Darwin WebKit 兼容性测试（`webkit-compat.spec.ts`）。
+   - 无靶场 Playwright 浏览器 E2E：在 Linux 上通过 [`playwright.headless.config.ts`](../../e2e/playwright.headless.config.ts)（不获取 `lab_lock`、启用 `fullyParallel: true` 与多 worker 并行）以 Chromium 与 WebKit 双引擎运行全部 16 个隔离工作区用例，并在 `macos-latest` 上执行真实 Darwin WebKit 兼容性测试（`webkit-compat.spec.ts`）；全仓 `e2e/tests/**/*.spec.ts` 唯一归属 `e2e-headless` 或 `lab-e2e`、禁止 `waitForTimeout(`、无头配置无锁并行以及 `.github/CODEOWNERS` 保护由 [`e2e_guardrails_test.go`](../../internal/guardrails/e2e_guardrails_test.go) 自动校验。
 2. **五语言互通与四语言 Docker 靶场（[`.github/workflows/interop-lab.yml`](../../.github/workflows/interop-lab.yml)）**：核心代码、连接器、插件、靶场或测试路径变更时自动触发（另含每周定时巡检与手动 `workflow_dispatch`）：
    - 五语言连接器/插件互通验证（在 `ubuntu-latest` 安装 `mono-devel` 后执行 `run-interop.sh --skip-build`，含 `MonoHarness` / `TestVerifyMonoInterop`）与干净重建护栏检查。
    - 四语言 Docker 靶场常规集成测试（`NOONE_REQUIRE_LAB=1`、`NOONE_CONTAINER_MATRIX=0`、`-timeout 20m`）及 Chromium 与 WebKit 双引擎靶场 Playwright E2E（`mvp.spec.ts`、`javagen.spec.ts`）。
@@ -63,14 +63,15 @@
 1. **沙箱原地清理约束**：`scripts/seed-sandbox.sh` 必须使用 `find ... -mindepth 1` 原地清空挂载目录内容，禁止 `rm -rf` 删除顶层挂载目录本身，避免破坏 Docker bind-mount inode 导致容器内看到过期目录；该约束由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestSeedSandboxClearsInPlace` 检验。
 2. **完整性与许可证清单校验**：`build-javagen.sh` 与 `javagen_distribution.py` 对上游 JAR 集合做逐文件 SHA-256、SBOM 与 Gradle 锁依赖核对，并将 `license_inventory` 与 `licenses/` 随产物发布。
 3. **平台匹配强校验**：`build-macos.sh`、`build-windows.sh` 与 `build-cross-platform.sh` 仅允许打包与目标 OS/架构匹配的平台 JRE；`build-macos.sh` 要求在 macOS 宿主执行（依赖 `codesign` 与 `hdiutil`）。
-4. **靶场隔离边界与锁范围**：靶场端口全部绑定 `127.0.0.1`，禁止暴露到公网或非回环网卡；E2E 与集成测试使用独立临时工作区。共享靶场锁文件位于 `lab/runtime/.test.lock`，由 `with_lab_lock.py` 的 `lab_lock` 管理，仅保护共享四语言靶场的启停、沙箱重置/回滚、`just test-integration` 与 `just e2e`，锁等待不计入浏览器单用例超时。外层运行器通过 `NOONE_LAB_LOCK_HELD=1` 标记子进程已持有锁，沙箱脚本据此避免递归申请；直接执行脚本仍会获取排他锁。
+4. **靶场隔离边界与锁范围**：靶场端口全部绑定 `127.0.0.1`，禁止暴露到公网或非回环网卡；E2E 与集成测试使用独立临时工作区。共享靶场锁文件位于 `lab/runtime/.test.lock`，由 `with_lab_lock.py` 的 `lab_lock` 管理，仅保护共享四语言靶场的启停、沙箱重置/回滚、`just test-integration` 与默认串行 `just e2e` / `just e2e-javagen`；无头隔离工作区套件通过 `e2e/playwright.headless.config.ts`（`just e2e-headless` / `just e2e-smoke`）无锁并行运行，仅在全局 setup 执行一次二进制存在性检查。外层运行器通过 `NOONE_LAB_LOCK_HELD=1` 标记子进程已持有锁，沙箱脚本据此避免递归申请；直接执行脚本仍会获取排他锁。
 5. **独立容器矩阵门禁与超时预算**：所有独立 Testcontainers 容器矩阵及边界场景默认跳过，必须显式设置 `NOONE_CONTAINER_MATRIX=1`（或调用 `just test-matrix-*`）才会运行；启用后若检测到 `NOONE_LAB_LOCK_HELD=1` 直接失败，防止长耗时矩阵长时间阻塞共享靶场锁。启动容器前由 `requireContainerMatrixTimeoutBudget`（[`java_container_matrix_helpers_test.go`](../../tests/integration/java_container_matrix_helpers_test.go)）校验 `go test -timeout` 包级超时不得小于所选目标的单目标超时预算（例如 .NET 单目标 21–24 分钟、Spring 23–29 分钟、Node.js 20–22 分钟），避免沿用 Go 默认 10 分钟包级超时导致中途中断；显式启用后若 Docker 或 `build/javagen` 不可用按失败处理。
 
 ## 验证命令
 
 ```bash
-# 快速护栏与 JavaGen 分发脚本单元测试
+# 快速护栏、模糊测试与 JavaGen 分发脚本单元测试
 just check
+just fuzz 3s
 just test-javagen
 
 # 独立 Java 容器与 Spring Testcontainers 矩阵（不持有共享靶场锁，默认 -timeout 120m，支持透传 -run/-timeout）
@@ -101,6 +102,10 @@ just test-matrix-nextjs-cve
 
 # 五语言互通测试
 just test-interop
+
+# 无锁并行运行全部 16 个无头隔离工作区 E2E（或核心冒烟）
+just e2e-headless
+just e2e-smoke
 
 # 四语言共享靶场常规回归与 Playwright E2E（持有共享靶场锁，跳过独立容器矩阵，默认 -timeout 20m）
 just lab-up

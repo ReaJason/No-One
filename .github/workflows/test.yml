@@ -418,19 +418,24 @@ jobs:
         timeout-minutes: 20
         run: |
           pnpm --dir e2e exec playwright test \
+            --config playwright.headless.config.ts \
             --project=${{ matrix.project }} \
-            --retries=1 \
-            tests/groups.spec.ts \
-            tests/webkit-compat.spec.ts \
-            tests/hover-overlays.spec.ts \
-            tests/site-wizard-home.spec.ts \
+            tests/cached-replay.spec.ts \
             tests/dev-browser-entry.spec.ts \
-            tests/ui-states.spec.ts \
-            tests/site-workbench.spec.ts \
+            tests/feedback.spec.ts \
             tests/filemanager.spec.ts \
-            tests/traffic-profile.spec.ts \
+            tests/groups.spec.ts \
+            tests/hover-overlays.spec.ts \
+            tests/process-tags.spec.ts \
+            tests/scrollbars.spec.ts \
             tests/settings.spec.ts \
-            tests/feedback.spec.ts
+            tests/sidebar-refresh.spec.ts \
+            tests/site-wizard-home.spec.ts \
+            tests/site-workbench.spec.ts \
+            tests/spatial-system.spec.ts \
+            tests/traffic-profile.spec.ts \
+            tests/ui-states.spec.ts \
+            tests/webkit-compat.spec.ts
 
       - name: Upload Playwright failure artifacts
         if: failure()
@@ -482,8 +487,8 @@ jobs:
         timeout-minutes: 10
         run: |
           pnpm --dir e2e exec playwright test \
+            --config playwright.headless.config.ts \
             --project=webkit \
-            --retries=1 \
             tests/webkit-compat.spec.ts
 
       - name: Upload Playwright failure artifacts

@@ -164,6 +164,18 @@ test *args:
 test-race *args:
     CGO_ENABLED=1 go test -race "$@" ./cmd/... ./internal/...
 
+# 运行全仓 Go 原生模糊测试（默认每个 Fuzz 目标 3s，可传如 just fuzz 15s）
+[group('test')]
+fuzz fuzztime="3s":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    while IFS=: read -r file line decl; do
+        pkg="./$(dirname "$file")"
+        fn="$(printf '%s\n' "$decl" | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/')"
+        echo "==> Fuzzing ${pkg} ${fn} (fuzztime=${1})"
+        CGO_ENABLED=0 go test "$pkg" -run='^$' -fuzz="^${fn}\$" -fuzztime="$1"
+    done < <(grep -rnE '^func Fuzz[A-Za-z0-9_]+\(' cmd internal | sort)
+
 # 运行四语言共享靶场常规集成回归（持有共享靶场锁，跳过独立容器矩阵，默认 20m 超时）
 [group('test')]
 test-integration *args:
@@ -205,17 +217,22 @@ test-javagen:
     (cd javagen-cli && ./gradlew test --console=plain)
     python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-# 运行 Playwright E2E 测试（可透传用例路径或 --project=chromium/webkit）
+# 运行 Playwright E2E 测试（持有共享靶场锁，串行执行，可透传用例路径或 --project=chromium/webkit）
 [group('test')]
 e2e *args:
     pnpm --dir e2e exec playwright test "$@"
 
-# 运行 Playwright 冒烟测试
+# 并行运行全部无头隔离工作区 Playwright E2E 测试（不持有共享靶场锁，可透传参数）
+[group('test')]
+e2e-headless *args:
+    pnpm --dir e2e exec playwright test --config playwright.headless.config.ts "$@"
+
+# 无锁并行运行 Playwright 核心冒烟测试
 [group('test')]
 e2e-smoke *args:
-    pnpm --dir e2e exec playwright test tests/groups.spec.ts tests/webkit-compat.spec.ts "$@"
+    pnpm --dir e2e exec playwright test --config playwright.headless.config.ts tests/groups.spec.ts tests/webkit-compat.spec.ts tests/site-wizard-home.spec.ts "$@"
 
-# 运行 JavaGen Playwright 测试
+# 运行 JavaGen Playwright 测试（持有共享靶场锁）
 [group('test')]
 e2e-javagen *args:
     pnpm --dir e2e exec playwright test tests/javagen.spec.ts "$@"
