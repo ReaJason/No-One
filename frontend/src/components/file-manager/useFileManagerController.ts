@@ -121,7 +121,8 @@ export function useFileManagerController(
   const [deleteRecursive, setDeleteRecursive] = useState(false);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const loadSeqRef = useRef(0);
+  const dirRevisionRef = useRef(0);
+  const silentDirSeqRef = useRef(0);
   const foregroundDirSeqRef = useRef(0);
   const fileReadSeqRef = useRef(0);
   const dirtyPathRef = useRef(false);
@@ -339,7 +340,8 @@ export function useFileManagerController(
     }
 
     if (!isAutoInit && !silent) dirtyPathRef.current = false;
-    const seq = ++loadSeqRef.current;
+    const revision = silent ? dirRevisionRef.current : ++dirRevisionRef.current;
+    const silentSeq = silent ? ++silentDirSeqRef.current : 0;
     const fgSeq = silent ? 0 : ++foregroundDirSeqRef.current;
     if (!silent) {
       setBusy(true);
@@ -353,7 +355,12 @@ export function useFileManagerController(
         sort: targetSort,
         order: targetOrder,
       });
-      if (seq !== loadSeqRef.current || latestRef.current.offlineCachedMode) return;
+      if (
+        revision !== dirRevisionRef.current ||
+        (silent && silentSeq !== silentDirSeqRef.current) ||
+        latestRef.current.offlineCachedMode
+      )
+        return;
       setListing(res);
       setDirError(null);
       setListErrorRaw(null);
@@ -382,7 +389,12 @@ export function useFileManagerController(
       }
       setPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current || latestRef.current.offlineCachedMode) return;
+      if (
+        revision !== dirRevisionRef.current ||
+        (silent && silentSeq !== silentDirSeqRef.current) ||
+        latestRef.current.offlineCachedMode
+      )
+        return;
       if (!silent) {
         const classified = classifyError(err, locale);
         const failedPath = targetPath || listingRef.current?.resolved_path || pathInput || null;
@@ -404,6 +416,8 @@ export function useFileManagerController(
       }
     } finally {
       if (!silent && fgSeq === foregroundDirSeqRef.current) {
+        // Foreground settlement invalidates background responses based on the previous listing.
+        dirRevisionRef.current++;
         setBusy(false);
         setRefreshingDir(false);
       }
@@ -472,7 +486,8 @@ export function useFileManagerController(
   };
 
   useEffect(() => {
-    loadSeqRef.current++;
+    dirRevisionRef.current++;
+    silentDirSeqRef.current++;
     foregroundDirSeqRef.current++;
     fileReadSeqRef.current++;
     setBusy(false);

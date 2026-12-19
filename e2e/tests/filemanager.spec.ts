@@ -467,6 +467,20 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   fs.writeFileSync(asyncUploadTmp, asyncBuf);
 
   targetDelayMs = 160;
+  // Hold foreground navigation until the upload-triggered refresh starts to exercise response ordering.
+  let releaseAppNavigation: () => void = () => {};
+  const rootRefreshStarted = new Promise<void>((resolve) => {
+    releaseAppNavigation = resolve;
+  });
+  await page.route(`**/api/sites/${createdSiteId}/files/list?*`, async (route) => {
+    const requestedPath = new URL(route.request().url()).searchParams.get('path');
+    if (requestedPath === path.join(sandboxDir, 'app')) {
+      await rootRefreshStarted;
+    } else if (requestedPath === sandboxDir) {
+      releaseAppNavigation();
+    }
+    await route.continue();
+  });
   try {
     await page.getByTestId('fs-upload-input').setInputFiles(asyncUploadTmp);
     const uploadToast = page.getByTestId('toast-container').locator('[data-sonner-toast]').first();
@@ -486,6 +500,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     // Wait for background MD5 upload completion toast while staying on /app
     await expect(page.getByTestId('toast-container')).toContainText(asyncMd5.slice(0, 16), { timeout: 20_000 });
   } finally {
+    await page.unroute(`**/api/sites/${createdSiteId}/files/list?*`);
     targetDelayMs = 0;
     fs.rmSync(asyncUploadDir, { recursive: true, force: true });
   }
