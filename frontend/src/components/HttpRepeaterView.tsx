@@ -28,6 +28,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldLabel } from '@/components/ui/field';
+import { HairlineList, HairlineListItem } from '@/components/ui/hairline-list';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -43,8 +44,8 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipLabel } from '@/components/ui/tooltip';
-import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import {
@@ -53,18 +54,15 @@ import {
   HTTP_REPEATER_METHODS,
   applyQueryParamsToUrl,
   buildClientRawRequestPreview,
-  clearRepeaterHistoryStorage,
   createDefaultDraft,
   createMemoryRepeaterHistoryEntry,
   detectResponseFormat,
   formatByteSize,
   formatXmlOrHtml,
-  loadRepeaterHistory,
   mergeUrlEditIntoQueryParams,
   nextRowId,
   type RepeaterDraft,
   type RepeaterHistoryEntry,
-  type RepeaterHistoryLoadResult,
 } from '@/lib/httpRepeaterParsers';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -280,19 +278,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
   const [importOpen, setImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [historySearch, setHistorySearch] = useState('');
-  const [historyLoad, setHistoryLoad] = useState<RepeaterHistoryLoadResult>({
-    entries: [],
-    invalidCount: 0,
-    corrupted: false,
-  });
+  const [historyLoadFailed, setHistoryLoadFailed] = useState(false);
   const [history, setHistory] = useState<RepeaterHistoryEntry[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [activeHistoryId, setActiveHistoryId] = useState<string>('');
   const historyRef = useRef<RepeaterHistoryEntry[]>(history);
-  const historyLoadRef = useRef<RepeaterHistoryLoadResult>(historyLoad);
+  const historyLoadFailedRef = useRef(false);
   const loadedHistorySiteIdRef = useRef<string>('');
-  const clearedDuringLoadRef = useRef(false);
-  const deletedDuringLoadRef = useRef<Set<string>>(new Set());
   const activeHistoryIdRef = useRef(activeHistoryId);
   activeHistoryIdRef.current = activeHistoryId;
   const [respSearch, setRespSearch] = useState('');
@@ -422,8 +414,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
     let active = true;
     const switchedSite = loadedHistorySiteIdRef.current !== site.id;
     loadedHistorySiteIdRef.current = site.id;
-    clearedDuringLoadRef.current = false;
-    deletedDuringLoadRef.current = new Set();
     setHistoryLoaded(false);
     if (switchedSite) {
       historyRef.current = [];
@@ -434,59 +424,16 @@ export const HttpRepeaterView: React.FC<Props> = ({
       try {
         const res = await api.listSiteHttpRepeaterHistory(site.id);
         if (!active) return;
-        let entries = (res.entries || []).map(recordToHistoryEntry);
-        if (entries.length === 0) {
-          const legacy = loadRepeaterHistory(site.id);
-          if (legacy.entries.length > 0 && !legacy.corrupted) {
-            const migrated: RepeaterHistoryEntry[] = [];
-            for (let i = legacy.entries.length - 1; i >= 0; i--) {
-              const item = legacy.entries[i];
-              try {
-                const saved = await api.appendSiteHttpRepeaterHistory(site.id, {
-                  method: item.method,
-                  url: item.url,
-                  status_code: item.statusCode,
-                  status_text: item.statusText,
-                  duration_ms: item.durationMs,
-                  body_size: item.bodySize,
-                  error_code: item.errorCode,
-                  error_message: item.errorMessage,
-                  draft: item.draft,
-                  response: item.response,
-                });
-                migrated.unshift(recordToHistoryEntry(saved.entry));
-              } catch {
-                // Keep best-effort migration non-blocking.
-              }
-            }
-            if (active && migrated.length > 0) {
-              entries = migrated;
-              clearRepeaterHistoryStorage(site.id);
-            }
-          }
-        }
-        if (!active) return;
-        const deletedIds = deletedDuringLoadRef.current;
+        const entries = (res.entries || []).map(recordToHistoryEntry);
         const currentEntries = historyRef.current;
-        const merged = clearedDuringLoadRef.current
-          ? currentEntries
-          : [
-              ...currentEntries,
-              ...entries.filter(
-                (item) =>
-                  !deletedIds.has(item.id) &&
-                  !currentEntries.some((existing) => existing.id === item.id)
-              ),
-            ].slice(0, 50);
-        const cleanLoad: RepeaterHistoryLoadResult = {
-          entries: merged,
-          invalidCount: 0,
-          corrupted: false,
-        };
-        historyLoadRef.current = cleanLoad;
+        const merged = [
+          ...currentEntries,
+          ...entries.filter((item) => !currentEntries.some((existing) => existing.id === item.id)),
+        ].slice(0, 50);
         historyRef.current = merged;
-        setHistoryLoad(cleanLoad);
+        historyLoadFailedRef.current = false;
         setHistory(merged);
+        setHistoryLoadFailed(false);
         setHistoryLoaded(true);
         if (offlineCachedMode && merged.length > 0 && !activeHistoryIdRef.current) {
           applyHistoryEntry(merged[0], false);
@@ -494,16 +441,11 @@ export const HttpRepeaterView: React.FC<Props> = ({
       } catch {
         if (!active) return;
         const preserved = historyRef.current;
-        const failedLoad: RepeaterHistoryLoadResult = {
-          entries: preserved,
-          invalidCount: 0,
-          corrupted: false,
-          error: preserved.length === 0 ? 'storage_unavailable' : undefined,
-        };
-        historyLoadRef.current = failedLoad;
+        const loadFailed = preserved.length === 0;
         historyRef.current = preserved;
-        setHistoryLoad(failedLoad);
+        historyLoadFailedRef.current = loadFailed;
         setHistory(preserved);
+        setHistoryLoadFailed(loadFailed);
         setHistoryLoaded(true);
       }
     })();
@@ -714,14 +656,9 @@ export const HttpRepeaterView: React.FC<Props> = ({
         historyRef.current = next;
         setHistory(next);
         setActiveHistoryId(mapped.id);
-        if (historyLoadRef.current.error) {
-          const cleanLoad: RepeaterHistoryLoadResult = {
-            entries: next,
-            invalidCount: 0,
-            corrupted: false,
-          };
-          historyLoadRef.current = cleanLoad;
-          setHistoryLoad(cleanLoad);
+        if (historyLoadFailedRef.current) {
+          historyLoadFailedRef.current = false;
+          setHistoryLoadFailed(false);
         }
       } catch {
         const memEntry = createMemoryRepeaterHistoryEntry(entry);
@@ -733,51 +670,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
     },
     [site.id, t]
   );
-
-  const handleDeleteHistoryItem = (id: string) => {
-    const current = historyRef.current;
-    const target = current.find((item) => item.id === id);
-    if (!target) return;
-    if (target.memoryOnly) {
-      const next = current.filter((item) => item.id !== id);
-      historyRef.current = next;
-      setHistory(next);
-      return;
-    }
-    void (async () => {
-      try {
-        await api.deleteSiteHttpRepeaterHistory(site.id, id);
-        deletedDuringLoadRef.current.add(id);
-        const next = historyRef.current.filter((item) => item.id !== id);
-        historyRef.current = next;
-        setHistory(next);
-      } catch {
-        pushToast(t('repeater.history_mutation_failed_storage'), 'error');
-      }
-    })();
-  };
-
-  const handleClearHistory = () => {
-    void (async () => {
-      try {
-        await api.clearSiteHttpRepeaterHistory(site.id);
-        clearedDuringLoadRef.current = true;
-        deletedDuringLoadRef.current.clear();
-        clearRepeaterHistoryStorage(site.id);
-        const cleanLoad: RepeaterHistoryLoadResult = {
-          entries: [],
-          invalidCount: 0,
-          corrupted: false,
-        };
-        historyLoadRef.current = cleanLoad;
-        historyRef.current = [];
-        setHistoryLoad(cleanLoad);
-        setHistory([]);
-      } catch {
-        pushToast(t('repeater.history_mutation_failed_storage'), 'error');
-      }
-    })();
-  };
 
   const handleSend = useCallback(async () => {
     if (offlineCachedMode) return;
@@ -898,7 +790,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="http-repeater-view"
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !sending && !offlineCachedMode) {
@@ -918,14 +810,12 @@ export const HttpRepeaterView: React.FC<Props> = ({
         ))}
       </datalist>
 
-      {/* Header bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <HugeiconsIcon icon={Globe02Icon} size={18} strokeWidth={2} className="text-primary" />
-            <h2 className="text-base font-semibold tracking-tight">
-              <ZhHeadingText>{t('repeater.title')}</ZhHeadingText>
-            </h2>
+      <ToolPageHeader
+        icon={Globe02Icon}
+        title={t('repeater.title')}
+        subtitle={t('repeater.subtitle')}
+        badges={
+          <>
             <Badge variant="outline" className="font-mono text-[11px]">
               net.http_repeater
             </Badge>
@@ -938,44 +828,44 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 {t('repeater.cached_readonly_badge')}
               </Badge>
             )}
-          </div>
-          <p className="text-xs text-muted-foreground">{t('repeater.subtitle')}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={offlineCachedMode}
-            onClick={() => setImportOpen(true)}
-            data-testid="http-repeater-import-btn"
-          >
-            <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={2} />
-            {t('repeater.import_btn')}
-          </Button>
-          <Button
-            type="button"
-            variant={historyOpen ? 'secondary' : 'outline'}
-            size="sm"
-            onClick={() => setHistoryOpen((prev) => !prev)}
-            data-testid="http-repeater-history-toggle-btn"
-          >
-            <HugeiconsIcon icon={Activity01Icon} size={14} strokeWidth={2} />
-            {t('repeater.history_btn')}
-            {history.length > 0 && (
-              <Badge variant="outline" className="ml-1 font-mono text-[10px]">
-                {history.length}
-              </Badge>
-            )}
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={offlineCachedMode}
+              onClick={() => setImportOpen(true)}
+              data-testid="http-repeater-import-btn"
+            >
+              <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={2} />
+              {t('repeater.import_btn')}
+            </Button>
+            <Button
+              type="button"
+              variant={historyOpen ? 'secondary' : 'outline'}
+              size="sm"
+              onClick={() => setHistoryOpen((prev) => !prev)}
+              data-testid="http-repeater-history-toggle-btn"
+            >
+              <HugeiconsIcon icon={Activity01Icon} size={14} strokeWidth={2} />
+              {t('repeater.history_btn')}
+              {history.length > 0 && (
+                <Badge variant="outline" className="ms-1 font-mono text-[10px]">
+                  {history.length}
+                </Badge>
+              )}
+            </Button>
+          </>
+        }
+      />
 
       {/* Main layout: optional left history + right editor/response */}
       <div
         className={cn(
-          'grid min-h-0 flex-1 gap-4 overflow-hidden',
+          'grid min-h-0 flex-1 gap-3 overflow-hidden',
           historyOpen
             ? 'grid-rows-[minmax(140px,30%)_minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)] lg:grid-rows-1 xl:grid-cols-[280px_minmax(0,1fr)]'
             : 'grid-cols-1'
@@ -983,47 +873,31 @@ export const HttpRepeaterView: React.FC<Props> = ({
       >
         {historyOpen && (
           <div
-            className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-card p-3"
+            className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card"
             data-testid="http-repeater-history-panel"
           >
-            <div className="flex shrink-0 items-center justify-between gap-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
               <span className="text-xs font-semibold text-foreground">
                 {t('repeater.history_title')}
               </span>
-              {!offlineCachedMode && (history.length > 0 || historyLoad.corrupted) && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
-                  onClick={handleClearHistory}
-                  data-testid="http-repeater-history-clear-btn"
-                >
-                  {t('repeater.history_clear')}
-                </Button>
-              )}
             </div>
 
-            {historyLoad.error && (
+            {historyLoadFailed && (
               <Alert
                 role="alert"
-                className="shrink-0 border-status-warn/40 bg-status-warn/8 px-3 py-2"
-                data-testid="http-repeater-history-corrupt-banner"
+                className="m-2 shrink-0 border-status-warn/40 bg-status-warn/8 px-3 py-2"
+                data-testid="http-repeater-history-load-failed-banner"
               >
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
                 <AlertDescription className="text-[11px] leading-snug">
-                  {historyLoad.error === 'partial_invalid'
-                    ? t('repeater.history_corrupt_partial', { count: historyLoad.invalidCount })
-                    : historyLoad.error === 'storage_unavailable'
-                      ? t('repeater.history_load_failed_storage')
-                      : t('repeater.history_corrupt_all')}
+                  {t('repeater.history_load_failed_storage')}
                 </AlertDescription>
               </Alert>
             )}
 
             {history.some((item) => item.memoryOnly) && (
               <div
-                className="flex shrink-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground"
+                className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-[11px] text-muted-foreground"
                 data-testid="http-repeater-history-persistence-summary"
               >
                 <span>
@@ -1039,25 +913,26 @@ export const HttpRepeaterView: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="relative shrink-0">
+            <div className="relative shrink-0 border-b border-border/50 bg-muted/20 p-2">
               <HugeiconsIcon
                 icon={Search01Icon}
                 size={13}
                 strokeWidth={2}
-                className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+                className="pointer-events-none absolute top-1/2 start-4 -translate-y-1/2 text-muted-foreground"
               />
               <Input
+                size="sm"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
                 placeholder={t('repeater.history_search_placeholder')}
-                className="h-7 pl-8 text-xs"
+                className="ps-8 text-xs"
                 data-testid="http-repeater-history-search"
               />
             </div>
 
             <ScrollArea
               className="min-h-0 flex-1"
-              viewportClassName="flex flex-col gap-1 pr-4"
+              viewportClassName="pe-4"
               viewportProps={{ 'data-testid': 'http-repeater-history-scroll' }}
             >
               {filteredHistory.length === 0 ? (
@@ -1067,92 +942,80 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     : t('repeater.history_no_match')}
                 </div>
               ) : (
-                filteredHistory.map((item) => (
-                  <div
-                    key={item.id}
-                    className={cn(
-                      'group flex items-start gap-2 rounded-md border px-2 py-2 text-left transition-colors',
-                      activeHistoryId === item.id
-                        ? 'border-primary/40 bg-primary/8'
-                        : 'border-transparent hover:border-border/70 hover:bg-muted/40'
-                    )}
-                    data-testid="http-repeater-history-item"
-                  >
-                    <button
-                      type="button"
-                      className="flex min-w-0 flex-1 flex-col gap-1 text-left"
-                      onClick={() => handleRestoreHistory(item)}
+                <HairlineList>
+                  {filteredHistory.map((item) => (
+                    <HairlineListItem
+                      key={item.id}
+                      selected={activeHistoryId === item.id}
+                      className="group flex items-start gap-2 px-2 py-3 text-start transition-colors hover:bg-muted/40"
+                      data-testid="http-repeater-history-item"
                     >
-                      <div className="flex items-center gap-1">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            'px-1 py-0 font-mono text-[10px]',
-                            methodBadgeClass(item.method)
-                          )}
-                        >
-                          {item.method}
-                        </Badge>
-                        {item.statusCode ? (
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 flex-col gap-1 text-start"
+                        onClick={() => handleRestoreHistory(item)}
+                      >
+                        <div className="flex items-center gap-1">
                           <Badge
                             variant="outline"
                             className={cn(
                               'px-1 py-0 font-mono text-[10px]',
-                              statusBadgeClass(item.statusCode)
+                              methodBadgeClass(item.method)
                             )}
                           >
-                            {item.statusCode}
+                            {item.method}
                           </Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className="border-destructive/30 bg-destructive/10 px-1 py-0 font-mono text-[10px] text-destructive"
-                          >
-                            ERR
-                          </Badge>
-                        )}
-                        {item.durationMs !== undefined && (
-                          <span className="ml-auto font-mono text-[10px] text-muted-foreground">
-                            {item.durationMs}ms
-                          </span>
-                        )}
-                      </div>
-                      <span
-                        className="truncate font-mono text-[11px] text-foreground"
-                        title={item.url}
-                      >
-                        {item.url}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
+                          {item.statusCode ? (
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'px-1 py-0 font-mono text-[10px]',
+                                statusBadgeClass(item.statusCode)
+                              )}
+                            >
+                              {item.statusCode}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="border-destructive/30 bg-destructive/10 px-1 py-0 font-mono text-[10px] text-destructive"
+                            >
+                              ERR
+                            </Badge>
+                          )}
+                          {item.durationMs !== undefined && (
+                            <span className="ms-auto font-mono text-[10px] text-muted-foreground">
+                              {item.durationMs}ms
+                            </span>
+                          )}
+                        </div>
                         <span
-                          className="text-[10px] text-muted-foreground"
-                          title={formatLocalDateTime(item.timestamp)}
+                          className="truncate font-mono text-[11px] text-foreground"
+                          title={item.url}
                         >
-                          {formatRelativeTime(item.timestamp, locale)}
+                          {item.url}
                         </span>
-                        {item.memoryOnly && (
-                          <Badge
-                            variant="outline"
-                            className="border-status-warn/40 bg-status-warn/10 px-1 py-0 text-[10px] text-status-warn"
-                            data-testid="http-repeater-history-memory-badge"
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="text-[10px] text-muted-foreground"
+                            title={formatLocalDateTime(item.timestamp)}
                           >
-                            {t('repeater.history_memory_badge')}
-                          </Badge>
-                        )}
-                      </div>
-                    </button>
-                    {!offlineCachedMode && (
-                      <button
-                        type="button"
-                        className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 text-muted-foreground hover:text-destructive"
-                        onClick={() => handleDeleteHistoryItem(item.id)}
-                        aria-label={t('common.delete')}
-                      >
-                        <HugeiconsIcon icon={Delete02Icon} size={13} strokeWidth={2} />
+                            {formatRelativeTime(item.timestamp, locale)}
+                          </span>
+                          {item.memoryOnly && (
+                            <Badge
+                              variant="outline"
+                              className="border-status-warn/40 bg-status-warn/10 px-1 py-0 text-[10px] text-status-warn"
+                              data-testid="http-repeater-history-memory-badge"
+                            >
+                              {t('repeater.history_memory_badge')}
+                            </Badge>
+                          )}
+                        </div>
                       </button>
-                    )}
-                  </div>
-                ))
+                    </HairlineListItem>
+                  ))}
+                </HairlineList>
               )}
             </ScrollArea>
           </div>
@@ -1208,7 +1071,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 <Button
                   type="button"
                   variant="destructive"
-                  size="sm"
                   onClick={handleCancel}
                   data-testid="http-repeater-cancel-btn"
                 >
@@ -1218,7 +1080,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
               ) : (
                 <Button
                   type="button"
-                  size="sm"
                   disabled={offlineCachedMode}
                   onClick={() => void handleSend()}
                   data-testid="http-repeater-send-btn"
@@ -2224,20 +2085,19 @@ export const HttpRepeaterView: React.FC<Props> = ({
             </div>
           </TooltipLabel>
 
-          {/* Error banner */}
-          {error && (
-            <ScrollArea className="mb-3 max-h-36 shrink-0" viewportClassName="pr-4">
-              <ErrorFeedbackPanel error={error} />
-            </ScrollArea>
-          )}
-
-          {/* Response Card */}
           <div
-            className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-card p-3"
+            className={cn(
+              'flex min-h-0 flex-col gap-2 overflow-hidden',
+              !error && 'rounded-lg border border-border bg-card p-3'
+            )}
             style={{ flex: `${100 - requestSplitPct} 1 0%` }}
             data-testid="http-repeater-response-panel"
           >
-            {sending && showSendSpinner ? (
+            {error ? (
+              <ScrollArea className="min-h-0 flex-1" viewportClassName="pr-4">
+                <ErrorFeedbackPanel error={error} showTechnicalDetails />
+              </ScrollArea>
+            ) : sending && showSendSpinner ? (
               <ScrollArea
                 orientation="both"
                 className="min-h-0 flex-1"

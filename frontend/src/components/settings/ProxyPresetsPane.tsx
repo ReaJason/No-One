@@ -16,6 +16,7 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { HairlineList, HairlineListItem } from '@/components/ui/hairline-list';
 import { Input } from '@/components/ui/input';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
@@ -548,7 +549,7 @@ export const ProxyPresetsPane: React.FC = () => {
         </form>
       )}
 
-      <div className="flex flex-col divide-y divide-border/70 rounded-xl border border-border bg-card">
+      <HairlineList>
         {presets.length === 0 ? (
           <EmptyState
             size="row"
@@ -568,8 +569,9 @@ export const ProxyPresetsPane: React.FC = () => {
           />
         ) : (
           presets.map((preset) => (
-            <div
+            <HairlineListItem
               key={preset.id}
+              selected={draft?.id === preset.id}
               data-testid={`proxy-preset-item-${preset.id}`}
               className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
             >
@@ -612,10 +614,10 @@ export const ProxyPresetsPane: React.FC = () => {
                   </Button>
                 </TooltipLabel>
               </div>
-            </div>
+            </HairlineListItem>
           ))
         )}
-      </div>
+      </HairlineList>
     </section>
   );
 };

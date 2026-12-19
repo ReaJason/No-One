@@ -49,12 +49,12 @@ export const TriageStrip = memo(function TriageStrip({ data }: { data: SysInfoSn
       aria-label={t('diag.triage_title')}
       data-testid="diag-triage-strip"
       className={cn(
-        'flex flex-col gap-2 rounded-lg border px-4 py-3',
+        'flex flex-col gap-2 border-s-2 px-3 py-2',
         hasDanger
-          ? 'border-destructive/35 bg-destructive/5'
+          ? 'border-s-destructive bg-destructive/5'
           : hasWarn
-            ? 'border-status-warn/35 bg-status-warn/5'
-            : 'border-border/70 bg-card/50'
+            ? 'border-s-status-warn bg-status-warn/5'
+            : 'border-s-border bg-muted/25'
       )}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

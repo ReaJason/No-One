@@ -39,6 +39,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -631,7 +632,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
           }
         }}
         className={cn(
-          'flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition-colors',
+          'flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-start transition-colors',
           active
             ? 'border-primary bg-primary/5'
             : 'border-border/70 bg-card hover:border-border hover:bg-muted/30'
@@ -647,13 +648,13 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               >
                 {profile.name}
               </TruncatedTooltip>
-              <span className="rounded-sm bg-accent px-2 py-1 text-[10px] text-accent-foreground">
+              <span className="text-[11px] text-muted-foreground">
                 {t(categoryLabelKey(category))}
               </span>
               <span
                 className={cn(
-                  'rounded-sm px-2 py-1 text-[10px]',
-                  profile.builtin ? 'bg-muted text-muted-foreground' : 'bg-primary/15 text-primary'
+                  'text-[11px] font-medium',
+                  profile.builtin ? 'text-muted-foreground' : 'text-primary'
                 )}
               >
                 {profile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
@@ -742,7 +743,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
           />
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="tp-library-import-btn"
             onClick={() => importInputRef.current?.click()}
           >
@@ -793,7 +794,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               <Skeleton key={idx} className="h-24 w-full rounded-xl" />
             ))}
           </div>
-          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-6 lg:col-span-7">
+          <div className="flex min-w-0 flex-col gap-4 lg:col-span-7">
             <div className="flex items-center justify-between gap-3 border-b border-border/60 pb-3">
               <Skeleton className="h-6 w-48" />
               <Skeleton className="h-6 w-36" />
@@ -858,7 +859,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
           </div>
 
           {/* Right Detail / Editor Panel */}
-          <div className="flex flex-col gap-4 rounded-3xl border border-border/70 bg-muted/15 p-6 lg:col-span-7">
+          <div className="flex min-w-0 flex-col gap-4 lg:col-span-7">
             {!selectedProfile ? (
               <EmptyState
                 size="page"
@@ -879,10 +880,8 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </TruncatedTooltip>
                       <span
                         className={cn(
-                          'rounded-sm px-2 py-1 text-[10px]',
-                          selectedProfile.builtin
-                            ? 'bg-muted text-muted-foreground'
-                            : 'bg-primary/15 text-primary'
+                          'text-[11px] font-medium',
+                          selectedProfile.builtin ? 'text-muted-foreground' : 'text-primary'
                         )}
                       >
                         {selectedProfile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
@@ -908,7 +907,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       size="xs"
-                      variant="outline"
+                      variant={selectedProfile.builtin ? 'default' : 'ghost'}
                       data-testid="tp-library-preview-btn"
                       disabled={previewLoading || Boolean(jsonError)}
                       onClick={handlePreview}
@@ -926,7 +925,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                     </Button>
                     <Button
                       size="xs"
-                      variant="outline"
+                      variant="ghost"
                       data-testid="tp-library-clone-btn"
                       onClick={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
                     >
@@ -935,7 +934,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                     </Button>
                     <Button
                       size="xs"
-                      variant="outline"
+                      variant="ghost"
                       data-testid="tp-library-export-btn"
                       onClick={() =>
                         void handleExportProfileJSON(parsedEditingProfile || selectedProfile)
@@ -1007,7 +1006,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
 
                 {workingProfile && workingCategory && (
                   <div
-                    className="flex flex-col gap-3 rounded-2xl border border-border/60 bg-background/70 p-3"
+                    className="flex flex-col gap-4 border-b border-border/60 pb-4"
                     data-testid="tp-task-guidance"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1016,7 +1015,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                           <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                             {t('tp.task_scenario_label')}
                           </span>
-                          <span className="rounded-sm bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
+                          <span className="text-[11px] font-medium text-primary">
                             {t(categoryLabelKey(workingCategory))}
                           </span>
                         </div>
@@ -1030,22 +1029,26 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <div className="rounded-md border border-border/60 bg-muted/20 p-2">
-                        <div className="text-[10px] font-semibold text-foreground">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <section className="min-w-0">
+                        <h4 className="text-xs font-medium text-foreground">
                           {t('tp.task_limits_label')}
-                        </div>
-                        <div className="mt-1 flex flex-col gap-1 text-[11px] leading-relaxed text-muted-foreground">
-                          <span>
-                            {t('tp.payload_limit_label')}:{' '}
-                            <strong className="font-mono tabular-nums text-foreground">
-                              {isNonBodyCarrier(workingProfile.request.carrier.type)
-                                ? '4\u00A0KiB'
-                                : '5\u00A0MiB'}
-                            </strong>
-                          </span>
-                          <span>
-                            {t('tp.encoded_limit_label')}:{' '}
+                        </h4>
+                        <PropertyList className="mt-2">
+                          <PropertyItem
+                            label={t('tp.payload_limit_label')}
+                            stacked
+                            valueClassName="font-mono text-[11px] tabular-nums"
+                          >
+                            {isNonBodyCarrier(workingProfile.request.carrier.type)
+                              ? '4\u00A0KiB'
+                              : '5\u00A0MiB'}
+                          </PropertyItem>
+                          <PropertyItem
+                            label={t('tp.encoded_limit_label')}
+                            stacked
+                            valueClassName="text-[11px] leading-relaxed"
+                          >
                             {isNonBodyCarrier(workingProfile.request.carrier.type)
                               ? t('tp.task_limit_non_body')
                               : t('tp.task_limit_body', {
@@ -1064,45 +1067,48 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                                     )
                                   ),
                                 })}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="rounded-md border border-border/60 bg-muted/20 p-2">
-                        <div className="text-[10px] font-semibold text-foreground">
+                          </PropertyItem>
+                        </PropertyList>
+                      </section>
+                      <section className="min-w-0">
+                        <h4 className="text-xs font-medium text-foreground">
                           {t('tp.task_deploy_label')}
-                        </div>
-                        <div className="mt-1 text-[11px] leading-relaxed text-pretty text-muted-foreground">
+                        </h4>
+                        <p className="mt-2 text-[11px] leading-relaxed text-pretty text-muted-foreground">
                           {isNonBodyCarrier(workingProfile.request.carrier.type)
                             ? t('tp.task_deploy_non_body')
                             : t('tp.task_deploy_body')}
-                        </div>
-                      </div>
-                      <div className="rounded-md border border-border/60 bg-muted/20 p-2">
-                        <div className="text-[10px] font-semibold text-foreground">
+                        </p>
+                      </section>
+                      <section className="min-w-0">
+                        <h4 className="text-xs font-medium text-foreground">
                           {t('tp.task_compatibility_label')}
-                        </div>
-                        <div className="mt-1 flex flex-wrap gap-2 text-[11px]">
+                        </h4>
+                        <ul className="mt-2 flex flex-col gap-1 text-[11px]">
                           {(['bound', 'drift', 'unbound'] as const).map((state) => {
                             const count = sites.filter(
                               (site) => getSiteCompatibility(site, workingProfile) === state
                             ).length;
                             return (
-                              <span
-                                key={state}
-                                className={cn(
-                                  'rounded-sm px-2 py-1 tabular-nums',
-                                  state === 'bound' && 'bg-status-ok/15 text-status-ok',
-                                  state === 'drift' && 'bg-status-warn/15 text-status-warn',
-                                  state === 'unbound' && 'bg-muted text-muted-foreground'
-                                )}
-                              >
-                                {t(`tp.task_compatibility_${state}` as Parameters<typeof t>[0])}{' '}
-                                {count}
-                              </span>
+                              <li key={state} className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground">
+                                  {t(`tp.task_compatibility_${state}` as Parameters<typeof t>[0])}
+                                </span>
+                                <span
+                                  className={cn(
+                                    'font-mono font-medium tabular-nums',
+                                    state === 'bound' && 'text-status-ok',
+                                    state === 'drift' && 'text-status-warn',
+                                    state === 'unbound' && 'text-muted-foreground'
+                                  )}
+                                >
+                                  {count}
+                                </span>
+                              </li>
                             );
                           })}
-                        </div>
-                      </div>
+                        </ul>
+                      </section>
                     </div>
 
                     <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
@@ -1114,7 +1120,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                           as="pre"
                           orientation="both"
                           className="max-h-44 rounded-md bg-muted/35"
-                          viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] leading-relaxed text-foreground"
+                          viewportClassName="p-2 pe-4 pb-4 font-mono text-[10px] leading-relaxed text-foreground"
                           viewportProps={{ 'data-testid': 'tp-task-example-request' }}
                           padContent={false}
                         >
@@ -1125,7 +1131,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                         <div className="mb-1 text-[10px] font-semibold text-foreground">
                           {t('tp.task_check_label')}
                         </div>
-                        <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-muted/20 p-3 text-[11px] text-muted-foreground">
+                        <div className="flex flex-col gap-2 py-1 text-[11px] text-muted-foreground">
                           <span
                             className={cn(
                               'flex items-center gap-2',
@@ -1223,7 +1229,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                             <ScrollArea
                               orientation="both"
                               className="max-h-32"
-                              viewportClassName="flex flex-col gap-1 pr-4 pb-4"
+                              viewportClassName="flex flex-col gap-1 pe-4 pb-4"
                             >
                               {displayedSites.map((site) => {
                                 const state = getSiteCompatibility(site, workingProfile);
@@ -1240,10 +1246,10 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                                     </TruncatedTooltip>
                                     <span
                                       className={cn(
-                                        'shrink-0 rounded-sm px-2 py-1',
-                                        state === 'bound' && 'bg-status-ok/15 text-status-ok',
-                                        state === 'drift' && 'bg-status-warn/15 text-status-warn',
-                                        state === 'unbound' && 'bg-muted text-muted-foreground'
+                                        'shrink-0 font-medium',
+                                        state === 'bound' && 'text-status-ok',
+                                        state === 'drift' && 'text-status-warn',
+                                        state === 'unbound' && 'text-muted-foreground'
                                       )}
                                     >
                                       {t(
@@ -1357,7 +1363,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
             <DialogFooter>
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 disabled={savingAction === 'create-dialog'}
                 onClick={() => setNameDialogMode('none')}
               >

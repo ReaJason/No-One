@@ -65,20 +65,6 @@ func (s *Service) ListPortScanHistory(ctx context.Context, siteID string, limit 
 	return s.store.ListPortScanHistory(ctx, siteID, limit)
 }
 
-func (s *Service) DeletePortScanHistory(ctx context.Context, siteID, entryID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.DeletePortScanHistory(ctx, siteID, entryID)
-}
-
-func (s *Service) ClearPortScanHistory(ctx context.Context, siteID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.ClearPortScanHistory(ctx, siteID)
-}
-
 func (s *Service) ListProcNetHistory(ctx context.Context, siteID string, limit int) ([]store.ProcNetHistoryEntry, error) {
 	if _, err := s.store.GetSite(ctx, siteID); err != nil {
 		return nil, err
@@ -91,13 +77,6 @@ func (s *Service) DeleteProcNetHistory(ctx context.Context, siteID, entryID stri
 		return err
 	}
 	return s.store.DeleteProcNetHistory(ctx, siteID, entryID)
-}
-
-func (s *Service) ClearProcNetHistory(ctx context.Context, siteID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.ClearProcNetHistory(ctx, siteID)
 }
 
 func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit int) (*SitePluginsCacheResponse, error) {

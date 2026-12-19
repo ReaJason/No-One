@@ -119,21 +119,18 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
         </div>
       </div>
 
-      <ScrollArea
-        className="max-h-[34rem] rounded-lg border border-border/70 bg-card/40"
-        viewportClassName="pr-3 pb-2"
-      >
+      <ScrollArea className="max-h-[34rem]" viewportClassName="pe-3 pb-2">
         <Table containerClassName="overflow-visible" className="table-fixed">
           <TableBody>
             {filteredEntries.map(([k, v]) => (
               <TableRow key={k} className="group/kv">
-                <TableCell className="w-[34%] pl-3 align-top font-mono text-xs font-medium wrap-anywhere whitespace-normal text-foreground select-text">
+                <TableCell className="w-[34%] ps-3 align-top font-mono text-xs font-medium wrap-anywhere whitespace-normal text-foreground select-text">
                   {k}
                 </TableCell>
-                <TableCell className="pr-2 align-top font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground select-text">
+                <TableCell className="pe-2 align-top font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground select-text">
                   <span>{v}</span>
                 </TableCell>
-                <TableCell className="w-10 pr-2 align-top text-right">
+                <TableCell align="end" className="w-10 pe-2 align-top">
                   <TooltipLabel content={t('diag.kv_copy_value', { key: k })}>
                     <button
                       type="button"

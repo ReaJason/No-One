@@ -5,7 +5,6 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   Copy01Icon,
-  Delete02Icon,
   InformationCircleIcon,
   PlayIcon,
   Radar01Icon,
@@ -16,14 +15,12 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { api, classifyError, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import {
   PortScanCatalogDialog,
-  PortScanClearHistoryDialog,
-  PortScanDeleteHistoryDialog,
   PortScanOptionsDialog,
 } from '@/components/portscan/PortScanDialogs';
 import { PortScanResultsPanel } from '@/components/portscan/PortScanResultsPanel';
@@ -45,8 +42,8 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
-import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
@@ -141,9 +138,6 @@ export const PortScanView: React.FC<Props> = ({
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
-  const [deleteConfirmEntry, setDeleteConfirmEntry] = useState<PortScanHistoryEntry | null>(null);
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const [mutatingHistory, setMutatingHistory] = useState(false);
 
   const [scanning, setScanning] = useState(false);
   const [scanMeta, setScanMeta] = useState<{ ip: string; count: number; startedAt: number } | null>(
@@ -520,55 +514,6 @@ export const PortScanView: React.FC<Props> = ({
     scanning,
   ]);
 
-  const handleConfirmDeleteHistory = useCallback(async () => {
-    if (offlineCachedMode || !deleteConfirmEntry) return;
-    const entryId = deleteConfirmEntry.id;
-    setMutatingHistory(true);
-    try {
-      await api.deleteSitePortScanHistory(site.id, entryId);
-      const next = history.filter((item) => item.id !== entryId);
-      setHistory(next);
-      setDeleteConfirmEntry(null);
-      if (selectedHistoryId === entryId) {
-        if (next.length > 0) {
-          applyHistoryEntry(next[0]);
-        } else {
-          setSelectedHistoryId('');
-          setResult(null);
-          setErrorRaw(null);
-        }
-      }
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setMutatingHistory(false);
-    }
-  }, [
-    applyHistoryEntry,
-    deleteConfirmEntry,
-    history,
-    offlineCachedMode,
-    selectedHistoryId,
-    site.id,
-  ]);
-
-  const handleConfirmClearHistory = useCallback(async () => {
-    if (offlineCachedMode || history.length === 0) return;
-    setMutatingHistory(true);
-    try {
-      await api.clearSitePortScanHistory(site.id);
-      setHistory([]);
-      setSelectedHistoryId('');
-      setResult(null);
-      setErrorRaw(null);
-      setClearConfirmOpen(false);
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setMutatingHistory(false);
-    }
-  }, [history.length, offlineCachedMode, site.id]);
-
   const handleCopyOpen = useCallback(async () => {
     if (!result || result.open_ports.length === 0) return;
     const ok = await copyText(result.open_ports.join(','));
@@ -644,86 +589,58 @@ export const PortScanView: React.FC<Props> = ({
         {liveAnnouncement}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="flex items-center gap-2 font-heading text-base font-semibold tracking-tight text-foreground">
-            <HugeiconsIcon icon={Radar01Icon} size={17} strokeWidth={2} className="text-primary" />
-            <ZhHeadingText>{t('portscan.title')}</ZhHeadingText>
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {activeHistoryEntry
-              ? t('portscan.history_viewing', {
-                  time: formatLocalDateTime(activeHistoryEntry.created_at),
-                })
-              : t('portscan.subtitle')}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {history.length > 0 && (
-            <div className="flex items-center gap-2" data-testid="portscan-history-bar">
-              <NativeSelect
-                size="sm"
-                className="max-w-[260px]"
-                aria-label={t('portscan.history_title')}
-                data-testid="portscan-history-select"
-                value={selectedHistoryId}
-                onChange={(e) => {
-                  const found = history.find((item) => item.id === e.target.value);
-                  if (found) applyHistoryEntry(found);
-                }}
-              >
-                {history.map((item) => (
-                  <NativeSelectOption key={item.id} value={item.id}>
-                    {formatHistoryOptionLabel(item, t)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              {!offlineCachedMode && activeHistoryEntry && (
-                <TooltipLabel content={t('portscan.history_delete')}>
-                  <Button
-                    type="button"
-                    variant="destructive-ghost"
-                    size="icon-sm"
-                    aria-label={t('portscan.history_delete')}
-                    data-testid="portscan-history-delete-btn"
-                    onClick={() => setDeleteConfirmEntry(activeHistoryEntry)}
-                  >
-                    <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={2} />
-                  </Button>
-                </TooltipLabel>
-              )}
-              {!offlineCachedMode && history.length > 1 && (
-                <Button
-                  type="button"
-                  variant="ghost"
+      <ToolPageHeader
+        icon={Radar01Icon}
+        title={t('portscan.title')}
+        subtitle={
+          activeHistoryEntry
+            ? t('portscan.history_viewing', {
+                time: formatLocalDateTime(activeHistoryEntry.created_at),
+              })
+            : t('portscan.subtitle')
+        }
+        actions={
+          <>
+            {history.length > 0 && (
+              <div className="flex items-center gap-2" data-testid="portscan-history-bar">
+                <NativeSelect
                   size="sm"
-                  data-testid="portscan-history-clear-btn"
-                  onClick={() => setClearConfirmOpen(true)}
+                  className="max-w-[260px]"
+                  aria-label={t('portscan.history_title')}
+                  data-testid="portscan-history-select"
+                  value={selectedHistoryId}
+                  onChange={(e) => {
+                    const found = history.find((item) => item.id === e.target.value);
+                    if (found) applyHistoryEntry(found);
+                  }}
                 >
-                  {t('portscan.history_clear')}
-                </Button>
-              )}
-            </div>
-          )}
-          {result && result.open_ports.length > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void handleCopyOpen()}
-              data-testid="portscan-copy-open-btn"
-            >
-              <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={2} />
-              <span>{t('portscan.copy_open')}</span>
-            </Button>
-          )}
-        </div>
-      </div>
+                  {history.map((item) => (
+                    <NativeSelectOption key={item.id} value={item.id}>
+                      {formatHistoryOptionLabel(item, t)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+            {result && result.open_ports.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleCopyOpen()}
+                data-testid="portscan-copy-open-btn"
+              >
+                <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={2} />
+                <span>{t('portscan.copy_open')}</span>
+              </Button>
+            )}
+          </>
+        }
+      />
 
       <form
         onSubmit={(ev) => void handleScan(ev)}
-        className="@container flex shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3"
+        className="@container flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
         data-testid="portscan-form"
       >
         <div className="grid grid-cols-1 items-start gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto]">
@@ -851,11 +768,10 @@ export const PortScanView: React.FC<Props> = ({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={inputsDisabled}
                   onClick={() => setOptionsOpen(true)}
                   data-testid="portscan-options-btn"
-                  className="h-8 gap-2 px-2 font-mono text-[11px] tabular-nums"
+                  className="gap-2 px-2 font-mono text-[11px] tabular-nums"
                 >
                   <HugeiconsIcon icon={SlidersHorizontalIcon} size={13} strokeWidth={2} />
                   <span>
@@ -872,8 +788,6 @@ export const PortScanView: React.FC<Props> = ({
                   <Button
                     type="button"
                     variant="outline"
-                    size="sm"
-                    className="h-8"
                     onClick={handleCancel}
                     data-testid="portscan-cancel-btn"
                   >
@@ -889,7 +803,6 @@ export const PortScanView: React.FC<Props> = ({
                   >
                     <Button
                       type="submit"
-                      size="sm"
                       className="h-8"
                       disabled={submitDisabled}
                       data-testid="portscan-start-btn"
@@ -1092,7 +1005,7 @@ export const PortScanView: React.FC<Props> = ({
       {(scanning || historyLoading) && !result && <PortScanSkeleton />}
 
       {!scanning && !historyLoading && !result && !error && (
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-xl border border-border bg-card p-6">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
           <EmptyState
             size="page"
             picture={
@@ -1170,23 +1083,6 @@ export const PortScanView: React.FC<Props> = ({
         open={catalogDialogOpen}
         onOpenChange={setCatalogDialogOpen}
         catalog={catalog}
-        t={t}
-      />
-
-      <PortScanDeleteHistoryDialog
-        entry={deleteConfirmEntry}
-        busy={mutatingHistory}
-        onCancel={() => setDeleteConfirmEntry(null)}
-        onConfirm={() => void handleConfirmDeleteHistory()}
-        t={t}
-      />
-
-      <PortScanClearHistoryDialog
-        open={clearConfirmOpen}
-        count={history.length}
-        busy={mutatingHistory}
-        onOpenChange={setClearConfirmOpen}
-        onConfirm={() => void handleConfirmClearHistory()}
         t={t}
       />
     </div>

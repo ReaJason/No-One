@@ -122,4 +122,17 @@ func TestSiteCacheEndpointsAndHTTPRepeaterFullResponseReplay(t *testing.T) {
 			t.Fatalf("GET %s = %d %s", ep, rec.Code, rec.Body.String())
 		}
 	}
+
+	for _, ep := range []string{
+		"/api/sites/" + site.ID + "/portscan/history/entry-id",
+		"/api/sites/" + site.ID + "/portscan/history",
+		"/api/sites/" + site.ID + "/procnet/history",
+		"/api/sites/" + site.ID + "/http-repeater/history",
+		"/api/sites/" + site.ID + "/http-repeater/history/entry-id",
+	} {
+		rec = doReq(http.MethodDelete, ep, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("DELETE %s = %d %s", ep, rec.Code, rec.Body.String())
+		}
+	}
 }

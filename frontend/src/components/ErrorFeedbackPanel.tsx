@@ -12,6 +12,7 @@ interface Props {
   compact?: boolean;
   tone?: 'destructive' | 'warning';
   className?: string;
+  showTechnicalDetails?: boolean;
 }
 
 export const ErrorFeedbackPanel: React.FC<Props> = ({
@@ -19,6 +20,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
   compact = false,
   tone = 'destructive',
   className,
+  showTechnicalDetails = false,
 }) => {
   const { t } = useI18n();
   const isWarning = tone === 'warning';
@@ -57,6 +59,15 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
         </div>
       </div>
 
+      {showTechnicalDetails && (
+        <ErrorDetailsDisclosure
+          key={error.technicalDetail}
+          error={error}
+          className="pl-6"
+          defaultOpen
+        />
+      )}
+
       {error.nextSteps.length > 0 && (
         <div className="flex flex-col gap-1 pl-6" data-testid="connection-error-next-steps">
           <span className="text-[11px] font-medium text-muted-foreground">
@@ -72,7 +83,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
         </div>
       )}
 
-      <ErrorDetailsDisclosure error={error} className="pl-6" />
+      {!showTechnicalDetails && <ErrorDetailsDisclosure error={error} className="pl-6" />}
     </div>
   );
 };

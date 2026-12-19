@@ -679,13 +679,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
       summary: 'The operation could not be completed due to an unexpected error.',
       nextSteps: [
         'Retry the operation.',
-        'Inspect Connection Settings or expand Technical Details for diagnostics.',
+        'Inspect Connection Settings or review Technical Details for diagnostics.',
       ],
     },
     zh: {
       title: '操作失败',
       summary: '发生未预期的异常，当前操作未能完成。',
-      nextSteps: ['请重试当前操作。', '核对连接配置，或展开技术详情查看诊断信息。'],
+      nextSteps: ['请重试当前操作。', '核对连接配置，或查看技术详情中的诊断信息。'],
     },
   },
 };

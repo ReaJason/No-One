@@ -18,6 +18,7 @@ import {
 } from '@/components/proc-net/procNetState';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { LocaleMode, TranslateFn } from '@/lib/i18n';
 import {
@@ -30,12 +31,10 @@ import {
   localizedSignatureDesc,
   localizedSignatureName,
   localizedSignatureVendor,
-  signatureCategoryTone,
   type ProcessIdentification,
 } from '@/lib/processSignatures';
 import {
   formatProcessTagRuleLabel,
-  processTagBadgeClass,
   processTagDotClass,
   type ProcessTagMatchDetail,
   type ProcessTagRule,
@@ -50,16 +49,16 @@ function formatSocketEndpoint(addr?: string, port?: number): string {
   return `${bracketed}:${port}`;
 }
 
-function socketStateBadgeClass(state: string): string {
+function socketStateClass(state: string): string {
   switch (state) {
     case 'LISTEN':
-      return 'border-status-ok/30 bg-status-ok/10 text-emerald-800 dark:border-status-ok/35 dark:bg-status-ok/15 dark:text-emerald-300';
+      return 'text-emerald-800 dark:text-emerald-300';
     case 'ESTABLISHED':
-      return 'border-primary/30 bg-primary/10 text-sky-800 dark:border-primary/35 dark:bg-primary/15 dark:text-sky-300';
+      return 'text-sky-800 dark:text-sky-300';
     case 'UNCONN':
-      return 'border-status-warn/35 bg-status-warn/12 text-amber-800 dark:border-status-warn/40 dark:bg-status-warn/15 dark:text-amber-300';
+      return 'text-amber-800 dark:text-amber-300';
     default:
-      return 'border-border bg-muted/60 text-foreground/80 dark:text-muted-foreground';
+      return 'text-muted-foreground';
   }
 }
 
@@ -179,9 +178,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
         data-testid="procnet-selected-proc-card"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-            PID {selectedPid}
-          </Badge>
+          <span className="font-mono text-xs font-semibold tabular-nums">PID {selectedPid}</span>
           <span className="font-mono text-xs text-muted-foreground">
             {formatPortCountLabel(linkedPortCount, t)}
           </span>
@@ -195,8 +192,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               aria-pressed={filterPortByLinked}
               className={cn(
                 'shrink-0 whitespace-nowrap',
-                filterPortByLinked &&
-                  'border border-primary/45 bg-primary/12 font-medium text-sky-800 dark:text-sky-300'
+                filterPortByLinked && 'bg-primary/10 font-medium text-primary'
               )}
               onClick={onToggleFilterPortByLinked}
               data-testid="procnet-filter-port-linked-btn"
@@ -238,7 +234,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
   return (
     <section
       style={{ height: `${height}px` }}
-      className="flex max-h-[42vh] min-h-[120px] shrink-0 flex-col overflow-hidden rounded-xl border border-primary/35 bg-card"
+      className="flex max-h-[42vh] min-h-[120px] shrink-0 flex-col overflow-hidden rounded-lg border border-primary/35 bg-card"
       data-testid="procnet-selected-proc-card"
     >
       <div
@@ -284,8 +280,8 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
         <span className="h-1 w-8 rounded-full bg-border transition-colors group-hover:bg-primary/60" />
       </div>
 
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/70 px-3 py-1">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border/70 px-3 py-2 sm:flex-row sm:items-start sm:justify-between sm:py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-1">
           {previousPidEntry && (
             <TooltipLabel
               content={t('procnet.inspector_back_to_pid', {
@@ -296,7 +292,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 data-testid="procnet-inspector-back-btn"
                 onClick={onJumpBack}
                 className="shrink-0 font-mono whitespace-nowrap"
@@ -306,9 +302,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               </Button>
             </TooltipLabel>
           )}
-          <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-            PID {proc.pid}
-          </Badge>
+          <span className="font-mono text-xs font-semibold tabular-nums">PID {proc.pid}</span>
           {isExitedSnapshotProc && (
             <Badge
               variant="outline"
@@ -324,40 +318,32 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
           )}
           {proc.state && (
             <TooltipLabel content={describeProcessState(proc.state, t)}>
-              <Badge
-                variant="outline"
+              <span
                 data-testid="procnet-selected-state-badge"
-                className="cursor-help font-mono text-[11px]"
+                className="cursor-help font-mono text-[11px] text-muted-foreground"
               >
                 {proc.state}
-              </Badge>
+              </span>
             </TooltipLabel>
           )}
           {linkedPortCount > 0 && (
-            <Badge
-              variant="outline"
-              className="border-primary/30 bg-primary/10 font-mono text-[11px] tabular-nums text-sky-800 dark:text-sky-300"
-            >
+            <span className="font-mono text-[11px] tabular-nums text-primary">
               {formatPortCountLabel(linkedPortCount, t)}
-            </Badge>
+            </span>
           )}
           {tags.map((tag) => (
-            <Badge
+            <span
               key={tag.id}
-              variant="outline"
-              className={cn(
-                'text-[11px] font-medium whitespace-nowrap',
-                processTagBadgeClass(tag.tone)
-              )}
+              className="inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap text-foreground"
             >
               <span className={cn('size-1.5 rounded-full', processTagDotClass(tag.tone))} />
               <span>{formatProcessTagRuleLabel(tag, t)}</span>
-            </Badge>
+            </span>
           ))}
         </div>
 
-        <div className="flex shrink-0 items-start gap-1">
-          <div className="flex flex-wrap items-center justify-end gap-1">
+        <div className="flex w-full min-w-0 items-start gap-1 sm:w-auto sm:shrink-0">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 sm:justify-end">
             {!isExitedSnapshotProc && (
               <Button
                 type="button"
@@ -366,8 +352,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                 aria-pressed={filterProcByLinked}
                 className={cn(
                   'shrink-0 whitespace-nowrap',
-                  filterProcByLinked &&
-                    'border border-primary/45 bg-primary/12 font-medium text-sky-800 dark:text-sky-300'
+                  filterProcByLinked && 'bg-primary/10 font-medium text-primary'
                 )}
                 onClick={onToggleFilterProcByLinked}
                 data-testid="procnet-filter-proc-linked-btn"
@@ -384,8 +369,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                 aria-pressed={filterPortByLinked}
                 className={cn(
                   'shrink-0 whitespace-nowrap',
-                  filterPortByLinked &&
-                    'border border-primary/45 bg-primary/12 font-medium text-sky-800 dark:text-sky-300'
+                  filterPortByLinked && 'bg-primary/10 font-medium text-primary'
                 )}
                 onClick={onToggleFilterPortByLinked}
                 data-testid="procnet-filter-port-linked-btn"
@@ -398,7 +382,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 className="shrink-0 whitespace-nowrap"
                 onClick={() => onCopyCommand(proc)}
                 data-testid="procnet-selected-copy-cmd-btn"
@@ -446,7 +430,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                   type="button"
                   data-testid="procnet-selected-ppid-btn"
                   onClick={() => onSelectPid(parentProc.pid)}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/80 bg-background px-2 py-0 font-mono text-[11px] whitespace-nowrap text-foreground transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 py-0 font-mono text-[11px] whitespace-nowrap text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span>{t('procnet.ppid_label', { ppid: parentProc.pid })}</span>
                   {parentProc.name && (
@@ -482,7 +466,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                     type="button"
                     data-testid={`procnet-selected-child-${child.pid}`}
                     onClick={() => onSelectPid(child.pid)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded border border-border/80 bg-background px-2 py-0 font-mono text-[11px] text-foreground transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0 font-mono text-[11px] text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="tabular-nums">{child.pid}</span>
                     {child.name && (
@@ -624,15 +608,15 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               <span className="text-[11px] font-medium text-muted-foreground">
                 {t('procnet.inspector_endpoints_title', { count: linkedPorts.length })}
               </span>
-              <div className="flex flex-wrap gap-2">
+              <ul>
                 {linkedPorts.map((pt) => {
                   const localEp = formatSocketEndpoint(pt.local_addr, pt.local_port);
                   const remoteEp = formatSocketEndpoint(pt.remote_addr, pt.remote_port);
                   const isSiteEp = siteEndpointPort !== null && pt.local_port === siteEndpointPort;
                   return (
-                    <div
+                    <li
                       key={pt.id}
-                      className="inline-flex flex-wrap items-center gap-1 rounded-md border border-border/70 bg-muted/25 px-2 py-1 font-mono text-xs text-foreground"
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/40 py-2 font-mono text-xs text-foreground first:border-t-0 first:pt-1 last:pb-0"
                     >
                       <span className="text-[11px] uppercase text-muted-foreground">
                         {pt.protocol}
@@ -646,69 +630,56 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                           <span className="select-text">{remoteEp}</span>
                         </>
                       )}
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          'h-5 px-1 py-0 font-mono text-[11px]',
-                          socketStateBadgeClass(pt.state)
-                        )}
-                      >
+                      <span className={cn('text-[11px] font-medium', socketStateClass(pt.state))}>
                         {pt.state}
-                      </Badge>
+                      </span>
                       {isSiteEp && (
-                        <Badge
-                          variant="outline"
-                          className="h-5 border-primary/35 bg-primary/10 px-1 py-0 font-sans text-[11px] font-medium text-sky-800 dark:text-sky-300"
-                        >
+                        <span className="font-sans text-[11px] font-medium text-primary">
                           {t('procnet.endpoint_port_badge')}
-                        </Badge>
+                        </span>
                       )}
-                    </div>
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
             </div>
           )}
 
           {hasFingerprint && ident && (
             <div
-              className="flex flex-col gap-2 border-t border-border/60 pt-2 text-xs"
+              className="flex flex-col gap-3 border-t border-border/60 pt-2 text-xs"
               data-testid="procnet-selected-fingerprint"
             >
               {ident.signature && (
-                <div className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {t('procnet.fingerprint_section_title')}
-                    </span>
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        'text-[11px] font-medium',
-                        processTagBadgeClass(signatureCategoryTone(ident.signature.cat))
-                      )}
-                    >
+                <div className="flex flex-col gap-2">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    {t('procnet.fingerprint_section_title')}
+                  </span>
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="font-semibold text-foreground">
                       {localizedSignatureName(ident.signature, locale)}
-                    </Badge>
-                    <Badge variant="secondary" className="text-[11px]">
-                      {t('procnet.fingerprint_category')}:{' '}
-                      {localizedCategoryLabel(ident.signature.cat, locale)}
-                    </Badge>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {t('procnet.fingerprint_vendor')}:{' '}
-                      {localizedSignatureVendor(ident.signature, locale)}
                     </span>
                     {ident.matchType && (
-                      <>
-                        <span aria-hidden="true" className="text-muted-foreground">
-                          ·
-                        </span>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {formatSignatureMatchType(ident.matchType, t)}
-                        </span>
-                      </>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {formatSignatureMatchType(ident.matchType, t)}
+                      </span>
                     )}
                   </div>
+                  <PropertyList className="sm:grid-cols-2">
+                    <PropertyItem
+                      label={t('procnet.fingerprint_category')}
+                      className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                    >
+                      {localizedCategoryLabel(ident.signature.cat, locale)}
+                    </PropertyItem>
+                    <PropertyItem
+                      label={t('procnet.fingerprint_vendor')}
+                      className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                      valueClassName="font-mono text-[11px]"
+                    >
+                      {localizedSignatureVendor(ident.signature, locale)}
+                    </PropertyItem>
+                  </PropertyList>
                   <p className="text-[11px] leading-relaxed text-pretty text-muted-foreground">
                     {localizedSignatureDesc(ident.signature, locale)}
                   </p>
@@ -716,20 +687,21 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               )}
 
               {ident.cmdKeywords.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-col gap-2">
                   <span className="text-[11px] font-medium text-muted-foreground">
                     {t('settings.proc_tags_tester_cmd_tool')}
                   </span>
-                  {ident.cmdKeywords.map((kw) => (
-                    <Badge
-                      key={kw.name}
-                      variant="outline"
-                      className={cn('text-[11px] font-medium', processTagBadgeClass('warn'))}
-                      title={localizedCmdKeywordDesc(kw, locale)}
-                    >
-                      {localizedCmdKeywordName(kw, locale)}
-                    </Badge>
-                  ))}
+                  <ul className="flex flex-wrap gap-x-3 gap-y-1">
+                    {ident.cmdKeywords.map((kw) => (
+                      <li
+                        key={kw.name}
+                        className="text-xs font-medium text-foreground"
+                        title={localizedCmdKeywordDesc(kw, locale)}
+                      >
+                        {localizedCmdKeywordName(kw, locale)}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

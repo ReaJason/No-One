@@ -194,8 +194,9 @@ export const FileEntriesTable: React.FC<Props> = ({
                 </TableHead>
                 {!hasActiveFile && <TableHead className="w-20">{t('fm.col_type')}</TableHead>}
                 <TableHead
+                  align="end"
                   aria-sort={ariaSortFor('size')}
-                  className={cn('text-right', hasActiveFile ? 'w-20 px-2' : 'w-20')}
+                  className={cn(hasActiveFile ? 'w-20 px-2' : 'w-20')}
                 >
                   <button
                     type="button"
@@ -223,7 +224,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                   </TableHead>
                 )}
                 {!hasActiveFile && <TableHead className="w-20">{t('fm.col_access')}</TableHead>}
-                <TableHead className={cn('text-right', hasActiveFile ? 'w-36 pr-2' : 'w-44 pr-3')}>
+                <TableHead align="end" className={cn(hasActiveFile ? 'w-36 pe-2' : 'w-44 pe-3')}>
                   {t('fm.col_actions')}
                 </TableHead>
               </TableRow>
@@ -333,8 +334,9 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </TableCell>
                     )}
                     <TableCell
+                      align="end"
                       className={cn(
-                        'whitespace-nowrap text-right font-mono text-[11px] tabular-nums text-muted-foreground',
+                        'whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground',
                         hasActiveFile && 'px-2'
                       )}
                     >
@@ -360,7 +362,8 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </TableCell>
                     )}
                     <TableCell
-                      className={cn(hasActiveFile ? 'pr-2' : 'pr-3')}
+                      align="end"
+                      className={cn(hasActiveFile ? 'pe-2' : 'pe-3')}
                       onDoubleClick={(e) => e.stopPropagation()}
                     >
                       <TooltipGroupStrip className="flex items-center justify-end gap-1">
@@ -479,8 +482,8 @@ export const FileEntriesTable: React.FC<Props> = ({
                         <Skeleton className="h-3.5 w-12" />
                       </TableCell>
                     )}
-                    <TableCell className={cn(hasActiveFile && 'px-2')}>
-                      <Skeleton className="ml-auto h-3.5 w-12" />
+                    <TableCell align="end" className={cn(hasActiveFile && 'px-2')}>
+                      <Skeleton className="ms-auto h-3.5 w-12" />
                     </TableCell>
                     {!hasActiveFile && (
                       <TableCell>
@@ -492,8 +495,8 @@ export const FileEntriesTable: React.FC<Props> = ({
                         <Skeleton className="h-3.5 w-8" />
                       </TableCell>
                     )}
-                    <TableCell className={cn(hasActiveFile ? 'pr-2' : 'pr-3')}>
-                      <Skeleton className={cn('ml-auto h-5', hasActiveFile ? 'w-16' : 'w-20')} />
+                    <TableCell align="end" className={cn(hasActiveFile ? 'pe-2' : 'pe-3')}>
+                      <Skeleton className={cn('ms-auto h-5', hasActiveFile ? 'w-16' : 'w-20')} />
                     </TableCell>
                   </TableRow>
                 ))}

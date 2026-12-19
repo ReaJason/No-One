@@ -19,6 +19,7 @@ import { classifyError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
 import { Button } from '@/components/ui/button';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Sheet,
@@ -171,7 +172,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
         className="w-full gap-0 p-0 sm:max-w-md"
         data-testid="site-inspector-sheet"
       >
-        <SheetHeader className="border-b border-border px-6 py-4 pr-8">
+        <SheetHeader className="border-b border-border px-6 py-4 pe-8">
           <SheetTitle className="flex items-center gap-2">
             <span className="truncate">{site.name}</span>
           </SheetTitle>
@@ -187,22 +188,21 @@ export const SiteInspectorSheet: React.FC<Props> = ({
           viewportClassName="flex flex-col gap-6 px-6 py-4 text-xs"
           padContent={false}
         >
-          {/* Status & Primary Entry */}
-          <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/20 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                {renderStatusBadge(site, t)}
-                {rttMs !== undefined && site.status === 'connected' && (
-                  <span className="font-mono text-[11px] tabular-nums text-status-ok">
-                    {rttMs}
-                    {'\u00A0'}ms
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
+          <section className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {renderStatusBadge(site, t)}
+                  {rttMs !== undefined && site.status === 'connected' && (
+                    <span className="font-mono text-[11px] tabular-nums text-status-ok">
+                      {rttMs}
+                      {'\u00A0'}ms
+                    </span>
+                  )}
+                </div>
                 <Button
-                  size="xs"
-                  variant="outline"
+                  size="sm"
+                  variant="ghost"
                   className="whitespace-nowrap"
                   data-testid="inspector-open-cached-btn"
                   onClick={() => onEnterSite(site, undefined, 'cached')}
@@ -210,24 +210,24 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                   <HugeiconsIcon icon={Database01Icon} strokeWidth={2} data-icon="inline-start" />
                   {t('sites.open_cached_mode')}
                 </Button>
-                <Button
-                  size="xs"
-                  variant={isOpenWindow ? 'outline' : 'default'}
-                  className="whitespace-nowrap"
-                  data-testid="inspector-enter-site-btn"
-                  onClick={() => onEnterSite(site)}
-                >
-                  {isOpenWindow ? t('sites.focus') : t('sites.inspector_open_workspace')}
-                  <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={2} data-icon="inline-end" />
-                </Button>
               </div>
+              <Button
+                size="sm"
+                variant="default"
+                className="w-full whitespace-nowrap"
+                data-testid="inspector-enter-site-btn"
+                onClick={() => onEnterSite(site)}
+              >
+                {isOpenWindow ? t('sites.focus') : t('sites.inspector_open_workspace')}
+                <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={2} data-icon="inline-end" />
+              </Button>
             </div>
 
             <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs font-medium text-foreground">
                 {t('sites.inspector_quick_tools')}
               </span>
-              <TooltipGroup side="top" sideOffset={4} className="grid grid-cols-2 gap-2">
+              <TooltipGroup side="top" sideOffset={4} className="grid grid-cols-2 gap-x-2 gap-y-1">
                 {quickTools.map((tool) => (
                   <DisabledTooltipWrapper
                     key={tool.id}
@@ -236,9 +236,9 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                   >
                     <Button
                       type="button"
-                      size="xs"
-                      variant="outline"
-                      className="w-full"
+                      size="sm"
+                      variant="ghost"
+                      className="w-full justify-start"
                       disabled={tool.disabled}
                       onClick={() => onEnterSite(site, tool.id)}
                     >
@@ -249,24 +249,26 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 ))}
               </TooltipGroup>
             </div>
-          </div>
+          </section>
 
-          {/* Last Connection Error */}
           {errorInfo && (
-            <div className="flex flex-col gap-2">
+            <section className="flex flex-col gap-2">
               <span className="font-medium text-foreground">{t('sites.inspector_last_error')}</span>
               <ErrorFeedbackPanel error={errorInfo} compact />
-            </div>
+            </section>
           )}
 
-          {/* Transport & Contract */}
-          <div className="flex flex-col gap-2">
+          <section className="flex flex-col gap-3">
             <span className="font-medium text-foreground">
               {t('sites.inspector_transport_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4 select-text">
-              <dt className="text-muted-foreground">{t('sites.inspector_endpoint')}</dt>
-              <dd className="flex min-w-0 items-center gap-2">
+            <PropertyList className="select-text sm:grid-cols-2">
+              <PropertyItem
+                label={t('sites.inspector_endpoint')}
+                wide
+                stacked
+                valueClassName="flex items-center gap-1"
+              >
                 <TruncatedTooltip
                   className="font-mono text-foreground"
                   content={site.endpoint || '—'}
@@ -275,99 +277,111 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 </TruncatedTooltip>
                 {site.endpoint && (
                   <TooltipLabel content={t('sites.copy_endpoint')}>
-                    <button
+                    <Button
                       type="button"
+                      size="icon-xs"
+                      variant="ghost"
                       aria-label={t('sites.copy_endpoint')}
                       onClick={() => onCopyEndpoint(site.endpoint)}
-                      className="shrink-0 text-muted-foreground hover:text-foreground"
                     >
-                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
-                    </button>
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                    </Button>
                   </TooltipLabel>
                 )}
-              </dd>
+              </PropertyItem>
 
-              <dt className="text-muted-foreground">{t('sites.inspector_tls')}</dt>
-              <dd>{renderTLSBadge(site, t)}</dd>
+              <PropertyItem label={t('sites.inspector_tls')}>
+                {renderTLSBadge(site, t)}
+              </PropertyItem>
 
-              <dt className="text-muted-foreground">{t('sites.inspector_proxy')}</dt>
-              <TruncatedTooltip
-                as="dd"
-                className="font-mono text-foreground"
-                content={site.proxy_display || undefined}
+              <PropertyItem
+                label={t('sites.inspector_proxy')}
+                valueClassName="font-mono wrap-anywhere"
               >
-                {site.proxy_display || t('common.none')}
-              </TruncatedTooltip>
+                <TruncatedTooltip
+                  className="block font-mono text-foreground"
+                  content={site.proxy_display || undefined}
+                >
+                  {site.proxy_display || t('common.none')}
+                </TruncatedTooltip>
+              </PropertyItem>
 
-              <dt className="text-muted-foreground">{t('sites.inspector_headers')}</dt>
-              <dd className="font-mono text-foreground">
+              <PropertyItem
+                label={t('sites.inspector_headers')}
+                valueClassName="font-mono wrap-anywhere"
+              >
                 {site.custom_header_names && site.custom_header_names.length > 0
                   ? site.custom_header_names.join(', ')
                   : t('common.none')}
-              </dd>
+              </PropertyItem>
 
-              <dt className="text-muted-foreground">{t('sites.inspector_query_params')}</dt>
-              <dd className="font-mono text-foreground">
+              <PropertyItem
+                label={t('sites.inspector_query_params')}
+                valueClassName="font-mono wrap-anywhere"
+              >
                 {site.custom_query_param_names && site.custom_query_param_names.length > 0
                   ? site.custom_query_param_names.join(', ')
                   : t('common.none')}
-              </dd>
+              </PropertyItem>
 
-              <dt className="text-muted-foreground">{t('sites.inspector_profile')}</dt>
-              <dd className="flex flex-wrap items-center gap-2 text-foreground">
-                <span>{site.traffic_profile?.name || t('common.none')}</span>
-                {drift && (
-                  <span className="rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn">
-                    {t('sites.profile_drift')}
-                  </span>
-                )}
-              </dd>
+              <PropertyItem label={t('sites.inspector_profile')}>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>{site.traffic_profile?.name || t('common.none')}</span>
+                  {drift && (
+                    <span className="font-medium text-status-warn">{t('sites.profile_drift')}</span>
+                  )}
+                </span>
+              </PropertyItem>
 
               {site.traffic_profile_hash && (
-                <>
-                  <dt className="text-muted-foreground">{t('sites.inspector_contract_hash')}</dt>
-                  <dd className="font-mono text-[11px] text-muted-foreground">
-                    {shortContractHash(site.traffic_profile_hash)}
-                  </dd>
-                </>
+                <PropertyItem
+                  label={t('sites.inspector_contract_hash')}
+                  valueClassName="font-mono text-[11px] text-muted-foreground"
+                >
+                  {shortContractHash(site.traffic_profile_hash)}
+                </PropertyItem>
               )}
-            </dl>
-          </div>
+            </PropertyList>
+          </section>
 
-          {/* Activity */}
-          <div className="flex flex-col gap-2">
+          <section className="flex flex-col gap-3">
             <span className="font-medium text-foreground">
               {t('sites.inspector_activity_section')}
             </span>
-            <dl className="grid grid-cols-[110px_1fr] gap-y-2 rounded-xl border border-border/80 bg-card p-4 select-text">
-              <dt className="text-muted-foreground">{t('sites.inspector_last_connected')}</dt>
-              <TooltipLabel
-                content={
-                  site.last_connected_at ? formatLocalDateTime(site.last_connected_at) : undefined
-                }
-                touchBehavior="tap"
-              >
-                <dd
-                  tabIndex={site.last_connected_at ? 0 : undefined}
-                  className="w-fit rounded-sm tabular-nums text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+            <PropertyList className="select-text sm:grid-cols-2">
+              <PropertyItem label={t('sites.inspector_last_connected')}>
+                <TooltipLabel
+                  content={
+                    site.last_connected_at ? formatLocalDateTime(site.last_connected_at) : undefined
+                  }
+                  touchBehavior="tap"
                 >
-                  {formatRelativeTime(site.last_connected_at, locale)}
-                </dd>
-              </TooltipLabel>
+                  <span
+                    tabIndex={site.last_connected_at ? 0 : undefined}
+                    className="inline-block rounded-sm tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                  >
+                    {formatRelativeTime(site.last_connected_at, locale)}
+                  </span>
+                </TooltipLabel>
+              </PropertyItem>
 
-              <dt className="text-muted-foreground">{t('sites.inspector_snapshots')}</dt>
-              <dd className="font-mono tabular-nums text-foreground">{site.snapshot_count}</dd>
-            </dl>
-          </div>
+              <PropertyItem
+                label={t('sites.inspector_snapshots')}
+                valueClassName="font-mono tabular-nums"
+              >
+                {site.snapshot_count}
+              </PropertyItem>
+            </PropertyList>
+          </section>
         </ScrollArea>
 
         <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-6 py-4">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1">
             {canPing && (
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 disabled={isPinging}
                 onClick={() => onPingSite(site)}
               >
@@ -382,7 +396,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <Button
               type="button"
               size="xs"
-              variant="outline"
+              variant="ghost"
               disabled={isBusy}
               onClick={() => onArchiveToggle(site)}
             >
@@ -394,7 +408,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
           <Button
             type="button"
             size="xs"
-            variant="default"
+            variant="outline"
             data-testid="inspector-edit-site-btn"
             onClick={() => {
               onClose();

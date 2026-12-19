@@ -8,7 +8,6 @@ import {
   CheckmarkCircle02Icon,
   Copy01Icon,
   CpuIcon,
-  Delete02Icon,
   Link01Icon,
   NetworkIcon,
   RefreshIcon,
@@ -18,7 +17,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { api, classifyError, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
@@ -48,22 +47,12 @@ import {
   type SortDir,
 } from '@/components/proc-net/procNetState';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -75,8 +64,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipLabel } from '@/components/ui/tooltip';
-import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
@@ -260,8 +249,6 @@ export const ProcNetView: React.FC<Props> = ({
     seq: number;
   } | null>(null);
   const [copiedPid, setCopiedPid] = useState<number | null>(null);
-  const [clearHistoryDialogOpen, setClearHistoryDialogOpen] = useState(false);
-  const [clearingHistory, setClearingHistory] = useState(false);
   const [viewLayout, setViewLayout] = useState<ProcNetLayoutMode>('split');
   const [compactActivePane, setCompactActivePane] = useState<'proc' | 'port'>('proc');
   const [containerWidth, setContainerWidth] = useState(0);
@@ -277,7 +264,6 @@ export const ProcNetView: React.FC<Props> = ({
   const [warningsDismissed, setWarningsDismissed] = useState(false);
   const [onlyUnknownPidPorts, setOnlyUnknownPidPorts] = useState(false);
   const [helpPopoverOpen, setHelpPopoverOpen] = useState(false);
-  const [tagsMoreOpen, setTagsMoreOpen] = useState(false);
   const [focusedProcRowKey, setFocusedProcRowKey] = useState<string | null>(null);
   const [focusedPortId, setFocusedPortId] = useState<string | null>(null);
 
@@ -556,24 +542,6 @@ export const ProcNetView: React.FC<Props> = ({
     [loadHistory, offlineCachedMode, site.id]
   );
 
-  const handleClearHistory = useCallback(async () => {
-    if (offlineCachedMode || history.length === 0 || clearingHistory) return;
-    const clearedCount = history.length;
-    setClearingHistory(true);
-    try {
-      await api.clearSiteProcNetHistory(site.id);
-      historySeqRef.current++;
-      setHistory([]);
-      setSelectedHistoryId('');
-      setClearHistoryDialogOpen(false);
-      pushToast(tRef.current('procnet.history_cleared', { count: clearedCount }), 'success');
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setClearingHistory(false);
-    }
-  }, [clearingHistory, history.length, offlineCachedMode, site.id]);
-
   useEffect(() => {
     let cancelled = false;
     const seqRef = historySeqRef;
@@ -715,21 +683,6 @@ export const ProcNetView: React.FC<Props> = ({
         : null,
     [selectedTagId, tagHitCounts]
   );
-
-  const visibleInlineTags = useMemo(() => {
-    if (tagHitCounts.length <= 3) return tagHitCounts;
-    const top3 = tagHitCounts.slice(0, 3);
-    if (!activeSelectedTagId || top3.some((item) => item.rule.id === activeSelectedTagId)) {
-      return top3;
-    }
-    const activeItem = tagHitCounts.find((item) => item.rule.id === activeSelectedTagId);
-    return activeItem ? [...top3.slice(0, 2), activeItem] : top3;
-  }, [activeSelectedTagId, tagHitCounts]);
-
-  const overflowTags = useMemo(() => {
-    const inlineIds = new Set(visibleInlineTags.map((item) => item.rule.id));
-    return tagHitCounts.filter((item) => !inlineIds.has(item.rule.id));
-  }, [tagHitCounts, visibleInlineTags]);
 
   const filteredProcesses = useMemo(() => {
     const subset = activeSelectedTagId
@@ -1147,7 +1100,6 @@ export const ProcNetView: React.FC<Props> = ({
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (!isActiveRef.current) return;
-      if (clearHistoryDialogOpen) return;
       const target = ev.target;
       const isEditable =
         target instanceof HTMLElement &&
@@ -1195,7 +1147,6 @@ export const ProcNetView: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     anomalousCount,
-    clearHistoryDialogOpen,
     clearLink,
     helpPopoverOpen,
     isActiveRef,
@@ -1315,192 +1266,170 @@ export const ProcNetView: React.FC<Props> = ({
   return (
     <div
       ref={rootRef}
-      className="@container flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+      className="@container flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="procnet-view"
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="flex shrink-0 items-center gap-2 font-heading text-sm font-semibold tracking-[-0.01em] text-foreground">
-            <HugeiconsIcon icon={CpuIcon} size={15} strokeWidth={2} className="text-primary" />
-            <ZhHeadingText>{t('procnet.title')}</ZhHeadingText>
-          </div>
-          {processes.length > 0 && (
-            <HostRecognitionPopover
-              hostAnalysis={hostAnalysis}
-              activeKeyFindingCategories={activeKeyFindingCategories}
-              metaSummary={metaSummaryText}
-              profileOpen={profileExpanded}
-              helpOpen={helpPopoverOpen}
-              locale={locale}
-              t={t}
-              onProfileOpenChange={setProfileExpanded}
-              onHelpOpenChange={setHelpPopoverOpen}
-              onSelectSoftware={(processName) => {
-                const next = buildSoftwareDrilldownFilterReset(processName);
-                setOnlyWithPorts(next.onlyWithPorts);
-                setOnlyAnomalous(next.onlyAnomalous);
-                setSelectedTagId(next.selectedTagId);
-                setFilterProcByLinked(next.filterProcByLinked);
-                setProcQuery(next.procQuery);
-                if (isCompactContainer) {
-                  setCompactActivePane('proc');
-                } else if (viewLayout === 'port') {
-                  setViewLayout('split');
+      <ToolPageHeader
+        icon={CpuIcon}
+        title={t('procnet.title')}
+        subtitle={t('procnet.subtitle')}
+        badges={
+          <>
+            {processes.length > 0 && (
+              <HostRecognitionPopover
+                hostAnalysis={hostAnalysis}
+                activeKeyFindingCategories={activeKeyFindingCategories}
+                metaSummary={metaSummaryText}
+                profileOpen={profileExpanded}
+                helpOpen={helpPopoverOpen}
+                locale={locale}
+                t={t}
+                onProfileOpenChange={setProfileExpanded}
+                onHelpOpenChange={setHelpPopoverOpen}
+                onSelectSoftware={(processName) => {
+                  const next = buildSoftwareDrilldownFilterReset(processName);
+                  setOnlyWithPorts(next.onlyWithPorts);
+                  setOnlyAnomalous(next.onlyAnomalous);
+                  setSelectedTagId(next.selectedTagId);
+                  setFilterProcByLinked(next.filterProcByLinked);
+                  setProcQuery(next.procQuery);
+                  if (isCompactContainer) {
+                    setCompactActivePane('proc');
+                  } else if (viewLayout === 'port') {
+                    setViewLayout('split');
+                  }
+                }}
+                onOpenTagSettings={onOpenTagSettings}
+              />
+            )}
+            {meta && meta.warnings.length > 0 && warningsDismissed && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="procnet-warnings-reopen-btn"
+                onClick={() => setWarningsDismissed(false)}
+                className="shrink-0 border-status-warn/40 bg-status-warn/10 whitespace-nowrap text-amber-800 hover:bg-status-warn/15 dark:text-amber-300"
+              >
+                <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2} />
+                <span>{t('procnet.warn_reopen_badge', { count: meta.warnings.length })}</span>
+              </Button>
+            )}
+          </>
+        }
+        actions={
+          <>
+            <SegmentedControl
+              aria-label={t('procnet.layout_aria')}
+              data-testid="procnet-layout-switcher"
+              value={effectiveLayout}
+              onValueChange={(mode) => {
+                if (isCompactContainer && (mode === 'proc' || mode === 'port')) {
+                  setCompactActivePane(mode);
+                } else {
+                  setViewLayout(mode);
                 }
               }}
-              onOpenTagSettings={onOpenTagSettings}
-            />
-          )}
-          {meta && meta.warnings.length > 0 && warningsDismissed && (
-            <Button
-              type="button"
               size="xs"
-              variant="outline"
-              data-testid="procnet-warnings-reopen-btn"
-              onClick={() => setWarningsDismissed(false)}
-              className="shrink-0 border-status-warn/40 bg-status-warn/10 text-amber-800 whitespace-nowrap hover:bg-status-warn/15 dark:text-amber-300"
             >
-              <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2} />
-              <span>{t('procnet.warn_reopen_badge', { count: meta.warnings.length })}</span>
-            </Button>
-          )}
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label={t('procnet.layout_aria')}
-            data-testid="procnet-layout-switcher"
-            className="inline-flex items-center gap-0 rounded-lg border border-border bg-muted/50 p-0"
-          >
-            {(
-              (isCompactContainer
-                ? ['proc', 'port']
-                : ['split', 'proc', 'port']) as ProcNetLayoutMode[]
-            ).map((mode) => {
-              const isActive = effectiveLayout === mode;
-              return (
-                <Button
+              {(
+                (isCompactContainer
+                  ? ['proc', 'port']
+                  : ['split', 'proc', 'port']) as ProcNetLayoutMode[]
+              ).map((mode) => (
+                <SegmentedControlItem
                   key={mode}
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  aria-pressed={isActive}
+                  value={mode}
                   data-testid={`procnet-layout-${mode}-btn`}
-                  className={cn(
-                    'shrink-0 whitespace-nowrap',
-                    isActive &&
-                      'bg-background font-semibold text-foreground shadow-xs hover:bg-background'
-                  )}
-                  onClick={() => {
-                    if (isCompactContainer && (mode === 'proc' || mode === 'port')) {
-                      setCompactActivePane(mode);
-                    } else {
-                      setViewLayout(mode);
-                    }
-                  }}
                 >
                   {mode === 'split'
                     ? t('procnet.layout_split')
                     : mode === 'proc'
                       ? t('procnet.layout_procs')
                       : t('procnet.layout_ports')}
-                </Button>
-              );
-            })}
-          </div>
-          {history.length > 0 && (
-            <div className="flex items-center gap-2" data-testid="procnet-history-bar">
-              <NativeSelect
-                size="sm"
-                aria-label={t('procnet.history_title')}
-                data-testid="procnet-history-select"
-                className="max-w-[210px]"
-                value={selectedHistoryId}
-                onChange={(e) => {
-                  const found = history.find((item) => item.id === e.target.value);
-                  if (found) applyHistoryEntry(found);
-                }}
-              >
-                {history.map((item) => (
-                  <NativeSelectOption key={item.id} value={item.id}>
-                    {item.error_message
-                      ? t('procnet.history_error_item', {
-                          time: formatCompactSnapshotTime(item.created_at),
-                        })
-                      : t('procnet.history_item_compact', {
-                          time: formatCompactSnapshotTime(item.created_at),
-                          procs: item.process_count,
-                          ports: item.port_count,
-                        })}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              {previousHistoryEntry && (
-                <TooltipLabel
-                  content={`${t('procnet.diff_compare_tooltip', {
-                    time: formatLocalDateTime(previousHistoryEntry.created_at),
-                  })} (C)`}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+            {history.length > 0 && (
+              <div className="flex items-center gap-2" data-testid="procnet-history-bar">
+                <NativeSelect
+                  size="sm"
+                  aria-label={t('procnet.history_title')}
+                  data-testid="procnet-history-select"
+                  className="max-w-[210px]"
+                  value={selectedHistoryId}
+                  onChange={(e) => {
+                    const found = history.find((item) => item.id === e.target.value);
+                    if (found) applyHistoryEntry(found);
+                  }}
                 >
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-pressed={effectiveCompareWithPrevious}
-                    data-testid="procnet-diff-toggle-btn"
-                    className={cn(
-                      'shrink-0 whitespace-nowrap',
-                      effectiveCompareWithPrevious &&
-                        'border-primary/50 bg-primary/12 font-semibold text-sky-800 hover:bg-primary/15 dark:text-sky-300'
-                    )}
-                    onClick={() => setCompareWithPrevious((v) => !v)}
+                  {history.map((item) => (
+                    <NativeSelectOption key={item.id} value={item.id}>
+                      {item.error_message
+                        ? t('procnet.history_error_item', {
+                            time: formatCompactSnapshotTime(item.created_at),
+                          })
+                        : t('procnet.history_item_compact', {
+                            time: formatCompactSnapshotTime(item.created_at),
+                            procs: item.process_count,
+                            ports: item.port_count,
+                          })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                {previousHistoryEntry && (
+                  <TooltipLabel
+                    content={`${t('procnet.diff_compare_tooltip', {
+                      time: formatLocalDateTime(previousHistoryEntry.created_at),
+                    })} (C)`}
                   >
-                    <span>{t('procnet.diff_compare')}</span>
-                  </Button>
-                </TooltipLabel>
-              )}
-              {!offlineCachedMode && history.length > 1 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-pressed={effectiveCompareWithPrevious}
+                      data-testid="procnet-diff-toggle-btn"
+                      className={cn(
+                        'shrink-0 whitespace-nowrap',
+                        effectiveCompareWithPrevious &&
+                          'border-primary/50 bg-primary/12 font-semibold text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                      )}
+                      onClick={() => setCompareWithPrevious((v) => !v)}
+                    >
+                      <span>{t('procnet.diff_compare')}</span>
+                    </Button>
+                  </TooltipLabel>
+                )}
+              </div>
+            )}
+            <TooltipLabel content={offlineCachedMode ? t('procnet.offline') : ''}>
+              <span className="inline-flex">
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('procnet.history_clear')}
-                  disabled={clearingHistory}
-                  data-testid="procnet-history-clear-btn"
-                  onClick={() => setClearHistoryDialogOpen(true)}
+                  size="sm"
+                  variant={offlineCachedMode ? 'ghost' : 'default'}
+                  disabled={offlineCachedMode || loadingMode !== null}
+                  onClick={() => void runCollect('all')}
+                  data-testid="procnet-refresh-all-btn"
+                  className={cn(
+                    'shrink-0 whitespace-nowrap',
+                    offlineCachedMode && 'border border-border/60 disabled:opacity-45'
+                  )}
                 >
-                  <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={2} />
+                  {showSpinner && loadingMode === 'all' ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={2} />
+                  )}
+                  <span>
+                    {loadingMode === 'all' ? t('procnet.scanning') : t('procnet.refresh_all')}
+                  </span>
                 </Button>
-              )}
-            </div>
-          )}
-          <TooltipLabel content={offlineCachedMode ? t('procnet.offline') : ''}>
-            <span className="inline-flex">
-              <Button
-                type="button"
-                size="sm"
-                variant={offlineCachedMode ? 'ghost' : 'default'}
-                disabled={offlineCachedMode || loadingMode !== null}
-                onClick={() => void runCollect('all')}
-                data-testid="procnet-refresh-all-btn"
-                className={cn(
-                  'shrink-0 whitespace-nowrap',
-                  offlineCachedMode && 'border border-border/60 disabled:opacity-45'
-                )}
-              >
-                {showSpinner && loadingMode === 'all' ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={2} />
-                )}
-                <span>
-                  {loadingMode === 'all' ? t('procnet.scanning') : t('procnet.refresh_all')}
-                </span>
-              </Button>
-            </span>
-          </TooltipLabel>
-        </div>
-      </div>
+              </span>
+            </TooltipLabel>
+          </>
+        }
+      />
 
       {error && (
         <div className="shrink-0">
@@ -1514,8 +1443,8 @@ export const ProcNetView: React.FC<Props> = ({
           data-testid="procnet-skeleton"
         >
           <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 gap-3 @[960px]:grid-cols-2 @[960px]:grid-rows-1">
-            <Skeleton className="h-full min-h-0 w-full rounded-xl" />
-            <Skeleton className="h-full min-h-0 w-full rounded-xl" />
+            <Skeleton className="h-full min-h-0 w-full rounded-lg" />
+            <Skeleton className="h-full min-h-0 w-full rounded-lg" />
           </div>
         </div>
       ) : (
@@ -1674,14 +1603,14 @@ export const ProcNetView: React.FC<Props> = ({
                     : undefined
                 }
                 className={cn(
-                  'flex min-h-[160px] min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card',
+                  'flex min-h-[160px] min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card',
                   effectiveLayout === 'split'
                     ? 'flex-1 @[960px]:shrink-0 @[960px]:grow-0 @[960px]:basis-[var(--procnet-split)]'
                     : 'flex-1'
                 )}
                 data-testid="procnet-proc-panel"
               >
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-1">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
                   <div className="flex items-center gap-2">
                     <HugeiconsIcon
                       icon={CpuIcon}
@@ -1783,7 +1712,7 @@ export const ProcNetView: React.FC<Props> = ({
                       className={cn(
                         'shrink-0 whitespace-nowrap',
                         procSortKey === 'risk' &&
-                          'border border-primary/45 bg-primary/12 font-semibold text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                          'border border-primary/45 bg-primary/12 text-sky-800 hover:bg-primary/15 dark:text-sky-300'
                       )}
                       onClick={() => {
                         setProcSortKey('risk');
@@ -1806,7 +1735,7 @@ export const ProcNetView: React.FC<Props> = ({
                           className={cn(
                             'shrink-0 whitespace-nowrap',
                             effectiveOnlyAnomalous &&
-                              'border border-destructive/40 bg-destructive/12 font-semibold text-red-800 hover:bg-destructive/15 dark:text-red-300'
+                              'border border-destructive/40 bg-destructive/12 text-red-800 hover:bg-destructive/15 dark:text-red-300'
                           )}
                         >
                           <HugeiconsIcon
@@ -1830,7 +1759,7 @@ export const ProcNetView: React.FC<Props> = ({
                       className={cn(
                         'shrink-0 whitespace-nowrap',
                         onlyWithPorts &&
-                          'border border-primary/45 bg-primary/12 font-semibold text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                          'border border-primary/45 bg-primary/12 text-sky-800 hover:bg-primary/15 dark:text-sky-300'
                       )}
                       onClick={() => setOnlyWithPorts((v) => !v)}
                       data-testid="procnet-only-with-ports-btn"
@@ -1852,7 +1781,7 @@ export const ProcNetView: React.FC<Props> = ({
                       strokeWidth={2}
                       className="shrink-0 text-muted-foreground"
                     />
-                    {visibleInlineTags.map(({ rule, count }) => {
+                    {tagHitCounts.map(({ rule, count }) => {
                       const active = activeSelectedTagId === rule.id;
                       const ruleLabel = formatProcessTagRuleLabel(rule, t);
                       return (
@@ -1890,61 +1819,6 @@ export const ProcNetView: React.FC<Props> = ({
                         </TooltipLabel>
                       );
                     })}
-                    {overflowTags.length > 0 && (
-                      <Popover open={tagsMoreOpen} onOpenChange={setTagsMoreOpen}>
-                        <PopoverTrigger
-                          render={
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              data-testid="procnet-tag-more-btn"
-                              className="h-6 shrink-0 font-mono text-[11px] whitespace-nowrap"
-                            />
-                          }
-                        >
-                          {t('procnet.tags_more', { count: overflowTags.length })}
-                        </PopoverTrigger>
-                        <PopoverContent align="start" className="w-64 p-2">
-                          <div className="flex flex-wrap gap-2">
-                            {overflowTags.map(({ rule, count }) => {
-                              const active = activeSelectedTagId === rule.id;
-                              const ruleLabel = formatProcessTagRuleLabel(rule, t);
-                              return (
-                                <button
-                                  key={rule.id}
-                                  type="button"
-                                  data-testid={`procnet-tag-filter-${rule.id}`}
-                                  aria-pressed={active}
-                                  onClick={() => {
-                                    setSelectedTagId((prev) => (prev === rule.id ? null : rule.id));
-                                    setTagsMoreOpen(false);
-                                  }}
-                                  className={cn(
-                                    'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] leading-none font-medium whitespace-nowrap transition-all',
-                                    processTagBadgeClass(rule.tone),
-                                    active
-                                      ? 'ring-2 ring-ring/50 ring-offset-1 ring-offset-card'
-                                      : 'hover:brightness-95 dark:hover:brightness-110'
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      'size-1.5 shrink-0 rounded-full',
-                                      processTagDotClass(rule.tone)
-                                    )}
-                                  />
-                                  <span>{ruleLabel}</span>
-                                  <span className="font-mono text-[11px] tabular-nums">
-                                    {count}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </PopoverContent>
-                      </Popover>
-                    )}
                     {activeSelectedTagId && (
                       <button
                         type="button"
@@ -2485,10 +2359,10 @@ export const ProcNetView: React.FC<Props> = ({
             {/* 独立面板 2：端口状态 */}
             {effectiveLayout !== 'proc' && (
               <section
-                className="@container flex min-h-[160px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card"
+                className="@container flex min-h-[160px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card"
                 data-testid="procnet-port-panel"
               >
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-1">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
                   <div className="flex items-center gap-2">
                     <HugeiconsIcon
                       icon={NetworkIcon}
@@ -3078,33 +2952,6 @@ export const ProcNetView: React.FC<Props> = ({
           )}
         </>
       )}
-
-      <AlertDialog
-        open={clearHistoryDialogOpen}
-        onOpenChange={(open) => {
-          if (!clearingHistory) setClearHistoryDialogOpen(open);
-        }}
-      >
-        <AlertDialogContent data-testid="procnet-history-clear-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('procnet.history_clear_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('procnet.history_clear_desc', { count: history.length })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={clearingHistory}>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={clearingHistory}
-              data-testid="procnet-history-clear-confirm-btn"
-              onClick={() => void handleClearHistory()}
-            >
-              {t('procnet.history_clear_confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 };

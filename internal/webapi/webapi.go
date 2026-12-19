@@ -1760,22 +1760,6 @@ func (s *Server) handleAppendHTTPRepeaterHistory(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusCreated, map[string]any{"entry": saved})
 }
 
-func (s *Server) handleDeleteHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeleteHTTPRepeaterHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleClearHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.ClearHTTPRepeaterHistory(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 func (s *Server) handleListSitePlugins(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.app.ListSitePlugins(r.Context(), app.AdminActor(), r.PathValue("id"))
 	if err != nil {

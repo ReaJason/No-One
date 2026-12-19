@@ -499,7 +499,7 @@ export const PluginsView: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="plugins-refresh-btn"
             disabled={offlineCachedMode || loading || Boolean(busyKey)}
             onClick={() => loadPlugins(true)}
@@ -515,7 +515,7 @@ export const PluginsView: React.FC<Props> = ({
           {!offlineCachedMode && !isEphemeral && (
             <Button
               size="sm"
-              variant="outline"
+              variant="default"
               data-testid="plugins-load-custom-btn"
               disabled={loading || Boolean(busyKey)}
               onClick={() => setLoadOpen(true)}
@@ -527,7 +527,7 @@ export const PluginsView: React.FC<Props> = ({
           {!offlineCachedMode && !isEphemeral && (data?.cache_count ?? 0) > 0 && (
             <Button
               size="sm"
-              variant="destructive"
+              variant="destructive-ghost"
               data-testid="plugins-unload-all-btn"
               disabled={Boolean(busyKey)}
               onClick={() => setUnloadAllConfirm(true)}
@@ -560,7 +560,7 @@ export const PluginsView: React.FC<Props> = ({
                 <div
                   key={b.plugin_id}
                   data-testid={`builtin-plugin-${b.plugin_id}`}
-                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4"
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4 md:row-span-2 md:grid md:grid-rows-subgrid"
                 >
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -670,27 +670,32 @@ export const PluginsView: React.FC<Props> = ({
           <Table data-testid="plugins-cached-table">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-2">{t('plugins.col_id')}</TableHead>
+                <TableHead className="ps-2">{t('plugins.col_id')}</TableHead>
                 <TableHead>{t('plugins.col_version')}</TableHead>
-                <TableHead className="text-right">{t('plugins.col_size')}</TableHead>
-                <TableHead className="text-right">{t('plugins.col_hits')}</TableHead>
+                <TableHead align="end">{t('plugins.col_size')}</TableHead>
+                <TableHead align="end">{t('plugins.col_hits')}</TableHead>
                 <TableHead>SHA-256</TableHead>
-                <TableHead className="pr-2 text-right">{t('plugins.col_actions')}</TableHead>
+                <TableHead align="end" className="pe-2">
+                  {t('plugins.col_actions')}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {data.plugins.map((p) => (
                 <TableRow key={p.PluginID} data-testid={`cached-plugin-row-${p.PluginID}`}>
-                  <TableCell className="pl-2 font-mono text-xs font-medium text-foreground">
+                  <TableCell className="ps-2 font-mono text-xs font-medium text-foreground">
                     {p.PluginID}
                   </TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">
                     {p.PluginVer}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                  <TableCell
+                    align="end"
+                    className="font-mono text-xs tabular-nums text-muted-foreground"
+                  >
                     {formatBytes(p.SizeBytes)}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums text-foreground">
+                  <TableCell align="end" className="font-mono text-xs tabular-nums text-foreground">
                     {p.Hits}
                   </TableCell>
                   <TableCell className="font-mono text-[11px] text-muted-foreground">
@@ -703,11 +708,11 @@ export const PluginsView: React.FC<Props> = ({
                       </span>
                     </TooltipLabel>
                   </TableCell>
-                  <TableCell className="pr-2 text-right">
+                  <TableCell align="end" className="pe-2">
                     <div className="flex items-center justify-end gap-2">
                       <Button
                         size="xs"
-                        variant="outline"
+                        variant="ghost"
                         data-testid={`invoke-plugin-${p.PluginID}`}
                         disabled={offlineCachedMode || Boolean(busyKey)}
                         onClick={() => openInvokeModal(p.PluginID, p.PluginVer)}

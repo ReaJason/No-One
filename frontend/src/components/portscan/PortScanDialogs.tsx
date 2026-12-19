@@ -1,15 +1,5 @@
 import React, { useMemo } from 'react';
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -31,8 +21,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { TranslateFn } from '@/lib/i18n';
-import { formatLocalDateTime } from '@/lib/time';
-import type { PortScanHistoryEntry, RiskPortSpec } from '@/types';
+import type { RiskPortSpec } from '@/types';
 import { CATEGORY_LABEL_KEY, RISK_SORT_WEIGHT, RiskLevelBadge } from './portScanUi';
 
 interface OptionsDialogProps {
@@ -76,7 +65,7 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
               value={timeoutMs}
               onChange={(e) => onTimeoutChange(e.target.value)}
               disabled={disabled}
-              className="font-mono text-xs tabular-nums"
+              className="text-end font-mono text-xs tabular-nums"
             />
             <FieldDescription>{t('portscan.timeout_hint')}</FieldDescription>
           </Field>
@@ -91,7 +80,7 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
               value={concurrency}
               onChange={(e) => onConcurrencyChange(e.target.value)}
               disabled={disabled}
-              className="font-mono text-xs tabular-nums"
+              className="text-end font-mono text-xs tabular-nums"
             />
             <FieldDescription>{t('portscan.concurrency_hint')}</FieldDescription>
           </Field>
@@ -153,7 +142,9 @@ export const PortScanCatalogDialog: React.FC<CatalogDialogProps> = ({
             <Table containerClassName="overflow-visible">
               <TableHeader className="sticky top-0 z-10 bg-popover">
                 <TableRow>
-                  <TableHead className="w-20">{t('portscan.col_port')}</TableHead>
+                  <TableHead align="end" className="w-20">
+                    {t('portscan.col_port')}
+                  </TableHead>
                   <TableHead>{t('portscan.col_service')}</TableHead>
                   <TableHead>{t('portscan.col_category')}</TableHead>
                   <TableHead className="w-28">{t('portscan.col_risk')}</TableHead>
@@ -162,7 +153,10 @@ export const PortScanCatalogDialog: React.FC<CatalogDialogProps> = ({
               <TableBody>
                 {sortedCatalog.map((item) => (
                   <TableRow key={item.port}>
-                    <TableCell className="font-mono font-semibold tabular-nums text-foreground">
+                    <TableCell
+                      align="end"
+                      className="font-mono font-semibold tabular-nums text-foreground"
+                    >
                       {item.port}
                     </TableCell>
                     <TableCell className="font-medium text-foreground">{item.service}</TableCell>
@@ -182,100 +176,5 @@ export const PortScanCatalogDialog: React.FC<CatalogDialogProps> = ({
         </div>
       </DialogContent>
     </Dialog>
-  );
-};
-
-interface DeleteHistoryDialogProps {
-  entry: PortScanHistoryEntry | null;
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-  t: TranslateFn;
-}
-
-export const PortScanDeleteHistoryDialog: React.FC<DeleteHistoryDialogProps> = ({
-  entry,
-  busy,
-  onCancel,
-  onConfirm,
-  t,
-}) => {
-  return (
-    <AlertDialog
-      open={Boolean(entry)}
-      onOpenChange={(next) => {
-        if (!next && !busy) onCancel();
-      }}
-    >
-      <AlertDialogContent data-testid="portscan-history-delete-dialog">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('portscan.history_delete_title')}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {entry
-              ? t('portscan.history_delete_desc', {
-                  ip: entry.target_ip,
-                  time: formatLocalDateTime(entry.created_at),
-                })
-              : ''}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>{t('common.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={busy}
-            data-testid="portscan-history-delete-confirm-btn"
-            onClick={onConfirm}
-          >
-            {t('common.delete')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-};
-
-interface ClearHistoryDialogProps {
-  open: boolean;
-  count: number;
-  busy: boolean;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
-  t: TranslateFn;
-}
-
-export const PortScanClearHistoryDialog: React.FC<ClearHistoryDialogProps> = ({
-  open,
-  count,
-  busy,
-  onOpenChange,
-  onConfirm,
-  t,
-}) => {
-  return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!busy) onOpenChange(next);
-      }}
-    >
-      <AlertDialogContent data-testid="portscan-history-clear-dialog">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('portscan.history_clear_title', { count })}</AlertDialogTitle>
-          <AlertDialogDescription>{t('portscan.history_clear_desc')}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>{t('common.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={busy}
-            data-testid="portscan-history-clear-confirm-btn"
-            onClick={onConfirm}
-          >
-            {t('portscan.history_clear')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 };

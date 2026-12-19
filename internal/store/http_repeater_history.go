@@ -156,23 +156,3 @@ func (s *Store) AppendHTTPRepeaterHistory(ctx context.Context, entry HTTPRepeate
 	}
 	return &entry, nil
 }
-
-func (s *Store) DeleteHTTPRepeaterHistory(ctx context.Context, siteID, entryID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM http_repeater_history WHERE site_id = ? AND id = ?`,
-		siteID, entryID,
-	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (s *Store) ClearHTTPRepeaterHistory(ctx context.Context, siteID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM http_repeater_history WHERE site_id = ?`, siteID)
-	return err
-}

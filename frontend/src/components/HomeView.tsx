@@ -280,7 +280,7 @@ export const HomeView: React.FC<Props> = ({
               type="button"
               data-testid="home-kpi-sites"
               onClick={() => jumpToFleet('all')}
-              className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
+              className="flex cursor-pointer flex-col gap-2 sm:grid sm:grid-rows-subgrid sm:row-span-3 sm:gap-3 rounded-2xl border border-border bg-card p-4 text-start transition-colors hover:border-foreground/25 hover:bg-muted/25"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>{t('home.kpi_sites_label')}</span>
@@ -294,28 +294,30 @@ export const HomeView: React.FC<Props> = ({
                   {connectedPct}%
                 </span>
               </div>
-              <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                {connectedPct > 0 && (
-                  <span className="bg-status-ok" style={{ width: `${connectedPct}%` }} />
-                )}
-                {offlinePct > 0 && (
-                  <span className="bg-destructive" style={{ width: `${offlinePct}%` }} />
-                )}
+              <div className="flex flex-col gap-2">
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  {connectedPct > 0 && (
+                    <span className="bg-status-ok" style={{ width: `${connectedPct}%` }} />
+                  )}
+                  {offlinePct > 0 && (
+                    <span className="bg-destructive" style={{ width: `${offlinePct}%` }} />
+                  )}
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  {metrics.archived > 0
+                    ? t('home.kpi_sites_sub_archived', {
+                        connected: metrics.connected,
+                        offline: metrics.offline,
+                        pending: metrics.pending,
+                        archived: metrics.archived,
+                      })
+                    : t('home.kpi_sites_sub', {
+                        connected: metrics.connected,
+                        offline: metrics.offline,
+                        pending: metrics.pending,
+                      })}
+                </span>
               </div>
-              <span className="text-[11px] text-muted-foreground">
-                {metrics.archived > 0
-                  ? t('home.kpi_sites_sub_archived', {
-                      connected: metrics.connected,
-                      offline: metrics.offline,
-                      pending: metrics.pending,
-                      archived: metrics.archived,
-                    })
-                  : t('home.kpi_sites_sub', {
-                      connected: metrics.connected,
-                      offline: metrics.offline,
-                      pending: metrics.pending,
-                    })}
-              </span>
             </button>
 
             <button
@@ -323,7 +325,7 @@ export const HomeView: React.FC<Props> = ({
               data-testid="home-kpi-attention"
               onClick={() => jumpToFleet(metrics.attentionSites.length > 0 ? 'attention' : 'all')}
               className={cn(
-                'flex cursor-pointer flex-col gap-2 rounded-2xl border p-4 text-left transition-colors',
+                'flex cursor-pointer flex-col gap-2 sm:grid sm:grid-rows-subgrid sm:row-span-3 sm:gap-3 rounded-2xl border p-4 text-start transition-colors',
                 metrics.attentionSites.length > 0
                   ? 'border-status-warn/40 bg-status-warn/5 hover:bg-status-warn/10'
                   : 'border-border bg-card hover:border-foreground/25 hover:bg-muted/25'
@@ -348,7 +350,7 @@ export const HomeView: React.FC<Props> = ({
               >
                 {metrics.attentionSites.length}
               </span>
-              <span className="mt-auto text-[11px] text-muted-foreground">
+              <span className="text-[11px] text-muted-foreground">
                 {metrics.attentionSites.length > 0
                   ? t('home.kpi_attention_detail', {
                       offline: metrics.offline,
@@ -362,7 +364,7 @@ export const HomeView: React.FC<Props> = ({
             </button>
 
             <div
-              className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4"
+              className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4 sm:grid sm:grid-rows-subgrid sm:row-span-3 sm:gap-3"
               data-testid="home-kpi-windows"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -373,7 +375,7 @@ export const HomeView: React.FC<Props> = ({
                 {openSitesList.length}
               </span>
               {openSitesList.length > 0 ? (
-                <div className="mt-auto flex flex-wrap gap-1">
+                <div className="flex flex-wrap gap-1">
                   {openSitesList.slice(0, 3).map((st) => (
                     <button
                       key={st.id}
@@ -389,7 +391,7 @@ export const HomeView: React.FC<Props> = ({
                   ))}
                 </div>
               ) : (
-                <span className="mt-auto text-[11px] text-muted-foreground">
+                <span className="text-[11px] text-muted-foreground">
                   {t('home.kpi_windows_none')}
                 </span>
               )}
@@ -399,7 +401,7 @@ export const HomeView: React.FC<Props> = ({
               type="button"
               data-testid="home-kpi-mcp"
               onClick={onOpenMcpAccess}
-              className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-border bg-card p-4 text-left transition-colors hover:border-foreground/25 hover:bg-muted/25"
+              className="flex cursor-pointer flex-col gap-2 sm:grid sm:grid-rows-subgrid sm:row-span-3 sm:gap-3 rounded-2xl border border-border bg-card p-4 text-start transition-colors hover:border-foreground/25 hover:bg-muted/25"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>{t('home.kpi_mcp_label')}</span>
@@ -424,7 +426,7 @@ export const HomeView: React.FC<Props> = ({
                     : t('home.kpi_mcp_stopped')
                 }
                 focusable={false}
-                className="mt-auto font-mono text-[11px] tabular-nums text-muted-foreground"
+                className="font-mono text-[11px] tabular-nums text-muted-foreground"
               >
                 {mcpStatus?.running && mcpHost
                   ? t('home.kpi_mcp_running', { host: mcpHost })

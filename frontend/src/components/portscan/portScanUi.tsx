@@ -98,14 +98,23 @@ export function PortScanSkeleton() {
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="portscan-skeleton"
     >
-      <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-5">
-        <Skeleton className="h-9 w-full rounded-lg" />
-        <Skeleton className="h-9 w-full rounded-lg" />
-        <Skeleton className="h-9 w-full rounded-lg" />
-        <Skeleton className="h-9 w-full rounded-lg" />
-        <Skeleton className="h-9 w-full rounded-lg" />
+      <div className="relative grid shrink-0 grid-cols-2 overflow-hidden rounded-lg sm:grid-cols-5">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 grid grid-cols-2 sm:grid-cols-5"
+        >
+          <span className="border-e border-b border-border/60 sm:border-b-0" />
+          <span className="border-b border-border/60 sm:border-e sm:border-b-0" />
+          <span className="border-e border-b border-border/60 sm:border-b-0" />
+          <span className="border-b border-border/60 sm:border-e sm:border-b-0" />
+        </div>
+        <Skeleton className="h-9 w-full rounded-none bg-background" />
+        <Skeleton className="h-9 w-full rounded-none bg-background" />
+        <Skeleton className="h-9 w-full rounded-none bg-background" />
+        <Skeleton className="h-9 w-full rounded-none bg-background" />
+        <Skeleton className="col-span-2 h-9 w-full rounded-none bg-background sm:col-span-1" />
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 rounded-xl border border-border bg-card p-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 py-3">
         <Skeleton className="h-7 w-full rounded-md" />
         <Skeleton className="min-h-0 w-full flex-1 rounded-lg" />
       </div>

@@ -3574,20 +3574,6 @@ func (s *Service) AppendHTTPRepeaterHistory(ctx context.Context, siteID string, 
 	return s.store.AppendHTTPRepeaterHistory(ctx, entry, store.DefaultHTTPRepeaterHistoryLimit)
 }
 
-func (s *Service) DeleteHTTPRepeaterHistory(ctx context.Context, siteID, entryID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.DeleteHTTPRepeaterHistory(ctx, siteID, entryID)
-}
-
-func (s *Service) ClearHTTPRepeaterHistory(ctx context.Context, siteID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.ClearHTTPRepeaterHistory(ctx, siteID)
-}
-
 type BuiltinPluginDescriptor struct {
 	PluginID    string `json:"plugin_id"`
 	PluginVer   string `json:"plugin_ver"`

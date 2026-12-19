@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon, Copy01Icon } from '@hugeicons/core-free-icons';
 
 import { Button } from '@/components/ui/button';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
@@ -27,7 +28,7 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
   return (
     <TableRow className="bg-muted/20 hover:bg-muted/20" data-testid={`xfer-detail-${task.id}`}>
       <TableCell colSpan={colSpan} className="p-3 whitespace-normal">
-        <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1">
             <div className="text-[11px] font-medium text-muted-foreground">
               {t('xfer.detail_remote_path')}
@@ -78,57 +79,89 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
             </div>
           )}
 
-          <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 flex-col gap-2">
             <div className="text-[11px] font-medium text-muted-foreground">
               {t('xfer.detail_timing')}
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-foreground">
-              <span>
-                {t('xfer.detail_created')}: {formatLocalDateTime(task.created_at)}
-              </span>
+            <PropertyList>
+              <PropertyItem
+                label={t('xfer.detail_created')}
+                valueClassName="font-mono text-[11px] tabular-nums"
+              >
+                {formatLocalDateTime(task.created_at)}
+              </PropertyItem>
               {task.started_at && (
-                <span>
-                  {t('xfer.detail_started')}: {formatLocalDateTime(task.started_at)}
-                </span>
+                <PropertyItem
+                  label={t('xfer.detail_started')}
+                  valueClassName="font-mono text-[11px] tabular-nums"
+                >
+                  {formatLocalDateTime(task.started_at)}
+                </PropertyItem>
               )}
               {task.finished_at && (
-                <span>
-                  {t('xfer.detail_finished')}: {formatLocalDateTime(task.finished_at)}
-                </span>
+                <PropertyItem
+                  label={t('xfer.detail_finished')}
+                  valueClassName="font-mono text-[11px] tabular-nums"
+                >
+                  {formatLocalDateTime(task.finished_at)}
+                </PropertyItem>
               )}
               {duration && (
-                <span className="text-muted-foreground">
-                  {t('xfer.detail_duration')}: {duration}
-                </span>
+                <PropertyItem
+                  label={t('xfer.detail_duration')}
+                  valueClassName="font-mono text-[11px] tabular-nums text-muted-foreground"
+                >
+                  {duration}
+                </PropertyItem>
               )}
-            </div>
+            </PropertyList>
           </div>
 
-          <div className="flex min-w-0 flex-col gap-1">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              {t('xfer.detail_chunk_policy')}
-            </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-foreground">
-              <span>
-                {t('xfer.detail_task_id')}: <span className="select-text">{task.id}</span>
-              </span>
-              <span>{formatChunkSize(task.chunk_size)}</span>
-              <span>{algoLabel}</span>
-              {typeof task.chunk_max_retries === 'number' && (
-                <span>
-                  {task.chunk_max_retries > 0
-                    ? t('xfer.config_retries_badge', { count: task.chunk_max_retries })
-                    : t('xfer.config_retries_off')}
-                </span>
-              )}
-              {(task.resume_offset || 0) > 0 && (
-                <span>
-                  {t('xfer.resumable_badge', {
-                    offset: fmtSize(task.resume_offset || 0, false),
-                  })}
-                </span>
-              )}
-            </div>
+          <div className="flex min-w-0 flex-col gap-2">
+            <PropertyList>
+              <PropertyItem
+                label={t('xfer.detail_task_id')}
+                valueClassName="font-mono text-[11px] break-all select-text"
+              >
+                {task.id}
+              </PropertyItem>
+              <PropertyItem
+                label={t('xfer.detail_chunk_policy')}
+                valueClassName="font-mono text-[11px] tabular-nums"
+              >
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>{formatChunkSize(task.chunk_size)}</span>
+                  <span aria-hidden="true" className="text-border">
+                    ·
+                  </span>
+                  <span>{algoLabel}</span>
+                  {typeof task.chunk_max_retries === 'number' && (
+                    <>
+                      <span aria-hidden="true" className="text-border">
+                        ·
+                      </span>
+                      <span>
+                        {task.chunk_max_retries > 0
+                          ? t('xfer.config_retries_badge', { count: task.chunk_max_retries })
+                          : t('xfer.config_retries_off')}
+                      </span>
+                    </>
+                  )}
+                  {(task.resume_offset || 0) > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-border">
+                        ·
+                      </span>
+                      <span>
+                        {t('xfer.resumable_badge', {
+                          offset: fmtSize(task.resume_offset || 0, false),
+                        })}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </PropertyItem>
+            </PropertyList>
           </div>
 
           {fullDigest && (
@@ -169,7 +202,7 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
                 )}
               </div>
               {task.error_message && (
-                <pre className="select-text whitespace-pre-wrap break-all rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-2 font-mono text-[11px] leading-relaxed text-destructive">
+                <pre className="select-text whitespace-pre-wrap break-all rounded-sm bg-destructive/5 px-2 py-2 font-mono text-[11px] leading-relaxed text-destructive">
                   {task.error_message}
                 </pre>
               )}

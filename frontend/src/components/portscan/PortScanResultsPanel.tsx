@@ -218,23 +218,31 @@ export const PortScanResultsPanel: React.FC<Props> = ({
         )}
       >
         <div className="@container shrink-0">
-          <div className="grid grid-cols-2 gap-2 @md:grid-cols-5">
+          <div className="relative grid grid-cols-2 overflow-hidden rounded-lg border border-border bg-card @md:grid-cols-5">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 grid grid-cols-2 @md:grid-cols-5"
+            >
+              <span className="border-e border-b border-border/60 @md:border-b-0" />
+              <span className="border-b border-border/60 @md:border-e @md:border-b-0" />
+              <span className="border-e border-b border-border/60 @md:border-b-0" />
+              <span className="border-b border-border/60 @md:border-e @md:border-b-0" />
+            </div>
             <button
               type="button"
               aria-pressed={riskFilter === 'all'}
               onClick={() => setRiskFilter('all')}
+              data-testid="portscan-filter-all"
               className={cn(
-                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
-                riskFilter === 'all'
-                  ? 'border-foreground/30 bg-card shadow-2xs'
-                  : 'border-border bg-card hover:bg-muted/40'
+                'flex h-9 items-center justify-center gap-2 px-3 py-2 text-start transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'all' ? 'bg-muted/70' : 'bg-card hover:bg-muted/40'
               )}
             >
               <span className="truncate text-[11px] font-medium text-muted-foreground">
                 {t('portscan.summary_open')}
               </span>
               <span
-                className="shrink-0 font-mono text-sm font-semibold tabular-nums text-foreground"
+                className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-foreground"
                 data-testid="portscan-open-count"
               >
                 {result.summary.open_count}
@@ -247,17 +255,15 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               onClick={() => toggleRiskFilter('critical')}
               data-testid="portscan-filter-critical"
               className={cn(
-                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
-                riskFilter === 'critical'
-                  ? 'border-destructive/60 bg-destructive/12 ring-1 ring-destructive/25'
-                  : 'border-destructive/25 bg-destructive/5 hover:bg-destructive/10'
+                'flex h-9 items-center justify-center gap-2 px-3 py-2 text-start transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'critical' ? 'bg-destructive/12' : 'bg-card hover:bg-destructive/8'
               )}
             >
               <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-destructive">
                 <RiskLevelIcon level="critical" />
                 <span className="truncate">{t('portscan.summary_critical')}</span>
               </span>
-              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-destructive">
+              <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-destructive">
                 {result.summary.critical_count}
               </span>
             </button>
@@ -268,17 +274,15 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               onClick={() => toggleRiskFilter('high')}
               data-testid="portscan-filter-high"
               className={cn(
-                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
-                riskFilter === 'high'
-                  ? 'border-status-warn/60 bg-status-warn/12 ring-1 ring-status-warn/25'
-                  : 'border-status-warn/30 bg-status-warn/5 hover:bg-status-warn/10'
+                'flex h-9 items-center justify-center gap-2 px-3 py-2 text-start transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'high' ? 'bg-status-warn/12' : 'bg-card hover:bg-status-warn/8'
               )}
             >
               <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-status-warn">
                 <RiskLevelIcon level="high" />
                 <span className="truncate">{t('portscan.summary_high')}</span>
               </span>
-              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-status-warn">
+              <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-status-warn">
                 {result.summary.high_count}
               </span>
             </button>
@@ -289,17 +293,15 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               onClick={() => toggleRiskFilter('medium')}
               data-testid="portscan-filter-medium"
               className={cn(
-                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
-                riskFilter === 'medium'
-                  ? 'border-status-info/60 bg-status-info/12 ring-1 ring-status-info/25'
-                  : 'border-status-info/25 bg-status-info/5 hover:bg-status-info/10'
+                'flex h-9 items-center justify-center gap-2 px-3 py-2 text-start transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
+                riskFilter === 'medium' ? 'bg-status-info/12' : 'bg-card hover:bg-status-info/8'
               )}
             >
               <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-status-info">
                 <RiskLevelIcon level="medium" />
                 <span className="truncate">{t('portscan.summary_medium')}</span>
               </span>
-              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-status-info">
+              <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-status-info">
                 {result.summary.medium_count}
               </span>
             </button>
@@ -310,17 +312,15 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               onClick={() => toggleRiskFilter('info')}
               data-testid="portscan-filter-info"
               className={cn(
-                'flex items-baseline justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50',
-                riskFilter === 'info'
-                  ? 'border-foreground/35 bg-muted/70'
-                  : 'border-border bg-card hover:bg-muted/40'
+                'col-span-2 flex h-9 items-center justify-center gap-2 px-3 py-2 text-start transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50 @md:col-span-1',
+                riskFilter === 'info' ? 'bg-muted/70' : 'bg-card hover:bg-muted/40'
               )}
             >
               <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-muted-foreground">
                 <RiskLevelIcon level="info" />
                 <span className="truncate">{t('portscan.summary_info')}</span>
               </span>
-              <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-foreground">
+              <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-foreground">
                 {infoCount}
               </span>
             </button>
@@ -339,7 +339,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
           </Alert>
         )}
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3 py-2">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <div className="flex items-center gap-1" data-testid="portscan-result-target">
@@ -373,76 +373,74 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                   {t('portscan.stale_results_badge')}
                 </Badge>
               )}
-
-              <span className="text-border" aria-hidden="true">
-                |
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {`${t('portscan.summary_checked')} ${result.summary.checked_count}/${result.summary.total_requested}`}
-              </span>
-              <span className="text-muted-foreground/50" aria-hidden="true">
-                ·
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {`${result.duration_ms} ms`}
-              </span>
-              {result.backend && (
-                <>
-                  <span className="text-muted-foreground/50" aria-hidden="true">
-                    ·
-                  </span>
-                  <TooltipLabel content={t('portscan.result_backend_tooltip')}>
-                    <span
-                      tabIndex={0}
-                      className="rounded-sm font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                    >
-                      {result.backend}
-                    </span>
-                  </TooltipLabel>
-                </>
-              )}
             </div>
 
-            {result.findings.length > 0 && (
-              <div className="flex items-center gap-2">
-                {hasActiveFilter && (
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {t('portscan.filter_showing', {
-                      shown: filteredFindings.length,
-                      total: result.findings.length,
-                    })}
-                  </span>
-                )}
-                <div className="relative w-44 sm:w-52">
-                  <HugeiconsIcon
-                    icon={Search01Icon}
-                    size={13}
-                    strokeWidth={2}
-                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <Input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t('portscan.filter_placeholder')}
-                    className="h-7 pl-8 text-xs"
-                    data-testid="portscan-filter-input"
-                  />
-                </div>
-                {hasActiveFilter && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setRiskFilter('all');
-                      setSearchQuery('');
-                    }}
-                  >
-                    {t('portscan.filter_clear')}
-                  </Button>
+            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+              <div className="flex items-baseline gap-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span>{`${t('portscan.summary_checked')} ${result.summary.checked_count}/${result.summary.total_requested}`}</span>
+                <span className="text-muted-foreground/50" aria-hidden="true">
+                  ·
+                </span>
+                <span>{`${result.duration_ms} ms`}</span>
+                {result.backend && (
+                  <>
+                    <span className="text-muted-foreground/50" aria-hidden="true">
+                      ·
+                    </span>
+                    <TooltipLabel content={t('portscan.result_backend_tooltip')}>
+                      <span
+                        tabIndex={0}
+                        className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      >
+                        {result.backend}
+                      </span>
+                    </TooltipLabel>
+                  </>
                 )}
               </div>
-            )}
+
+              {result.findings.length > 0 && (
+                <div className="flex items-center gap-2">
+                  {hasActiveFilter && (
+                    <span className="text-[11px] tabular-nums text-muted-foreground">
+                      {t('portscan.filter_showing', {
+                        shown: filteredFindings.length,
+                        total: result.findings.length,
+                      })}
+                    </span>
+                  )}
+                  <div className="relative w-44 sm:w-52">
+                    <HugeiconsIcon
+                      icon={Search01Icon}
+                      size={13}
+                      strokeWidth={2}
+                      className="pointer-events-none absolute top-1/2 start-2.5 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <Input
+                      size="sm"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={t('portscan.filter_placeholder')}
+                      className="ps-8 text-xs"
+                      data-testid="portscan-filter-input"
+                    />
+                  </div>
+                  {hasActiveFilter && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setRiskFilter('all');
+                        setSearchQuery('');
+                      }}
+                    >
+                      {t('portscan.filter_clear')}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {result.findings.length === 0 ? (
@@ -498,13 +496,14 @@ export const PortScanResultsPanel: React.FC<Props> = ({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
-              viewportClassName="pr-4 pb-3"
+              viewportClassName="pe-4 pb-3"
               viewportProps={{ 'data-testid': 'portscan-results-scroll' }}
             >
               <Table containerClassName="overflow-visible">
                 <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead
+                      align="end"
                       className="w-24"
                       aria-sort={
                         sortKey === 'port'
@@ -562,7 +561,9 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                     </TableHead>
                     <TableHead className="w-32">{t('portscan.col_source')}</TableHead>
                     {showActionsCol && (
-                      <TableHead className="w-28 text-right">{t('portscan.col_actions')}</TableHead>
+                      <TableHead align="end" className="w-28">
+                        {t('portscan.col_actions')}
+                      </TableHead>
                     )}
                   </TableRow>
                 </TableHeader>
@@ -572,7 +573,10 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                     const httpUrl = buildHttpUrlForPort(result.ip, finding.port);
                     return (
                       <TableRow key={finding.port} data-testid={`portscan-finding-${finding.port}`}>
-                        <TableCell className="font-mono font-semibold tabular-nums text-foreground">
+                        <TableCell
+                          align="end"
+                          className="font-mono font-semibold tabular-nums text-foreground"
+                        >
                           {finding.port}
                         </TableCell>
                         <TableCell className="font-medium text-foreground">
@@ -589,7 +593,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                             ? t('portscan.source_common')
                             : t('portscan.source_custom')}
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell align="end">
                           <div className="inline-flex items-center justify-end gap-1">
                             <TooltipLabel
                               content={t('portscan.action_copy_host_port', { target: hostPort })}

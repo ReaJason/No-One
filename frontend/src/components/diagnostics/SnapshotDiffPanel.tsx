@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import {
   Table,
   TableBody,
@@ -46,20 +47,20 @@ function renderDiffKindMeta(
 ): { badgeClass: string; badgeLabel: string; afterClass: string } {
   if (kind === 'added') {
     return {
-      badgeClass: 'bg-status-ok/12 text-status-ok',
+      badgeClass: 'text-status-ok',
       badgeLabel: t('diag.diff_badge_added'),
       afterClass: 'font-medium text-status-ok',
     };
   }
   if (kind === 'removed') {
     return {
-      badgeClass: 'bg-destructive/12 text-destructive',
+      badgeClass: 'text-destructive',
       badgeLabel: t('diag.diff_badge_removed'),
       afterClass: 'text-muted-foreground',
     };
   }
   return {
-    badgeClass: 'bg-muted text-secondary-foreground',
+    badgeClass: 'text-muted-foreground',
     badgeLabel: t('diag.diff_badge_changed'),
     afterClass: 'font-medium text-foreground',
   };
@@ -110,7 +111,7 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
 
   return (
     <section
-      className="flex flex-col gap-3 rounded-lg border border-border/70 bg-card/50 p-4"
+      className="flex flex-col gap-3 border-t border-border/60 pt-6"
       data-testid="diag-diff-panel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -145,30 +146,22 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
 
       {diffRows.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background p-1">
-            {(
-              [
-                ['all', t('diag.diff_filter_all', { count: counts.all })],
-                ['config', t('diag.diff_filter_config', { count: counts.config })],
-                ['volatile', t('diag.diff_filter_volatile', { count: counts.volatile })],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={filter === key}
-                onClick={() => setFilter(key)}
-                className={cn(
-                  'rounded px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
-                  filter === key
-                    ? 'bg-secondary text-secondary-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="sm"
+            aria-label={t('diag.diff_title')}
+            value={filter}
+            onValueChange={(next) => setFilter(next)}
+          >
+            <SegmentedControlItem value="all">
+              {t('diag.diff_filter_all', { count: counts.all })}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="config">
+              {t('diag.diff_filter_config', { count: counts.config })}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="volatile">
+              {t('diag.diff_filter_volatile', { count: counts.volatile })}
+            </SegmentedControlItem>
+          </SegmentedControl>
           <span className="text-xs text-muted-foreground">
             {t('diag.diff_excluded_hint', { keys: DIFF_EXCLUDED_META_KEYS.join(', ') })}
           </span>
@@ -197,17 +190,17 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
           return <EmptyState size="row" title={t('diag.diff_none')} />;
         }
         return (
-          <ScrollArea
-            orientation="both"
-            className="max-h-72 rounded-md border border-border/60 bg-background/60"
-            viewportClassName="pr-3 pb-2"
-          >
+          <ScrollArea orientation="both" className="max-h-72" viewportClassName="pe-3 pb-2">
             <Table containerClassName="overflow-visible" className="table-fixed">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="w-[30%] pl-3">{t('diag.diff_col_field')}</TableHead>
-                  <TableHead className="w-[35%]">{t('diag.diff_col_baseline')}</TableHead>
-                  <TableHead className="w-[35%] pr-3">{t('diag.diff_col_current')}</TableHead>
+                  <TableHead className="w-[30%] ps-3">{t('diag.diff_col_field')}</TableHead>
+                  <TableHead align="end" className="w-[35%]">
+                    {t('diag.diff_col_baseline')}
+                  </TableHead>
+                  <TableHead align="end" className="w-[35%] pe-3">
+                    {t('diag.diff_col_current')}
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -215,20 +208,18 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
                   const meta = renderDiffKindMeta(row.kind, t);
                   return (
                     <TableRow key={row.key}>
-                      <TableCell className="pl-3 align-top font-mono text-xs font-medium whitespace-normal wrap-anywhere text-foreground">
+                      <TableCell className="ps-3 align-top font-mono text-xs font-medium whitespace-normal wrap-anywhere text-foreground">
                         <div className="flex flex-wrap items-center gap-2">
                           <span>{row.key}</span>
                           <span
-                            className={cn(
-                              'inline-flex rounded px-2 py-0 font-sans text-[11px] font-medium',
-                              meta.badgeClass
-                            )}
+                            className={cn('font-sans text-[11px] font-medium', meta.badgeClass)}
                           >
                             {meta.badgeLabel}
                           </span>
                         </div>
                       </TableCell>
                       <TableCell
+                        align="end"
                         className={cn(
                           'align-top font-mono text-xs whitespace-normal wrap-anywhere select-text',
                           row.kind === 'removed' ? 'text-destructive' : 'text-muted-foreground'
@@ -237,8 +228,9 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
                         {row.before ?? t('diag.diff_val_none')}
                       </TableCell>
                       <TableCell
+                        align="end"
                         className={cn(
-                          'pr-3 align-top font-mono text-xs whitespace-normal wrap-anywhere select-text',
+                          'pe-3 align-top font-mono text-xs whitespace-normal wrap-anywhere select-text',
                           meta.afterClass
                         )}
                       >

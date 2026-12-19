@@ -89,22 +89,6 @@ func (s *Server) handleListPortScanHistory(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
-func (s *Server) handleDeletePortScanHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeletePortScanHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleClearPortScanHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.ClearPortScanHistory(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 func (s *Server) handleListProcNetHistory(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parsePositiveLimitParam(r, store.DefaultProcNetHistoryLimit)
 	if !ok {
@@ -121,14 +105,6 @@ func (s *Server) handleListProcNetHistory(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleDeleteProcNetHistory(w http.ResponseWriter, r *http.Request) {
 	if err := s.app.DeleteProcNetHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleClearProcNetHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.ClearProcNetHistory(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}

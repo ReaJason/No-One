@@ -198,7 +198,7 @@ func TestHTTPRepeaterPreviewAndSQLiteHistoryLifecycle(t *testing.T) {
 		t.Fatalf("unexpected canonical preview: %+v", prevPayload)
 	}
 
-	// 2. Append, list, delete single, and clear history entries in SQLite.
+	// 2. Append and list history entries in SQLite.
 	addRec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/http-repeater/history", `{
 		"method": "POST",
 		"url": "http://127.0.0.1:8080/search?q=hello+world",
@@ -225,12 +225,7 @@ func TestHTTPRepeaterPreviewAndSQLiteHistoryLifecycle(t *testing.T) {
 		t.Fatalf("list history failed: status=%d body=%s", listRec.Code, listRec.Body.String())
 	}
 
-	delRec := doReq(http.MethodDelete, "/api/sites/"+site.ID+"/http-repeater/history/"+addPayload.Entry.ID, "")
-	if delRec.Code != http.StatusOK {
-		t.Fatalf("delete single history status = %d body=%s", delRec.Code, delRec.Body.String())
-	}
-
-	// Re-add and verify deleting the site cascades cleanup cleanly.
+	// Append another entry and verify deleting the site cascades cleanup cleanly.
 	addRec2 := doReq(http.MethodPost, "/api/sites/"+site.ID+"/http-repeater/history", `{
 		"method": "GET",
 		"url": "http://127.0.0.1:8080/ping",

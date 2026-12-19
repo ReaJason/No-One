@@ -2,18 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
-  appendRepeaterHistory,
   applyQueryParamsToUrl,
   buildClientRawRequestPreview,
-  createDefaultDraft,
   detectResponseFormat,
   extractQueryParamsFromUrl,
   formatXmlOrHtml,
   mergeUrlEditIntoQueryParams,
   parseBurpRawRequest,
   parseCurlCommand,
-  parseRepeaterHistoryPayload,
-  saveRepeaterHistory,
   tokenizeMarkup,
 } from './httpRepeaterParsers.ts';
 
@@ -176,77 +172,5 @@ describe('httpRepeaterParsers', () => {
     const preview = buildClientRawRequestPreview(parsed.draft);
     assert.ok(preview.startsWith('POST /echo HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n'));
     assert.ok(preview.includes('Content-Type: application/json'));
-  });
-
-  it('validates repeater history entries and reports corrupted payloads without silent assertion', () => {
-    assert.deepEqual(parseRepeaterHistoryPayload('{not-json'), {
-      entries: [],
-      error: 'invalid_json',
-      invalidCount: 0,
-      corrupted: true,
-    });
-
-    assert.deepEqual(parseRepeaterHistoryPayload('{"entries":[]}'), {
-      entries: [],
-      error: 'invalid_root',
-      invalidCount: 0,
-      corrupted: true,
-    });
-
-    const validDraft = createDefaultDraft();
-    const validEntry = {
-      id: 'hist-1',
-      timestamp: '2026-12-17T06:00:00.000Z',
-      method: 'GET',
-      url: 'http://127.0.0.1:8080/health',
-      statusCode: 200,
-      durationMs: 12,
-      draft: validDraft,
-    };
-
-    const mixedPayload = JSON.stringify([
-      validEntry,
-      null,
-      {
-        id: 'hist-no-draft',
-        timestamp: '2026-12-17T06:00:00.000Z',
-        method: 'GET',
-        url: 'http://x',
-      },
-      { ...validEntry, id: 'hist-1' }, // duplicate id
-      { ...validEntry, id: 'hist-bad-method', method: 'BREW' },
-      {
-        ...validEntry,
-        id: 'hist-bad-draft',
-        draft: { ...validDraft, queryParams: 'not-an-array' },
-      },
-    ]);
-
-    const parsed = parseRepeaterHistoryPayload(mixedPayload);
-    assert.equal(parsed.corrupted, true);
-    assert.equal(parsed.error, 'partial_invalid');
-    assert.equal(parsed.invalidCount, 5);
-    assert.equal(parsed.entries.length, 1);
-    assert.equal(parsed.entries[0].id, 'hist-1');
-  });
-
-  it('returns explicit failure and marks entries memoryOnly when storage is unavailable', () => {
-    const draft = createDefaultDraft();
-    const saveRes = saveRepeaterHistory('site-1', []);
-    assert.deepEqual(saveRes, {
-      status: 'failed',
-      persistedCount: 0,
-      error: 'storage_unavailable',
-    });
-
-    const appended = appendRepeaterHistory('site-1', [], {
-      method: 'GET',
-      url: 'http://127.0.0.1:8080/ping',
-      statusCode: 200,
-      draft,
-    });
-    assert.equal(appended.save.status, 'failed');
-    assert.equal(appended.entries.length, 1);
-    assert.equal(appended.entries[0].memoryOnly, true);
   });
 });

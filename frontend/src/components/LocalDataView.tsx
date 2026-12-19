@@ -464,7 +464,9 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                   <TableHead>{t('local.col_target')}</TableHead>
                   <TableHead>{t('local.col_result')}</TableHead>
                   <TableHead>{t('local.col_request_id')}</TableHead>
-                  <TableHead className="pr-2 text-right">{t('local.col_details')}</TableHead>
+                  <TableHead align="end" className="pe-2">
+                    {t('local.col_details')}
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -554,7 +556,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                       <TableCell className="font-mono text-[11px] text-muted-foreground">
                         {a.request_id}
                       </TableCell>
-                      <TableCell className="pr-2 text-right">
+                      <TableCell align="end" className="pe-2">
                         <Button
                           size="xs"
                           variant="ghost"

@@ -874,12 +874,6 @@ export const api = {
     req<{ entries: PortScanHistoryEntry[] }>(
       sitePath(siteId, `/portscan/history${limit ? `?limit=${limit}` : ''}`)
     ),
-  deleteSitePortScanHistory: (siteId: string, entryId: string) =>
-    req<{ ok: boolean }>(sitePath(siteId, `/portscan/history/${encodeURIComponent(entryId)}`), {
-      method: 'DELETE',
-    }),
-  clearSitePortScanHistory: (siteId: string) =>
-    req<{ ok: boolean }>(sitePath(siteId, '/portscan/history'), { method: 'DELETE' }),
 
   collectSiteProcNet: (
     siteId: string,
@@ -899,8 +893,6 @@ export const api = {
     req<{ ok: boolean }>(sitePath(siteId, `/procnet/history/${encodeURIComponent(entryId)}`), {
       method: 'DELETE',
     }),
-  clearSiteProcNetHistory: (siteId: string) =>
-    req<{ ok: boolean }>(sitePath(siteId, '/procnet/history'), { method: 'DELETE' }),
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
     req<HttpRepeaterSendResponse>(sitePath(siteId, '/http-repeater'), {
@@ -926,13 +918,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  deleteSiteHttpRepeaterHistory: (siteId: string, entryId: string) =>
-    req<{ ok: boolean }>(
-      sitePath(siteId, `/http-repeater/history/${encodeURIComponent(entryId)}`),
-      { method: 'DELETE' }
-    ),
-  clearSiteHttpRepeaterHistory: (siteId: string) =>
-    req<{ ok: boolean }>(sitePath(siteId, '/http-repeater/history'), { method: 'DELETE' }),
 
   listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
   getSitePluginsCache: (siteId: string, limit?: number) =>

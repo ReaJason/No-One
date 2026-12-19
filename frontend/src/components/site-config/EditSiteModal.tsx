@@ -33,6 +33,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { pushToast } from '@/components/ui/toast';
@@ -118,7 +119,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
         data-testid="edit-site-modal"
       >
         <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
-          <DialogTitle className="flex items-center gap-2 pr-8">
+          <DialogTitle className="flex items-center gap-2 pe-8">
             <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
             <span className="truncate">{c.localSite?.name || ''}</span>
           </DialogTitle>
@@ -175,7 +176,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             onValueChange={(val) => setActiveTab(val as EditSiteTab)}
             className="flex min-h-0 flex-1 flex-col gap-0"
           >
-            <div className="shrink-0 border-b border-border bg-muted/20 px-6 py-2">
+            <div className="min-w-0 shrink-0 overflow-x-auto border-b border-border bg-muted/20 px-6 py-2">
               <TabsList aria-label={t('edit_site.tabs_aria')}>
                 <TabsTrigger value="connection" data-testid="edit-site-tab-connection">
                   {t('edit_site.tab_connection')}
@@ -276,7 +277,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   />
                 </FieldGroup>
 
-                <div className="rounded-2xl border border-border bg-card p-4">
+                <div className="border-t border-border/60 pt-4">
                   <ConnectionTestBar
                     state={c.testState}
                     runtimeLabel={runtimeMeta.label}
@@ -467,7 +468,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsContent>
 
               <TabsContent value="maintenance" className="mt-0 flex flex-col gap-6">
-                <div className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4 text-xs">
+                <section className="flex flex-col gap-3 border-b border-border/60 pb-4 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">
                       {t('edit_site.credential_status')}
@@ -500,10 +501,10 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       </Button>
                     </div>
                   )}
-                </div>
+                </section>
 
                 {c.localSite && pendingOrDriftHash && !c.localSite.archived_at && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-status-warn/40 bg-status-warn/5 p-4 text-xs">
+                  <section className="-mx-6 flex flex-wrap items-center justify-between gap-2 border-y border-status-warn/30 bg-status-warn/5 px-6 py-3 text-xs">
                     <span className="font-mono text-status-warn">
                       {t('sites.profile_drift')} · {shortContractHash(pendingOrDriftHash)}
                     </span>
@@ -518,18 +519,24 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       {confirmingDeploy && <Spinner data-icon="inline-start" />}
                       {t('modal.confirm_deployed_btn')}
                     </Button>
-                  </div>
+                  </section>
                 )}
 
                 {c.localSite && (
-                  <dl className="grid grid-cols-[120px_1fr] gap-y-2 rounded-3xl border border-border bg-muted/20 p-4 text-xs">
-                    <dt className="text-muted-foreground">{t('edit_site.site_id_label')}</dt>
-                    <dd className="font-mono text-foreground">{c.localSite.id}</dd>
-                    <dt className="text-muted-foreground">{t('edit_site.created_at_label')}</dt>
-                    <dd className="font-mono text-foreground">
+                  <PropertyList className="sm:grid-cols-2">
+                    <PropertyItem
+                      label={t('edit_site.site_id_label')}
+                      valueClassName="font-mono break-all"
+                    >
+                      {c.localSite.id}
+                    </PropertyItem>
+                    <PropertyItem
+                      label={t('edit_site.created_at_label')}
+                      valueClassName="font-mono tabular-nums"
+                    >
                       {formatLocalDateTime(c.localSite.created_at)}
-                    </dd>
-                  </dl>
+                    </PropertyItem>
+                  </PropertyList>
                 )}
               </TabsContent>
             </ScrollArea>

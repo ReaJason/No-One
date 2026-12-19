@@ -16,6 +16,7 @@ import { cn } from 'cn';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { HairlineList, HairlineListItem } from '@/components/ui/hairline-list';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
@@ -632,8 +633,7 @@ export const ProcessTagRulesPane: React.FC = () => {
         </div>
       )}
 
-      {/* 规则清单 */}
-      <div className="flex flex-col divide-y divide-border/70 rounded-xl border border-border bg-card">
+      <HairlineList>
         {rules.length === 0 ? (
           <EmptyState
             size="row"
@@ -665,8 +665,9 @@ export const ProcessTagRulesPane: React.FC = () => {
           filteredRules.map((rule) => {
             const displayLabel = formatProcessTagRuleLabel(rule, t);
             return (
-              <div
+              <HairlineListItem
                 key={rule.id}
+                selected={draft?.id === rule.id}
                 data-testid={`proc-tag-rule-${rule.id}`}
                 className={cn(
                   'flex flex-col gap-2 px-4 py-3 transition-opacity sm:flex-row sm:items-center sm:justify-between',
@@ -734,11 +735,11 @@ export const ProcessTagRulesPane: React.FC = () => {
                     </Button>
                   </TooltipLabel>
                 </div>
-              </div>
+              </HairlineListItem>
             );
           })
         )}
-      </div>
+      </HairlineList>
     </section>
   );
 };

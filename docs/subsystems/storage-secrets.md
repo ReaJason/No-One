@@ -30,6 +30,7 @@ NoOne 将全部工作区状态数据与站点/MCP 凭据（站点元数据、分
 2. **统一明文存储与零脱敏**：不引入外部密钥库隔离，所有站点凭据与 MCP 令牌直接持久化于 SQLite 并原样返回给前端与 MCP 接口；由 [`app/guardrails_test.go`](../../internal/app/guardrails_test.go) 的 `TestCredentialsPersistedPlaintextInSQLiteAndExport` 与 [`no_redaction_guardrails_test.go`](../../internal/guardrails/no_redaction_guardrails_test.go) 的 `TestNoRedactionOrSecretIsolationGuardrail` 持续校验。
 3. **测试工作区隔离**：所有单元测试与自动化联调使用独立临时目录 `-workspace <tmp>`，禁止读写默认生产工作区。
 4. **单实例工作区互斥**：工作区目录通过跨平台文件锁（`flock_unix.go` / `flock_windows.go`）防止多个控制面实例并发改写同一数据库。
+5. **历史存储删除边界**：`site_port_scan_history` 与 `http_repeater_history` 仅支持追加、读取、保留上限裁剪和站点级联清理；`site_proc_net_history` 支持单条删除；三类历史均无批量清空存储方法。
 
 ## 验证命令
 

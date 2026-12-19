@@ -151,8 +151,11 @@ export const SitesTable: React.FC<Props> = ({
             <TableHead>{t('sites.col_runtime')}</TableHead>
             <TableHead>{t('sites.col_transport')}</TableHead>
             <TableHead>{t('sites.col_status')}</TableHead>
-            <TableHead>{t('sites.col_activity')}</TableHead>
-            <TableHead className="pr-2 text-right max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]">
+            <TableHead align="end">{t('sites.col_activity')}</TableHead>
+            <TableHead
+              align="end"
+              className="pe-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
+            >
               {t('sites.col_actions')}
             </TableHead>
           </TableRow>
@@ -358,7 +361,7 @@ export const SitesTable: React.FC<Props> = ({
                 </TableCell>
                 <TableCell>
                   <div className="flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
                       {renderStatusBadge(st, t)}
                       {rtt !== undefined && st.status === 'connected' && (
                         <span
@@ -389,7 +392,7 @@ export const SitesTable: React.FC<Props> = ({
                       })()}
                   </div>
                 </TableCell>
-                <TableCell>
+                <TableCell align="end">
                   <TooltipLabel
                     content={
                       st.last_connected_at ? formatLocalDateTime(st.last_connected_at) : undefined
@@ -398,7 +401,7 @@ export const SitesTable: React.FC<Props> = ({
                   >
                     <div
                       tabIndex={st.last_connected_at ? 0 : undefined}
-                      className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      className="ms-auto w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                     >
                       {formatRelativeTime(st.last_connected_at, locale)}
                     </div>
@@ -411,14 +414,15 @@ export const SitesTable: React.FC<Props> = ({
                   >
                     <div
                       tabIndex={st.latest_snapshot_at ? 0 : undefined}
-                      className="w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      className="ms-auto w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                     >
                       {snapshotLabel}
                     </div>
                   </TooltipLabel>
                 </TableCell>
                 <TableCell
-                  className="pr-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
+                  align="end"
+                  className="pe-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
                   onClick={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                 >

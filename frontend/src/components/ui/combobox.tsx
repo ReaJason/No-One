@@ -47,17 +47,19 @@ function ComboboxInput({
   disabled = false,
   showTrigger = true,
   showClear = false,
+  size = 'default',
   anchorRef,
   'aria-describedby': ariaDescribedBy,
   ...props
-}: ComboboxPrimitive.Input.Props & {
+}: Omit<ComboboxPrimitive.Input.Props, 'size'> & {
   showTrigger?: boolean;
   showClear?: boolean;
+  size?: 'sm' | 'default';
   anchorRef?: React.Ref<HTMLDivElement>;
 }) {
   const describedBy = useFieldDescribedBy(ariaDescribedBy);
   return (
-    <InputGroup ref={anchorRef} className={cn('w-auto', className)}>
+    <InputGroup ref={anchorRef} size={size} className={cn('w-auto', className)}>
       <ComboboxPrimitive.Input
         render={<InputGroupInput disabled={disabled} aria-describedby={describedBy} />}
         {...props}

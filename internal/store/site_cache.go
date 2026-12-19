@@ -730,26 +730,6 @@ func (s *Store) ListPortScanHistory(ctx context.Context, siteID string, limit in
 	return out, rows.Err()
 }
 
-func (s *Store) DeletePortScanHistory(ctx context.Context, siteID, entryID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM site_port_scan_history WHERE site_id = ? AND id = ?`,
-		siteID, entryID,
-	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (s *Store) ClearPortScanHistory(ctx context.Context, siteID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM site_port_scan_history WHERE site_id = ?`, siteID)
-	return err
-}
-
 // ==================== ProcNet History ====================
 
 func (s *Store) AppendProcNetHistory(ctx context.Context, entry ProcNetHistoryEntry, maxPerSite int) (*ProcNetHistoryEntry, error) {
@@ -894,11 +874,6 @@ func (s *Store) DeleteProcNetHistory(ctx context.Context, siteID, entryID string
 		return ErrNotFound
 	}
 	return nil
-}
-
-func (s *Store) ClearProcNetHistory(ctx context.Context, siteID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM site_proc_net_history WHERE site_id = ?`, siteID)
-	return err
 }
 
 // ==================== Plugins Snapshot & Action History ====================

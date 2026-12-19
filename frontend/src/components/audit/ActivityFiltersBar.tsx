@@ -106,13 +106,14 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={2}
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 start-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
           />
           <Input
+            size="sm"
             value={filters.requestId}
             placeholder={t('local.search_audit_placeholder')}
             data-testid="activity-request-id-filter"
-            className="h-7 pl-8 pr-8 font-mono text-xs"
+            className="ps-8 pe-8 font-mono text-xs"
             onChange={(e) => onRequestIdChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -124,7 +125,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
             <button
               type="button"
               aria-label={t('common.clear')}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              className="absolute top-1/2 end-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => onRequestIdCommit('')}
             >
               <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
@@ -148,6 +149,50 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           <NativeSelectOption value="custom">{t('local.time_custom')}</NativeSelectOption>
         </NativeSelect>
 
+        {filters.timeRange === 'custom' && (
+          <div
+            className="flex flex-wrap items-center gap-2"
+            data-testid="activity-custom-time-range"
+          >
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>{t('local.time_from')}</span>
+              <Input
+                size="sm"
+                type="datetime-local"
+                value={filters.customFrom}
+                data-testid="activity-from-input"
+                className="w-48 font-mono text-xs"
+                onChange={(e) => onCustomFromChange(e.target.value)}
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>{t('local.time_to')}</span>
+              <Input
+                size="sm"
+                type="datetime-local"
+                value={filters.customTo}
+                data-testid="activity-to-input"
+                className="w-48 font-mono text-xs"
+                onChange={(e) => onCustomToChange(e.target.value)}
+              />
+            </label>
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="activity-apply-time-range"
+              disabled={loading || timeRangeInvalid}
+              onClick={onApplyCustomRange}
+            >
+              {t('common.apply')}
+            </Button>
+            {timeRangeInvalid && (
+              <span className="text-xs text-destructive">{t('local.time_range_invalid')}</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
         <Combobox
           autoHighlight
           items={actionMeta.items}
@@ -156,11 +201,12 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           onValueChange={(next) => onActionChange(next ?? '')}
         >
           <ComboboxInput
+            size="sm"
             anchorRef={actionAnchor}
             aria-label={t('local.filter_action_aria')}
             data-testid="activity-action-filter"
             showClear={Boolean(filters.action)}
-            className="h-7 w-52"
+            className="w-52"
             placeholder={t('local.action_search_placeholder')}
           />
           <ComboboxContent anchor={actionAnchor} className="w-64">
@@ -198,7 +244,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         </Combobox>
 
         <SegmentedControl
-          size="xs"
+          size="sm"
           aria-label={t('local.filter_actor_aria')}
           data-testid="activity-actor-filter"
           value={filters.actor}
@@ -234,7 +280,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         )}
 
         <SegmentedControl
-          size="xs"
+          size="sm"
           aria-label={t('local.filter_decision_aria')}
           data-testid="activity-decision-filter"
           value={filters.decision}
@@ -263,51 +309,11 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         </Button>
 
         {hasFilters && (
-          <Button size="xs" variant="ghost" data-testid="activity-reset-filters" onClick={onReset}>
+          <Button size="sm" variant="ghost" data-testid="activity-reset-filters" onClick={onReset}>
             {t('common.reset_filters')}
           </Button>
         )}
       </div>
-
-      {filters.timeRange === 'custom' && (
-        <div
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/20 p-2"
-          data-testid="activity-custom-time-range"
-        >
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>{t('local.time_from')}</span>
-            <Input
-              type="datetime-local"
-              value={filters.customFrom}
-              data-testid="activity-from-input"
-              className="h-7 w-48 font-mono text-xs"
-              onChange={(e) => onCustomFromChange(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>{t('local.time_to')}</span>
-            <Input
-              type="datetime-local"
-              value={filters.customTo}
-              data-testid="activity-to-input"
-              className="h-7 w-48 font-mono text-xs"
-              onChange={(e) => onCustomToChange(e.target.value)}
-            />
-          </label>
-          <Button
-            size="xs"
-            variant="secondary"
-            data-testid="activity-apply-time-range"
-            disabled={loading || timeRangeInvalid}
-            onClick={onApplyCustomRange}
-          >
-            {t('common.apply')}
-          </Button>
-          {timeRangeInvalid && (
-            <span className="text-xs text-destructive">{t('local.time_range_invalid')}</span>
-          )}
-        </div>
-      )}
     </div>
   );
 };

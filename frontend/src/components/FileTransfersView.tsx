@@ -770,7 +770,7 @@ export const FileTransfersView: React.FC<Props> = ({
               <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="ghost"
                   data-testid="xfer-retry-failed-btn"
                   disabled={!readyForTransfers || retryingFailedBatch}
                   onClick={() => void handleRetryAllFailed()}
@@ -798,7 +798,7 @@ export const FileTransfersView: React.FC<Props> = ({
             <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
               <Button
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 data-testid="xfer-new-download-btn"
                 disabled={!readyForTransfers}
                 onClick={openDownloadDialog}
@@ -809,7 +809,7 @@ export const FileTransfersView: React.FC<Props> = ({
             </DisabledTooltipWrapper>
             <Button
               size="sm"
-              variant="outline"
+              variant="destructive-ghost"
               data-testid="xfer-clear-finished-btn"
               disabled={finishedCount === 0 || clearingFinished}
               onClick={() => setClearFinishedConfirmOpen(true)}
@@ -1073,9 +1073,13 @@ export const FileTransfersView: React.FC<Props> = ({
                   </div>
                 </TableHead>
                 <TableHead className="w-[138px]">{t('xfer.col_params')}</TableHead>
-                <TableHead className="w-[162px]">{t('xfer.col_progress')}</TableHead>
+                <TableHead align="end" className="w-[162px]">
+                  {t('xfer.col_progress')}
+                </TableHead>
                 <TableHead className="w-[144px]">{t('xfer.col_status')}</TableHead>
-                <TableHead className="w-[144px] text-right">{t('xfer.col_actions')}</TableHead>
+                <TableHead align="end" className="w-[144px]">
+                  {t('xfer.col_actions')}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1284,7 +1288,7 @@ export const FileTransfersView: React.FC<Props> = ({
                         </div>
                       </TableCell>
 
-                      <TableCell className="align-top">
+                      <TableCell align="end" className="align-top">
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
                             <span className="truncate">
@@ -1368,13 +1372,13 @@ export const FileTransfersView: React.FC<Props> = ({
                         </div>
                       </TableCell>
 
-                      <TableCell className="align-top">
+                      <TableCell align="end" className="align-top">
                         <TooltipGroupStrip className="flex items-center justify-end gap-1">
                           {isActive && (
                             <TooltipLabel content={t('xfer.action_cancel')}>
                               <Button
                                 size="xs"
-                                variant="outline"
+                                variant="destructive-ghost"
                                 data-testid={`xfer-cancel-${task.id}`}
                                 onClick={() => void transfers.cancelTask(task.id)}
                               >
@@ -1399,7 +1403,7 @@ export const FileTransfersView: React.FC<Props> = ({
                                 >
                                   <Button
                                     size="xs"
-                                    variant="outline"
+                                    variant="ghost"
                                     data-testid={`xfer-retry-${task.id}`}
                                     disabled={!readyForTransfers || retryingTaskIds.has(task.id)}
                                     onClick={() => void handleRetrySingleTask(task.id, true, false)}
@@ -1509,8 +1513,8 @@ export const FileTransfersView: React.FC<Props> = ({
                         <Skeleton className="h-4 w-14" />
                       </div>
                     </TableCell>
-                    <TableCell>
-                      <div className="flex flex-col gap-1">
+                    <TableCell align="end">
+                      <div className="flex flex-col items-end gap-1">
                         <Skeleton className="h-3 w-28" />
                         <Skeleton className="h-2 w-full" />
                       </div>
@@ -1518,8 +1522,8 @@ export const FileTransfersView: React.FC<Props> = ({
                     <TableCell>
                       <Skeleton className="h-5 w-16 rounded-full" />
                     </TableCell>
-                    <TableCell className="text-right">
-                      <Skeleton className="ml-auto h-6 w-16" />
+                    <TableCell align="end">
+                      <Skeleton className="ms-auto h-6 w-16" />
                     </TableCell>
                   </TableRow>
                 ))}

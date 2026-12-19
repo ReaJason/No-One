@@ -16,8 +16,8 @@ import {
 } from '@/components/audit/auditMeta';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
 import {
   Sheet,
   SheetContent,
@@ -54,13 +54,10 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   }, [defaultOpen]);
 
   return (
-    <section
-      className="overflow-hidden rounded-2xl border border-border/70 bg-muted/20"
-      data-testid={testId}
-    >
+    <section className="border-t border-border/60" data-testid={testId}>
       <button
         type="button"
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40"
+        className="flex w-full items-center justify-between gap-2 py-2 text-start text-xs font-medium text-foreground hover:text-primary"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
       >
@@ -68,7 +65,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
           <HugeiconsIcon
             icon={open ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
-            className="size-3.5 text-muted-foreground"
+            className="size-3.5 text-muted-foreground rtl:-scale-x-100"
           />
           <span>{title}</span>
         </span>
@@ -76,7 +73,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
           <span className="font-mono text-[11px] font-normal text-muted-foreground">{badge}</span>
         )}
       </button>
-      {open && <div className="border-t border-border/60 p-3">{children}</div>}
+      {open && <div className="pb-4">{children}</div>}
     </section>
   );
 };
@@ -106,8 +103,7 @@ const KeyValueTable: React.FC<KeyValueTableProps> = ({ record }) => {
             <dd
               className={cn(
                 'font-mono text-xs wrap-anywhere text-foreground',
-                isMultiline &&
-                  'rounded-md bg-background/80 px-2 py-2 whitespace-pre-wrap border border-border/60'
+                isMultiline && 'rounded-md bg-muted/30 px-2 py-2 whitespace-pre-wrap'
               )}
             >
               {formatted}
@@ -163,7 +159,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
       >
         {entry && (
           <div className="flex h-full flex-col">
-            <SheetHeader className="border-b border-border/70 px-6 py-4 pr-8">
+            <SheetHeader className="border-b border-border/70 px-6 py-4 pe-8">
               <div className="flex flex-wrap items-center gap-2">
                 <SheetTitle className="font-mono text-sm" data-testid="activity-detail-action">
                   {entry.action}
@@ -200,99 +196,89 @@ export const ActivityDetailSheet: React.FC<Props> = ({
               padContent={false}
             >
               <div className="flex flex-col gap-6">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-xl border border-border/70 bg-muted/20 p-4">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
-                      {t('local.detail_timestamp')}
-                    </span>
-                    <span className="font-mono text-xs tabular-nums text-foreground">
+                <PropertyList className="sm:grid-cols-2">
+                  <PropertyItem
+                    label={t('local.detail_timestamp')}
+                    stacked
+                    valueClassName="flex flex-col gap-1"
+                  >
+                    <span className="font-mono tabular-nums">
                       {formatLocalDateTime(entry.created_at)}
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
                       {formatRelativeTime(entry.created_at, locale)}
                     </span>
-                  </div>
+                  </PropertyItem>
 
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
-                      {t('local.detail_utc_time')}
-                    </span>
-                    <span className="font-mono text-[11px] wrap-anywhere text-foreground">
-                      {entry.created_at}
-                    </span>
-                  </div>
+                  <PropertyItem
+                    label={t('local.detail_utc_time')}
+                    stacked
+                    valueClassName="font-mono text-[11px] wrap-anywhere"
+                  >
+                    {entry.created_at}
+                  </PropertyItem>
 
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
-                      {t('local.detail_actor')}
-                    </span>
-                    <span className="font-mono text-xs text-foreground">{entry.actor_type}</span>
-                    {entry.client_id && (
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {t('local.detail_client_id')}: {entry.client_id}
-                      </span>
-                    )}
-                  </div>
+                  <PropertyItem label={t('local.detail_actor')} stacked valueClassName="font-mono">
+                    {entry.actor_type}
+                  </PropertyItem>
 
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
-                      {t('local.detail_site')}
-                    </span>
+                  <PropertyItem label={t('local.detail_site')} stacked>
                     {siteName ? (
-                      <>
-                        <span className="text-xs font-medium text-foreground">{siteName}</span>
+                      <span className="flex flex-col gap-1">
+                        <span className="font-medium">{siteName}</span>
                         <span className="font-mono text-[11px] text-muted-foreground">
                           {entry.target_site_id}
                         </span>
-                      </>
+                      </span>
                     ) : (
-                      <span className="font-mono text-xs text-foreground">
-                        {entry.target_site_id || '-'}
-                      </span>
+                      <span className="font-mono">{entry.target_site_id || '-'}</span>
                     )}
-                  </div>
+                  </PropertyItem>
 
-                  <div className="sm:col-span-2 flex flex-col gap-1 pt-1 border-t border-border/50">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-muted-foreground">
-                        {t('local.detail_request_id')}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => copyValue(t('local.detail_request_id'), entry.request_id)}
-                        >
-                          <HugeiconsIcon
-                            icon={Copy01Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('common.copy')}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          data-testid="activity-detail-filter-request-id"
-                          onClick={() => {
-                            onFilterRequestId(entry.request_id);
-                            onClose();
-                          }}
-                        >
-                          <HugeiconsIcon
-                            icon={Search01Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('local.detail_filter_by_req_id')}
-                        </Button>
+                  {entry.client_id && (
+                    <PropertyItem
+                      label={t('local.detail_client_id')}
+                      stacked
+                      valueClassName="font-mono text-[11px] wrap-anywhere"
+                    >
+                      {entry.client_id}
+                    </PropertyItem>
+                  )}
+
+                  <PropertyItem label={t('local.detail_request_id')} wide stacked>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-mono wrap-anywhere">{entry.request_id}</span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <TooltipLabel content={t('common.copy')}>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={t('common.copy')}
+                            onClick={() =>
+                              copyValue(t('local.detail_request_id'), entry.request_id)
+                            }
+                          >
+                            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                          </Button>
+                        </TooltipLabel>
+                        <TooltipLabel content={t('local.detail_filter_by_req_id')}>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={t('local.detail_filter_by_req_id')}
+                            data-testid="activity-detail-filter-request-id"
+                            onClick={() => {
+                              onFilterRequestId(entry.request_id);
+                              onClose();
+                            }}
+                          >
+                            <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+                          </Button>
+                        </TooltipLabel>
                       </div>
                     </div>
-                    <span className="font-mono text-xs wrap-anywhere text-foreground">
-                      {entry.request_id}
-                    </span>
-                  </div>
-                </div>
+                  </PropertyItem>
+                </PropertyList>
 
                 {hasTargetInfo && (
                   <CollapsibleSection
@@ -301,44 +287,46 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     defaultOpen={true}
                     testId="activity-detail-target-section"
                   >
-                    <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-3">
                       {targetPath && (
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-mono text-xs wrap-anywhere text-foreground">
                             {targetPath}
                           </div>
                           <TooltipLabel content={t('common.copy')}>
-                            <button
+                            <Button
                               type="button"
+                              size="icon-xs"
+                              variant="ghost"
                               aria-label={t('common.copy')}
-                              className="shrink-0 text-muted-foreground hover:text-foreground"
+                              className="shrink-0"
                               onClick={() => copyValue(t('local.detail_target_path'), targetPath)}
                             >
-                              <HugeiconsIcon
-                                icon={Copy01Icon}
-                                strokeWidth={2}
-                                className="size-3.5"
-                              />
-                            </button>
+                              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                            </Button>
                           </TooltipLabel>
                         </div>
                       )}
-                      {requestedPath && requestedPath !== targetPath && (
-                        <div className="text-[11px] text-muted-foreground">
-                          <span>{t('local.detail_requested_path')}: </span>
-                          <span className="font-mono wrap-anywhere text-foreground">
+                      <PropertyList>
+                        {requestedPath && requestedPath !== targetPath && (
+                          <PropertyItem
+                            label={t('local.detail_requested_path')}
+                            stacked
+                            valueClassName="font-mono wrap-anywhere"
+                          >
                             {requestedPath}
-                          </span>
-                        </div>
-                      )}
-                      {resolvedPath && resolvedPath !== targetPath && (
-                        <div className="text-[11px] text-muted-foreground">
-                          <span>{t('local.detail_resolved_path')}: </span>
-                          <span className="font-mono wrap-anywhere text-foreground">
+                          </PropertyItem>
+                        )}
+                        {resolvedPath && resolvedPath !== targetPath && (
+                          <PropertyItem
+                            label={t('local.detail_resolved_path')}
+                            stacked
+                            valueClassName="font-mono wrap-anywhere"
+                          >
                             {resolvedPath}
-                          </span>
-                        </div>
-                      )}
+                          </PropertyItem>
+                        )}
+                      </PropertyList>
                     </div>
                   </CollapsibleSection>
                 )}
@@ -363,85 +351,61 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     badge={details.auth_scope.required_scope}
                     testId="activity-detail-auth-section"
                   >
-                    <dl className="flex flex-col gap-3 text-xs">
+                    <PropertyList>
                       {details.auth_scope.required_scope && (
-                        <div className="grid grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3">
-                          <dt className="text-[11px] text-muted-foreground">
-                            {t('local.detail_required_scope')}
-                          </dt>
-                          <dd>
-                            <Badge variant="outline" className="font-mono text-[11px]">
-                              {details.auth_scope.required_scope}
-                            </Badge>
-                          </dd>
-                        </div>
+                        <PropertyItem
+                          label={t('local.detail_required_scope')}
+                          valueClassName="font-mono"
+                        >
+                          {details.auth_scope.required_scope}
+                        </PropertyItem>
                       )}
 
                       {details.auth_scope.scopes !== undefined && (
-                        <div className="grid grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3">
-                          <dt className="text-[11px] text-muted-foreground">
-                            {t('local.detail_granted_scopes')}
-                          </dt>
-                          <dd className="flex flex-wrap gap-1">
-                            {details.auth_scope.scopes.length > 0 ? (
-                              details.auth_scope.scopes.map((scope) => (
-                                <Badge
-                                  key={scope}
-                                  variant="secondary"
-                                  className="font-mono text-[11px]"
-                                >
-                                  {scope}
-                                </Badge>
-                              ))
-                            ) : (
-                              <span className="font-mono text-muted-foreground">
-                                {t('local.detail_none')}
-                              </span>
-                            )}
-                          </dd>
-                        </div>
+                        <PropertyItem
+                          label={t('local.detail_granted_scopes')}
+                          valueClassName="font-mono wrap-anywhere"
+                        >
+                          {details.auth_scope.scopes.length > 0
+                            ? details.auth_scope.scopes.join(', ')
+                            : t('local.detail_none')}
+                        </PropertyItem>
                       )}
 
                       {details.auth_scope.allowed_roots !== undefined && (
-                        <div className="grid grid-cols-[minmax(110px,36%)_1fr] items-start gap-x-3">
-                          <dt className="text-[11px] text-muted-foreground">
-                            {t('local.detail_allowed_roots')}
-                          </dt>
-                          <dd className="flex flex-col gap-1">
-                            {details.auth_scope.allowed_roots.length > 0 ? (
-                              details.auth_scope.allowed_roots.map((root) => (
-                                <span
-                                  key={root}
-                                  className="rounded-sm border border-border/60 bg-background/80 px-2 py-1 font-mono text-[11px] wrap-anywhere text-foreground"
-                                >
-                                  {root}
-                                </span>
-                              ))
-                            ) : (
-                              <span className="text-[11px] text-muted-foreground">
-                                {t('local.detail_unrestricted')}
+                        <PropertyItem
+                          label={t('local.detail_allowed_roots')}
+                          stacked
+                          valueClassName="flex flex-col gap-1"
+                        >
+                          {details.auth_scope.allowed_roots.length > 0 ? (
+                            details.auth_scope.allowed_roots.map((root) => (
+                              <span key={root} className="font-mono text-[11px] wrap-anywhere">
+                                {root}
                               </span>
-                            )}
-                          </dd>
-                        </div>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground">
+                              {t('local.detail_unrestricted')}
+                            </span>
+                          )}
+                        </PropertyItem>
                       )}
 
                       {details.auth_scope.expires_at && (
-                        <div className="grid grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3">
-                          <dt className="text-[11px] text-muted-foreground">
-                            {t('local.detail_expires_at')}
-                          </dt>
-                          <dd className="flex flex-wrap items-center gap-2 font-mono text-xs text-foreground">
-                            <span>{formatLocalDateTime(details.auth_scope.expires_at)}</span>
-                            {details.auth_scope.expired && (
-                              <Badge variant="destructive" className="text-[10px]">
-                                {t('local.detail_expired')}
-                              </Badge>
-                            )}
-                          </dd>
-                        </div>
+                        <PropertyItem
+                          label={t('local.detail_expires_at')}
+                          valueClassName="flex flex-wrap items-center gap-2 font-mono"
+                        >
+                          <span>{formatLocalDateTime(details.auth_scope.expires_at)}</span>
+                          {details.auth_scope.expired && (
+                            <span className="font-sans font-medium text-destructive">
+                              {t('local.detail_expired')}
+                            </span>
+                          )}
+                        </PropertyItem>
                       )}
-                    </dl>
+                    </PropertyList>
                   </CollapsibleSection>
                 )}
 
@@ -458,12 +422,8 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                 )}
 
                 {!hasStructuredDetails && (
-                  <p className="rounded-md border border-dashed border-border/70 px-3 py-4 text-center text-xs text-muted-foreground">
-                    {t('local.detail_no_extra')}
-                  </p>
+                  <p className="py-4 text-xs text-muted-foreground">{t('local.detail_no_extra')}</p>
                 )}
-
-                <Separator />
 
                 <CollapsibleSection
                   key={`${entry.id}-raw`}
@@ -489,8 +449,8 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     <ScrollArea
                       as="pre"
                       orientation="both"
-                      className="max-h-72 rounded-md border border-border/60 bg-background/80"
-                      viewportClassName="noone-log-text p-3 pr-4 pb-4 font-mono leading-relaxed text-foreground"
+                      className="max-h-72 rounded-md bg-muted/30"
+                      viewportClassName="noone-log-text p-3 pe-4 pb-4 font-mono leading-relaxed text-foreground"
                       padContent={false}
                     >
                       {rawJSON}

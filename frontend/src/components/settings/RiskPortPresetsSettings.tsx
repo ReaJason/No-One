@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Add01Icon, Delete02Icon, PencilEdit01Icon, RefreshIcon } from '@hugeicons/core-free-icons';
-import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
@@ -18,7 +17,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -29,6 +27,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { HairlineList, HairlineListItem } from '@/components/ui/hairline-list';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -54,14 +53,14 @@ const RISK_LABEL_KEY: Record<PresetRiskLevel, I18nKey> = {
   medium: 'portscan.risk_medium',
 };
 
-function riskBadgeClass(level: PresetRiskLevel): string {
+function riskTextClass(level: PresetRiskLevel): string {
   switch (level) {
     case 'critical':
-      return 'border-destructive/30 bg-destructive/15 text-destructive';
+      return 'text-destructive';
     case 'high':
-      return 'border-status-warn/30 bg-status-warn/15 text-status-warn';
+      return 'text-status-warn';
     default:
-      return 'border-primary/30 bg-primary/15 text-primary';
+      return 'text-primary';
   }
 }
 
@@ -253,7 +252,7 @@ export const RiskPortPresetsSettings: React.FC = () => {
         <div className="flex shrink-0 items-center gap-2">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             data-testid="settings-portscan-reset-btn"
             disabled={resetting}
@@ -312,33 +311,31 @@ export const RiskPortPresetsSettings: React.FC = () => {
           ]}
         />
       ) : (
-        <div className="flex flex-col gap-3" data-testid="settings-portscan-list">
+        <HairlineList data-testid="settings-portscan-list">
           {presets.map((preset) => {
             const displayName = formatPresetDisplayName(preset, t);
             const previewPorts = preset.ports.slice(0, 18);
             const extraCount = preset.ports.length - previewPorts.length;
             return (
-              <div
+              <HairlineListItem
                 key={preset.id}
+                selected={dialogOpen && editingPreset?.id === preset.id}
                 data-testid={`settings-portscan-preset-${preset.id}`}
-                className="flex flex-col gap-2 rounded-xl border border-border/80 bg-card p-4 transition-colors hover:border-border"
+                className="flex flex-col gap-2 py-4 first:pt-0"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
                     <span className="text-xs font-semibold text-foreground">{displayName}</span>
-                    <Badge
-                      variant="outline"
-                      className={cn('text-[10px]', riskBadgeClass(preset.risk_level))}
-                    >
+                    <span className={`text-[11px] font-medium ${riskTextClass(preset.risk_level)}`}>
                       {t(RISK_LABEL_KEY[preset.risk_level])}
-                    </Badge>
-                    <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                       {t('settings.portscan_port_count', { count: preset.ports.length })}
-                    </Badge>
+                    </span>
                     {preset.builtin && (
-                      <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                      <span className="text-[11px] text-muted-foreground">
                         {t('settings.portscan_builtin_badge')}
-                      </Badge>
+                      </span>
                     )}
                   </div>
 
@@ -377,25 +374,16 @@ export const RiskPortPresetsSettings: React.FC = () => {
                   </p>
                 )}
 
-                <div className="flex flex-wrap items-center gap-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] leading-5 tabular-nums text-foreground">
                   {previewPorts.map((port) => (
-                    <span
-                      key={port}
-                      className="rounded border border-border/70 bg-muted/40 px-2 py-0 font-mono text-[11px] leading-5 tabular-nums text-foreground"
-                    >
-                      {port}
-                    </span>
+                    <span key={port}>{port}</span>
                   ))}
-                  {extraCount > 0 && (
-                    <span className="px-1 font-mono text-[11px] text-muted-foreground">
-                      +{extraCount}
-                    </span>
-                  )}
+                  {extraCount > 0 && <span className="text-muted-foreground">+{extraCount}</span>}
                 </div>
-              </div>
+              </HairlineListItem>
             );
           })}
-        </div>
+        </HairlineList>
       )}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -507,7 +495,7 @@ export const RiskPortPresetsSettings: React.FC = () => {
             <DialogFooter>
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 disabled={saving}
                 onClick={() => setDialogOpen(false)}

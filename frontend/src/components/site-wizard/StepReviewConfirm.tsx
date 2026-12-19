@@ -10,6 +10,7 @@ import { keyValueRowsToRecord } from '@/components/site-config/KeyValueListEdito
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import type { WizardStep } from '@/components/site-wizard/WizardStepper';
 import { Button } from '@/components/ui/button';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n } from '@/lib/i18n';
@@ -45,22 +46,22 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
     generatorModeSummary = activeProfileOption.label;
   }
 
-  const advancedDetails: string[] = [];
+  const advancedDetails: Array<{ label: string; value: string }> = [];
   if (c.proxyUrl.trim()) {
-    advancedDetails.push(`${t('modal.proxy')}: ${c.proxyUrl.trim()}`);
+    advancedDetails.push({ label: t('modal.proxy'), value: c.proxyUrl.trim() });
   }
   if (c.tlsVerify || c.caCertPem.trim()) {
     const tlsParts = [
       c.tlsVerify ? t('wizard.review_tls_strict_on') : '',
       c.caCertPem.trim() ? t('wizard.review_custom_ca_set') : '',
     ].filter(Boolean);
-    advancedDetails.push(`${t('modal.tls_ca')}: ${tlsParts.join(', ')}`);
+    advancedDetails.push({ label: t('modal.tls_ca'), value: tlsParts.join(', ') });
   }
   if (headerKeys.length > 0) {
-    advancedDetails.push(`${t('modal.custom_headers')}: ${headerKeys.join(', ')}`);
+    advancedDetails.push({ label: t('modal.custom_headers'), value: headerKeys.join(', ') });
   }
   if (queryKeys.length > 0) {
-    advancedDetails.push(`${t('modal.custom_query_params')}: ${queryKeys.join(', ')}`);
+    advancedDetails.push({ label: t('modal.custom_query_params'), value: queryKeys.join(', ') });
   }
 
   function renderTestStatus() {
@@ -96,8 +97,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
         <ZhHeadingText>{t('wizard.review_heading')}</ZhHeadingText>
       </h3>
 
-      {/* Section 1: Runtime & Identity */}
-      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
+      <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('wizard.review_basics')}</span>
           <Button
@@ -111,18 +111,18 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
             {t('wizard.review_edit_step')}
           </Button>
         </div>
-        <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
-          <dt className="text-muted-foreground">{t('modal.site_name')}</dt>
-          <dd className="font-medium text-foreground">{c.name.trim() || '—'}</dd>
-          <dt className="text-muted-foreground">{t('modal.runtime')}</dt>
-          <dd className="text-foreground">{runtimeMeta.fullLabel}</dd>
-          <dt className="text-muted-foreground">{t('modal.group')}</dt>
-          <dd className="text-foreground">{selectedGroup?.pathLabel || c.groupId}</dd>
-        </dl>
+        <PropertyList className="sm:grid-cols-2">
+          <PropertyItem label={t('modal.site_name')} valueClassName="font-medium">
+            {c.name.trim() || '—'}
+          </PropertyItem>
+          <PropertyItem label={t('modal.runtime')}>{runtimeMeta.fullLabel}</PropertyItem>
+          <PropertyItem label={t('modal.group')} wide valueClassName="wrap-anywhere">
+            {selectedGroup?.pathLabel || c.groupId}
+          </PropertyItem>
+        </PropertyList>
       </section>
 
-      {/* Section 2: Connector & Traffic Profile */}
-      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
+      <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('wizard.review_script')}</span>
           <Button
@@ -136,39 +136,34 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
             {t('wizard.review_edit_step')}
           </Button>
         </div>
-        <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
-          <dt className="text-muted-foreground">{t('modal.connector_script')}</dt>
-          <dd className="font-mono text-foreground">
+        <PropertyList className="sm:grid-cols-2">
+          <PropertyItem label={t('modal.connector_script')} valueClassName="font-mono">
             {c.script?.filename || runtimeMeta.scriptFilename}
-          </dd>
+          </PropertyItem>
           {generatorModeSummary && (
-            <>
-              <dt className="text-muted-foreground">{t('wizard.review_script_mode')}</dt>
-              <dd className="text-foreground">{generatorModeSummary}</dd>
-            </>
+            <PropertyItem label={t('wizard.review_script_mode')} valueClassName="wrap-anywhere">
+              {generatorModeSummary}
+            </PropertyItem>
           )}
-          <dt className="text-muted-foreground">{t('tp.section_title')}</dt>
-          <dd className="flex flex-wrap items-center gap-2 text-foreground">
-            <span>{c.parsedTrafficProfile?.name || t('common.none')}</span>
-            {compiledHash && (
-              <TooltipLabel
-                content={`${t('tp.script_hash_label')}: ${compiledHash}`}
-                touchBehavior="tap"
-              >
+          <PropertyItem label={t('tp.section_title')}>
+            {c.parsedTrafficProfile?.name || t('common.none')}
+          </PropertyItem>
+          {compiledHash && (
+            <PropertyItem label={t('tp.script_hash_label')} valueClassName="font-mono">
+              <TooltipLabel content={compiledHash} touchBehavior="tap">
                 <span
                   tabIndex={0}
-                  className="whitespace-nowrap rounded-sm bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                  className="inline-block rounded-sm text-[11px] text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 >
-                  {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
+                  {shortContractHash(compiledHash)}
                 </span>
               </TooltipLabel>
-            )}
-          </dd>
-        </dl>
+            </PropertyItem>
+          )}
+        </PropertyList>
       </section>
 
-      {/* Section 3: Connection & Transport */}
-      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
+      <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">
             {t('wizard.review_connection')}
@@ -184,32 +179,37 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
             {t('wizard.review_edit_step')}
           </Button>
         </div>
-        <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs">
-          <dt className="text-muted-foreground">{t('modal.endpoint')}</dt>
-          <TruncatedTooltip
-            as="dd"
-            className="font-mono text-foreground"
-            content={c.endpoint || undefined}
-          >
-            {c.endpoint.trim() || t('wizard.review_endpoint_empty')}
-          </TruncatedTooltip>
-          <dt className="text-muted-foreground">{t('wizard.advanced_options')}</dt>
-          <dd className="text-foreground">
-            {advancedDetails.length > 0 ? (
-              <ul className="flex flex-col gap-1 font-mono text-[11px] text-foreground">
-                {advancedDetails.map((detail, idx) => (
-                  <TruncatedTooltip as="li" key={idx} content={detail}>
-                    {detail}
-                  </TruncatedTooltip>
-                ))}
-              </ul>
-            ) : (
-              t('wizard.advanced_none')
-            )}
-          </dd>
-          <dt className="text-muted-foreground">{t('wizard.review_test_status')}</dt>
-          <dd className="text-foreground">{renderTestStatus()}</dd>
-        </dl>
+        <PropertyList className="sm:grid-cols-2">
+          <PropertyItem label={t('modal.endpoint')} wide stacked>
+            <TruncatedTooltip
+              className="block font-mono text-foreground"
+              content={c.endpoint || undefined}
+            >
+              {c.endpoint.trim() || t('wizard.review_endpoint_empty')}
+            </TruncatedTooltip>
+          </PropertyItem>
+          {advancedDetails.length > 0 ? (
+            advancedDetails.map((detail) => (
+              <PropertyItem
+                key={detail.label}
+                label={detail.label}
+                wide
+                valueClassName="font-mono text-[11px]"
+              >
+                <TruncatedTooltip className="block" content={detail.value}>
+                  {detail.value}
+                </TruncatedTooltip>
+              </PropertyItem>
+            ))
+          ) : (
+            <PropertyItem label={t('wizard.advanced_options')} wide>
+              {t('wizard.advanced_none')}
+            </PropertyItem>
+          )}
+          <PropertyItem label={t('wizard.review_test_status')} wide>
+            {renderTestStatus()}
+          </PropertyItem>
+        </PropertyList>
       </section>
     </div>
   );

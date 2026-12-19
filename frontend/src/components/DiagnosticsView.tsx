@@ -49,6 +49,7 @@ import {
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { pushNotification } from '@/components/ui/notifications';
 import { usePageScrollActions } from '@/components/ui/page-scroll-context';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import {
   ScrollArea,
   scrollDocumentToElement,
@@ -401,9 +402,8 @@ const ProcessWidget = memo(function ProcessWidget({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-x-6 gap-y-3 @xl:grid-cols-2 @4xl:grid-cols-4">
-        <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.runtime')}</div>
+      <PropertyList className="@xl:grid-cols-2 @4xl:grid-cols-4">
+        <PropertyItem label={t('diag.runtime')} stacked>
           <TruncatedTooltip
             as="div"
             className="text-sm font-medium text-foreground"
@@ -421,10 +421,9 @@ const ProcessWidget = memo(function ProcessWidget({
               {rt.implementation}
             </TruncatedTooltip>
           )}
-        </div>
+        </PropertyItem>
 
-        <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.user')}</div>
+        <PropertyItem label={t('diag.user')} stacked>
           <TruncatedTooltip
             as="div"
             className="text-sm font-medium text-foreground"
@@ -433,10 +432,9 @@ const ProcessWidget = memo(function ProcessWidget({
             {userDisplay}
           </TruncatedTooltip>
           {proc.group && <div className="truncate text-xs text-muted-foreground">{proc.group}</div>}
-        </div>
+        </PropertyItem>
 
-        <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.pid')}</div>
+        <PropertyItem label={t('diag.pid')} stacked>
           <div className="font-mono text-sm font-semibold tabular-nums text-foreground">
             {pidDisplay}
           </div>
@@ -449,20 +447,20 @@ const ProcessWidget = memo(function ProcessWidget({
                 : ''}
             </div>
           )}
-        </div>
+        </PropertyItem>
 
-        <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">
-            {proc.uptime_sec !== undefined ? t('diag.uptime') : t('diag.execution_limit')}
-          </div>
+        <PropertyItem
+          label={proc.uptime_sec !== undefined ? t('diag.uptime') : t('diag.execution_limit')}
+          stacked
+        >
           <div className="truncate text-sm font-medium text-foreground">{uptimeDisplay}</div>
           {proc.cpu_time_ms !== undefined && (
             <div className="truncate font-mono text-xs tabular-nums text-muted-foreground">
               CPU {formatDurationMs(proc.cpu_time_ms)}
             </div>
           )}
-        </div>
-      </div>
+        </PropertyItem>
+      </PropertyList>
 
       <div className="grid grid-cols-1 gap-x-6 gap-y-3 pt-1 @2xl:grid-cols-2">
         <PathField
@@ -503,30 +501,26 @@ const ProcessWidget = memo(function ProcessWidget({
 
         <div className="min-w-0">
           <div className="text-[11px] text-muted-foreground">{t('diag.staging_fingerprint')}</div>
-          <div className="mt-1 flex flex-col gap-1 font-mono text-xs text-foreground select-text">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span>
-                <span className="font-sans text-xs text-muted-foreground">
-                  {t('diag.field_load_mode')}:{' '}
-                </span>
-                {fmtText(caps.staging_mode, t)}
-              </span>
-              <span>
-                <span className="font-sans text-xs text-muted-foreground">
-                  {t('diag.field_cap_hash')}:{' '}
-                </span>
-                {fmtText(caps.capabilities_hash, t)}
-              </span>
-            </div>
+          <PropertyList className="mt-1">
+            <PropertyItem label={t('diag.field_load_mode')} valueClassName="font-mono text-[11px]">
+              {fmtText(caps.staging_mode, t)}
+            </PropertyItem>
+            <PropertyItem
+              label={t('diag.field_cap_hash')}
+              valueClassName="font-mono text-[11px] break-all select-text"
+            >
+              {fmtText(caps.capabilities_hash, t)}
+            </PropertyItem>
             {identity.instance_fingerprint && (
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <span className="font-sans text-xs text-muted-foreground">
-                  {t('diag.field_instance_fp')}:
-                </span>
-                <span className="break-all">{identity.instance_fingerprint}</span>
-              </div>
+              <PropertyItem
+                label={t('diag.field_instance_fp')}
+                stacked
+                valueClassName="font-mono text-[11px] break-all select-text"
+              >
+                {identity.instance_fingerprint}
+              </PropertyItem>
             )}
-          </div>
+          </PropertyList>
         </div>
 
         {jvmArgs && jvmArgs.length > 0 && (
@@ -862,7 +856,7 @@ const MemoryWidget = memo(function MemoryWidget({ data }: { data: SysInfoSnapsho
   const readableModel = formatMemoryModel(model, t);
 
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border/70 bg-card/50 p-4">
+    <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-heading text-sm font-semibold text-foreground">
           <ZhHeadingText>{title}</ZhHeadingText>
@@ -953,7 +947,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
       : t('diag.interfaces_count', { count: rows.length });
 
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border/70 bg-card/50 p-4">
+    <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-heading text-sm font-semibold text-foreground">
           <ZhHeadingText>{t('diag.network')}</ZhHeadingText>
@@ -974,13 +968,13 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
       </div>
 
       <div className="flex flex-col gap-2">
-        <ScrollArea className="max-h-60" viewportClassName="pr-3 pb-2">
+        <ScrollArea className="max-h-60" viewportClassName="pe-3 pb-2">
           {rows.length > 0 ? (
             <Table containerClassName="overflow-visible" className="table-fixed">
               <TableBody>
                 {rows.map((ni) => (
                   <TableRow key={ni.name}>
-                    <TableCell className="w-[42%] pl-0 pr-3 align-top font-medium whitespace-normal text-foreground">
+                    <TableCell className="w-[42%] ps-0 pe-3 align-top font-medium whitespace-normal text-foreground">
                       <div className="flex min-w-0 items-start gap-2">
                         <TooltipLabel content={ni.isUp ? 'UP' : 'DOWN'} touchBehavior="tap">
                           <span
@@ -1003,7 +997,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
                         </TruncatedTooltip>
                       </div>
                     </TableCell>
-                    <TableCell className="w-[58%] pr-0 align-top font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground select-text">
+                    <TableCell className="w-[58%] pe-0 align-top font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground select-text">
                       {ni.ips.length > 0 ? (
                         <div className="flex flex-col gap-1">
                           {ni.ips.map((ip) => (
@@ -1096,7 +1090,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
   }, [data.filesystem]);
 
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border/70 bg-card/50 p-4">
+    <section className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="font-heading text-sm font-semibold text-foreground">
           <ZhHeadingText>{t('diag.filesystems')}</ZhHeadingText>
@@ -1107,7 +1101,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
       </div>
 
       <div className="flex flex-col gap-3">
-        <ScrollArea className="max-h-56" viewportClassName="flex flex-col gap-3 pr-3">
+        <ScrollArea className="max-h-56" viewportClassName="flex flex-col gap-3 pe-3">
           {processed.length > 0 ? (
             processed.map((m) => {
               const level = getUsageThresholdLevel(m.pct);
@@ -1119,8 +1113,8 @@ const FileSystemWidget = memo(function FileSystemWidget({
                     : 'bg-primary';
               return (
                 <div key={m.path} className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <div className="flex min-w-0 items-baseline gap-2">
                       {onOpenPathInFiles ? (
                         <TooltipLabel
                           content={
@@ -1131,7 +1125,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
                         >
                           <button
                             type="button"
-                            className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-1 font-mono font-medium text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                            className="inline-flex min-w-0 items-baseline gap-1 rounded px-1 py-1 font-mono font-medium text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                             onClick={() => onOpenPathInFiles(m.path)}
                           >
                             <HugeiconsIcon
@@ -1288,10 +1282,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
       {capGroups.length > 0 && (
         <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
           {capGroups.map((group) => (
-            <div
-              key={group.title}
-              className="flex flex-col gap-2 rounded-lg border border-border/70 bg-card/40 p-3"
-            >
+            <div key={group.title} className="flex flex-col gap-2">
               <div className="text-[11px] font-medium text-muted-foreground">{group.title}</div>
               <div className="flex flex-col gap-2">
                 {group.items.map((c) => (
@@ -1365,7 +1356,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
               {ext.disabled_functions.length > 12 && (
                 <button
                   type="button"
-                  className="ml-2 font-sans text-xs text-primary hover:underline"
+                  className="ms-2 font-sans text-xs text-primary hover:underline"
                   onClick={() => setExpandDisabledFns((v) => !v)}
                 >
                   {expandDisabledFns
@@ -1413,8 +1404,8 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
 
           {filteredModules.length > 0 ? (
             <ScrollArea
-              className="max-h-48 rounded-lg border border-border/70 bg-card/40"
-              viewportClassName="flex flex-wrap gap-x-4 gap-y-2 p-3 pr-4 font-mono text-xs text-foreground select-text"
+              className="max-h-48"
+              viewportClassName="flex flex-wrap gap-x-4 gap-y-2 pe-4 font-mono text-xs text-foreground select-text"
             >
               {filteredModules.map((m) => (
                 <span key={m}>{m}</span>
@@ -1973,7 +1964,7 @@ export const DiagnosticsView: React.FC<Props> = ({
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           {snapshots.length > 0 ? (
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="flex w-full min-w-0 items-center gap-2 @2xl:w-auto @2xl:flex-1">
               <NativeSelect
                 size="sm"
                 className="min-w-56 max-w-96 flex-1 font-mono"
@@ -2379,20 +2370,20 @@ export const DiagnosticsView: React.FC<Props> = ({
                 <TabsList aria-label={t('diag.details_tabs_aria')}>
                   <TabsTrigger value="props" data-testid="diag-tab-props">
                     {t('diag.tab_props')}
-                    <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                       {Object.keys(runtimeProps).length}
                     </span>
                   </TabsTrigger>
                   <TabsTrigger value="env" data-testid="diag-tab-env">
                     {t('diag.tab_env')}
-                    <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                       {Object.keys(envRecord).length}
                     </span>
                   </TabsTrigger>
                   <TabsTrigger value="caps" data-testid="diag-tab-caps">
                     {t('diag.tab_caps')}
                     {capabilityCountSummary && (
-                      <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <span className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                         {capabilityCountSummary}
                       </span>
                     )}
@@ -2440,7 +2431,7 @@ export const DiagnosticsView: React.FC<Props> = ({
             </div>
 
             {/* AI Compact Summary */}
-            <section className="flex flex-col gap-2 rounded-lg border border-border/70 bg-card/50 p-4">
+            <section className="flex flex-col gap-2 border-t border-border/60 pt-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <h2 className="font-heading text-sm font-semibold text-foreground">
@@ -2467,7 +2458,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                   as="pre"
                   orientation="both"
                   className="max-h-40 rounded-md bg-muted/35"
-                  viewportClassName="px-3 py-2 pr-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text"
+                  viewportClassName="px-3 py-2 pe-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text"
                   viewportProps={{ 'data-testid': 'ai-summary-box' }}
                   padContent={false}
                 >

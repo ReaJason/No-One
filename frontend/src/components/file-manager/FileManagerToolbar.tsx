@@ -206,7 +206,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-1">
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="fs-mkdir-btn"
             onClick={onOpenMkdir}
             disabled={busy || !listing || offlineCachedMode}
@@ -216,7 +216,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
           </Button>
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="fs-new-file-btn"
             onClick={onOpenNewFile}
             disabled={busy || !listing || offlineCachedMode}
@@ -226,7 +226,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
           </Button>
           <Button
             size="sm"
-            variant="outline"
+            variant="default"
             data-testid="fs-upload-btn"
             onClick={() => uploadInputRef.current?.click()}
             disabled={!listing || offlineCachedMode}
@@ -266,7 +266,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
               const transfersButton = (
                 <Button
                   size="sm"
-                  variant={activeTransferCount > 0 ? 'secondary' : 'outline'}
+                  variant={activeTransferCount > 0 ? 'secondary' : 'ghost'}
                   data-testid="fs-open-transfers-btn"
                   aria-label={transfersTooltipText}
                   disabled={Boolean(transfersDisabledReason)}
@@ -295,7 +295,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                             : 'secondary'
                       }
                       className={cn(
-                        'ml-1 h-4 px-2 font-mono text-[11px] tabular-nums',
+                        'ms-1 h-4 px-2 font-mono text-[11px] tabular-nums',
                         activeTransferCount === 0 &&
                           failedTransferCount === 0 &&
                           pendingExportCount > 0 &&

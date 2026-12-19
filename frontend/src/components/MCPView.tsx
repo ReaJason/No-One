@@ -1128,10 +1128,12 @@ export const MCPView: React.FC<Props> = ({
           <Table data-testid="mcp-site-perms-table">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-2">{t('mcp.col_site')}</TableHead>
+                <TableHead className="ps-2">{t('mcp.col_site')}</TableHead>
                 <TableHead>{t('mcp.col_scopes')}</TableHead>
                 <TableHead>{t('mcp.col_roots')}</TableHead>
-                <TableHead className="pr-2 text-right">{t('mcp.col_actions')}</TableHead>
+                <TableHead align="end" className="pe-2">
+                  {t('mcp.col_actions')}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1146,7 +1148,7 @@ export const MCPView: React.FC<Props> = ({
 
                 return (
                   <TableRow key={st.id} data-testid={`mcp-site-row-${st.id}`}>
-                    <TableCell className="pl-2">
+                    <TableCell className="ps-2">
                       <div className="flex min-w-0 flex-col gap-1">
                         <div className="flex min-w-0 items-center gap-2">
                           <TruncatedTooltip
@@ -1177,7 +1179,7 @@ export const MCPView: React.FC<Props> = ({
                     </TableCell>
                     <TableCell>
                       <div
-                        className="flex flex-wrap items-center gap-2 font-mono text-xs"
+                        className="flex max-w-md flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs"
                         data-testid={`mcp-site-scopes-${st.id}`}
                       >
                         {!hasAuth ? (
@@ -1224,11 +1226,11 @@ export const MCPView: React.FC<Props> = ({
                         <span className="text-muted-foreground">-</span>
                       )}
                     </TableCell>
-                    <TableCell className="pr-2 text-right">
-                      <div className="flex flex-wrap items-center justify-end gap-2">
+                    <TableCell align="end" className="pe-2">
+                      <div className="flex items-center justify-end gap-1 whitespace-nowrap">
                         <Button
                           size="xs"
-                          variant="outline"
+                          variant="ghost"
                           data-testid={`edit-mcp-site-perm-${st.id}`}
                           onClick={() => openSitePermModal(st)}
                           disabled={
@@ -1245,8 +1247,7 @@ export const MCPView: React.FC<Props> = ({
                         {hasAuth && (
                           <Button
                             size="xs"
-                            variant="ghost"
-                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            variant="destructive-ghost"
                             data-testid={`revoke-mcp-site-perm-${st.id}`}
                             onClick={() => setRevokePermTarget(st)}
                             disabled={busyAction === 'save-perm' || busyAction === 'revoke-perm'}

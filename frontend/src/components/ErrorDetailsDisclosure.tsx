@@ -12,11 +12,16 @@ import { useI18n } from '@/lib/i18n';
 interface Props {
   error: AppError;
   className?: string;
+  defaultOpen?: boolean;
 }
 
-export const ErrorDetailsDisclosure: React.FC<Props> = ({ error, className }) => {
+export const ErrorDetailsDisclosure: React.FC<Props> = ({
+  error,
+  className,
+  defaultOpen = false,
+}) => {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
 
   if (!error.technicalDetail) return null;
 

@@ -14,6 +14,7 @@ import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
 import { TooltipLabel } from '@/components/ui/tooltip';
@@ -179,7 +180,7 @@ export function ConnectionInspectorPopover({
       <Button
         type="button"
         size="xs"
-        variant="outline"
+        variant="ghost"
         disabled={reconnecting}
         data-testid="site-refresh-status-btn"
         onClick={onReconnect}
@@ -198,7 +199,7 @@ export function ConnectionInspectorPopover({
       <Button
         type="button"
         size="xs"
-        variant="outline"
+        variant="ghost"
         disabled={busy}
         data-testid="site-refresh-status-btn"
         onClick={onRefreshStatus}
@@ -388,136 +389,136 @@ export function ConnectionInspectorPopover({
             )}
 
             <div className="flex flex-col gap-3 px-3 py-3 text-xs">
-              <div className="text-xs font-medium text-muted-foreground">
-                {t('ws.section_target')}
-              </div>
+              <div className="text-xs font-medium text-foreground">{t('ws.section_target')}</div>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t('ws.target_runtime')}</span>
-                <span
-                  className="font-mono text-xs text-foreground select-text"
-                  data-testid="site-target-runtime"
-                >
-                  {getRuntimeMeta(site.runtime, t).fullLabel}
-                </span>
-              </div>
+              <PropertyList className="grid-cols-2 gap-x-4">
+                <PropertyItem label={t('ws.target_runtime')} valueClassName="font-mono">
+                  <span data-testid="site-target-runtime">
+                    {getRuntimeMeta(site.runtime, t).fullLabel}
+                  </span>
+                </PropertyItem>
 
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">{t('ws.target_endpoint')}</span>
-                  {site.endpoint && (
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={t('ws.copy_field', { label: t('ws.target_endpoint') })}
-                      data-testid="copy-target-endpoint-btn"
-                      onClick={() =>
-                        void handleCopy('endpoint', t('ws.target_endpoint'), site.endpoint)
-                      }
+                <PropertyItem label={t('ws.field_tls')}>{renderTLSBadge(site, t)}</PropertyItem>
+
+                <PropertyItem label={t('ws.target_endpoint')} wide stacked>
+                  <div className="flex items-start gap-1">
+                    <span
+                      className="min-w-0 flex-1 font-mono break-all select-text"
+                      data-testid="site-target-endpoint"
                     >
-                      <HugeiconsIcon
-                        icon={copiedKey === 'endpoint' ? Tick02Icon : Copy01Icon}
-                        strokeWidth={2}
-                        className={cn(copiedKey === 'endpoint' && 'text-status-ok')}
-                      />
-                    </Button>
-                  )}
-                </div>
-                <div
-                  className="font-mono text-xs break-all text-foreground select-text"
-                  data-testid="site-target-endpoint"
-                >
-                  {site.endpoint || t('common.not_configured')}
-                </div>
-              </div>
-
-              {site.proxy_display && (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{t('ws.target_proxy')}</span>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={t('ws.copy_field', { label: t('ws.target_proxy') })}
-                      data-testid="copy-target-proxy-btn"
-                      onClick={() =>
-                        void handleCopy('proxy', t('ws.target_proxy'), site.proxy_display || '')
-                      }
-                    >
-                      <HugeiconsIcon
-                        icon={copiedKey === 'proxy' ? Tick02Icon : Copy01Icon}
-                        strokeWidth={2}
-                        className={cn(copiedKey === 'proxy' && 'text-status-ok')}
-                      />
-                    </Button>
-                  </div>
-                  <div
-                    className="font-mono text-xs break-all text-foreground select-text"
-                    data-testid="site-target-proxy"
-                  >
-                    {site.proxy_display}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t('ws.field_tls')}</span>
-                {renderTLSBadge(site, t)}
-              </div>
-
-              {site.traffic_profile && (
-                <div className="flex flex-col gap-1" data-testid="site-target-traffic-profile">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{t('ws.target_profile')}</span>
-                    <span className="truncate font-medium text-foreground select-text">
-                      {site.traffic_profile.name}
+                      {site.endpoint || t('common.not_configured')}
                     </span>
+                    {site.endpoint && (
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        className="shrink-0"
+                        aria-label={t('ws.copy_field', { label: t('ws.target_endpoint') })}
+                        data-testid="copy-target-endpoint-btn"
+                        onClick={() =>
+                          void handleCopy('endpoint', t('ws.target_endpoint'), site.endpoint)
+                        }
+                      >
+                        <HugeiconsIcon
+                          icon={copiedKey === 'endpoint' ? Tick02Icon : Copy01Icon}
+                          strokeWidth={2}
+                          className={cn(copiedKey === 'endpoint' && 'text-status-ok')}
+                        />
+                      </Button>
+                    )}
                   </div>
-                  <div className="font-mono text-xs text-muted-foreground select-text">
-                    {effectiveTrafficProtocol(site.traffic_profile) === 'ws'
-                      ? 'WS'
-                      : site.traffic_profile.request.method}{' '}
-                    · {site.traffic_profile.request.carrier.type} →{' '}
-                    {site.traffic_profile.response.carrier.type}
-                  </div>
-                  {contractHash && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs text-muted-foreground select-text">
-                        {t('ws.target_hash')} {shortContractHash(contractHash)}
+                </PropertyItem>
+
+                {site.proxy_display && (
+                  <PropertyItem label={t('ws.target_proxy')} wide stacked>
+                    <div className="flex items-start gap-1">
+                      <span
+                        className="min-w-0 flex-1 font-mono break-all select-text"
+                        data-testid="site-target-proxy"
+                      >
+                        {site.proxy_display}
                       </span>
                       <Button
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        aria-label={t('ws.copy_field', { label: t('ws.target_hash') })}
-                        data-testid="copy-contract-hash-btn"
-                        onClick={() => void handleCopy('hash', t('ws.target_hash'), contractHash)}
+                        className="shrink-0"
+                        aria-label={t('ws.copy_field', { label: t('ws.target_proxy') })}
+                        data-testid="copy-target-proxy-btn"
+                        onClick={() =>
+                          void handleCopy('proxy', t('ws.target_proxy'), site.proxy_display || '')
+                        }
                       >
                         <HugeiconsIcon
-                          icon={copiedKey === 'hash' ? Tick02Icon : Copy01Icon}
+                          icon={copiedKey === 'proxy' ? Tick02Icon : Copy01Icon}
                           strokeWidth={2}
-                          className={cn(copiedKey === 'hash' && 'text-status-ok')}
+                          className={cn(copiedKey === 'proxy' && 'text-status-ok')}
                         />
                       </Button>
                     </div>
-                  )}
-                </div>
-              )}
+                  </PropertyItem>
+                )}
+
+                {site.traffic_profile && (
+                  <PropertyItem
+                    label={t('ws.target_profile')}
+                    wide
+                    stacked
+                    data-testid="site-target-traffic-profile"
+                    valueClassName="flex flex-col gap-1"
+                  >
+                    <span className="font-medium select-text">{site.traffic_profile.name}</span>
+                    <span className="font-mono text-muted-foreground select-text">
+                      {effectiveTrafficProtocol(site.traffic_profile) === 'ws'
+                        ? 'WS'
+                        : site.traffic_profile.request.method}{' '}
+                      · {site.traffic_profile.request.carrier.type} →{' '}
+                      {site.traffic_profile.response.carrier.type}
+                    </span>
+                  </PropertyItem>
+                )}
+
+                {site.traffic_profile && contractHash && (
+                  <PropertyItem
+                    label={t('ws.target_hash')}
+                    wide
+                    valueClassName="flex items-center justify-between gap-2"
+                  >
+                    <span className="font-mono text-muted-foreground select-text">
+                      {shortContractHash(contractHash)}
+                    </span>
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t('ws.copy_field', { label: t('ws.target_hash') })}
+                      data-testid="copy-contract-hash-btn"
+                      onClick={() => void handleCopy('hash', t('ws.target_hash'), contractHash)}
+                    >
+                      <HugeiconsIcon
+                        icon={copiedKey === 'hash' ? Tick02Icon : Copy01Icon}
+                        strokeWidth={2}
+                        className={cn(copiedKey === 'hash' && 'text-status-ok')}
+                      />
+                    </Button>
+                  </PropertyItem>
+                )}
+              </PropertyList>
 
               {siteHasDrift && (
                 <div
-                  className="flex flex-col gap-2 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-xs text-status-warn"
+                  className="-mx-3 flex flex-col gap-3 border-y border-status-warn/30 bg-status-warn/10 px-3 py-3 text-xs"
                   data-testid="site-target-drift-badge"
                 >
-                  <div className="font-medium">{t('sites.profile_drift')}</div>
-                  <div className="text-xs text-foreground">{t('ws.drift_popover_hint')}</div>
-                  <div className="flex flex-col gap-1 font-mono text-xs select-text">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>
-                        {t('ws.drift_active_hash')}: {shortContractHash(activeDriftHash)}
-                      </span>
+                  <div className="font-medium text-status-warn">{t('sites.profile_drift')}</div>
+                  <div className="text-foreground">{t('ws.drift_popover_hint')}</div>
+                  <PropertyList>
+                    <PropertyItem
+                      label={t('ws.drift_active_hash')}
+                      valueClassName="flex items-center justify-between gap-2 font-mono"
+                    >
+                      <span>{shortContractHash(activeDriftHash)}</span>
                       {activeDriftHash && (
                         <Button
                           type="button"
@@ -539,11 +540,12 @@ export function ConnectionInspectorPopover({
                           />
                         </Button>
                       )}
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span>
-                        {t('ws.drift_deployed_hash')}: {shortContractHash(deployedDriftHash)}
-                      </span>
+                    </PropertyItem>
+                    <PropertyItem
+                      label={t('ws.drift_deployed_hash')}
+                      valueClassName="flex items-center justify-between gap-2 font-mono"
+                    >
+                      <span>{shortContractHash(deployedDriftHash)}</span>
                       {deployedDriftHash && (
                         <Button
                           type="button"
@@ -565,13 +567,13 @@ export function ConnectionInspectorPopover({
                           />
                         </Button>
                       )}
-                    </div>
-                  </div>
+                    </PropertyItem>
+                  </PropertyList>
                   <div className="flex justify-end">
                     <Button
                       type="button"
                       size="xs"
-                      variant="outline"
+                      variant="ghost"
                       onClick={() => {
                         onOpenChange(false);
                         onOpenSettings();
@@ -587,24 +589,19 @@ export function ConnectionInspectorPopover({
             <Separator />
 
             <div className="flex flex-col gap-3 px-3 py-3 text-xs">
-              <div className="text-xs font-medium text-muted-foreground">
-                {t('ws.section_transport')}
-              </div>
+              <div className="text-xs font-medium text-foreground">{t('ws.section_transport')}</div>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t('ws.field_transport')}</span>
-                <span
-                  className={cn(
-                    'rounded-sm px-2 py-1 font-mono text-xs',
-                    isStreamTransport
-                      ? 'bg-primary/15 font-medium text-primary'
-                      : 'bg-muted text-foreground'
+              <PropertyList>
+                <PropertyItem
+                  label={t('ws.field_transport')}
+                  valueClassName={cn(
+                    'font-mono',
+                    isStreamTransport ? 'font-medium text-primary' : 'text-foreground'
                   )}
-                  data-testid={`site-cap-transport-${site.id}`}
                 >
-                  {activeTransportLabel}
-                </span>
-              </div>
+                  <span data-testid={`site-cap-transport-${site.id}`}>{activeTransportLabel}</span>
+                </PropertyItem>
+              </PropertyList>
 
               {canSwitchStream && (
                 <div className="flex flex-col gap-1">
@@ -644,59 +641,65 @@ export function ConnectionInspectorPopover({
               )}
 
               {cap && (
-                <div className="flex flex-col gap-2" data-testid={`site-capabilities-${site.id}`}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <span className="text-muted-foreground">{t('ws.field_runtime_mode')}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {cap.capabilities.memory_resident
-                          ? t('ws.cap_resident_hint')
-                          : t('ws.cap_stateless_hint')}
-                      </span>
-                    </div>
-                    <span
-                      className="shrink-0 rounded-sm bg-muted px-2 py-1 font-mono text-xs text-foreground"
-                      data-testid={`site-cap-mode-${site.id}`}
+                <div data-testid={`site-capabilities-${site.id}`}>
+                  <PropertyList>
+                    <PropertyItem
+                      label={
+                        <span className="flex flex-col gap-1">
+                          <span>{t('ws.field_runtime_mode')}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            {cap.capabilities.memory_resident
+                              ? t('ws.cap_resident_hint')
+                              : t('ws.cap_stateless_hint')}
+                          </span>
+                        </span>
+                      }
+                      wide
+                      valueClassName="text-end font-mono"
                     >
-                      {cap.capabilities.memory_resident
-                        ? t('sites.cap_resident')
-                        : t('sites.cap_stateless')}
-                    </span>
-                  </div>
-
-                  {showCacheStore && (
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <span className="text-muted-foreground">{t('ws.field_cache_store')}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {t('ws.cap_cache_hint')}
-                        </span>
-                      </div>
-                      <span
-                        className="shrink-0 rounded-sm bg-muted px-2 py-1 font-mono text-xs text-foreground select-text"
-                        data-testid={`site-cap-cache-${site.id}`}
-                      >
-                        {cacheStore}
+                      <span data-testid={`site-cap-mode-${site.id}`}>
+                        {cap.capabilities.memory_resident
+                          ? t('sites.cap_resident')
+                          : t('sites.cap_stateless')}
                       </span>
-                    </div>
-                  )}
+                    </PropertyItem>
 
-                  {reactive && (
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <span className="text-muted-foreground">{t('ws.field_reactive')}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {t('ws.cap_reactive_hint')}
-                        </span>
-                      </div>
-                      <span
-                        className="shrink-0 rounded-sm bg-primary/15 px-2 py-1 font-mono text-xs font-medium text-primary"
-                        data-testid={`site-cap-reactive-${site.id}`}
+                    {showCacheStore && (
+                      <PropertyItem
+                        label={
+                          <span className="flex flex-col gap-1">
+                            <span>{t('ws.field_cache_store')}</span>
+                            <span className="text-[11px] text-muted-foreground">
+                              {t('ws.cap_cache_hint')}
+                            </span>
+                          </span>
+                        }
+                        wide
+                        valueClassName="text-end font-mono select-text"
                       >
-                        {t('sites.cap_reactive')}
-                      </span>
-                    </div>
-                  )}
+                        <span data-testid={`site-cap-cache-${site.id}`}>{cacheStore}</span>
+                      </PropertyItem>
+                    )}
+
+                    {reactive && (
+                      <PropertyItem
+                        label={
+                          <span className="flex flex-col gap-1">
+                            <span>{t('ws.field_reactive')}</span>
+                            <span className="text-[11px] text-muted-foreground">
+                              {t('ws.cap_reactive_hint')}
+                            </span>
+                          </span>
+                        }
+                        wide
+                        valueClassName="text-end font-mono font-medium text-primary"
+                      >
+                        <span data-testid={`site-cap-reactive-${site.id}`}>
+                          {t('sites.cap_reactive')}
+                        </span>
+                      </PropertyItem>
+                    )}
+                  </PropertyList>
                 </div>
               )}
             </div>
