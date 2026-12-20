@@ -70,7 +70,7 @@ func DiagPluginArtifact(runtime string) (payload []byte, entry string, err error
 	return res.Payload, res.Spec.Entry, nil
 }
 
-// FsManagerPluginArtifact returns the baseline universal fs.manager v1.1.0 plugin bytes and optional entry class.
+// FsManagerPluginArtifact returns the baseline universal fs.manager v1.2.0 plugin bytes and optional entry class.
 // Callers with target OS/version context should use ResolvePluginArtifact instead.
 func FsManagerPluginArtifact(runtime string) (payload []byte, entry string, err error) {
 	res, err := ResolveBaselinePluginArtifact(PluginIDFsManager, runtime)

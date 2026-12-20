@@ -3370,6 +3370,65 @@ func (s *Service) FileRename(ctx context.Context, actor Actor, siteID string, re
 	return resp, nil
 }
 
+func (s *Service) FileSetAttributes(ctx context.Context, actor Actor, siteID string, req fsmanager.SetAttributesRequest) (*fsmanager.SetAttributesResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	req.Path = reqPath
+	if err := fsmanager.ValidateSetAttributesRequest(req); err != nil {
+		return nil, err
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{"requested_path": reqPath}
+	if req.Mode != nil {
+		params["mode"] = *req.Mode
+	}
+	if req.Mtime != nil {
+		params["mtime"] = *req.Mtime
+	}
+	if req.Atime != nil {
+		params["atime"] = *req.Atime
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.setattr", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File attribute edit denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	resp, err := cli.SetAttributesContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.setattr", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File attribute edit failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.setattr", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Edited remote file attributes",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"mode":          resp.Mode,
+			"mtime":         resp.Mtime,
+			"atime":         resp.Atime,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
 // ==================== Command Execution & Remote Plugin Manager ====================
 
 type remotePluginCall struct {

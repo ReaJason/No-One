@@ -20,6 +20,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,6 +30,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @SuppressWarnings({"rawtypes", "unchecked"})
 public final class FsManagerPlugin_j8_win {
@@ -34,6 +38,8 @@ public final class FsManagerPlugin_j8_win {
     private static final int MAX_WRITE_BYTES = 512 * 1024;
     private static final int MAX_READ_BYTES = 512 * 1024;
     private static final int MAX_CHUNK_BYTES = 1024 * 1024;
+    private static final int MODE_MASK = 4095; // octal 07777: rwx + setuid/setgid/sticky
+    private static final long MAX_TIME_SECONDS = 253402300799L; // 9999-12-31T23:59:59Z
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -179,6 +185,7 @@ public final class FsManagerPlugin_j8_win {
             else if ("delete".equals(op)) handleDelete(args, roots, out);
             else if ("mkdir".equals(op)) handleMkdir(args, roots, out);
             else if ("rename".equals(op)) handleRename(args, roots, out);
+            else if ("setattr".equals(op)) handleSetattr(args, roots, out);
             else putErr(out, "invalid_argument", "unknown action: ".concat(op));
         } catch (AccessDeniedException e) {
             putErr(out, "permission_denied", String.valueOf(e.getMessage()));
@@ -253,6 +260,9 @@ public final class FsManagerPlugin_j8_win {
               .append(",\"readable\":").append((m[2] & 1L) != 0 ? "true" : "false")
               .append(",\"writable\":").append((m[2] & 2L) != 0 ? "true" : "false")
               .append(",\"symlink_target\":").append(js((String) e[4]))
+              .append(",\"mode\":").append(m[3])
+              .append(",\"atime\":").append(m[4])
+              .append(",\"executable\":").append((m[2] & 4L) != 0 ? "true" : "false")
               .append('}');
         }
         sb.append(']');
@@ -741,6 +751,89 @@ public final class FsManagerPlugin_j8_win {
         putStr(out, "resolved_path", dstTargetStr);
     }
 
+    private static void handleSetattr(Map args, String roots, Map out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.isEmpty()) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        boolean hasMode = args.containsKey("mode");
+        boolean hasMtime = args.containsKey("mtime");
+        boolean hasAtime = args.containsKey("atime");
+        if (!hasMode && !hasMtime && !hasAtime) {
+            putErr(out, "invalid_argument", "at least one of mode, mtime, or atime is required");
+            return;
+        }
+        String modeRaw = argStr(args, "mode", "").trim();
+        String mtimeRaw = argStr(args, "mtime", "").trim();
+        String atimeRaw = argStr(args, "atime", "").trim();
+        int mode = 0;
+        long mtime = 0L;
+        long atime = 0L;
+        long[] parsed = new long[1];
+        if (hasMode) {
+            if (!parseUnsignedAttr(modeRaw, MODE_MASK, parsed)) {
+                putErr(out, "invalid_argument", "mode must be an integer from 0 to 4095");
+                return;
+            }
+            mode = (int) parsed[0];
+        }
+        if (hasMtime) {
+            if (!parseUnsignedAttr(mtimeRaw, MAX_TIME_SECONDS, parsed)) {
+                putErr(out, "invalid_argument", "mtime must be a non-negative integer within range");
+                return;
+            }
+            mtime = parsed[0];
+        }
+        if (hasAtime) {
+            if (!parseUnsignedAttr(atimeRaw, MAX_TIME_SECONDS, parsed)) {
+                putErr(out, "invalid_argument", "atime must be a non-negative integer within range");
+                return;
+            }
+            atime = parsed[0];
+        }
+
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        String resolved = resolveRealOrParent(rawPath);
+        if (isWinRootPath(resolved)) {
+            putErr(out, "permission_denied", "refusing to modify root directory");
+            return;
+        }
+        if (!isWithinAllowedRoots(resolved, roots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        Path target = Paths.get(resolved);
+        if (!Files.exists(target)) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        try {
+            if (hasMode) {
+                applyWindowsMode(target, mode);
+                int actual = readMode(target);
+                if (actual >= 0 && actual != mode) {
+                    putErr(out, "io_error", "requested mode was not applied: requested "
+                        + mode + ", actual " + actual);
+                    return;
+                }
+            }
+            if (hasMtime || hasAtime) {
+                applyTimes(target, hasMtime, mtime, hasAtime, atime);
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", resolveRealOrParent(target.toString()));
+            putStr(out, "mode", String.valueOf(readMode(target)));
+            putStr(out, "mtime", String.valueOf(readMtimeSeconds(target)));
+            putStr(out, "atime", String.valueOf(readAtimeSeconds(target)));
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
     private static Path resolveAuthorizedTarget(String rawPath, String roots, String rootErrMsg, Map out) {
         String absStr = normalizeAbsPath(rawPath);
         Path absPath = Paths.get(absStr);
@@ -840,7 +933,10 @@ public final class FsManagerPlugin_j8_win {
         try { mt = Files.getLastModifiedTime(child).toMillis() / 1000L; } catch (Throwable ignored) {}
         if (Files.isReadable(child)) flags |= 1L;
         if (Files.isWritable(child)) flags |= 2L;
-        return new Object[]{name, child.toString(), type, new long[]{sz, mt, flags}, symTarget};
+        int mode = readMode(child);
+        long atime = readAtimeSeconds(child);
+        if (isExecutable(child, mode)) flags |= 4L;
+        return new Object[]{name, child.toString(), type, new long[]{sz, mt, flags, mode, atime}, symTarget};
     }
 
     private static List listDir(Path dir, int cap) throws IOException {
@@ -913,6 +1009,72 @@ public final class FsManagerPlugin_j8_win {
         }
         if (overwrite) Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
         else Files.move(src, dst);
+    }
+
+    private static int readMode(Path p) {
+        try {
+            Object m = Files.getAttribute(p, "unix:mode");
+            if (m instanceof Number) return ((Number) m).intValue() & MODE_MASK;
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static boolean isExecutable(Path p, int mode) {
+        if (mode >= 0) return (mode & 0111) != 0;
+        try { return Files.isExecutable(p); } catch (Throwable ignored) { return false; }
+    }
+
+    private static long readAtimeSeconds(Path p) {
+        try {
+            Object v = Files.getAttribute(p, "basic:lastAccessTime");
+            if (v instanceof FileTime) {
+                long s = ((FileTime) v).toMillis() / 1000L;
+                return s > 0L ? s : 0L;
+            }
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    private static long readMtimeSeconds(Path p) {
+        try {
+            long s = Files.getLastModifiedTime(p).toMillis() / 1000L;
+            return s > 0L ? s : 0L;
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    private static void applyWindowsMode(Path target, int mode) throws IOException {
+        try {
+            Files.setAttribute(target, "unix:mode", Integer.valueOf(mode));
+            return;
+        } catch (UnsupportedOperationException ignored) {
+        } catch (IllegalArgumentException ignored) {}
+        // Windows has no POSIX bits; map the owner-write bit (0200) onto the read-only attribute.
+        boolean readOnly = (mode & 0200) == 0;
+        DosFileAttributeView view = Files.getFileAttributeView(target, DosFileAttributeView.class);
+        if (view == null) {
+            throw new IOException("read-only attribute is not supported on this filesystem");
+        }
+        view.setReadOnly(readOnly);
+    }
+
+    private static void applyTimes(Path target, boolean setMtime, long mtime, boolean setAtime, long atime) throws IOException {
+        BasicFileAttributeView view = Files.getFileAttributeView(target, BasicFileAttributeView.class);
+        if (view != null) {
+            try {
+                FileTime mtimeTime = setMtime ? FileTime.from(mtime, TimeUnit.SECONDS) : null;
+                FileTime atimeTime = setAtime ? FileTime.from(atime, TimeUnit.SECONDS) : null;
+                view.setTimes(mtimeTime, atimeTime, null);
+                return;
+            } catch (UnsupportedOperationException ignored) {}
+        }
+        if (setAtime) throw new IOException("setting atime is not supported on this filesystem");
+        if (setMtime) {
+            long millis = mtime * 1000L;
+            if (!target.toFile().setLastModified(millis)) {
+                throw new IOException("failed to set modification time: " + target);
+            }
+        }
     }
 
     private static void closeQuietly(Closeable c) {
@@ -1113,6 +1275,19 @@ public final class FsManagerPlugin_j8_win {
         String s = argStr(a, k, "").trim();
         if (s.isEmpty()) return def;
         try { return Long.parseLong(s); } catch (Throwable t) { return def; }
+    }
+
+    private static boolean parseUnsignedAttr(String s, long max, long[] result) {
+        if (s == null || s.isEmpty()) return false;
+        long value = 0L;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+            value = value * 10L + (long) (c - '0');
+            if (value > max) return false;
+        }
+        result[0] = value;
+        return true;
     }
 
     private static void putStr(Map out, String k, String v) {

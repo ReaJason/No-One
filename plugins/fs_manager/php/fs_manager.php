@@ -1,6 +1,6 @@
 <?php
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.1.0) for PHP 5.3 - 8.x.
+ * NoOne Official File Manager Plugin (fs.manager v1.2.0) for PHP 5.3 - 8.x.
  * Zero external dependencies; fully stateless for PHP-FPM compatibility.
  */
 return function ($action, $args) {
@@ -27,6 +27,15 @@ return function ($action, $args) {
     $argInt = function ($k, $def) use ($argStr) {
         $s = $argStr($k, '');
         return ($s !== '' && is_numeric($s)) ? (int) $s : $def;
+    };
+    $parseAttrUint = function ($s) {
+        $s = (string) $s;
+        if ($s === '' || preg_match('/^[0-9]+$/', $s) !== 1) return false;
+        $s = ltrim($s, '0');
+        if ($s === '') return 0;
+        $max = (string) PHP_INT_MAX;
+        if (strlen($s) > strlen($max) || (strlen($s) === strlen($max) && strcmp($s, $max) > 0)) return false;
+        return (int) $s;
     };
     $errOut = function ($code, $msg) {
         return array('ok' => '0', 'error_code' => $code, 'error_message' => (string) $msg);
@@ -151,12 +160,19 @@ return function ($action, $args) {
             $type = $isDir ? 'dir' : ($isFile ? 'file' : ($isLink ? 'symlink' : 'other'));
             $sz = $isDir ? 0 : (int) (@filesize($full) ?: 0);
             $mt = (int) (@filemtime($full) ?: 0);
+            $at = @fileatime($full);
+            $atime = ($at === false) ? 0 : (int) $at;
+            $perms = @fileperms($full);
+            $modeBits = ($perms === false) ? -1 : ((int) $perms & 07777);
             $entries[] = array(
                 'name' => $name,
                 'path' => $full,
                 'type' => $type,
                 'size' => $sz,
                 'mtime' => $mt,
+                'atime' => $atime,
+                'mode' => $modeBits,
+                'executable' => @is_executable($full),
                 'readable' => @is_readable($full),
                 'writable' => @is_writable($full),
                 'symlink_target' => $symTarget,
@@ -780,6 +796,70 @@ return function ($action, $args) {
         return array(
             'ok' => '1',
             'resolved_path' => $dstTarget,
+        );
+    }
+
+    if ($op === 'setattr') {
+        $rawPath = $argStr('path', '');
+        if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
+        $modeRaw = $argStr('mode', '');
+        $mtimeRaw = $argStr('mtime', '');
+        $atimeRaw = $argStr('atime', '');
+        $hasMode = ($modeRaw !== '');
+        $hasMtime = ($mtimeRaw !== '');
+        $hasAtime = ($atimeRaw !== '');
+        if (!$hasMode && !$hasMtime && !$hasAtime) {
+            return $errOut('invalid_argument', 'one of mode, mtime or atime is required');
+        }
+        $modeVal = 0;
+        $mtimeVal = 0;
+        $atimeVal = 0;
+        if ($hasMode) {
+            $modeVal = $parseAttrUint($modeRaw);
+            if ($modeVal === false || $modeVal > 4095) {
+                return $errOut('invalid_argument', 'mode must be an integer from 0 to 4095');
+            }
+        }
+        if ($hasMtime) {
+            $mtimeVal = $parseAttrUint($mtimeRaw);
+            if ($mtimeVal === false) return $errOut('invalid_argument', 'mtime must be a non-negative integer');
+        }
+        if ($hasAtime) {
+            $atimeVal = $parseAttrUint($atimeRaw);
+            if ($atimeVal === false) return $errOut('invalid_argument', 'atime must be a non-negative integer');
+        }
+        if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing unresolved symlink');
+        $resolved = $resolvePath($rawPath);
+        if (!$isWithinRoots($resolved, $allowedRoots)) {
+            return $errOut('permission_denied', 'path outside allowed_roots');
+        }
+        clearstatcache(true, $resolved);
+        if (!@file_exists($resolved)) return $errOut('path_not_found', 'path not found');
+
+        if ($hasMode) {
+            if (!@chmod($resolved, $modeVal)) {
+                return $errOut(@is_writable($resolved) ? 'io_error' : 'permission_denied', 'failed to change mode');
+            }
+        }
+        if ($hasMtime || $hasAtime) {
+            $curMtime = $hasMtime ? $mtimeVal : @filemtime($resolved);
+            $curAtime = $hasAtime ? $atimeVal : @fileatime($resolved);
+            if ($curMtime === false || $curAtime === false) {
+                return $errOut('io_error', 'failed to stat timestamps');
+            }
+            if (!@touch($resolved, (int) $curMtime, (int) $curAtime)) {
+                return $errOut(@is_writable($resolved) ? 'io_error' : 'permission_denied', 'failed to set timestamps');
+            }
+        }
+        clearstatcache(true, $resolved);
+        $st = @stat($resolved);
+        if ($st === false) return $errOut('io_error', 'failed to stat path');
+        return array(
+            'ok' => '1',
+            'resolved_path' => $resolved,
+            'mode' => (string) ($st['mode'] & 07777),
+            'mtime' => (string) ((int) $st['mtime']),
+            'atime' => (string) ((int) $st['atime']),
         );
     }
 

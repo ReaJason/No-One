@@ -9,6 +9,7 @@ import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
 import { FilesWireframe } from '@/components/empty/EmptyWireframes';
 import { FileEntriesTable } from '@/components/file-manager/FileEntriesTable';
 import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs';
+import { FileAttributesDialog } from '@/components/file-manager/FileAttributesDialog';
 import { FileManagerToolbar } from '@/components/file-manager/FileManagerToolbar';
 import { FileViewerPanel } from '@/components/file-manager/FileViewerPanel';
 import { getParentRemotePath } from '@/components/file-manager/pathUtils';
@@ -484,6 +485,7 @@ export const FileManagerView: React.FC<Props> = ({
                   onSaveToWorkspace={c.handleSaveDownloadToWorkspace}
                   onBrowserDownload={c.handleBrowserDownload}
                   onRename={c.openRenameDialog}
+                  onEditAttributes={c.openAttrDialog}
                   onDelete={(entry) => {
                     c.setDeleteTarget(entry);
                     c.setDeleteRecursive(false);
@@ -606,6 +608,20 @@ export const FileManagerView: React.FC<Props> = ({
           batchDeleteRecursive={c.batchDeleteRecursive}
           onBatchDeleteRecursiveChange={c.setBatchDeleteRecursive}
           onConfirmBatchDelete={c.handleConfirmBatchDelete}
+        />
+
+        <FileAttributesDialog
+          target={c.attrTarget}
+          mode={c.attrMode}
+          mtime={c.attrMtime}
+          atime={c.attrAtime}
+          error={c.attrError}
+          busy={c.busy}
+          onModeChange={c.setAttrMode}
+          onMtimeChange={c.setAttrMtime}
+          onAtimeChange={c.setAttrAtime}
+          onClose={c.closeAttrDialog}
+          onSubmit={c.handleAttrSubmit}
         />
 
         {transfers && (

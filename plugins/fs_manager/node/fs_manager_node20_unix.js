@@ -16,6 +16,7 @@ const MAX_PAGE_SIZE = 500;
 const DEFAULT_PAGE_SIZE = 100;
 const RE_UPLOAD_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const MAX_ATTR_TIME_SECONDS = 8640000000000;
 
 function argStr(args, key, fallback) {
   const val = args && args[key];
@@ -132,6 +133,41 @@ function checkAccess(targetPath, mode) {
   try { fs.accessSync(targetPath, mode); return true; } catch (_) { return false; }
 }
 
+function parseStrictAttrInt(args, key, max) {
+  const raw = args ? args[key] : undefined;
+  if (raw === undefined || raw === null) return { present: false };
+  let text;
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) return { present: true, error: key + ' must be an integer' };
+    text = String(raw);
+  } else if (typeof raw === 'bigint') {
+    text = raw.toString(10);
+  } else if (Buffer.isBuffer(raw)) {
+    text = raw.toString('utf8');
+  } else if (typeof raw === 'string') {
+    text = raw;
+  } else {
+    return { present: true, error: key + ' must be a decimal integer string' };
+  }
+  if (!/^[0-9]+$/.test(text)) {
+    return { present: true, error: key + ' must be a non-negative decimal integer' };
+  }
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > max) {
+    return { present: true, error: key + ' out of range' };
+  }
+  return { present: true, value: parsed };
+}
+
+function entryModeAndAtime(st) {
+  const hasMode = st && typeof st.mode === 'number' && Number.isFinite(st.mode);
+  const hasAtime = st && typeof st.atimeMs === 'number' && Number.isFinite(st.atimeMs);
+  return {
+    mode: hasMode ? (st.mode & 0o7777) : -1,
+    atime: hasAtime ? Math.floor(st.atimeMs / 1000) : 0,
+  };
+}
+
 function writeBufferAll(fd, buf) {
   let written = 0;
   while (written < buf.length) {
@@ -200,12 +236,15 @@ function handleList(args, allowedRoots) {
     }
 
     const type = isDir ? 'dir' : (isFile ? 'file' : (isLink ? 'symlink' : 'other'));
+    const attrs = entryModeAndAtime(entryStat);
     items.push({
       name,
       path: full,
       type,
       size: (entryStat && !isDir) ? entryStat.size : 0,
       mtime: entryStat ? Math.floor(entryStat.mtimeMs / 1000) : 0,
+      mode: attrs.mode,
+      atime: attrs.atime,
       symlink_target: symlinkTarget,
       stated: entryStat !== null,
     });
@@ -226,11 +265,16 @@ function handleList(args, allowedRoots) {
         const fst = fs.statSync(item.path);
         item.size = item.type === 'dir' ? 0 : fst.size;
         item.mtime = Math.floor(fst.mtimeMs / 1000);
+        const attrs = entryModeAndAtime(fst);
+        item.mode = attrs.mode;
+        item.atime = attrs.atime;
       } catch (_) {}
     }
     return {
       name: item.name, path: item.path, type: item.type,
       size: item.size, mtime: item.mtime,
+      mode: item.mode, atime: item.atime,
+      executable: checkAccess(item.path, fs.constants.X_OK),
       readable: checkAccess(item.path, fs.constants.R_OK),
       writable: checkAccess(item.path, fs.constants.W_OK),
       symlink_target: item.symlink_target,
@@ -707,6 +751,44 @@ function handleRename(args, allowedRoots) {
   }
 }
 
+function handleSetattr(args, allowedRoots) {
+  const rawPath = argStr(args, 'path', '');
+  if (!rawPath) return errOut('invalid_argument', 'path is required');
+
+  const modeArg = parseStrictAttrInt(args, 'mode', 0o7777);
+  if (modeArg.error) return errOut('invalid_argument', modeArg.error);
+  const mtimeArg = parseStrictAttrInt(args, 'mtime', MAX_ATTR_TIME_SECONDS);
+  if (mtimeArg.error) return errOut('invalid_argument', mtimeArg.error);
+  const atimeArg = parseStrictAttrInt(args, 'atime', MAX_ATTR_TIME_SECONDS);
+  if (atimeArg.error) return errOut('invalid_argument', atimeArg.error);
+  if (!modeArg.present && !mtimeArg.present && !atimeArg.present) {
+    return errOut('invalid_argument', 'at least one of mode, mtime, atime is required');
+  }
+
+  if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing unresolved symlink');
+  const resolved = resolveRealOrParent(rawPath);
+  if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+  let st;
+  try { st = fs.statSync(resolved); } catch (e) { return mapFsErr(e); }
+  try {
+    if (modeArg.present) fs.chmodSync(resolved, modeArg.value);
+    if (mtimeArg.present || atimeArg.present) {
+      const atimeSeconds = atimeArg.present ? atimeArg.value : st.atimeMs / 1000;
+      const mtimeSeconds = mtimeArg.present ? mtimeArg.value : st.mtimeMs / 1000;
+      fs.utimesSync(resolved, atimeSeconds, mtimeSeconds);
+    }
+    const outStat = fs.statSync(resolved);
+    return {
+      ok: '1', resolved_path: resolved,
+      mode: String(outStat.mode & 0o7777),
+      mtime: String(Math.floor(outStat.mtimeMs / 1000)),
+      atime: String(Math.floor(outStat.atimeMs / 1000)),
+    };
+  } catch (e) {
+    return mapFsErr(e);
+  }
+}
+
 async function stream(target, args, sink) {
   const roots = argStr(args, 'allowed_roots', '');
   if (target === 'fs.upload') {
@@ -806,6 +888,7 @@ module.exports = {
     if (action === 'delete') return handleDelete(args, allowedRoots);
     if (action === 'mkdir') return handleMkdir(args, allowedRoots);
     if (action === 'rename') return handleRename(args, allowedRoots);
+    if (action === 'setattr') return handleSetattr(args, allowedRoots);
     return errOut('invalid_argument', 'unknown action: ' + action);
   },
   stream,

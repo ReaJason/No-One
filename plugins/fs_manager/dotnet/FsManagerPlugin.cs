@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 
 /// <summary>
-/// NoOne Official File Manager Plugin (fs.manager v1.1.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
+/// NoOne Official File Manager Plugin (fs.manager v1.2.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
 /// Zero external dependencies; uses reflection when available for symlink resolution on .NET 6+.
 /// </summary>
 public sealed class NoOnePlugin
@@ -20,6 +21,9 @@ public sealed class NoOnePlugin
     private const int DefaultChunkBytes = 256 * 1024;
     private const int MaxPageSize = 500;
     private const int DefaultPageSize = 100;
+    private const int UnixModeMask = 4095;
+    private const int OwnerWriteBit = 128; // 0200 octal
+    private const long MaxUnixSeconds = 253402300799L; // 9999-12-31T23:59:59Z
 
     private sealed class FsEntry
     {
@@ -28,6 +32,9 @@ public sealed class NoOnePlugin
         public string Type;
         public long Size;
         public long Mtime;
+        public int Mode;
+        public long Atime;
+        public bool Executable;
         public bool Readable;
         public bool Writable;
         public string SymlinkTarget;
@@ -66,7 +73,7 @@ public sealed class NoOnePlugin
                 string key = pair.Key;
                 byte[] value = pair.Value;
                 if (key == "content" || key == "chunk") nestedOutput[key] = value;
-                else if (key == "size" || key == "file_size" || key == "total" || key == "page" || key == "page_size" || key == "offset" || key == "next_offset" || key == "mtime") nestedOutput[key] = ToLong(value);
+                else if (key == "size" || key == "file_size" || key == "total" || key == "page" || key == "page_size" || key == "offset" || key == "next_offset" || key == "mtime" || key == "mode" || key == "atime") nestedOutput[key] = ToLong(value);
                 else if (key == "has_more") nestedOutput[key] = Encoding.UTF8.GetString(value) == "1";
                 else nestedOutput[key] = Encoding.UTF8.GetString(value);
             }
@@ -94,6 +101,7 @@ public sealed class NoOnePlugin
         else if (op == "delete") HandleDelete(args, allowedRoots, output);
         else if (op == "mkdir") HandleMkdir(args, allowedRoots, output);
         else if (op == "rename") HandleRename(args, allowedRoots, output);
+        else if (op == "setattr") HandleSetAttr(args, allowedRoots, output);
         else PutErr(output, "invalid_argument", "unknown action: " + op);
     }
 
@@ -157,6 +165,7 @@ public sealed class NoOnePlugin
 
                 long sz = 0;
                 long mt = 0;
+                long at = 0;
                 try
                 {
                     if (isFile)
@@ -164,10 +173,12 @@ public sealed class NoOnePlugin
                         FileInfo fi = new FileInfo(item.FullName);
                         sz = fi.Length;
                         mt = ToUnixSec(fi.LastWriteTimeUtc);
+                        at = ToUnixSec(fi.LastAccessTimeUtc);
                     }
                     else
                     {
                         mt = ToUnixSec(item.LastWriteTimeUtc);
+                        at = ToUnixSec(item.LastAccessTimeUtc);
                     }
                 }
                 catch { }
@@ -185,6 +196,11 @@ public sealed class NoOnePlugin
                 e.Type = type;
                 e.Size = sz;
                 e.Mtime = mt;
+                // .NET Framework 3.5 exposes no portable POSIX mode API. Report -1
+                // (unknown) instead of guessing permission bits from FileAttributes.ReadOnly.
+                e.Mode = GetModeBitsBestEffort(item.FullName);
+                e.Atime = at;
+                e.Executable = IsExecutableMode(e.Mode);
                 e.Readable = true;
                 e.Writable = writable;
                 e.SymlinkTarget = symTarget ?? "";
@@ -224,6 +240,9 @@ public sealed class NoOnePlugin
                   .Append(",\"type\":").Append(Js(e.Type))
                   .Append(",\"size\":").Append(e.Size)
                   .Append(",\"mtime\":").Append(e.Mtime)
+                  .Append(",\"mode\":").Append(e.Mode)
+                  .Append(",\"atime\":").Append(e.Atime)
+                  .Append(",\"executable\":").Append(e.Executable ? "true" : "false")
                   .Append(",\"readable\":").Append(e.Readable ? "true" : "false")
                   .Append(",\"writable\":").Append(e.Writable ? "true" : "false")
                   .Append(",\"symlink_target\":").Append(Js(e.SymlinkTarget))
@@ -1148,6 +1167,112 @@ public sealed class NoOnePlugin
         }
     }
 
+    private static void HandleSetAttr(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawPath = ArgStr(args, "path", "");
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            PutErr(output, "invalid_argument", "path is required");
+            return;
+        }
+
+        string modeRaw = ArgStr(args, "mode", "").Trim();
+        string mtimeRaw = ArgStr(args, "mtime", "").Trim();
+        string atimeRaw = ArgStr(args, "atime", "").Trim();
+        bool hasMode = modeRaw.Length > 0;
+        bool hasMtime = mtimeRaw.Length > 0;
+        bool hasAtime = atimeRaw.Length > 0;
+        int mode = 0;
+        long mtime = 0;
+        long atime = 0;
+        if (hasMode && !TryParseModeArg(modeRaw, out mode))
+        {
+            PutErr(output, "invalid_argument", "mode must be an integer from 0 to 4095");
+            return;
+        }
+        if (hasMtime && !TryParseUnixSecondsArg(mtimeRaw, out mtime))
+        {
+            PutErr(output, "invalid_argument", "mtime must be unix seconds >= 0");
+            return;
+        }
+        if (hasAtime && !TryParseUnixSecondsArg(atimeRaw, out atime))
+        {
+            PutErr(output, "invalid_argument", "atime must be unix seconds >= 0");
+            return;
+        }
+        if (!hasMode && !hasMtime && !hasAtime)
+        {
+            PutErr(output, "invalid_argument", "at least one of mode, mtime, or atime is required");
+            return;
+        }
+
+        if (IsDanglingSymlink(rawPath))
+        {
+            PutErr(output, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        string resolved;
+        try
+        {
+            resolved = ResolveRealOrParent(rawPath);
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, "invalid_argument", ex.Message);
+            return;
+        }
+        if (IsRootPath(resolved))
+        {
+            PutErr(output, "permission_denied", "refusing to modify root directory");
+            return;
+        }
+        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (!File.Exists(resolved) && !Directory.Exists(resolved))
+        {
+            PutErr(output, "path_not_found", "path not found");
+            return;
+        }
+
+        try
+        {
+            if (hasMtime)
+            {
+                File.SetLastWriteTimeUtc(resolved, UnixSecondsToUtc(mtime));
+            }
+            if (hasAtime)
+            {
+                File.SetLastAccessTimeUtc(resolved, UnixSecondsToUtc(atime));
+            }
+            if (hasMode)
+            {
+                // .NET 3.5 cannot set POSIX permission bits portably. Best effort:
+                // map the owner-write bit (0200) onto FileAttributes.ReadOnly. The
+                // response reports the actual mode (-1 = unknown) rather than lying.
+                FileAttributes attrs = File.GetAttributes(resolved);
+                if ((mode & OwnerWriteBit) != 0) attrs = attrs & ~FileAttributes.ReadOnly;
+                else attrs = attrs | FileAttributes.ReadOnly;
+                File.SetAttributes(resolved, attrs);
+            }
+
+            int actualMode = GetModeBitsBestEffort(resolved);
+            long actualMtime = ToUnixSec(File.GetLastWriteTimeUtc(resolved));
+            long actualAtime = ToUnixSec(File.GetLastAccessTimeUtc(resolved));
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", resolved);
+            PutStr(output, "mode", actualMode.ToString(CultureInfo.InvariantCulture));
+            PutStr(output, "mtime", actualMtime.ToString(CultureInfo.InvariantCulture));
+            PutStr(output, "atime", actualAtime.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
     private static void HandleDelete(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
     {
         string rawPath = ArgStr(args, "path", "");
@@ -1433,6 +1558,55 @@ public sealed class NoOnePlugin
     private static void TryDelete(string path)
     {
         try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private static int GetModeBitsBestEffort(string path)
+    {
+        // .NET Framework 3.5 has no portable POSIX mode API. -1 means unknown; we
+        // deliberately do not synthesize permission bits from FileAttributes.ReadOnly.
+        return -1;
+    }
+
+    private static bool IsExecutableMode(int mode)
+    {
+        // 0111 octal = any execute bit set; unknown modes are never executable.
+        return mode >= 0 && (mode & 0x49) != 0;
+    }
+
+    private static bool TryParseUnsignedDigits(string s, long max, out long value)
+    {
+        value = 0;
+        if (string.IsNullOrEmpty(s)) return false;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + (c - '0');
+            if (value > max) return false;
+        }
+        return true;
+    }
+
+    private static bool TryParseModeArg(string s, out int mode)
+    {
+        long v;
+        if (!TryParseUnsignedDigits(s, UnixModeMask, out v))
+        {
+            mode = 0;
+            return false;
+        }
+        mode = (int)v;
+        return true;
+    }
+
+    private static bool TryParseUnixSecondsArg(string s, out long seconds)
+    {
+        return TryParseUnsignedDigits(s, MaxUnixSeconds, out seconds);
+    }
+
+    private static DateTime UnixSecondsToUtc(long seconds)
+    {
+        return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds((double)seconds);
     }
 
     private static long ToUnixSec(DateTime utc)

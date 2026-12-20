@@ -43,6 +43,7 @@ import type {
   FsMkdirResponse,
   FsReadResponse,
   FsRenameResponse,
+  FsSetAttributesResponse,
   FsUploadResponse,
   FsWriteResponse,
   GeneratedScript,
@@ -746,6 +747,15 @@ export const api = {
     req<FsRenameResponse>(sitePath(siteId, '/files/rename'), {
       method: 'POST',
       body: JSON.stringify({ path, new_path: newPath, overwrite }),
+    }),
+  fileSetAttributes: (
+    siteId: string,
+    path: string,
+    attrs: { mode?: number; mtime?: number; atime?: number }
+  ) =>
+    req<FsSetAttributesResponse>(sitePath(siteId, '/files/attributes'), {
+      method: 'POST',
+      body: JSON.stringify({ path, ...attrs }),
     }),
 
   listFileTransfers: (
