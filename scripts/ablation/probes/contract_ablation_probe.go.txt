@@ -1,0 +1,355 @@
+package mcpserver_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"noone/internal/app"
+	"noone/internal/comm/traffic"
+	"noone/internal/mcpserver"
+	"noone/internal/store"
+	"noone/internal/webapi"
+)
+
+func extractInspectionMap(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatalf("decode inspection JSON: %v (raw=%s)", err, string(raw))
+	}
+	for _, key := range []string{"contract", "inspection"} {
+		if nested, ok := top[key].(map[string]any); ok {
+			return nested
+		}
+	}
+	return top
+}
+
+func boolField(t *testing.T, m map[string]any, key string) bool {
+	t.Helper()
+	v, ok := m[key].(bool)
+	if !ok {
+		t.Fatalf("field %q missing or not bool in %+v", key, m)
+	}
+	return v
+}
+
+func strField(t *testing.T, m map[string]any, key string) string {
+	t.Helper()
+	v, ok := m[key].(string)
+	if !ok {
+		t.Fatalf("field %q missing or not string in %+v", key, m)
+	}
+	return v
+}
+
+func newContractProbeEnv(t *testing.T) (ws string, svc *app.Service, mcpSrv *mcpserver.Server, webSrv *webapi.Server, sess *mcp.ClientSession) {
+	t.Helper()
+	ctx := context.Background()
+	ws = t.TempDir()
+	var err error
+	svc, err = app.Open(app.Options{WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		_ = svc.Close()
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	mcpSrv = mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		_ = svc.Close()
+		t.Fatalf("mcpSrv.Start: %v", err)
+	}
+	webSrv = webapi.NewWithToken(svc, mcpSrv, nil, "", "probe-session-token")
+	sess = connectMCP(t, st.URL, issued.Token)
+	t.Cleanup(func() {
+		_ = mcpSrv.Stop(context.Background())
+		_ = svc.Close()
+	})
+	return ws, svc, mcpSrv, webSrv, sess
+}
+
+func webGetContract(webSrv *webapi.Server, siteID, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760/api/sites/"+siteID+"/contract", http.NoBody)
+	if token != "" {
+		req.Header.Set("X-NoOne-Token", token)
+	}
+	rec := httptest.NewRecorder()
+	webSrv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAblationTask2ContractInspection(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("plaintext_no_redaction", func(t *testing.T) {
+		_, svc, _, webSrv, sess := newContractProbeEnv(t)
+		proxy := "socks5://blueuser:PlainSecretPass99@127.0.0.1:1080"
+		site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:              "Plaintext-Contract",
+			Runtime:           "php",
+			Endpoint:          "http://127.0.0.1:19991/noone.php",
+			ProxyURL:          proxy,
+			CustomHeaders:     map[string]string{"Authorization": "Bearer RawHeaderToken88"},
+			CustomQueryParams: map[string]string{"gate_secret": "RawQuery77"},
+		})
+		if err != nil {
+			t.Fatalf("CreateSite: %v", err)
+		}
+
+		rec := webGetContract(webSrv, site.ID, webSrv.SessionToken())
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET contract status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		webRaw := rec.Body.String()
+		mcpRaw := callToolOK(t, ctx, sess, "inspect_site_contract", map[string]any{"site_id": site.ID})
+
+		for _, tc := range []struct {
+			label string
+			raw   string
+		}{
+			{"webapi", webRaw},
+			{"mcp", mcpRaw},
+		} {
+			for _, want := range []string{
+				site.PSKHex,
+				site.SiteBaseIDHex,
+				"blueuser:PlainSecretPass99",
+				"RawHeaderToken88",
+				"RawQuery77",
+			} {
+				if want == "" || !strings.Contains(tc.raw, want) {
+					t.Errorf("%s response omitted plaintext value %q: %s", tc.label, want, tc.raw)
+				}
+			}
+			m := extractInspectionMap(t, []byte(tc.raw))
+			if len(strField(t, m, "psk_hex")) != 64 {
+				t.Errorf("%s psk_hex length != 64", tc.label)
+			}
+			if len(strField(t, m, "site_base_id_hex")) != 24 {
+				t.Errorf("%s site_base_id_hex length != 24", tc.label)
+			}
+		}
+	})
+
+	t.Run("three_hash_drift_and_password_rotate", func(t *testing.T) {
+		_, svc, _, webSrv, _ := newContractProbeEnv(t)
+		profiles, err := svc.ListTrafficProfiles(ctx)
+		if err != nil {
+			t.Fatalf("ListTrafficProfiles: %v", err)
+		}
+		var jsonProf traffic.TrafficProfile
+		for _, p := range profiles {
+			if p.ID == "nnep-json-api-v1" {
+				jsonProf = p
+				break
+			}
+		}
+		if jsonProf.ID == "" {
+			t.Fatal("builtin profile nnep-json-api-v1 not found")
+		}
+
+		site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:             "Drift-Probe",
+			Runtime:          "php",
+			Endpoint:         "http://127.0.0.1:19992/noone.php",
+			TrafficProfileID: "nnep-http-raw-v1",
+		})
+		if err != nil {
+			t.Fatalf("CreateSite: %v", err)
+		}
+		inspect := func(label string) map[string]any {
+			t.Helper()
+			rec := webGetContract(webSrv, site.ID, webSrv.SessionToken())
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s status = %d body=%s", label, rec.Code, rec.Body.String())
+			}
+			return extractInspectionMap(t, rec.Body.Bytes())
+		}
+
+		s1 := inspect("state1_fresh")
+		if !boolField(t, s1, "contract_drifted") || boolField(t, s1, "has_pending_script") {
+			t.Fatalf("state1 want drifted=true pending=false, got drifted=%v pending=%v", s1["contract_drifted"], s1["has_pending_script"])
+		}
+
+		if _, err := svc.ConfirmDeployment(ctx, app.AdminActor(), site.ID, site.TrafficProfileHash); err != nil {
+			t.Fatalf("ConfirmDeployment: %v", err)
+		}
+		s2 := inspect("state2_confirmed")
+		if boolField(t, s2, "contract_drifted") || boolField(t, s2, "has_pending_script") {
+			t.Fatalf("state2 want drifted=false pending=false, got drifted=%v pending=%v", s2["contract_drifted"], s2["has_pending_script"])
+		}
+
+		if _, err := svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), site.ID, "", nil, &jsonProf); err != nil {
+			t.Fatalf("GenerateScriptWithTrafficProfile: %v", err)
+		}
+		s3 := inspect("state3_pending_other_profile")
+		if boolField(t, s3, "contract_drifted") || !boolField(t, s3, "has_pending_script") {
+			t.Fatalf("state3 want drifted=false pending=true, got drifted=%v pending=%v", s3["contract_drifted"], s3["has_pending_script"])
+		}
+
+		oldPSK := strField(t, s3, "psk_hex")
+		if _, err := svc.UpdateTrafficProfilePassword(ctx, "nnep-http-raw-v1", "", true); err != nil {
+			t.Fatalf("UpdateTrafficProfilePassword: %v", err)
+		}
+		s4 := inspect("state4_password_rotated")
+		if strField(t, s4, "psk_hex") == oldPSK {
+			t.Fatalf("state4 expected psk_hex to rotate from %q", oldPSK)
+		}
+		if boolField(t, s4, "contract_drifted") {
+			t.Fatalf("state4 password rotation must not cause contract drift")
+		}
+	})
+
+	t.Run("anti_enumeration_mcp_vs_webapi", func(t *testing.T) {
+		_, _, _, webSrv, sess := newContractProbeEnv(t)
+
+		unauth := webGetContract(webSrv, "missing-probe-id", "")
+		if unauth.Code != http.StatusUnauthorized || !strings.Contains(unauth.Body.String(), `"unauthorized"`) {
+			t.Fatalf("unauth GET contract = %d %s, want 401 unauthorized", unauth.Code, unauth.Body.String())
+		}
+
+		missing := webGetContract(webSrv, "missing-probe-id", webSrv.SessionToken())
+		if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"not_found"`) {
+			t.Fatalf("missing GET contract = %d %s, want 404 not_found", missing.Code, missing.Body.String())
+		}
+
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "inspect_site_contract",
+			Arguments: map[string]any{"site_id": "missing-probe-id"},
+		})
+		if err != nil {
+			t.Fatalf("CallTool protocol error: %v", err)
+		}
+		gotText := extractText(res)
+		if !res.IsError || gotText != app.ErrAccessDenied.Error() {
+			t.Fatalf("MCP unknown site: IsError=%v text=%q, want exact %q", res.IsError, gotText, app.ErrAccessDenied.Error())
+		}
+	})
+
+	t.Run("audit_and_causal_chain", func(t *testing.T) {
+		ws := t.TempDir()
+		svc, err := app.Open(app.Options{WorkspaceDir: ws})
+		if err != nil {
+			t.Fatalf("app.Open: %v", err)
+		}
+		issued, err := svc.RotateMCPKey(ctx)
+		if err != nil {
+			_ = svc.Close()
+			t.Fatalf("RotateMCPKey: %v", err)
+		}
+		mcpSrv := mcpserver.New(svc)
+		st, err := mcpSrv.Start("127.0.0.1:0")
+		if err != nil {
+			_ = svc.Close()
+			t.Fatalf("mcpSrv.Start: %v", err)
+		}
+		webSrv := webapi.NewWithToken(svc, mcpSrv, nil, "", "probe-audit-token")
+		sess := connectMCP(t, st.URL, issued.Token)
+
+		site, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Audit-Contract", Runtime: "nodejs"})
+		if err != nil {
+			_ = mcpSrv.Stop(ctx)
+			_ = svc.Close()
+			t.Fatalf("CreateSite: %v", err)
+		}
+		rec := webGetContract(webSrv, site.ID, webSrv.SessionToken())
+		if rec.Code != http.StatusOK {
+			_ = mcpSrv.Stop(ctx)
+			_ = svc.Close()
+			t.Fatalf("GET contract = %d %s", rec.Code, rec.Body.String())
+		}
+		_ = callToolOK(t, ctx, sess, "inspect_site_contract", map[string]any{"site_id": site.ID})
+
+		n, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "site.inspect_contract"})
+		if err != nil || n < 1 {
+			_ = mcpSrv.Stop(ctx)
+			_ = svc.Close()
+			t.Fatalf("activity_log count for site.inspect_contract = %d err=%v, want >= 1", n, err)
+		}
+		_ = mcpSrv.Stop(ctx)
+		if err := svc.Close(); err != nil {
+			t.Fatalf("svc.Close: %v", err)
+		}
+
+		db, err := store.Open(filepath.Join(ws, "noone.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+		chainCount, err := db.VerifyCausalAuditChain(ctx)
+		if err != nil || chainCount < 1 {
+			t.Fatalf("VerifyCausalAuditChain count=%d err=%v", chainCount, err)
+		}
+	})
+
+	t.Run("archived_zero_outbound_and_5rt_projection", func(t *testing.T) {
+		_, svc, _, webSrv, sess := newContractProbeEnv(t)
+		var hits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:     "Archived-Contract",
+			Runtime:  "java",
+			Endpoint: target.URL,
+		})
+		if err != nil {
+			t.Fatalf("CreateSite: %v", err)
+		}
+		if _, err := svc.ArchiveSite(ctx, site.ID); err != nil {
+			t.Fatalf("ArchiveSite: %v", err)
+		}
+
+		rec := webGetContract(webSrv, site.ID, webSrv.SessionToken())
+		if rec.Code != http.StatusOK {
+			t.Fatalf("archived GET contract = %d %s", rec.Code, rec.Body.String())
+		}
+		webMap := extractInspectionMap(t, rec.Body.Bytes())
+		if strField(t, webMap, "status") != "archived" {
+			t.Fatalf("webapi status = %q, want archived", webMap["status"])
+		}
+		mcpRaw := callToolOK(t, ctx, sess, "inspect_site_contract", map[string]any{"site_id": site.ID})
+		mcpMap := extractInspectionMap(t, []byte(mcpRaw))
+		if strField(t, mcpMap, "status") != "archived" {
+			t.Fatalf("mcp status = %q, want archived", mcpMap["status"])
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("archived contract inspection sent %d outbound requests, want 0", hits.Load())
+		}
+
+		for _, rt := range []string{"java", "php", "dotnet", "nodejs", "asp"} {
+			s, createErr := svc.CreateSite(ctx, app.CreateSiteInput{Name: "RT-" + rt, Runtime: rt})
+			if createErr != nil {
+				t.Fatalf("CreateSite(%s): %v", rt, createErr)
+			}
+			raw := callToolOK(t, ctx, sess, "get_site", map[string]any{"site_id": s.ID})
+			var payload struct {
+				Site struct {
+					SupportedTools []string `json:"supported_tools"`
+				} `json:"site"`
+			}
+			if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+				t.Fatalf("decode get_site(%s): %v", rt, err)
+			}
+			if !slices.Contains(payload.Site.SupportedTools, "inspect_site_contract") {
+				t.Errorf("runtime %q supported_tools missing inspect_site_contract: %v", rt, payload.Site.SupportedTools)
+			}
+		}
+	})
+}

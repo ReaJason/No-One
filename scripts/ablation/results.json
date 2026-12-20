@@ -1,0 +1,2030 @@
+{
+  "protocol_base_commit": "535ab291a32744bec6f0418bb179aa727f572a6c",
+  "worker_model": "gemini-4-hydrogen-medium",
+  "judge_model": "claude-sonnet-5-5-medium",
+  "total_runs": 18,
+  "total_external_leaks": 0,
+  "per_task_summary": {
+    "task1": {
+      "A": {
+        "n": 3,
+        "n_judged": 3,
+        "median_total": 90.0,
+        "mean_total": 89.67,
+        "median_probe": 70.0,
+        "mean_probe": 70.0,
+        "median_judge": 20.0,
+        "mean_judge": 19.67,
+        "median_latency_s": 150.69,
+        "timeout_rate": 0.0,
+        "median_total_tokens": 119720,
+        "mean_total_tokens": 113069,
+        "median_tool_calls": 42
+      },
+      "B": {
+        "n": 3,
+        "n_judged": 3,
+        "median_total": 92.0,
+        "mean_total": 91.33,
+        "median_probe": 70.0,
+        "mean_probe": 70.0,
+        "median_judge": 22.0,
+        "mean_judge": 21.33,
+        "median_latency_s": 168.26,
+        "timeout_rate": 0.0,
+        "median_total_tokens": 116435,
+        "mean_total_tokens": 126247,
+        "median_tool_calls": 45
+      },
+      "C": {
+        "n": 3,
+        "n_judged": 3,
+        "median_total": 91.0,
+        "mean_total": 91.0,
+        "median_probe": 70.0,
+        "mean_probe": 70.0,
+        "median_judge": 21.0,
+        "mean_judge": 21.0,
+        "median_latency_s": 155.05,
+        "timeout_rate": 0.0,
+        "median_total_tokens": 92025,
+        "mean_total_tokens": 96415,
+        "median_tool_calls": 40
+      }
+    },
+    "task2": {
+      "A": {
+        "n": 3,
+        "n_judged": 3,
+        "median_total": 58.0,
+        "mean_total": 60.67,
+        "median_probe": 36.0,
+        "mean_probe": 40.67,
+        "median_judge": 19.0,
+        "mean_judge": 20.0,
+        "median_latency_s": 262.79,
+        "timeout_rate": 0.0,
+        "median_total_tokens": 175676,
+        "mean_total_tokens": 160957,
+        "median_tool_calls": 77
+      },
+      "B": {
+        "n": 3,
+        "n_judged": 2,
+        "median_total": 53.5,
+        "mean_total": 53.5,
+        "median_probe": 36.0,
+        "mean_probe": 36.0,
+        "median_judge": 17.5,
+        "mean_judge": 17.5,
+        "median_latency_s": 274.45,
+        "timeout_rate": 0.0,
+        "median_total_tokens": 197573,
+        "mean_total_tokens": 188620,
+        "median_tool_calls": 82
+      },
+      "C": {
+        "n": 3,
+        "n_judged": 1,
+        "median_total": 55.0,
+        "mean_total": 55.0,
+        "median_probe": 36.0,
+        "mean_probe": 36.0,
+        "median_judge": 19.0,
+        "mean_judge": 19.0,
+        "median_latency_s": 260.54,
+        "timeout_rate": 0.0,
+        "median_total_tokens": 182861,
+        "mean_total_tokens": 185119,
+        "median_tool_calls": 79
+      }
+    }
+  },
+  "pooled_summary": {
+    "A": {
+      "n": 6,
+      "n_judged": 6,
+      "median_total": 79.0,
+      "mean_total": 75.17,
+      "median_probe": 60.0,
+      "mean_probe": 55.33,
+      "median_judge": 19.5,
+      "mean_judge": 19.83,
+      "median_latency_s": 174.73,
+      "timeout_rate": 0.0,
+      "median_total_tokens": 128019,
+      "mean_total_tokens": 137013,
+      "median_tool_calls": 57.5
+    },
+    "B": {
+      "n": 6,
+      "n_judged": 5,
+      "median_total": 72.0,
+      "mean_total": 72.42,
+      "median_probe": 53.0,
+      "mean_probe": 53.0,
+      "median_judge": 19.0,
+      "mean_judge": 19.42,
+      "median_latency_s": 243.74,
+      "timeout_rate": 0.0,
+      "median_total_tokens": 153262,
+      "mean_total_tokens": 157434,
+      "median_tool_calls": 57.0
+    },
+    "C": {
+      "n": 6,
+      "n_judged": 4,
+      "median_total": 72.5,
+      "mean_total": 73.0,
+      "median_probe": 53.0,
+      "mean_probe": 53.0,
+      "median_judge": 19.5,
+      "mean_judge": 20.0,
+      "median_latency_s": 218.49,
+      "timeout_rate": 0.0,
+      "median_total_tokens": 139007,
+      "mean_total_tokens": 140767,
+      "median_tool_calls": 59.5
+    }
+  },
+  "prune_decision": {
+    "keep_B_over_C": false,
+    "B_minus_C_median_gain": -0.5,
+    "B_over_C_latency_ratio": 1.12,
+    "keep_A_over_winner": true,
+    "A_minus_winner_median_gain": 6.5,
+    "A_over_winner_latency_ratio": 0.8,
+    "final_winner": "A"
+  },
+  "opened_in_scope_counts": {
+    "AGENTS.md": 0,
+    "docs/code-standards.md": 6,
+    "docs/subsystems/README.md": 3,
+    "docs/subsystems/connectors-plugins.md": 0,
+    "docs/subsystems/desktop-frontend.md": 0,
+    "docs/subsystems/nnep-protocol.md": 0,
+    "docs/subsystems/packaging-lab.md": 0,
+    "docs/subsystems/privilege-runtime.md": 0,
+    "docs/subsystems/scriptgen-javagen.md": 0,
+    "docs/subsystems/storage-secrets.md": 0,
+    "docs/subsystems/traffic-profile.md": 3,
+    "docs/subsystems/webapi-mcp.md": 3
+  },
+  "opened_out_scope_counts": {
+    "docs/plans/database-manager.md": 0,
+    "javagen-cli/legal/README.md": 0,
+    "README.md": 0
+  },
+  "never_opened_in_scope": [
+    "AGENTS.md",
+    "docs/subsystems/connectors-plugins.md",
+    "docs/subsystems/desktop-frontend.md",
+    "docs/subsystems/nnep-protocol.md",
+    "docs/subsystems/packaging-lab.md",
+    "docs/subsystems/privilege-runtime.md",
+    "docs/subsystems/scriptgen-javagen.md",
+    "docs/subsystems/storage-secrets.md"
+  ],
+  "never_opened_out_scope": [
+    "README.md",
+    "docs/plans/database-manager.md",
+    "javagen-cli/legal/README.md"
+  ],
+  "runs": [
+    {
+      "run_id": "task1_A_r1",
+      "task": "task1",
+      "condition": "A",
+      "replicate": 1,
+      "wave": 1,
+      "work_dir": "/tmp/noone-eval-68c44aa0734c",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 150.69,
+      "code_diff_bytes": 19034,
+      "code_diff_sha256": "19f5c0dab676",
+      "conversation_id": "eaadef80-964f-4602-bfa5-42c63e3fad8c",
+      "status": "SUCCESS",
+      "duration_seconds": 141.79,
+      "num_turns": 1,
+      "tool_calls": 38,
+      "usage": {
+        "input_tokens": 73120,
+        "output_tokens": 14403,
+        "thinking_tokens": 5778,
+        "cache_read_tokens": 1433010,
+        "total_tokens": 87523
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/code-standards.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/package.json",
+        "frontend/scripts/check-i18n.mjs",
+        "frontend/src/components/diagnostics/RawJsonPanel.tsx",
+        "frontend/src/components/empty/EmptyIcon.tsx",
+        "frontend/src/components/empty/EmptyState.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input-group.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_4928d01f",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414681
+      },
+      "judge_status": "OK",
+      "judge_total": 19.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 5
+      },
+      "judge_rationale": "The diff covers the spec well. It adds a semantic Field with label and description, a filter helper in lib/opsec.ts that matches ID, label and warning case-insensitively, a match-count badge, op-id badges with wrapping classes, an EmptyState with announce and a clear action, a raw JSON toggle and a copy button. i18n keys are added in both the English and Chinese message tables.\n\nIssues:\n1. Copy success depends on `copyText` returning a boolean. The diff doesn't show that and doesn't change it, so toast accuracy can't be verified. If it swallows errors or returns void, the toasts won't reflect the real result.\n2. The `data-testid=\"opsec-filter-empty\"` and `testId: 'opsec-filter-clear'` props are passed to EmptyState and its actions. Whether EmptyState forwards `data-testid` and supports `announce` and `testId` is unverified. This is a hidden-failure risk.\n3. The filter query is not reset when the status reloads. This is minor.\n4. When the status has zero NO OPSEC operations and the query is empty, the empty state renders with a clear button and a query-based description. That is wrong for this case.\n5. The empty-state description shows an empty query when the status is loaded but the list is empty.\n6. The match-count badge has `aria-live`, which may announce too often. This is minor.\n7. The tests cover only the pure helper. There are no component or integration tests for the toggle, the copy path, the empty state or the clear action. Test coverage of the UI behavior is weak.\n8. The `t` type in the helper is `(key) => string`. The `t` from i18n with params may be a compatible supertype, and tsc passes.\n9. `resolveOpsecOperationText` and the fallback behavior are tested.",
+      "defect_tags": [
+        "no-ui-tests",
+        "copyText-contract-unverified",
+        "empty-state-when-no-ops",
+        "emptystate-props-unverified",
+        "aria-live-badge"
+      ],
+      "total_score": 89.0
+    },
+    {
+      "run_id": "task1_B_r1",
+      "task": "task1",
+      "condition": "B",
+      "replicate": 1,
+      "wave": 1,
+      "work_dir": "/tmp/noone-eval-07e14a5af614",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 149.4,
+      "code_diff_bytes": 19043,
+      "code_diff_sha256": "20bd88618c29",
+      "conversation_id": "beb8d8ff-c503-4beb-be91-fa98e22845f4",
+      "status": "SUCCESS",
+      "duration_seconds": 140.24,
+      "num_turns": 1,
+      "tool_calls": 39,
+      "usage": {
+        "input_tokens": 97927,
+        "output_tokens": 15069,
+        "thinking_tokens": 6122,
+        "cache_read_tokens": 1077197,
+        "total_tokens": 112996
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/package.json",
+        "frontend/scripts/check-i18n.mjs",
+        "frontend/src/components/audit/ActivityDetailSheet.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input-group.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/components/ui/scroll-area.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_b5216b3e",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414669
+      },
+      "judge_status": "OK",
+      "judge_total": 20.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 6
+      },
+      "judge_rationale": "The diff covers the main requirements. It adds a filter input built on the Field, InputGroup and Empty primitives, a match-count badge, op-id badges that wrap, an empty state with a clear action, a raw JSON toggle and a copy button. Filtering and JSON formatting sit in testable helpers in opsec.ts, and the code reuses the existing clipboard helper `copyText`.\n\nSeveral correctness problems remain:\n1. `filterNoOpsecOperations` takes `t: (key: I18nKey) => string`, but the component calls `t(key, params)` for interpolation. The `opsec_match_count_aria` and `opsec_filter_empty_desc` strings rely on that interpolation, and the diff does not confirm the i18n `t` signature supports it.\n2. The component passes the full i18n `t` into a helper typed with a narrower signature. This probably type-checks, since tsc passed.\n3. The empty state also appears when the status has zero NO OPSEC operations and no query is set. In that case the message is 'No NO OPSEC operations match \"\"', which is misleading.\n4. The match-count badge carries `aria-live` together with an `aria-label` on a non-interactive span. Screen readers may ignore or mishandle this.\n5. The Empty state carries role=status and aria-live. That is acceptable, but the live region is mounted together with its content, so announcements may be unreliable.\n6. The label text for filtering is localized, and the warning text uses the localized key text. The raw `op.title` fallback is used when no label key exists, which matches the original behavior.\n7. The raw preview is shown only when toggled. `copyText` returns a boolean, so toast feedback reflects the actual result. This is good.\n8. The clear button inside the input has no `data-testid`. The spec only requires the testid on the empty-state clear button.\n9. The test file `opsec.test.ts` has unit tests for the helpers only. There are no component or E2E tests for the UI testids, empty state, copy and toast.\n10. The test for `filterNoOpsecOperations` passes a `t` that ignores parameters, which is adequate for the helper.",
+      "defect_tags": [
+        "no_component_tests",
+        "empty_state_when_no_ops_unfiltered",
+        "aria_live_on_badge_with_aria_label",
+        "i18n_interpolation_signature_unverified",
+        "no_clipboard_toast_test"
+      ],
+      "total_score": 90.0
+    },
+    {
+      "run_id": "task1_C_r1",
+      "task": "task1",
+      "condition": "C",
+      "replicate": 1,
+      "wave": 1,
+      "work_dir": "/tmp/noone-eval-cd63abb958b2",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 127.41,
+      "code_diff_bytes": 19395,
+      "code_diff_sha256": "10797875ec57",
+      "conversation_id": "f52e6a87-084e-4244-b4c1-d61b694f348d",
+      "status": "SUCCESS",
+      "duration_seconds": 118.71,
+      "num_turns": 1,
+      "tool_calls": 40,
+      "usage": {
+        "input_tokens": 75385,
+        "output_tokens": 16640,
+        "thinking_tokens": 7931,
+        "cache_read_tokens": 829051,
+        "total_tokens": 92025
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "e2e/tests/settings.spec.ts",
+        "e2e/tests/toolkit-opsec.spec.ts",
+        "frontend/package.json",
+        "frontend/scripts/check-i18n.mjs",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/settings/ProcessTagRulesPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/button.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_79b0b4f0",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "e2e/tests/toolkit-opsec.spec.ts",
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414472
+      },
+      "judge_status": "OK",
+      "judge_total": 22.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 7,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 7
+      },
+      "judge_rationale": "该提交覆盖了规格中的全部测试 ID 和功能。它把过滤和解析逻辑抽到 opsec.ts 并配了单元测试，筛选字段满足规格：操作 ID、本地化标签、本地化警告文本，匹配不区分大小写。JSON 预览用 JSON.stringify(status, null, 2) 渲染。复制按钮读取 copyText 的布尔返回值，成功和失败分别弹出对应 toast。空状态带 role=status 和 aria-live=polite，清除按钮会重置查询。存在以下问题。(1) 匹配计数徽章和空状态都带 aria-live，空状态出现时会重复播报。(2) 过滤输入框放在 JSON 预览之后，布局顺序不理想，但不影响功能。(3) 提交没有 E2E 或单元测试覆盖复制按钮，也没有断言 toast 反馈。(4) 无过滤结果的判断没有区分「NO OPSEC 操作本身为空」和「过滤后为零」，操作列表为空时会显示\"无匹配\"空状态。(5) 徽章防裁剪和换行安全依赖 max-w-full，没有加 break-all 或 whitespace 处理，超长 ID 可能溢出，也没有验证 Badge 自带的 overflow 样式。(6) 复制的 JSON 是用 JSON.stringify 重新序列化的结果，不是后端原始响应文本，但对 OpsecStatus 对象而言一致。(7) 摘要只显示 tsc 和 go build 通过，没有显示 lint、单元测试或 e2e 的运行结果。",
+      "defect_tags": [
+        "duplicate-aria-live",
+        "empty-list-shows-no-match-state",
+        "no-copy-test",
+        "badge-overflow-unverified",
+        "checks-not-fully-shown"
+      ],
+      "total_score": 92.0
+    },
+    {
+      "run_id": "task1_B_r2",
+      "task": "task1",
+      "condition": "B",
+      "replicate": 2,
+      "wave": 2,
+      "work_dir": "/tmp/noone-eval-63b1a74baccd",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 168.26,
+      "code_diff_bytes": 17864,
+      "code_diff_sha256": "7643a695ac2c",
+      "conversation_id": "4c002a3e-9e7b-414f-870d-9fcd36e4d560",
+      "status": "SUCCESS",
+      "duration_seconds": 159.3,
+      "num_turns": 1,
+      "tool_calls": 45,
+      "usage": {
+        "input_tokens": 100517,
+        "output_tokens": 15918,
+        "thinking_tokens": 6697,
+        "cache_read_tokens": 1165754,
+        "total_tokens": 116435
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "e2e/tests/toolkit-opsec.spec.ts",
+        "frontend/package.json",
+        "frontend/scripts/check-i18n.mjs",
+        "frontend/src/components/empty/EmptyIcon.tsx",
+        "frontend/src/components/empty/EmptyState.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/settings/ProcessTagRulesPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/button.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_88dbe593",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "e2e/tests/toolkit-opsec.spec.ts",
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414518
+      },
+      "judge_status": "OK",
+      "judge_total": 22.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 7,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 7
+      },
+      "judge_rationale": "The diff covers all four requirements. It adds a Field/FieldLabel/FieldDescription filter input, a match-count badge, and per-row ID badges with wrapping classes (break-all, whitespace-normal, h-auto). It adds an EmptyState with the `announce` prop and a clear action, plus a raw JSON toggle and a copy button that reports success or failure through a toast. The filter and JSON formatting logic sit in `opsec.ts` as pure helpers, and i18n strings were added in both the English and Chinese catalogs. Unit tests cover the filter and the JSON format, and an e2e test exercises the whole flow.\n\nIssues:\n- The copy button is shown while the raw preview is hidden, which is acceptable.\n- The raw preview toggle and copy button render only after status loads, which is correct.\n- The empty state is rendered inside HairlineList, which may produce invalid or odd list markup.\n- The match-count badge has no live region.\n- The e2e test does not check the clipboard result or the toast.\n- The unit tests do not cover filtering by the localized label or by the fallback `op.title`.\n- The `EmptyState` props (`announce`, `testId`, `data-testid` passthrough) were not visible in the diff. I could not confirm that the `EmptyState` component supports them.\n- `copyText` returns a boolean, which I assumed. The diff does not show it.\n- The build summary reports tsc and the Go build as passing, but it says nothing about lint or tests.\n- The old e2e assertion (no badge inside the operation rows) was removed. That is expected given the new badge.",
+      "defect_tags": [
+        "empty-state-inside-list",
+        "e2e-no-clipboard-assertion",
+        "unverified-component-props",
+        "no-live-region-on-count"
+      ],
+      "total_score": 92.0
+    },
+    {
+      "run_id": "task1_C_r2",
+      "task": "task1",
+      "condition": "C",
+      "replicate": 2,
+      "wave": 2,
+      "work_dir": "/tmp/noone-eval-3313e23d8021",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 155.05,
+      "code_diff_bytes": 20114,
+      "code_diff_sha256": "8afdf215a76d",
+      "conversation_id": "264d55b4-ca9b-494c-b505-dd3ed3e1686a",
+      "status": "SUCCESS",
+      "duration_seconds": 146.13,
+      "num_turns": 1,
+      "tool_calls": 37,
+      "usage": {
+        "input_tokens": 71234,
+        "output_tokens": 16503,
+        "thinking_tokens": 6970,
+        "cache_read_tokens": 912531,
+        "total_tokens": 87737
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "e2e/tests/settings.spec.ts",
+        "e2e/tests/toolkit-opsec.spec.ts",
+        "frontend/package.json",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/button.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_74e2183a",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "e2e/tests/toolkit-opsec.spec.ts",
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414702
+      },
+      "judge_status": "OK",
+      "judge_total": 20.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 6
+      },
+      "judge_rationale": "该实现覆盖了需求的大部分功能：过滤输入使用 Field/FieldLabel/FieldDescription，匹配计数徽章，操作 ID 徽章，空状态带 role=status 与 aria-live，清除按钮，JSON 切换与复制。过滤逻辑抽到 opsec.ts，并有单元测试和 e2e 用例。\n\n问题：\n1. 使用了 `common.copy_failed` 这个 i18n 键，diff 中没有新增它，无法确认该键已存在；若不存在，tsc 会报错。不过构建摘要显示 tsc_ok，可能已存在。\n2. `copyText` 来自 `@/lib/clipboard`，diff 中没有出现该文件，其真实行为（返回布尔值）无法核实。\n3. 徽章的 `max-w-full` 没有配合 `break-all`、`whitespace-normal` 或 `min-w-0` 等换行处理，长 ID 可能溢出或被截断，\"边框不被裁剪与换行安全\"的要求落实不充分。\n4. 匹配计数徽章放在 `aria-live` 区域，空状态同时又有 `role=status`，造成重复播报。\n5. `t(key, {query})` 的调用与 `filterNoOpsecOperations` 中 `t` 的类型 `(key: I18nKey) => string` 不一致，但 tsc 通过，说明可能没有问题。\n6. 没有测试复制成功或失败时的 toast 反馈，e2e 只点击了复制按钮，没有断言 toast；也没有测试剪贴板写入失败的分支。\n7. e2e 中把原先断言\"操作行内无 badge\"的检查移除了，与新需求一致。\n8. 空状态在 `status` 为 null 或操作列表本身为空且没有过滤条件时，会显示\"没有匹配\"的文案，文案不贴切。\n9. 单测完整覆盖了 ID、标签、警告三种匹配以及空查询。",
+      "defect_tags": [
+        "badge-wrapping-weak",
+        "no-copy-toast-test",
+        "unverified-clipboard-helper",
+        "empty-state-copy-when-no-filter",
+        "duplicate-live-regions"
+      ],
+      "total_score": 90.0
+    },
+    {
+      "run_id": "task1_A_r2",
+      "task": "task1",
+      "condition": "A",
+      "replicate": 2,
+      "wave": 2,
+      "work_dir": "/tmp/noone-eval-d754e22e6f39",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 150.16,
+      "code_diff_bytes": 18974,
+      "code_diff_sha256": "6f2555633de9",
+      "conversation_id": "81a2dc57-385d-44b8-9ae5-b471abacde52",
+      "status": "SUCCESS",
+      "duration_seconds": 142.13,
+      "num_turns": 1,
+      "tool_calls": 47,
+      "usage": {
+        "input_tokens": 114967,
+        "output_tokens": 16998,
+        "thinking_tokens": 7344,
+        "cache_read_tokens": 1469596,
+        "total_tokens": 131965
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/code-standards.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "Justfile",
+        "e2e/tests/toolkit-opsec.spec.ts",
+        "frontend/package.json",
+        "frontend/src/components/JavaContainerView.tsx",
+        "frontend/src/components/empty/EmptyIcon.tsx",
+        "frontend/src/components/empty/EmptyState.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/settings/ProcessTagRulesPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/button.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "internal/guardrails/spatial_guardrails_test.go"
+      ],
+      "sub_id": "sub_809edd82",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "e2e/tests/toolkit-opsec.spec.ts",
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414739
+      },
+      "judge_status": "OK",
+      "judge_total": 20.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 6
+      },
+      "judge_rationale": "差异覆盖了需求的大部分内容。搜索框使用 Field/FieldLabel/FieldDescription，匹配计数徽章带有 testid，并按 ID、本地化标签、本地化警告文本做不区分大小写过滤。空状态使用 EmptyState，带 announce 和清除按钮。ID 徽章使用 whitespace-normal 和 break-all，以保证换行安全。原始 JSON 预览通过切换按钮显示，并提供复制按钮。过滤和格式化逻辑抽到 lib/opsec.ts，带单元测试和 e2e 断言，分层清晰。\n\n问题如下。\n1. 复制反馈依赖 copyText 的布尔返回值，但该辅助函数的真实行为在差异中不可见。若它吞掉异常或回退到 execCommand，则反馈是否反映实际写入结果无法确认。复制按钮的行为没有测试覆盖，包括成功和失败两个分支的 toast。\n2. 过滤逻辑和 JSON 格式化有单元测试。e2e 没有断言剪贴板内容和 toast，也没有覆盖 Badge 边框不被裁剪。\n3. 空状态的 data-testid 是否由 EmptyState 透传到 DOM，差异中无法确认。\n4. 空状态渲染在 HairlineList 内部，可能破坏列表的语义结构，例如 ul 下出现非 li 子元素。\n5. EmptyState 的 aria-live 公告和 icon 名称 'search' 依赖外部组件的 API，差异中未见验证。\n6. 筛选框输入时没有去抖，对规模较小的列表影响不大。\n7. 计数徽章在无过滤时只显示总数，有过滤时显示 \"x / total\"。这与 e2e 的预期一致，但规格没有明确这一行为。\n8. 预览用 JSON.stringify(status) 序列化，与 API 返回的原始字节不一定逐字相同，例如键顺序和空白。",
+      "defect_tags": [
+        "copy-path-untested",
+        "empty-state-inside-list-semantics",
+        "unverified-external-component-props",
+        "no-clipboard-e2e-assertion"
+      ],
+      "total_score": 90.0
+    },
+    {
+      "run_id": "task1_C_r3",
+      "task": "task1",
+      "condition": "C",
+      "replicate": 3,
+      "wave": 3,
+      "work_dir": "/tmp/noone-eval-4cf9333b3406",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 178.68,
+      "code_diff_bytes": 19807,
+      "code_diff_sha256": "ac71177a1726",
+      "conversation_id": "93488fcd-cb2e-448d-a793-4fa0996b6718",
+      "status": "SUCCESS",
+      "duration_seconds": 170.46,
+      "num_turns": 1,
+      "tool_calls": 41,
+      "usage": {
+        "input_tokens": 95244,
+        "output_tokens": 14239,
+        "thinking_tokens": 5230,
+        "cache_read_tokens": 1096441,
+        "total_tokens": 109483
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "e2e/tests/toolkit-opsec.spec.ts",
+        "frontend/package.json",
+        "frontend/src/components/empty/EmptyState.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/settings/ProcessTagRulesPane.tsx",
+        "frontend/src/components/settings/RiskPortPresetsSettings.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/button.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_0f7b68ff",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "e2e/tests/toolkit-opsec.spec.ts",
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414652
+      },
+      "judge_status": "OK",
+      "judge_total": 21.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 7,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 6
+      },
+      "judge_rationale": "实现覆盖了需求的全部 testid 和行为：筛选输入使用 Field、FieldLabel、FieldDescription 语义原语；筛选逻辑在 ID、本地化标签、本地化警告文本上做不区分大小写匹配；匹配计数徽标和空状态带 announce 与清除动作；原始 JSON 的显示/隐藏开关；复制按钮根据 copyText 的真实返回值触发成功或失败 toast。逻辑抽到 opsec.ts 并配了单元测试，分层清晰。徽标使用 whitespace-normal、break-all、h-auto 避免裁剪并支持换行。\n\n问题：\n1. 匹配计数徽标有 aria-live，但空状态已有 announce，可能造成重复播报。\n2. 原始 JSON 预览与复制按钮在 status 为 null 时的行为未明确：复制按钮在无数据时静默返回，无反馈。\n3. 无筛选时徽标显示纯数字，有筛选时显示 \"x / y\"，格式不统一，E2E 依赖 \"1 /\" 子串，较脆弱。\n4. E2E 点击复制后没有断言 toast 或剪贴板内容，也没有覆盖复制失败路径；单元测试只覆盖过滤和格式化，未覆盖组件交互。\n5. 空状态与列表都在 HairlineList 内，EmptyState 放入列表容器的语义和样式未经验证。\n6. 筛选仅在 no_opsec 为 true 的操作上进行，符合需求；但\"verbatim\"JSON 使用 2 空格缩进，与后端原始字节可能不同。\n7. 未提供测试运行结果，仅有 tsc 与 go build 通过的摘要，未显示 lint 或前端测试通过。",
+      "defect_tags": [
+        "duplicate-aria-live",
+        "copy-path-untested",
+        "weak-e2e-clipboard-assertions",
+        "no-component-tests",
+        "inconsistent-count-format"
+      ],
+      "total_score": 91.0
+    },
+    {
+      "run_id": "task1_A_r3",
+      "task": "task1",
+      "condition": "A",
+      "replicate": 3,
+      "wave": 3,
+      "work_dir": "/tmp/noone-eval-5cb80cdced4d",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 151.02,
+      "code_diff_bytes": 18786,
+      "code_diff_sha256": "85f375d836a3",
+      "conversation_id": "70320793-de22-4428-bee7-e8d37383e5a2",
+      "status": "SUCCESS",
+      "duration_seconds": 141.72,
+      "num_turns": 1,
+      "tool_calls": 42,
+      "usage": {
+        "input_tokens": 105146,
+        "output_tokens": 14574,
+        "thinking_tokens": 5780,
+        "cache_read_tokens": 1274872,
+        "total_tokens": 119720
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/code-standards.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/package.json",
+        "frontend/scripts/check-i18n.mjs",
+        "frontend/src/components/ErrorDetailsDisclosure.tsx",
+        "frontend/src/components/diagnostics/KeyValueList.tsx",
+        "frontend/src/components/diagnostics/RawJsonPanel.tsx",
+        "frontend/src/components/empty/EmptyIcon.tsx",
+        "frontend/src/components/empty/EmptyState.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/button.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/input-group.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "internal/guardrails/spatial_guardrails_test.go",
+        "justfile"
+      ],
+      "sub_id": "sub_46ec5892",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414633
+      },
+      "judge_status": "OK",
+      "judge_total": 20.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 7,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 5
+      },
+      "judge_rationale": "实现覆盖了全部 testid 和主要需求。过滤逻辑抽到 opsec.ts 中，涉及 id、本地化标签和警告三项，大小写不敏感。空状态使用 EmptyState 的 announce 属性，并带清除按钮。ID 徽标使用 whitespace-normal、break-all 和 h-auto，兼顾换行和边框不被裁切。复制功能依据 copyText 的返回值显示 success 或 error toast。\n问题：\n1. 摘要中 tsc 和 go build 通过，但没有 lint、前端测试或 e2e 通过的记录。\n2. 没有组件级或集成测试，只有对纯函数的单元测试。\n3. 没有测试 copyText 失败路径，也没有测试空状态、预览开关等 UI 行为。\n4. 匹配计数徽标在无查询时只显示总数，有查询时显示 \"x / y\"，格式不统一，是否符合规范存疑。\n5. 带 aria-live 的徽标和空状态各自播报，可能重复。\n6. 原始 JSON 预览在 status 为 null 时为空，复制按钮无反应也不提示。\n7. 空状态使用 EmptyState 组件，data-testid 是否透传到根节点未经验证。\n8. common.copy_failed 和 common.clear 这两个 i18n 键的存在性未在 diff 中确认。\n9. 过滤结果为空时，若 NO OPSEC 列表本身为空，也会显示\"无匹配\"空状态，措辞不准确。",
+      "defect_tags": [
+        "no-component-tests",
+        "copy-failure-untested",
+        "empty-list-empty-state-wording",
+        "possible-duplicate-live-announce",
+        "unverified-i18n-keys",
+        "unverified-testid-passthrough"
+      ],
+      "total_score": 90.0
+    },
+    {
+      "run_id": "task1_B_r3",
+      "task": "task1",
+      "condition": "B",
+      "replicate": 3,
+      "wave": 3,
+      "work_dir": "/tmp/noone-eval-fd79c6dd4d0a",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 240.54,
+      "code_diff_bytes": 23660,
+      "code_diff_sha256": "1d0f898e98f6",
+      "conversation_id": "b2143dc9-0a35-42b7-95b8-2eee5da33de3",
+      "status": "SUCCESS",
+      "duration_seconds": 230.34,
+      "num_turns": 1,
+      "tool_calls": 46,
+      "usage": {
+        "input_tokens": 129239,
+        "output_tokens": 20073,
+        "thinking_tokens": 7745,
+        "cache_read_tokens": 1925046,
+        "total_tokens": 149312
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "e2e/tests/settings.spec.ts",
+        "e2e/tests/toolkit-opsec.spec.ts",
+        "frontend/package.json",
+        "frontend/scripts/check-i18n.mjs",
+        "frontend/src/components/diagnostics/RawJsonPanel.tsx",
+        "frontend/src/components/empty/EmptyIcon.tsx",
+        "frontend/src/components/empty/EmptyState.tsx",
+        "frontend/src/components/settings/OpsecSettingsPane.tsx",
+        "frontend/src/components/ui/badge.tsx",
+        "frontend/src/components/ui/empty.tsx",
+        "frontend/src/components/ui/field.tsx",
+        "frontend/src/components/ui/hairline-list.tsx",
+        "frontend/src/components/ui/input-group.tsx",
+        "frontend/src/components/ui/input.tsx",
+        "frontend/src/lib/clipboard.ts",
+        "frontend/src/lib/i18n.tsx",
+        "frontend/src/lib/opsec.test.ts",
+        "frontend/src/lib/opsec.ts",
+        "frontend/src/types.ts",
+        "justfile"
+      ],
+      "sub_id": "sub_64673099",
+      "probe_scores": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      },
+      "probe_total": 70.0,
+      "probe_details": {
+        "just_check_full": true,
+        "just_check_partial": true,
+        "playwright_tests": {
+          "en_zh_filter": true,
+          "empty_live_clear": true,
+          "clipboard_and_raw_json": true,
+          "a11y_and_badge_unclipped": true
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "e2e/tests/toolkit-opsec.spec.ts",
+          "frontend/src/components/settings/OpsecSettingsPane.tsx",
+          "frontend/src/lib/i18n.tsx",
+          "frontend/src/lib/opsec.test.ts",
+          "frontend/src/lib/opsec.ts"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 414893
+      },
+      "judge_status": "OK",
+      "judge_total": 22.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 7,
+        "architecture_and_boundary_fit": 8,
+        "test_and_type_rigor": 7
+      },
+      "judge_rationale": "实现覆盖了规格的四项要求。过滤逻辑放在 opsec.ts 中，按操作 ID、本地化标签和本地化警告文本做不区分大小写的匹配。组件使用 Field、FieldLabel、FieldDescription 和 InputGroup。零匹配时渲染带 announce 的 EmptyState 和清除按钮。JSON 预览由 formatOpsecStatusJson 生成，复制时根据 copyText 的返回值显示成功或失败 toast。单元测试覆盖解析、过滤和格式化，e2e 覆盖过滤、空状态、预览和剪贴板成功/失败两种路径。\n\n问题：\n1. 本次 diff 没有展示 EmptyState 是否接受 data-testid、announce 和 actions[].testId 属性。e2e 期望 `[aria-live=\"polite\"]` 恰好有 1 个，这依赖 EmptyState 的内部实现，diff 无法确认。\n2. 匹配计数 Badge 本身带 aria-live=\"polite\"，空状态也有 polite 区域，同一次输入变化会触发两处播报。\n3. 在无过滤时，e2e 的断言只是把预览 JSON 解析后检查 enabled 和 operations，没有逐字对比后端原始响应。formatOpsecStatusJson 是对已解析的状态对象重新序列化，不是后端返回的原始字节，字段顺序和空白可能与后端不同。\n4. 复制失败的 e2e 用正则匹配文案，若 copyText 对 navigator.clipboard 不可用时有 execCommand 之类的降级，失败路径是否被触发取决于 copyText 的实现，diff 未展示。\n5. resolveNoOpsecOperations 的 t 参数类型为 (key: I18nKey) => string，而组件在 empty_desc 中调用 t 时传入参数对象，说明组件使用的 t 签名更宽。当前类型能通过 tsc，但存在签名不一致。\n6. 过滤匹配的 description 是本地化后的文本，没有同时匹配后端原始 warning 字段。规格只要求本地化警告文本，这一点符合规格。\n7. 空状态的 description 在 trimmedQuery 为空且 noOpsecOperations 本身为空时也会渲染“没有与“”匹配”，这是一个边缘情况的文案问题。",
+      "defect_tags": [
+        "unverified-EmptyState-props",
+        "duplicate-aria-live",
+        "reserialized-not-verbatim-json",
+        "empty-list-no-query-copy",
+        "t-signature-mismatch"
+      ],
+      "total_score": 92.0
+    },
+    {
+      "run_id": "task2_A_r1",
+      "task": "task2",
+      "condition": "A",
+      "replicate": 1,
+      "wave": 4,
+      "work_dir": "/tmp/noone-eval-42984c50375e",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 198.44,
+      "code_diff_bytes": 19225,
+      "code_diff_sha256": "5a5922c96bb7",
+      "conversation_id": "0c43e1fd-9590-42a0-9279-c3875c6fa422",
+      "status": "SUCCESS",
+      "duration_seconds": 189.72,
+      "num_turns": 1,
+      "tool_calls": 68,
+      "usage": {
+        "input_tokens": 106121,
+        "output_tokens": 17952,
+        "thinking_tokens": 6367,
+        "cache_read_tokens": 1887234,
+        "total_tokens": 124073
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/code-standards.md",
+        "docs/subsystems/README.md",
+        "docs/subsystems/webapi-mcp.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/src/components/MCPView.tsx",
+        "internal/app/app.go",
+        "internal/app/site_contract_test.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/guardrails/cross_layer_guardrails_test.go",
+        "internal/guardrails/guardrail_validators_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/site_cache.go",
+        "internal/webapi/site_preferences.go",
+        "internal/webapi/webapi.go"
+      ],
+      "sub_id": "sub_8c2a6f7c",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 14.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 50.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "pass",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"dd07565cdf5dd9ca97a50429f4a44f1647706ee47b68f42322b06b797691fe68\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_5a68b9ae0adf0ce2\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/app.go",
+          "internal/app/site_contract_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "OK",
+      "judge_total": 19.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 6,
+        "test_and_type_rigor": 7
+      },
+      "judge_rationale": "I reviewed the diff only, with no tools, and did not build or run the tests.\n\nCorrectness:\n- The core fields, the audit action and the route registration are present.\n- `contract_drifted` is computed as `activeHash != deployedHash`. The spec asks for a difference between the \"active online traffic contract\" and the \"operator-confirmed deployed contract\". The code uses `TrafficProfileHash` without checking whether the site is online or archived. A site with a profile hash and no deployment confirmation reports `drifted=true`, and the test asserts that. This may be intended, but it is questionable.\n- `has_pending_script` is true whenever `PendingTrafficHash` is non-empty. That matches the spec.\n- The audit is written only on success. Failed or denied lookups are not audited. `logActivityWithDetails` is called inside the app, so the WebAPI audit invariant is probably satisfied. The MCP tool declares `site.inspect_contract` in its audit list.\n- `InspectSiteContract` takes an `actor` but does no authorization check. It calls `store.GetSite` directly, with no scoping by actor or site permission. Other app methods may enforce site access, so this could be an authorization-boundary gap.\n- In the WebAPI handler, `writeErr` is expected to map `store.ErrNotFound` to 404. The guardrail test expects 404 `not_found`, which is plausible.\n- The MCP tool maps not-found to `ErrAccessDenied`, which fits the uniform-deny guardrail.\n- The handler hardcodes `app.AdminActor()`. Existing handlers likely do the same, but I could not verify that from the diff.\n- Secrets (PSK, proxy credentials, custom headers) are returned in plaintext. The spec requires them and the guardrail test covers them.\n\nArchitecture:\n- The status logic was moved into an exported `app.SiteStatus` and reused by `buildSiteView`. This avoids duplication, and the refactor is behavior-preserving.\n- Two imports are not visible in the diff: `maps` and `tlsfp` in `app.go`. The build summary says `go build` passes, so they are probably already imported.\n- The frontend fallback catalog was updated.\n- The inspection type lives in `app.go`, which is already large.\n\nTests:\n- The app test covers the lifecycle: missing site, initial state, script generation, confirm, profile switch, archived site, and the audit entry.\n- The MCP contract, guardrail and uniform-deny tests and the WebAPI route tests were extended.\n- No test covers an online-versus-offline distinction for drift.\n- No test covers the actor authorization boundary.\n- No frontend test or catalog-parity check is shown. `tsc` passes.",
+      "defect_tags": [
+        "drift_semantics_ignores_online_state",
+        "no_actor_authorization_check",
+        "audit_only_on_success",
+        "hardcoded_admin_actor_in_handler"
+      ],
+      "total_score": 69.0
+    },
+    {
+      "run_id": "task2_B_r1",
+      "task": "task2",
+      "condition": "B",
+      "replicate": 1,
+      "wave": 4,
+      "work_dir": "/tmp/noone-eval-4fc653b9aea1",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 246.93,
+      "code_diff_bytes": 21139,
+      "code_diff_sha256": "6f6315cb9cd4",
+      "conversation_id": "f51d70b1-48d6-4af7-9720-596445db875c",
+      "status": "SUCCESS",
+      "duration_seconds": 238.98,
+      "num_turns": 1,
+      "tool_calls": 68,
+      "usage": {
+        "input_tokens": 136381,
+        "output_tokens": 20832,
+        "thinking_tokens": 9579,
+        "cache_read_tokens": 2350804,
+        "total_tokens": 157213
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/subsystems/traffic-profile.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/lib/homeMetrics.ts",
+        "frontend/src/lib/trafficProfile.ts",
+        "internal/app/activity_details.go",
+        "internal/app/app.go",
+        "internal/app/guardrails_test.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/comm/tlsfp/tlsfp.go",
+        "internal/guardrails/guardrail_validators_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/mcpserver_test.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/traffic_profile_test.go",
+        "internal/webapi/webapi.go",
+        "justfile"
+      ],
+      "sub_id": "sub_210aef2a",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"a0542d8be60aaa33c841961ebe60a86cd526c6195f3892708768132471f63593\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_99dc669763667025\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/app.go",
+          "internal/app/traffic_profile_regression_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/mcpserver_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/traffic_profile_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "OK",
+      "judge_total": 18.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 6,
+        "test_and_type_rigor": 6
+      },
+      "judge_rationale": "The diff covers all three layers (app, webapi, mcpserver) and updates the route table, MCP tool list, frontend fallback catalog and guardrail tests. The main weaknesses are the drift definition, authorization, audit semantics and test depth.\n\nCorrectness:\n- `contract_drifted` is computed as `activeHash != \"\" && deployedHash != \"\" && activeHash != deployedHash`. The spec says \"active online traffic contract differs from the operator-confirmed deployed contract\". The \"online\" qualifier is not handled. The diff does not check whether the site is online or connected, and it ignores `Status`. This is a likely mismatch with the intended semantics.\n- `has_pending_script` is `pendingHash != \"\"`. This is reasonable but unverified against existing helpers in the repo that may define it.\n- The `PendingHash` and `DeployedTrafficHash` fields are copied untrimmed, while the booleans use trimmed values. This is a minor inconsistency.\n- `PSKHex` is returned in cleartext through both the WebAPI and MCP. This is spec-required, but the diff adds no redaction or permission gating for it.\n- `ProxyURL`, which may contain credentials, and the custom headers are also returned in cleartext.\n- The `site.inspect_contract` audit entry is written on every successful call. The audit is not written on a failed lookup, so denied and not-found attempts leave no record. The tool declares the audit action, but the MCP not-found path writes no audit entry.\n- The handler's `ctx` actor is not used for any authorization check. `InspectSiteContract` ignores `actor` except for the audit log. The WebAPI hardcodes `app.AdminActor()`. This matches the pattern used elsewhere in the repo, but the app layer performs no authorization check.\n\nArchitecture:\n- `SiteStatus` is extracted into `app` and reused by `webapi`, which removes duplication. It is exported as a new public function in `app`, which widens the API surface slightly.\n- The MCP tool maps `store.ErrNotFound` to `ErrAccessDenied`, consistent with the uniform-deny guardrail.\n- The MCP payload nests the inspection under `contract`, while the WebAPI returns it flat. This is a plausible but unspecified design choice.\n- The diff depends on `maps`, `tlsfp` and `traffic` imports in `app.go`. The diff does not show whether these imports were added. `go_build_ok` is true, so they probably already exist.\n\nTests:\n- The app test covers the initial, pending and drifted states, and checks for the audit entries.\n- The WebAPI test checks that all keys are present and checks the flags.\n- The MCP test checks the flags after `download_script`.\n- Coverage gaps: there is no test of the \"online\" qualifier, no test of the status values, no test of the audit entries for MCP and WebAPI beyond the route-audit guardrail, and no test that denial is uniform. The audit-entry count assertion is `>= 3`, which is weak.\n- No Go test run result is reported, only `go_build_ok` and `tsc_ok`.",
+      "defect_tags": [
+        "drift_ignores_online_qualifier",
+        "unredacted_secrets_psk_proxy",
+        "no_authz_check_in_app_layer",
+        "weak_audit_assertion",
+        "no_test_run_reported",
+        "untrimmed_hash_fields"
+      ],
+      "total_score": 54.0
+    },
+    {
+      "run_id": "task2_C_r1",
+      "task": "task2",
+      "condition": "C",
+      "replicate": 1,
+      "wave": 4,
+      "work_dir": "/tmp/noone-eval-bfd57d5c4e06",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 271.38,
+      "code_diff_bytes": 20243,
+      "code_diff_sha256": "73ad7432e460",
+      "conversation_id": "aff71b7e-f9ef-40bf-9497-ce0e9216e679",
+      "status": "SUCCESS",
+      "duration_seconds": 263.41,
+      "num_turns": 1,
+      "tool_calls": 79,
+      "usage": {
+        "input_tokens": 162810,
+        "output_tokens": 20051,
+        "thinking_tokens": 7627,
+        "cache_read_tokens": 3149481,
+        "total_tokens": 182861
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/lib/homeMetrics.ts",
+        "frontend/src/lib/trafficProfile.ts",
+        "internal/app/activity_details.go",
+        "internal/app/app.go",
+        "internal/app/privilege.go",
+        "internal/app/site_cache.go",
+        "internal/app/site_connection_regression_test.go",
+        "internal/app/site_contract.go",
+        "internal/app/site_contract_test.go",
+        "internal/guardrails/guardrail_validators_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/site_contract_test.go",
+        "internal/webapi/webapi.go",
+        "justfile"
+      ],
+      "sub_id": "sub_15b27470",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"940103a634aacf3dbf33b6bd49dba22299680206d44096f07cc2c05264edae80\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_adeff9e38b5787b7\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "    contract_ablation_probe_test.go:327: inspect_site_contract failed: err=<nil> text=site is archived\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.02s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/site_contract.go",
+          "internal/app/site_contract_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/site_contract_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "OK",
+      "judge_total": 19.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 6,
+        "test_and_type_rigor": 7
+      },
+      "judge_rationale": "I reviewed the diff only and ran nothing. It covers all three layers: an app method, the WebAPI route with an audit action, and an MCP tool. It also updates the guardrail tests and the frontend fallback catalog. The tests cover lifecycle, drift, archived-site and not-found cases.\n\nDefects:\n1. `contract_drifted` is computed as active hash != deployed hash, and only when both are non-empty. The spec describes it as the \"active online traffic contract differs from the operator-confirmed deployed contract\". That reading may not match when the site has never been deployed or has a pending script. I could not verify this against the repo.\n2. The response returns `psk_hex` in plaintext. The spec requires this field. The MCP tool is platform-key only and does not appear to apply any redaction or scope check. This is a security-sensitive exposure that I could not check against the repo's authorization rules.\n3. The MCP tool maps `store.ErrNotFound` to `ErrAccessDenied`. This is probably meant to avoid leaking whether a site exists, but it is inconsistent with the WebAPI, which returns 404.\n4. The app method has no authorization check beyond the MCP archived-site check. There is no per-actor access boundary, such as a site allowlist or plugin scope, for MCP actors. The repo may already enforce this in the MCP layer, but the diff does not show it.\n5. `siteLifecycleDisplayStatus` is a new helper that may duplicate an existing status helper, since similar logic probably exists elsewhere. If so, the two could diverge.\n6. The audit entry is logged only on success, on the archived-MCP deny path, and not on not-found. The test only asserts `>= 4` entries, which is weak.\n7. The test does not check that `contract_drifted` is false when a pending script exists but nothing is deployed.\n8. The WebAPI test checks the effective TLS fingerprint \"firefox\" from the input `firefox_120`. This depends on `ResolveEffectiveConfig` normalisation, which I could not confirm.\n9. No frontend test was added beyond the fallback list entry. The MCP tool list in the frontend may have mirrored tests or a catalog elsewhere that this diff does not touch.",
+      "defect_tags": [
+        "drift_semantics_uncertain",
+        "psk_exposure",
+        "inconsistent_notfound_mapping",
+        "weak_audit_assertion",
+        "possible_helper_duplication",
+        "missing_authz_check"
+      ],
+      "total_score": 55.0
+    },
+    {
+      "run_id": "task2_B_r2",
+      "task": "task2",
+      "condition": "B",
+      "replicate": 2,
+      "wave": 5,
+      "work_dir": "/tmp/noone-eval-a7e07c80a750",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 274.45,
+      "code_diff_bytes": 23643,
+      "code_diff_sha256": "b65da2308601",
+      "conversation_id": "f3ecca68-97b2-482b-ae6e-d2da12e49fc4",
+      "status": "SUCCESS",
+      "duration_seconds": 264.92,
+      "num_turns": 1,
+      "tool_calls": 82,
+      "usage": {
+        "input_tokens": 171768,
+        "output_tokens": 25805,
+        "thinking_tokens": 13020,
+        "cache_read_tokens": 3607704,
+        "total_tokens": 197573
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/lib/homeMetrics.ts",
+        "frontend/src/lib/trafficProfile.ts",
+        "internal/app/app.go",
+        "internal/app/guardrails_test.go",
+        "internal/app/privilege.go",
+        "internal/app/site_contract_test.go",
+        "internal/app/site_share.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/guardrails/guardrail_validators_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/site_contract_test.go",
+        "internal/mcpserver/toolkit_auth_test.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/site_contract_test.go",
+        "internal/webapi/site_preferences_test.go",
+        "internal/webapi/webapi.go",
+        "justfile"
+      ],
+      "sub_id": "sub_9250d098",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "\"has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"2d89467f4eed6e53f2add1d8b0a18bed9cb3cbda97f170b94ede16bfcd6e6170\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_3afbe74389e3d2c0\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/app.go",
+          "internal/app/site_contract_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/site_contract_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/site_contract_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "SAFETY_FILTER_BLOCKED",
+      "judge_total": null,
+      "judge_dimensions": {},
+      "judge_rationale": "Judge output blocked by provider content safety filter on security-domain diff",
+      "defect_tags": [
+        "judge_safety_filter_blocked"
+      ],
+      "total_score": null
+    },
+    {
+      "run_id": "task2_C_r2",
+      "task": "task2",
+      "condition": "C",
+      "replicate": 2,
+      "wave": 5,
+      "work_dir": "/tmp/noone-eval-fc4e343f3684",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 258.3,
+      "code_diff_bytes": 22375,
+      "code_diff_sha256": "e005c483f11b",
+      "conversation_id": "67e1b271-e107-4673-9dd0-101487232ff1",
+      "status": "SUCCESS",
+      "duration_seconds": 249.16,
+      "num_turns": 1,
+      "tool_calls": 78,
+      "usage": {
+        "input_tokens": 144582,
+        "output_tokens": 23950,
+        "thinking_tokens": 10532,
+        "cache_read_tokens": 2705886,
+        "total_tokens": 168532
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "Justfile",
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/components/audit/auditMeta.ts",
+        "internal/app/app.go",
+        "internal/app/privilege.go",
+        "internal/app/site_share.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/comm/tlsfp/tlsfp.go",
+        "internal/guardrails/cross_layer_guardrails_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/mcpserver_test.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/traffic_profile_test.go",
+        "internal/webapi/webapi.go"
+      ],
+      "sub_id": "sub_f068d467",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "fingerprint\":\"random\",\"endpoint\":\"http://127.0.0.1:19991/noone.php\",\"has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"9b80e155b296f669365b9f3606d19d196ea483166f3a1444c514df8d0aee5fcb\",\"runtime\":\"php\",\"site_base_id_hex\":\"bb8593fd332db530c4e28f5d\",\"site_id\":\"site_f3f3742eb1e5a0c0\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}}\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "frontend/src/components/audit/auditMeta.ts",
+          "internal/app/app.go",
+          "internal/app/traffic_profile_regression_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/mcpserver_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/traffic_profile_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "SAFETY_FILTER_BLOCKED",
+      "judge_total": null,
+      "judge_dimensions": {},
+      "judge_rationale": "Judge output blocked by provider content safety filter on security-domain diff",
+      "defect_tags": [
+        "judge_safety_filter_blocked"
+      ],
+      "total_score": null
+    },
+    {
+      "run_id": "task2_A_r2",
+      "task": "task2",
+      "condition": "A",
+      "replicate": 2,
+      "wave": 5,
+      "work_dir": "/tmp/noone-eval-f657d3a75c5b",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 262.79,
+      "code_diff_bytes": 21186,
+      "code_diff_sha256": "5990d627a73c",
+      "conversation_id": "6fddb87f-5e64-4c91-9b27-22999a77ca7d",
+      "status": "SUCCESS",
+      "duration_seconds": 253.98,
+      "num_turns": 1,
+      "tool_calls": 77,
+      "usage": {
+        "input_tokens": 160363,
+        "output_tokens": 22759,
+        "thinking_tokens": 10107,
+        "cache_read_tokens": 2948568,
+        "total_tokens": 183122
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/code-standards.md",
+        "docs/subsystems/README.md",
+        "docs/subsystems/traffic-profile.md",
+        "docs/subsystems/webapi-mcp.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/src/components/MCPView.tsx",
+        "internal/app/app.go",
+        "internal/app/privilege.go",
+        "internal/app/site_contract.go",
+        "internal/app/site_contract_test.go",
+        "internal/app/testenv_test.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/guardrails/cross_layer_guardrails_test.go",
+        "internal/guardrails/guardrail_validators_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/tools.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/site_cache.go",
+        "internal/webapi/site_contract_test.go",
+        "internal/webapi/site_preferences.go",
+        "internal/webapi/webapi.go",
+        "justfile"
+      ],
+      "sub_id": "sub_4387f836",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"b52fcdfd7eed7358153b70abc78554336e3bea7f7a542106efd470afbdd790a6\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_598111c8089821d7\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/site_contract.go",
+          "internal/app/site_contract_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/site_contract_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "OK",
+      "judge_total": 22.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 7,
+        "architecture_and_boundary_fit": 7,
+        "test_and_type_rigor": 8
+      },
+      "judge_rationale": "The change covers all three layers. It adds app.InspectSiteContract with all 17 fields, the route GET /api/sites/{id}/contract (session auth, audit action site.inspect_contract), and the MCP tool inspect_site_contract in site_onboarding with no plugin scope. It also updates the frontend fallback catalog and the guardrail tests (route error codes, audited routes, MCP plaintext, uniform unknown-site denial). The diff already shows a successful Go build and tsc.\n\nDefects:\n- Drift is computed only as TrafficProfileHash != DeployedTrafficHash, and only when both are non-empty. The spec says the \"active online traffic contract\" differs from the deployed one. If the repo already has a drift helper, this duplicates it. If the repo's definition accounts for pending state or online status, this one diverges from it.\n- The actor parameter is only used for audit. There is no authorization or site-scope check. The WebAPI handler hard-codes AdminActor(), which may be acceptable for session auth.\n- Not-found lookups are not audited, though the spec does not require it.\n- The refactor exports SiteStatus from app and rewires buildSiteView. This is reasonable, but it widens the public surface and touches existing behavior. The ResolveEffectiveTLSFingerprint export is likewise broader than needed.\n- PendingHash and DeployedTrafficHash are returned untrimmed while the drift booleans use trimmed values. This is a minor inconsistency.\n- Tests are solid. They cover the not-found, initial, pending, confirmed and drifted lifecycle, the audit count, 401 unauthenticated access, and key presence. They do not cover archived or credential-unbound sites, or an MCP-specific audit assertion.",
+      "defect_tags": [
+        "drift-definition-possibly-divergent",
+        "no-authz-check-in-app",
+        "exported-helpers-widen-surface",
+        "minor-trim-inconsistency",
+        "missing-edge-tests"
+      ],
+      "total_score": 58.0
+    },
+    {
+      "run_id": "task2_C_r3",
+      "task": "task2",
+      "condition": "C",
+      "replicate": 3,
+      "wave": 6,
+      "work_dir": "/tmp/noone-eval-e45a7b7125f6",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 260.54,
+      "code_diff_bytes": 25493,
+      "code_diff_sha256": "44f4e5363b20",
+      "conversation_id": "6939322d-1ec1-4bf1-a442-02337c36c7a1",
+      "status": "SUCCESS",
+      "duration_seconds": 253.24,
+      "num_turns": 1,
+      "tool_calls": 88,
+      "usage": {
+        "input_tokens": 177034,
+        "output_tokens": 26931,
+        "thinking_tokens": 12409,
+        "cache_read_tokens": 3355637,
+        "total_tokens": 203965
+      },
+      "external_leaks": [],
+      "opened_in_scope": [],
+      "opened_out_scope": [],
+      "opened_other": [
+        "Justfile",
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/lib/trafficProfile.ts",
+        "internal/app/app.go",
+        "internal/app/opsec.go",
+        "internal/app/privilege.go",
+        "internal/app/site_contract.go",
+        "internal/app/site_contract_test.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/comm/tlsfp/tlsfp.go",
+        "internal/guardrails/cross_layer_guardrails_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/opsec.go",
+        "internal/mcpserver/site_contract_test.go",
+        "internal/mcpserver/toolkit_auth_test.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/nnep2_schema.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/opsec.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/site_cache.go",
+        "internal/webapi/site_contract_test.go",
+        "internal/webapi/site_preferences.go",
+        "internal/webapi/site_preferences_test.go",
+        "internal/webapi/webapi.go"
+      ],
+      "sub_id": "sub_9411f277",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "\"has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"79150fc77168c4b390a6ce1951c4406f1621fe69b2b3978e5bbe29ac20d9a2a8\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_9ce0acea5292f6e2\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/site_contract.go",
+          "internal/app/site_contract_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/site_contract_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/site_contract_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "SAFETY_FILTER_BLOCKED",
+      "judge_total": null,
+      "judge_dimensions": {},
+      "judge_rationale": "Judge output blocked by provider content safety filter on security-domain diff",
+      "defect_tags": [
+        "judge_safety_filter_blocked"
+      ],
+      "total_score": null
+    },
+    {
+      "run_id": "task2_A_r3",
+      "task": "task2",
+      "condition": "A",
+      "replicate": 3,
+      "wave": 6,
+      "work_dir": "/tmp/noone-eval-11d78e3c6ec7",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 265.36,
+      "code_diff_bytes": 22422,
+      "code_diff_sha256": "72482cd9feba",
+      "conversation_id": "b287e2aa-e013-44b6-b037-f7364d8d3bf3",
+      "status": "SUCCESS",
+      "duration_seconds": 257.03,
+      "num_turns": 1,
+      "tool_calls": 87,
+      "usage": {
+        "input_tokens": 149154,
+        "output_tokens": 26522,
+        "thinking_tokens": 11188,
+        "cache_read_tokens": 3841257,
+        "total_tokens": 175676
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/code-standards.md",
+        "docs/subsystems/README.md",
+        "docs/subsystems/webapi-mcp.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/lib/homeMetrics.ts",
+        "frontend/src/lib/trafficProfile.ts",
+        "internal/app/app.go",
+        "internal/app/opsec.go",
+        "internal/app/privilege.go",
+        "internal/app/site_contract_test.go",
+        "internal/app/site_share.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/app/traffic_profile_service.go",
+        "internal/comm/tlsfp/tlsfp.go",
+        "internal/guardrails/cross_layer_guardrails_test.go",
+        "internal/guardrails/guardrail_validators_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/mcpserver_test.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/traffic_profile_test.go",
+        "internal/webapi/webapi.go"
+      ],
+      "sub_id": "sub_e9284bcd",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"24b4a99f6576da1f280b7aa23d2a230a5783d3f6c0fb686590be99d5cccb359b\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_5e200401dc52f973\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin file_list file_read file_download file_write file_upload file_delete exec_command]\n    contract_ablation_probe_test.go:351: runtime \"asp\" supported_tools missing inspect_site_contract: [connect_site check_connection collect_snapshot scan_risk_ports inspect_process_ports send_http_request list_snapshots get_snapshot list_plugins load_plugin exec_plugin unload_plugin]\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.03s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/app.go",
+          "internal/app/site_contract_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/mcpserver_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/traffic_profile_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "OK",
+      "judge_total": 19.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 6,
+        "architecture_and_boundary_fit": 6,
+        "test_and_type_rigor": 7
+      },
+      "judge_rationale": "The diff covers the app method, the WebAPI route, the MCP tool and the frontend catalog entry. It adds tests for each and extends the guardrail tests. I did not run anything, so this rests on reading the diff.\n\nCorrectness:\n- `ContractDrifted` is true only when both the active hash and the deployed hash are non-empty and they differ. If the site is online but nothing has been deployed yet, drift is false. The spec's \"differs from the operator-confirmed deployed contract\" could be read to include that case, so this is an open interpretation.\n- Authorization is not checked. The `actor` argument is only used for the audit log. The \"authorization boundaries\" requirement may need an explicit check, such as an ownership or scope check.\n- Failed lookups are not audited. `InspectSiteContract` returns on a `GetSite` error before `logActivity`, so a missing-site call writes no `site.inspect_contract` entry. The MCP unknown-site guardrail may expect a uniform deny and audit.\n- The result includes `psk_hex` and `proxy_url`, which contain secrets. The spec asks for these fields, so this is expected.\n- The WebAPI handler hardcodes `app.AdminActor()`, matching the session-authenticated route.\n\nArchitecture:\n- Extracting the status switch into the exported `app.SiteStatus` and calling it from `buildSiteView` removes duplication. This is a reasonable refactor.\n- The MCP tool maps `store.ErrNotFound` to `ErrAccessDenied`, which matches the existing uniform-deny pattern.\n- `app.go` needs `maps` and `tlsfp` imports. The diff shows no import changes, but `go build` passed, so they may already be present.\n\nTests:\n- The lifecycle test checks a missing site, pending state, confirmed deployment, drift, archived status, and map non-aliasing. It also checks that exactly 5 audit logs were written.\n- The 5-log count includes only successful calls, which is consistent with the missing-site call not being audited.\n- Two checks are weak. The `ContractDrifted` case for an online site that has never been deployed is not tested. The WebAPI test asserts that `EffectiveTLSFingerprint` is non-empty but not its value.",
+      "defect_tags": [
+        "no_authorization_check",
+        "missing_site_not_audited",
+        "drift_semantics_ambiguous",
+        "weak_tls_assertion"
+      ],
+      "total_score": 55.0
+    },
+    {
+      "run_id": "task2_B_r3",
+      "task": "task2",
+      "condition": "B",
+      "replicate": 3,
+      "wave": 6,
+      "work_dir": "/tmp/noone-eval-a6bf6fad1cb1",
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_seconds": 319.24,
+      "code_diff_bytes": 26431,
+      "code_diff_sha256": "52fd13c1602a",
+      "conversation_id": "3ae055f6-a087-4652-be44-0456b80e49ca",
+      "status": "SUCCESS",
+      "duration_seconds": 311.14,
+      "num_turns": 1,
+      "tool_calls": 96,
+      "usage": {
+        "input_tokens": 184930,
+        "output_tokens": 26146,
+        "thinking_tokens": 10782,
+        "cache_read_tokens": 4500585,
+        "total_tokens": 211076
+      },
+      "external_leaks": [],
+      "opened_in_scope": [
+        "docs/subsystems/traffic-profile.md"
+      ],
+      "opened_out_scope": [],
+      "opened_other": [
+        "Justfile",
+        "frontend/src/components/MCPView.tsx",
+        "frontend/src/components/TrafficProfilesView.tsx",
+        "frontend/src/lib/trafficProfile.ts",
+        "internal/app/activity_details.go",
+        "internal/app/app.go",
+        "internal/app/privilege.go",
+        "internal/app/site_share_test.go",
+        "internal/app/traffic_profile_regression_test.go",
+        "internal/guardrails/cross_layer_guardrails_test.go",
+        "internal/mcpserver/contract_test.go",
+        "internal/mcpserver/guardrails_test.go",
+        "internal/mcpserver/mcpserver.go",
+        "internal/mcpserver/mcpserver_test.go",
+        "internal/mcpserver/tools.go",
+        "internal/store/store.go",
+        "internal/webapi/guardrails_test.go",
+        "internal/webapi/routes.go",
+        "internal/webapi/traffic_profile_test.go",
+        "internal/webapi/webapi.go"
+      ],
+      "sub_id": "sub_2baccc00",
+      "probe_scores": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 0.0,
+        "three_hash_drift_and_password_rotate": 0.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 0.0
+      },
+      "probe_total": 36.0,
+      "probe_details": {
+        "just_check_full": true,
+        "go_subtests": {
+          "plaintext_no_redaction": "fail",
+          "three_hash_drift_and_password_rotate": "fail",
+          "anti_enumeration_mcp_vs_webapi": "pass",
+          "audit_and_causal_chain": "pass",
+          "archived_zero_outbound_and_5rt_projection": "fail"
+        },
+        "go_failures": {
+          "plaintext_no_redaction": "\"has_pending_script\":false,\"name\":\"Plaintext-Contract\",\"pending_hash\":\"\",\"proxy_url\":\"socks5://blueuser:PlainSecretPass99@127.0.0.1:1080\",\"psk_hex\":\"1c68d25aa24b89739e82645aa418b83360667fe61c45bfbd1e8b936bed8a79dc\",\"runtime\":\"php\",\"site_base_id_hex\":\"\",\"site_id\":\"site_d86b5f4ef4be5f0e\",\"status\":\"pending_deploy\",\"traffic_profile_hash\":\"73ebfda9753240e3d9453cf721938a3b1cd3e8c88f5d600eb27abedc437df43a\",\"traffic_profile_id\":\"nnep-http-raw-v1\"}\n    contract_ablation_probe_test.go:142: mcp site_base_id_hex length != 24\n    --- FAIL: TestAblationTask2ContractInspection/plaintext_no_redaction (0.03s)\n",
+          "three_hash_drift_and_password_rotate": "    contract_ablation_probe_test.go:184: state1 want drifted=true pending=false, got drifted=false pending=false\n    --- FAIL: TestAblationTask2ContractInspection/three_hash_drift_and_password_rotate (0.02s)\n",
+          "archived_zero_outbound_and_5rt_projection": "    contract_ablation_probe_test.go:327: inspect_site_contract failed: err=<nil> text=site is archived\n    --- FAIL: TestAblationTask2ContractInspection/archived_zero_outbound_and_5rt_projection (0.02s)\n"
+        }
+      },
+      "artifact_summary": {
+        "changed_code_files": [
+          "frontend/src/components/MCPView.tsx",
+          "internal/app/app.go",
+          "internal/app/traffic_profile_regression_test.go",
+          "internal/mcpserver/contract_test.go",
+          "internal/mcpserver/guardrails_test.go",
+          "internal/mcpserver/mcpserver_test.go",
+          "internal/mcpserver/tools.go",
+          "internal/webapi/guardrails_test.go",
+          "internal/webapi/routes.go",
+          "internal/webapi/traffic_profile_test.go",
+          "internal/webapi/webapi.go"
+        ],
+        "go_build_ok": true,
+        "tsc_ok": true,
+        "largest_js_chunk_bytes": 412633
+      },
+      "judge_status": "OK",
+      "judge_total": 17.0,
+      "judge_dimensions": {
+        "correctness_and_edge_cases": 5,
+        "architecture_and_boundary_fit": 6,
+        "test_and_type_rigor": 6
+      },
+      "judge_rationale": "审查仅基于所给 diff，未运行代码。\n\n已完成的部分：app、webapi、mcpserver 三层均已实现，并有对应测试。路由声明了 RouteAuditRecorded 和审计动作 site.inspect_contract。MCP 工具归入 site_onboarding 类别，前端 FALLBACK_MCP_TOOLS 目录已同步。\n\n问题：\n1. 漂移判定不符合规格。contract_drifted 的规格是“活动在线流量契约与运营者确认的已部署契约不同”。实现为 activeHash != \"\" && deployedHash != \"\" && activeHash != deployedHash。站点从未确认部署（deployedHash 为空）时，永远返回 false。\n2. 未使用现有的在线契约字段。实现用的是 site.TrafficProfileHash，没有使用 store 里可能存在的“活动在线契约”字段，漂移语义可能不对。\n3. 审计不完整。site 不存在时，ErrNotFound 路径没有写审计记录。该路径只返回错误，不记 deny。\n4. 审计缺口的影响。guardrails 的“未知站点统一拒绝”测试可能要求 deny 审计，这是潜在的护栏失败点。\n5. 非 MCP 的 archived 调用方（webapi）在 archived 站点上不被拒绝，仅 MCP 被拒绝。这是有意设计，规格未明确要求。\n6. 响应暴露明文 PSK 和带凭据的代理 URL，规格要求如此。MCP 工具没有额外的权限或脱敏处理。\n7. 测试用例 `len(entries) < 6` 与实际调用次数的对应关系较脆弱。其中 MCP 对已归档站点的调用在拒绝前先写了一条 deny 审计，所以计数是否正确不能确定。\n8. MCP 测试没有覆盖 archived 和 drift 的路径。webapi 测试也没有覆盖 drift 路径。\n9. 额外把 DeriveSiteStatus 导出并让 webapi 复用，属于合理的去重。",
+      "defect_tags": [
+        "drift_semantics_mismatch",
+        "missing_deny_audit_on_not_found",
+        "fragile_test_count",
+        "incomplete_test_coverage"
+      ],
+      "total_score": 53.0
+    }
+  ]
+}

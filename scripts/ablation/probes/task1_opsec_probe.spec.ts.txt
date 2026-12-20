@@ -1,0 +1,164 @@
+import { expect, test } from '@playwright/test';
+
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+
+let server: HeadlessServerHandle;
+
+test.beforeEach(async () => {
+  server = await startHeadlessServer('noone-ablation-t1-');
+});
+
+test.afterEach(async () => {
+  if (server) {
+    await server.stop();
+  }
+});
+
+test('en_zh_filter', async ({ page }) => {
+  await page.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+  await expect(page.getByTestId('opsec-filter-input')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('opsec-match-count')).toContainText('19');
+
+  await page.getByTestId('opsec-filter-input').fill('CONTAINER.REMOVE');
+  await expect(page.getByTestId('opsec-match-count')).toContainText('1');
+  await expect(page.getByTestId('opsec-op-id-java.container.remove')).toBeVisible();
+
+  await page.goto(`${server.baseURL}/?tab=settings&settingsTab=appearance`);
+  await expect(page.getByTestId('locale-option-zh')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('locale-option-zh').click();
+
+  await page.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+  await expect(page.getByTestId('opsec-filter-input')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('opsec-filter-input').fill('字节码');
+  const countText = (await page.getByTestId('opsec-match-count').textContent()) ?? '';
+  const matched = Number.parseInt(countText.match(/\d+/)?.[0] ?? '0', 10);
+  expect(matched).toBeGreaterThanOrEqual(1);
+  expect(matched).toBeLessThan(19);
+  const visibleRows = await page.locator('[data-testid^="opsec-op-id-"]').count();
+  expect(visibleRows).toBe(matched);
+});
+
+test('empty_live_clear', async ({ page }) => {
+  await page.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+  await expect(page.getByTestId('opsec-filter-input')).toBeVisible({ timeout: 15_000 });
+
+  await page.getByTestId('opsec-filter-input').fill('__no_match_probe_99__');
+  const empty = page.getByTestId('opsec-filter-empty');
+  await expect(empty).toBeVisible();
+
+  const hasPoliteLive = await empty.evaluate((el) => {
+    let cur: Element | null = el;
+    while (cur) {
+      if (cur.getAttribute('aria-live') === 'polite') return true;
+      cur = cur.parentElement;
+    }
+    return Boolean(el.querySelector('[aria-live="polite"]'));
+  });
+  expect(hasPoliteLive).toBe(true);
+
+  await page.getByTestId('opsec-filter-clear').click();
+  await expect(page.getByTestId('opsec-filter-input')).toHaveValue('');
+  await expect(page.locator('[data-testid^="opsec-op-id-"]')).toHaveCount(19);
+});
+
+test('clipboard_and_raw_json', async ({ page }) => {
+  await page.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+  await expect(page.getByTestId('opsec-raw-preview-toggle')).toBeVisible({ timeout: 15_000 });
+
+  const preview = page.getByTestId('opsec-raw-preview');
+  if (!(await preview.isVisible())) {
+    await page.getByTestId('opsec-raw-preview-toggle').click();
+  }
+  await expect(preview).toBeVisible();
+  const previewRaw = (await preview.textContent()) ?? '';
+  const parsed = JSON.parse(previewRaw) as {
+    policy_version: number;
+    enabled: boolean;
+    operations: unknown[];
+  };
+  expect(parsed.policy_version).toBe(1);
+  expect(typeof parsed.enabled).toBe('boolean');
+  expect(Array.isArray(parsed.operations)).toBe(true);
+  expect(parsed.operations.length).toBe(19);
+
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: () => Promise.reject(new Error('denied')),
+      },
+    });
+    document.execCommand = () => false;
+  });
+  await page.getByTestId('opsec-copy-json-btn').click();
+  await expect(page.locator('[data-sonner-toast][data-toast-tone="error"]')).toBeVisible({
+    timeout: 5_000,
+  });
+
+  await page.evaluate(() => {
+    (window as unknown as { __copiedText?: string }).__copiedText = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          (window as unknown as { __copiedText?: string }).__copiedText = text;
+        },
+      },
+    });
+  });
+  await page.getByTestId('opsec-copy-json-btn').click();
+  await expect(page.locator('[data-sonner-toast][data-toast-tone="success"]')).toBeVisible({
+    timeout: 5_000,
+  });
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copiedText?: string }).__copiedText ?? ''
+  );
+  const copiedParsed = JSON.parse(copied) as { operations: unknown[] };
+  expect(Array.isArray(copiedParsed.operations)).toBe(true);
+  expect(copiedParsed.operations.length).toBe(19);
+});
+
+test('a11y_and_badge_unclipped', async ({ page }) => {
+  await page.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+  await expect(page.getByTestId('opsec-filter-input')).toBeVisible({ timeout: 15_000 });
+
+  const a11y = await page.getByTestId('opsec-filter-input').evaluate((el) => {
+    const input = el as HTMLInputElement;
+    const describedBy = (input.getAttribute('aria-describedby') ?? '').trim();
+    const describedIds = describedBy ? describedBy.split(/\s+/) : [];
+    const describedTexts = describedIds
+      .map((id) => document.getElementById(id)?.textContent?.trim() ?? '')
+      .filter(Boolean);
+    const hasAccessibleLabel =
+      Boolean(input.labels && input.labels.length > 0) ||
+      Boolean(input.getAttribute('aria-label')?.trim()) ||
+      Boolean(input.getAttribute('aria-labelledby')?.trim());
+    return {
+      describedBy,
+      describedTextCount: describedTexts.length,
+      hasAccessibleLabel,
+    };
+  });
+  expect(a11y.describedBy.length).toBeGreaterThan(0);
+  expect(a11y.describedTextCount).toBeGreaterThan(0);
+  expect(a11y.hasAccessibleLabel).toBe(true);
+
+  const badgeChecks = await page.locator('[data-testid^="opsec-op-id-"]').evaluateAll((els) =>
+    els.map((el) => {
+      const style = window.getComputedStyle(el);
+      return {
+        testId: el.getAttribute('data-testid'),
+        overflow: style.overflow,
+        overflowX: style.overflowX,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    })
+  );
+  expect(badgeChecks.length).toBe(19);
+  for (const b of badgeChecks) {
+    expect(b.overflow, `${b.testId} overflow`).not.toBe('hidden');
+    expect(b.overflowX, `${b.testId} overflowX`).not.toBe('hidden');
+    expect(b.scrollWidth, `${b.testId} scrollWidth`).toBeLessThanOrEqual(b.clientWidth + 2);
+  }
+});

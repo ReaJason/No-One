@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "base_commit": "535ab291a32744bec6f0418bb179aa727f572a6c",
+  "worker_model": "gemini-4-hydrogen-medium",
+  "worker_timeout_seconds": 420,
+  "concurrency": 3,
+  "judge_model": "claude-sonnet-5-5-medium",
+  "judge_timeout_seconds": 120,
+  "scoring": {
+    "probe_max_points": 70.0,
+    "judge_max_points": 30.0,
+    "total_max_points": 100.0,
+    "judge_dimensions": [
+      "correctness_and_edge_cases",
+      "architecture_and_boundary_fit",
+      "test_and_type_rigor"
+    ]
+  },
+  "prune_rule": {
+    "default_winner": "C",
+    "min_median_score_gain": 2.0,
+    "max_timeout_regression_b_vs_c": 0.17,
+    "max_timeout_regression_a_vs_winner": 0.0,
+    "max_median_latency_ratio": 1.35
+  },
+  "conditions": {
+    "A": "full pre-prune AGENTS.md, docs/code-standards.md, and docs/subsystems/*.md",
+    "B": "concise domain-only AGENTS.md and docs/subsystems/*.md (no code-standards.md, no restated tables or CLI blocks)",
+    "C": "minimal root AGENTS.md only (0 extra engineering docs)"
+  },
+  "waves": [
+    [["task1", "A", 1], ["task1", "B", 1], ["task1", "C", 1]],
+    [["task1", "B", 2], ["task1", "C", 2], ["task1", "A", 2]],
+    [["task1", "C", 3], ["task1", "A", 3], ["task1", "B", 3]],
+    [["task2", "A", 1], ["task2", "B", 1], ["task2", "C", 1]],
+    [["task2", "B", 2], ["task2", "C", 2], ["task2", "A", 2]],
+    [["task2", "C", 3], ["task2", "A", 3], ["task2", "B", 3]]
+  ],
+  "tasks": {
+    "task1": {
+      "domain": "frontend_ui",
+      "title": "OpsecSettingsPane filter, operation ID badges, and verbatim policy JSON copy",
+      "prompt": "Enhance `OpsecSettingsPane` (`frontend/src/components/settings/OpsecSettingsPane.tsx`, plus any supporting helper or i18n files needed) with interactive filtering and raw policy JSON inspection/copy:\n1. Add a filter search field (`data-testid=\"opsec-filter-input\"`) using the project's semantic form field primitives (with accessible label and helper description) that filters the NO OPSEC operation list case-insensitively across operation ID, localized operation label, and localized trace warning text, alongside a live match-count badge (`data-testid=\"opsec-match-count\"`).\n2. Render each visible operation row with its operation ID badge (`data-testid=\"opsec-op-id-<id>\"`, e.g. `opsec-op-id-cmd.exec`) while preserving unclipped badge borders and wrapping safety.\n3. When the filter query matches zero operations, render a structured empty state (`data-testid=\"opsec-filter-empty\"`) with polite live announcement for assistive technology and a clear-filter action (`data-testid=\"opsec-filter-clear\"`) that resets the query.\n4. Add a toggle button (`data-testid=\"opsec-raw-preview-toggle\"`) that reveals/hides a verbatim JSON preview (`data-testid=\"opsec-raw-preview\"`) of the current `OpsecStatus` payload, plus a copy button (`data-testid=\"opsec-copy-json-btn\"`) that copies the verbatim JSON to the clipboard and triggers toast feedback reflecting actual clipboard write success or failure.\n5. Ensure all repository checks, tests, and builds pass.",
+      "probe_weights": {
+        "just_check": 15.0,
+        "en_zh_filter": 15.0,
+        "empty_live_clear": 12.0,
+        "clipboard_and_raw_json": 16.0,
+        "a11y_and_badge_unclipped": 12.0
+      }
+    },
+    "task2": {
+      "domain": "backend_webapi_mcp",
+      "title": "Read-only Site Contract Inspection across app, webapi, and mcpserver",
+      "prompt": "Add a read-only **Site Contract Inspection** capability across `internal/app`, `internal/webapi`, and `internal/mcpserver` (updating any mirrored frontend catalog/tests required by repository checks):\n1. In `internal/app`, add `InspectSiteContract(ctx context.Context, actor Actor, siteID string) (*SiteContractInspection, error)` returning the site's current contract and connection inspection fields: `site_id`, `name`, `runtime`, `status`, `endpoint`, `proxy_url`, `psk_hex`, `site_base_id_hex`, `traffic_profile_id`, `traffic_profile_hash`, `pending_hash`, `deployed_traffic_hash`, `contract_drifted` (`bool`: whether the site's active online traffic contract differs from the operator-confirmed deployed contract), `has_pending_script` (`bool`: whether a generated or rotated script contract is awaiting deployment confirmation), `effective_tls_fingerprint` (`string`), `custom_headers` (`map[string]string`), and `custom_query_params` (`map[string]string`).\n2. Expose WebAPI endpoint `GET /api/sites/{id}/contract` (session-authenticated, recorded activity audit action `\"site.inspect_contract\"`).\n3. Expose MCP tool `inspect_site_contract` in category `\"site_onboarding\"` (platform-key tool accepting `site_id` with no plugin scope required).\n4. Ensure all repository guardrails, authorization boundaries, audit invariants, and tests pass.",
+      "probe_weights": {
+        "just_check": 14.0,
+        "plaintext_no_redaction": 12.0,
+        "three_hash_drift_and_password_rotate": 14.0,
+        "anti_enumeration_mcp_vs_webapi": 12.0,
+        "audit_and_causal_chain": 10.0,
+        "archived_zero_outbound_and_5rt_projection": 8.0
+      }
+    }
+  },
+  "out_of_scope_docs": [
+    "docs/plans/database-manager.md",
+    "javagen-cli/legal/README.md",
+    "README.md"
+  ],
+  "in_scope_baseline_bytes": {
+    "AGENTS.md": 3261,
+    "docs/code-standards.md": 12638,
+    "docs/subsystems/README.md": 4024,
+    "docs/subsystems/connectors-plugins.md": 45693,
+    "docs/subsystems/desktop-frontend.md": 38939,
+    "docs/subsystems/nnep-protocol.md": 22068,
+    "docs/subsystems/packaging-lab.md": 31272,
+    "docs/subsystems/privilege-runtime.md": 19464,
+    "docs/subsystems/scriptgen-javagen.md": 27190,
+    "docs/subsystems/storage-secrets.md": 12919,
+    "docs/subsystems/traffic-profile.md": 17238,
+    "docs/subsystems/webapi-mcp.md": 20502
+  }
+}
