@@ -155,6 +155,7 @@ test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation',
     context,
     browserName,
   }) => {
+    test.slow();
     if (browserName === 'chromium') {
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     }

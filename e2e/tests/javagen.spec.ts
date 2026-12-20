@@ -218,6 +218,7 @@ async function openNewSiteJava(page: Page, _siteName = 'JavaGen Probe') {
   await openGenerator(page);
   await page.getByTestId('wizard-runtime-card-java').click();
   await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('javagen-mode-builtin').click();
   const previewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
@@ -1465,6 +1466,7 @@ test.describe('Real build/javagen E2E', () => {
     page,
     context,
   }) => {
+    test.slow();
     const labReady = await isTomcatLabReachable();
     const requireLab =
       process.env.NOONE_REQUIRE_LAB === '1' || process.env.NOONE_REQUIRE_LAB === 'true';

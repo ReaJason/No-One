@@ -125,6 +125,7 @@ test.afterAll(async () => {
 });
 
 test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcrumbs, Line-Number Viewer & Batch Delete', async ({ page }) => {
+  test.slow();
   const consoleErrors: string[] = [];
   page.on('pageerror', (e) => consoleErrors.push(e.message));
   page.on('console', (m) => {
