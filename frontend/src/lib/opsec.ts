@@ -68,6 +68,28 @@ export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'plugin.exec': 'opsec.op_plugin_exec',
 };
 
+export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
+  'cmd.exec': 'opsec.op_cmd_exec_desc',
+  'file.write': 'opsec.op_file_write_desc',
+  'file.upload': 'opsec.op_file_upload_desc',
+  'file.delete': 'opsec.op_file_delete_desc',
+  'file.mkdir': 'opsec.op_file_mkdir_desc',
+  'file.rename': 'opsec.op_file_rename_desc',
+  'file.setattr': 'opsec.op_file_setattr_desc',
+  'file.transfer': 'opsec.op_file_transfer_desc',
+  'net.port_scan': 'opsec.op_net_port_scan_desc',
+  'net.procnet': 'opsec.op_net_procnet_desc',
+  'net.http_repeater': 'opsec.op_net_http_repeater_desc',
+  'transport.upgrade': 'opsec.op_transport_upgrade_desc',
+  'java.container.list': 'opsec.op_java_container_list_desc',
+  'java.container.remove': 'opsec.op_java_container_remove_desc',
+  'privilege.elevate': 'opsec.op_privilege_elevate_desc',
+  'privilege.unelevate': 'opsec.op_privilege_unelevate_desc',
+  'plugin.load': 'opsec.op_plugin_load_desc',
+  'plugin.unload': 'opsec.op_plugin_unload_desc',
+  'plugin.exec': 'opsec.op_plugin_exec_desc',
+};
+
 export interface OpsecWarningDetail {
   operation: string;
 }

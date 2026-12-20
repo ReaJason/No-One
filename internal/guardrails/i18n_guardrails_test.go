@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"noone/internal/opsec"
 )
 
 func extractCatalogObjectBlock(t *testing.T, src, declName string) string {
@@ -163,5 +165,106 @@ func TestI18nCatalogCompleteness(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("walk frontend/src: %v", err)
+	}
+}
+
+func extractTSRecordBlock(t *testing.T, src, declName string) string {
+	t.Helper()
+	re := regexp.MustCompile(`export const ` + regexp.QuoteMeta(declName) + `(?:\s*:\s*[^=]+)?\s*=\s*\{`)
+	loc := re.FindStringIndex(src)
+	if loc == nil {
+		t.Fatalf("could not locate %s in frontend/src/lib/opsec.ts", declName)
+	}
+	start := loc[1] - 1
+	end := strings.IndexByte(src[start:], '}')
+	if end < 0 {
+		t.Fatalf("unterminated object literal for %s in frontend/src/lib/opsec.ts", declName)
+	}
+	return src[start+1 : start+end]
+}
+
+func parseTSRecordEntries(t *testing.T, block, name string) map[string]string {
+	t.Helper()
+	reEntry := regexp.MustCompile(`(?m)^\s*'([a-z0-9_.]+)'\s*:\s*'([a-z0-9_.]+)'\s*,?\s*$`)
+	entries := make(map[string]string)
+	for _, m := range reEntry.FindAllStringSubmatch(block, -1) {
+		k, v := m[1], m[2]
+		if _, exists := entries[k]; exists {
+			t.Errorf("%s contains duplicate operation ID %q", name, k)
+		}
+		entries[k] = v
+	}
+	if len(entries) == 0 {
+		t.Fatalf("%s parsed 0 entries", name)
+	}
+	return entries
+}
+
+func TestOpsecCatalogFrontendI18nParity(t *testing.T) {
+	root := repoRoot(t)
+	i18nRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "i18n.tsx"))
+	if err != nil {
+		t.Fatalf("read i18n.tsx: %v", err)
+	}
+	opsecRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "opsec.ts"))
+	if err != nil {
+		t.Fatalf("read opsec.ts: %v", err)
+	}
+	i18nSrc := string(i18nRaw)
+	opsecSrc := string(opsecRaw)
+
+	en := parseCatalogEntries(t, extractCatalogObjectBlock(t, i18nSrc, "EN_MESSAGES"), "EN_MESSAGES")
+	zh := parseCatalogEntries(t, extractCatalogObjectBlock(t, i18nSrc, "ZH_MESSAGES"), "ZH_MESSAGES")
+	labelKeys := parseTSRecordEntries(t, extractTSRecordBlock(t, opsecSrc, "OPSEC_OPERATION_LABEL_KEYS"), "OPSEC_OPERATION_LABEL_KEYS")
+	warningKeys := parseTSRecordEntries(t, extractTSRecordBlock(t, opsecSrc, "OPSEC_OPERATION_WARNING_KEYS"), "OPSEC_OPERATION_WARNING_KEYS")
+
+	ops := opsec.Catalog()
+	catalogIDs := make(map[string]bool, len(ops))
+	seenZhWarnings := make(map[string]string, len(ops))
+
+	for _, op := range ops {
+		catalogIDs[op.ID] = true
+		labelKey, ok := labelKeys[op.ID]
+		if !ok {
+			t.Errorf("OPSEC_OPERATION_LABEL_KEYS missing backend operation %q", op.ID)
+		} else {
+			if _, ok := en[labelKey]; !ok {
+				t.Errorf("EN_MESSAGES missing label key %q for %q", labelKey, op.ID)
+			}
+			if _, ok := zh[labelKey]; !ok {
+				t.Errorf("ZH_MESSAGES missing label key %q for %q", labelKey, op.ID)
+			}
+		}
+
+		warningKey, ok := warningKeys[op.ID]
+		if !ok {
+			t.Errorf("OPSEC_OPERATION_WARNING_KEYS missing backend operation %q", op.ID)
+			continue
+		}
+		enWarn, ok := en[warningKey]
+		if !ok {
+			t.Errorf("EN_MESSAGES missing warning key %q for %q", warningKey, op.ID)
+		} else if enWarn != op.Warning {
+			t.Errorf("EN_MESSAGES[%q] = %q, want backend opsec.Catalog Warning %q", warningKey, enWarn, op.Warning)
+		}
+		zhWarn, ok := zh[warningKey]
+		if !ok {
+			t.Errorf("ZH_MESSAGES missing warning key %q for %q", warningKey, op.ID)
+		} else if prevID, exists := seenZhWarnings[zhWarn]; exists {
+			t.Errorf("duplicate ZH warning text between %q and %q: %q", prevID, op.ID, zhWarn)
+		} else {
+			seenZhWarnings[zhWarn] = op.ID
+		}
+	}
+
+	for id := range labelKeys {
+		if !catalogIDs[id] {
+			t.Errorf("OPSEC_OPERATION_LABEL_KEYS contains orphan operation %q not in opsec.Catalog()", id)
+		}
+	}
+	for id := range warningKeys {
+		if !catalogIDs[id] {
+			t.Errorf("OPSEC_OPERATION_WARNING_KEYS contains orphan operation %q not in opsec.Catalog()", id)
+		}
 	}
 }

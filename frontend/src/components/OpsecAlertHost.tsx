@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 import {
   OPSEC_OPERATION_LABEL_KEYS,
+  OPSEC_OPERATION_WARNING_KEYS,
   OPSEC_WARNING_EVENT,
   type OpsecWarningDetail,
 } from '@/lib/opsec';
@@ -37,7 +38,11 @@ export function OpsecAlertHost(): React.JSX.Element | null {
 
   if (!warning) return null;
   const labelKey = OPSEC_OPERATION_LABEL_KEYS[warning.operation];
+  const warningKey = OPSEC_OPERATION_WARNING_KEYS[warning.operation];
   const label = labelKey ? t(labelKey) : warning.operation;
+  const body = warningKey
+    ? t('opsec.warning_body_detail', { operation: label, detail: t(warningKey) })
+    : t('opsec.warning_body', { operation: label });
   return (
     <div
       key={nonce}
@@ -56,9 +61,7 @@ export function OpsecAlertHost(): React.JSX.Element | null {
           <span className="text-sm font-semibold text-foreground">{t('opsec.warning_title')}</span>
           <Badge variant="destructive">{t('opsec.no_opsec_badge')}</Badge>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {t('opsec.warning_body', { operation: label })}
-        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>
       </div>
       <Button
         size="icon-sm"

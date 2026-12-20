@@ -7,10 +7,15 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 	if len(ops) == 0 {
 		t.Fatal("catalog must not be empty")
 	}
+	seenWarnings := make(map[string]string, len(ops))
 	for _, op := range ops {
 		if op.ID == "" || op.Title == "" || op.Warning == "" {
 			t.Fatalf("incomplete OPSE operation: %+v", op)
 		}
+		if prevID, exists := seenWarnings[op.Warning]; exists {
+			t.Fatalf("duplicate OPSEC warning text between %q and %q: %q", prevID, op.ID, op.Warning)
+		}
+		seenWarnings[op.Warning] = op.ID
 		if !op.NoOpsec {
 			t.Fatalf("catalog operation %q is listed but not flagged NO OPSEC", op.ID)
 		}

@@ -137,15 +137,24 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       const cmdInput = sitePage.getByTestId('terminal-cmd-input');
       await cmdInput.fill('echo opsec_live_check');
       await sitePage.getByTestId('terminal-run-btn').click();
-      await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toBeVisible({ timeout: 15_000 });
+      const opsecAlert = sitePage.getByTestId('opsec-no-opsec-alert');
+      await expect(opsecAlert).toBeVisible({ timeout: 15_000 });
+      await expect(opsecAlert).toContainText(/child processes|子进程/i);
       await sitePage.getByTestId('opsec-alert-dismiss').click();
-      await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
+      await expect(opsecAlert).toHaveCount(0);
 
       // Toggling OPSEC off in Settings syncs to open SiteWorkspaceWindow via BroadcastChannel
       await hubPage.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
       await expect(hubPage.getByTestId('settings-pane-opsec')).toBeVisible();
       await expect(hubPage.getByTestId('opsec-operation-net.procnet')).toBeVisible();
       await expect(hubPage.getByTestId('opsec-operation-transport.upgrade')).toBeVisible();
+      const opsecDescriptions = await hubPage
+        .locator('[data-testid^="opsec-operation-"] p')
+        .allTextContents();
+      expect(opsecDescriptions.length).toBeGreaterThanOrEqual(19);
+      expect(opsecDescriptions.every((text) => text.trim().length > 0)).toBe(true);
+      expect(new Set(opsecDescriptions).size).toBe(opsecDescriptions.length);
+      await expect(hubPage.locator('[data-testid^="opsec-operation-"] [data-slot="badge"]')).toHaveCount(0);
       await hubPage.getByTestId('opsec-mode-switch').click();
       await expect(sitePage.getByTestId('terminal-opsec-warning')).toHaveCount(0, {
         timeout: 10_000,
