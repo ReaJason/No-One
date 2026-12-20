@@ -355,8 +355,41 @@ test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用
     expect(downloadedText).toBe(previewData.script.content);
     expect(downloadedText).toContain('NN_PSK_HEX');
 
-    // Java builtin template only exposes JSP; non-JSP components are exclusively under Advanced Connector
-    expect(previewData.script.available_profiles?.map((p: { id: string }) => p.id)).toEqual(['jsp']);
+    // Java builtin templates expose JSP and JSPX; non-JSP components are exclusively under Advanced Connector
+    expect(previewData.script.available_profiles?.map((p: { id: string }) => p.id)).toEqual([
+      'jsp',
+      'jspx',
+    ]);
+    await expect(page.getByTestId('script-profile-option-jsp')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await expect(page.getByTestId('script-profile-option-jspx')).toBeVisible();
+    await page.getByTestId('script-profile-option-jspx').click();
+    await expect(page.getByTestId('script-profile-option-jspx')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    const jspxPreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('builtin-generate-btn').click();
+    const jspxPreviewResp = await jspxPreviewPromise;
+    expect(jspxPreviewResp.ok()).toBeTruthy();
+    expect(jspxPreviewResp.request().postDataJSON().profile).toBe('jspx');
+    const jspxPreviewData = await jspxPreviewResp.json();
+    expect(jspxPreviewData.script.filename).toBe('noone.jspx');
+    expect(jspxPreviewData.script.profile).toBe('jspx');
+    expect(jspxPreviewData.script.content).toContain('<jsp:root');
+    expect(jspxPreviewData.script.content).toContain('NN_PSK_HEX');
+    const [jspxDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('create-site-download-script').click(),
+    ]);
+    expect(jspxDownload.suggestedFilename()).toBe('noone.jspx');
+    expect((await readDownloadBuffer(jspxDownload)).toString('utf8')).toBe(
+      jspxPreviewData.script.content
+    );
     await expect(page.getByTestId('script-profile-select')).toHaveCount(0);
 
     expect(consoleErrors).toEqual([]);
@@ -541,6 +574,14 @@ test.describe('Real build/javagen E2E', () => {
     expect(defaultScript.filename).toMatch(/\.b64\.txt$/);
     await expect(panel).toContainText(defaultScript.filename);
     await expect(page.getByTestId('javagen-awaiting-artifact')).toHaveCount(0);
+    await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+    await expect(page.getByTestId('generator-artifact-code')).toContainText(
+      defaultScript.content.trim().slice(0, 32)
+    );
+    await expect(page.getByTestId('generator-toggle-wrap-btn')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
     await expect(page.getByTestId('generator-view')).not.toContainText('Connection Parameters');
     await expect(page.getByTestId('generator-view')).not.toContainText('Quick Usage');
     await expect(page.getByTestId('wizard-tab-deploy')).toBeVisible();
@@ -594,6 +635,15 @@ test.describe('Real build/javagen E2E', () => {
     expect(classResp.ok()).toBeTruthy();
     const primaryArtifact = (await classResp.json()).script.artifacts[0];
     await expect(panel).toContainText(primaryArtifact.filename);
+    await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+    await expect(page.getByTestId('generator-artifact-hex')).toContainText('ca fe ba be');
+    await page.getByTestId('generator-binary-view-base64').click();
+    await expect(page.getByTestId('generator-artifact-base64')).toContainText(
+      primaryArtifact.content.slice(0, 24)
+    );
+    await expect(page.getByTestId('generator-copy-base64-btn')).toBeEnabled();
+    await page.getByTestId('generator-binary-view-hex').click();
+    await expect(page.getByTestId('generator-artifact-hex')).toContainText('ca fe ba be');
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
     await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
@@ -601,6 +651,42 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('script-artifact-size')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
+
+    const configScrollIsolation = await page.evaluate(async () => {
+      const docEl = document.scrollingElement || document.documentElement;
+      const configEl = document.querySelector<HTMLElement>(
+        '[data-testid="generator-config-scroll"]'
+      )!;
+      const resultEl = document.querySelector<HTMLElement>(
+        '[data-testid="generator-result-scroll"]'
+      )!;
+      const artifactHeader = document.querySelector<HTMLElement>(
+        '[data-testid="generator-artifact-header"]'
+      )!;
+      const headerTopBefore = artifactHeader.getBoundingClientRect().top;
+      configEl.scrollTop = 140;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const state = {
+        docLocked: docEl.scrollHeight <= docEl.clientHeight,
+        docScrollTop: docEl.scrollTop,
+        configCanScroll: configEl.scrollHeight > configEl.clientHeight,
+        configScrollTop: configEl.scrollTop,
+        resultScrollTop: resultEl.scrollTop,
+        headerTopBefore,
+        headerTopAfter: artifactHeader.getBoundingClientRect().top,
+      };
+      configEl.scrollTop = 0;
+      return state;
+    });
+    expect(configScrollIsolation.docLocked).toBe(true);
+    expect(configScrollIsolation.docScrollTop).toBe(0);
+    expect(configScrollIsolation.resultScrollTop).toBe(0);
+    if (configScrollIsolation.configCanScroll) {
+      expect(configScrollIsolation.configScrollTop).toBeGreaterThan(0);
+    }
+    expect(
+      Math.abs(configScrollIsolation.headerTopAfter - configScrollIsolation.headerTopBefore)
+    ).toBeLessThan(1);
 
     expect(consoleErrors).toEqual([]);
   });
@@ -894,7 +980,10 @@ test.describe('Real build/javagen E2E', () => {
     const builtinData = await builtinResp.json();
     expect(builtinData.script.filename).toBe('noone.jsp');
     expect(builtinData.script.profile).toBe('jsp');
-    expect(builtinData.script.available_profiles?.map((p: { id: string }) => p.id)).toEqual(['jsp']);
+    expect(builtinData.script.available_profiles?.map((p: { id: string }) => p.id)).toEqual([
+      'jsp',
+      'jspx',
+    ]);
     expect(builtinData.script.connection_patch).toBeUndefined();
     await expect(page.getByTestId('script-profile-select')).toHaveCount(0);
 
@@ -1002,6 +1091,7 @@ test.describe('Real build/javagen E2E', () => {
     const siteId: string = (await createResp.json()).site.id;
 
     // Reopen Edit Site modal
+    await page.getByTestId('nav-home').click();
     await page.getByTestId(`site-actions-menu-${siteId}`).click();
     const getSitePromise = page.waitForResponse(
       (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
@@ -1108,6 +1198,7 @@ test.describe('Real build/javagen E2E', () => {
     const siteId: string = (await createResp.json()).site.id;
 
     // 2. Reopen Edit Site modal: Transport tab has full UA, Script & Keys -> Advanced Connector hydrates "lLAqLK"
+    await page.getByTestId('nav-home').click();
     await page.getByTestId(`site-actions-menu-${siteId}`).click();
     const getSitePromise = page.waitForResponse(
       (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'

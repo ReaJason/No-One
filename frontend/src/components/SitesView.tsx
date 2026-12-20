@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { PlusSignIcon } from '@hugeicons/core-free-icons';
+import { Download01Icon, PlusSignIcon } from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
+import { DeferredImportSiteModal as ImportSiteModal } from '@/components/DeferredImportSiteModal';
 import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
 import { SitesWireframe } from '@/components/empty/EmptyWireframes';
 import { copyText } from '@/lib/clipboard';
@@ -51,6 +52,7 @@ import {
 import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
 import { resolveSiteOsDisplay } from '@/lib/siteOs';
 import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
+import { copySiteShareLinks, finalizeSiteShareImport } from '@/lib/siteShare';
 import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
@@ -121,6 +123,7 @@ export const SitesView: React.FC<Props> = ({
   const defaultGroupLabel = t('groups.default_name');
 
   const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingSite, setEditingSite] = useState<Site | null>(null);
   const [createDefaultRuntime, setCreateDefaultRuntime] = useState<RuntimeType | undefined>(
     undefined
@@ -882,6 +885,13 @@ export const SitesView: React.FC<Props> = ({
             variant: 'primary',
             icon: PlusSignIcon,
           },
+          {
+            label: t('import_site.open_btn'),
+            onClick: () => setImportModalOpen(true),
+            variant: 'secondary',
+            icon: Download01Icon,
+            testId: 'open-import-site-btn',
+          },
         ];
 
   const trimmedSearchQuery = searchQuery.trim();
@@ -943,6 +953,7 @@ export const SitesView: React.FC<Props> = ({
         onCheckAll={handleCheckAll}
         onRefresh={() => void onRefresh()}
         onCreateSite={() => openCreateModal()}
+        onImportSite={() => setImportModalOpen(true)}
       />
 
       {scopedSites.length > 0 && (
@@ -965,6 +976,7 @@ export const SitesView: React.FC<Props> = ({
         onArchive={() => void handleBulkArchive()}
         onUnarchive={() => void handleBulkUnarchive()}
         onRetest={() => void handleBulkRetest()}
+        onShare={() => void copySiteShareLinks(selectedSites, t)}
         onExport={handleBulkExport}
         onMoveGroup={(groupId) => void handleBulkMoveGroup(groupId)}
         onRequestDelete={() => setBulkDeleteOpen(true)}
@@ -1017,6 +1029,13 @@ export const SitesView: React.FC<Props> = ({
               variant: 'primary',
               icon: PlusSignIcon,
             },
+            {
+              label: t('import_site.open_btn'),
+              onClick: () => setImportModalOpen(true),
+              variant: 'secondary',
+              icon: Download01Icon,
+              testId: 'open-import-site-btn',
+            },
           ]}
         />
       )}
@@ -1060,6 +1079,7 @@ export const SitesView: React.FC<Props> = ({
           onSelectGroup={(gid) => onSelectGroup(gid)}
           onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
           onPingSite={(site) => void handlePingSite(site)}
+          onShareSite={(site) => void copySiteShareLinks([site], t)}
           onEditSite={openEditModal}
           onArchiveToggle={(site) => void handleArchiveToggle(site)}
           onRequestDelete={setDeleteTarget}
@@ -1076,6 +1096,7 @@ export const SitesView: React.FC<Props> = ({
         onClose={() => setInspectedSiteId(null)}
         onEnterSite={(site, tab, mode) => void onEnterSite(site, tab, mode)}
         onPingSite={(site) => void handlePingSite(site)}
+        onShareSite={(site) => void copySiteShareLinks([site], t)}
         onEditSite={openEditModal}
         onArchiveToggle={(site) => void handleArchiveToggle(site)}
         onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
@@ -1097,6 +1118,7 @@ export const SitesView: React.FC<Props> = ({
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
         onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+        onSwitchToImport={!editingSite ? () => setImportModalOpen(true) : undefined}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);
           if (enterAfter) {
@@ -1112,6 +1134,22 @@ export const SitesView: React.FC<Props> = ({
         onUpdated={async (updated) => {
           await onRefresh(updated.id);
         }}
+      />
+
+      <ImportSiteModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        groups={groups}
+        defaultGroupId={selectedGroupId || DEFAULT_GROUP_ID}
+        onManageProxyPresets={onOpenProxyPresetsSettings}
+        onImported={(res, { enterSite }) =>
+          finalizeSiteShareImport(res, {
+            enterSite,
+            t,
+            onRefresh,
+            onEnterSite,
+          })
+        }
       />
 
       <AlertDialog

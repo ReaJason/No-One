@@ -44,6 +44,7 @@ const FILE_ICON_EXTENSION_GROUPS: Record<Exclude<FileTypeIconKind, 'unknown'>, s
     'toml',
     'java',
     'jsp',
+    'jspx',
     'cs',
     'go',
     'py',

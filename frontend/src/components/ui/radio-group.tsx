@@ -48,7 +48,7 @@ interface RadioOptionProps<Value = string> extends Omit<
   label: React.ReactNode;
   description?: React.ReactNode;
   badge?: React.ReactNode;
-  variant?: 'default' | 'card';
+  variant?: 'default' | 'card' | 'compact-card';
   testId?: string;
 }
 
@@ -69,6 +69,35 @@ function RadioOption<Value = string>({
     ariaDescribedBy,
     description ? descId : undefined
   );
+
+  if (variant === 'compact-card') {
+    return (
+      <RadioPrimitive.Root
+        data-slot="radio-card"
+        data-testid={testId}
+        value={value}
+        disabled={disabled}
+        aria-describedby={resolvedDescribedBy}
+        className={cn(
+          'group/radio-card flex cursor-pointer flex-col gap-0 rounded-md border border-border bg-card p-2 text-left transition-colors outline-none data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/10 data-checked:ring-1 data-checked:ring-primary/30',
+          className
+        )}
+        {...props}
+      >
+        <div className="flex items-center justify-between gap-1">
+          <span className="truncate font-heading text-[11px] leading-4 font-semibold text-foreground group-data-checked/radio-card:text-primary">
+            {label}
+          </span>
+          {badge}
+        </div>
+        {description && (
+          <p id={descId} className="truncate text-[10px] leading-4 text-muted-foreground">
+            {description}
+          </p>
+        )}
+      </RadioPrimitive.Root>
+    );
+  }
 
   if (variant === 'card') {
     return (

@@ -30,6 +30,7 @@ import type {
   CmdExecResponse,
   CollectionRun,
   ConnectResult,
+  CreateSiteShareLinksResponse,
   DevBrowserSessionResult,
   DraftConnectionResult,
   DraftScriptPreview,
@@ -45,10 +46,14 @@ import type {
   FsUploadResponse,
   FsWriteResponse,
   GeneratedScript,
+  GeneratorHistoryAppendInput,
+  GeneratorHistoryEntry,
   HttpRepeaterHistoryRecord,
   HttpRepeaterPreviewResponse,
   HttpRepeaterSendRequest,
   HttpRepeaterSendResponse,
+  ImportSiteShareInput,
+  ImportSiteShareResponse,
   IssuedMCPKey,
   JavaContainerHistoryEntry,
   JavaContainerSnapshotResponse,
@@ -59,6 +64,7 @@ import type {
   MCPSitePermission,
   MCPStatus,
   OpenWindowResult,
+  ParseSiteShareLinksResponse,
   PluginExecResponse,
   PluginLoadResponse,
   PluginUnloadResponse,
@@ -425,6 +431,19 @@ export const api = {
       }),
       signal,
     }),
+  listGeneratorHistory: (limit = 50) =>
+    req<{ entries: GeneratorHistoryEntry[] }>(
+      `/api/generator/history?limit=${encodeURIComponent(String(limit))}`
+    ),
+  appendGeneratorHistory: (entry: GeneratorHistoryAppendInput) =>
+    req<{ entry: GeneratorHistoryEntry }>('/api/generator/history', {
+      method: 'POST',
+      body: JSON.stringify(entry),
+    }),
+  deleteGeneratorHistory: (entryId: string) =>
+    req<{ ok: boolean }>(`/api/generator/history/${encodeURIComponent(entryId)}`, {
+      method: 'DELETE',
+    }),
   testDraftConnection: (
     body: {
       runtime: RuntimeType;
@@ -488,6 +507,22 @@ export const api = {
     traffic_profile_id?: string;
     draft_id?: string;
   }) => req<{ site: Site }>('/api/sites', { method: 'POST', body: JSON.stringify(body) }),
+  createSiteShareLinks: (body: { site_ids: string[]; include_proxy?: boolean }) =>
+    req<CreateSiteShareLinksResponse>('/api/sites/share-links', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  parseSiteShareLinks: (body: { raw_text?: string; links?: string[] }, signal?: AbortSignal) =>
+    req<ParseSiteShareLinksResponse>('/api/sites/share-links/parse', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  importSiteShareLinks: (body: ImportSiteShareInput) =>
+    req<ImportSiteShareResponse>('/api/sites/share-links/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getSite: (id: string) => req<{ site: Site }>(sitePath(id)),
   updateSite: (
     id: string,

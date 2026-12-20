@@ -11,6 +11,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
+import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => {
@@ -66,6 +67,7 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
     // Live tester: Typosquatted svch0st.exe -> heuristic alert
     await page.getByTestId('proc-tags-tester-input').fill('svch0st.exe');
     await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText('svchost');
+    await assertVisibleBadgesUnclipped(page, 'settings-process-tags');
 
     // Category filter & search
     await page.getByTestId('proc-tags-cat-filter-service').click();
@@ -163,6 +165,7 @@ http.createServer((req, res) => mw(req, res, () => {
     await targetProcRow.click();
     await expect(page.getByTestId('procnet-selected-fingerprint')).toBeVisible();
     await expect(page.getByTestId('procnet-selected-fingerprint')).toContainText('Node.js');
+    await assertVisibleBadgesUnclipped(page, 'procnet-live-split');
 
     // Host recognition summary card renders and expands when key findings exist
     const hostProfile = page.getByTestId('procnet-host-profile');

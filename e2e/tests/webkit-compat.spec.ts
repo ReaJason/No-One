@@ -31,28 +31,53 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('home-view')).toBeVisible();
   await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-  // 1. Open Create Site modal, verify runtime order & version labels, and close cleanly
+  // 1. Open Create Site modal, verify runtime order & concise labels (no truncation), and close cleanly
   await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
-  const runtimeCardLabels = await page
-    .locator('[data-testid^="wizard-runtime-card-"] span.font-heading')
-    .allTextContents();
+  const runtimeLabelLocator = page.locator('[data-testid^="wizard-runtime-card-"] span.font-heading');
+  const runtimeCardLabels = await runtimeLabelLocator.allTextContents();
   expect(runtimeCardLabels.map((s) => s.trim())).toEqual([
-    'Java (JDK 1.5+)',
-    '.NET (.NET 3.5+)',
-    'Node.js (Node 16+)',
-    'PHP (PHP 5.3+)',
-    'Classic ASP (JScript 5+)',
+    'Java',
+    '.NET',
+    'Node.js',
+    'PHP',
+    'Classic ASP',
   ]);
+  const truncatedRuntimeCards = await runtimeLabelLocator.evaluateAll((els) =>
+    els
+      .filter((el) => el.scrollWidth > el.clientWidth)
+      .map((el) => el.textContent?.trim() || '')
+  );
+  expect(truncatedRuntimeCards).toEqual([]);
   await page.getByTestId('create-site-name').fill('WebKit Probe');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
   await page.getByTestId('site-config-discard-btn').click();
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
-  // Verify standalone Generator view renders copy/download artifact controls cleanly
+  // Verify standalone Generator view renders runtime version subtitles and copy/download artifact controls cleanly
   await openGenerator(page);
+  const generatorRuntimeCards = await page
+    .locator('[data-testid^="wizard-runtime-card-"]')
+    .evaluateAll((cards) =>
+      cards.map((card) => {
+        const title = card.querySelector('span.font-heading');
+        const desc = card.querySelector('p');
+        return {
+          title: title?.textContent?.trim() || '',
+          desc: desc?.textContent?.trim() || '',
+          truncated: title ? title.scrollWidth > title.clientWidth : false,
+        };
+      })
+    );
+  expect(generatorRuntimeCards).toEqual([
+    { title: 'Java', desc: 'JDK 1.5+', truncated: false },
+    { title: '.NET', desc: '.NET 3.5+', truncated: false },
+    { title: 'Node.js', desc: 'Node 16+', truncated: false },
+    { title: 'PHP', desc: 'PHP 5.3+', truncated: false },
+    { title: 'Classic ASP', desc: 'JScript 5+', truncated: false },
+  ]);
   await page.getByTestId('builtin-generate-btn').click();
   await expect(page.getByTestId('create-site-copy-script')).toBeVisible();
   await expect(page.getByTestId('create-site-download-script')).toBeVisible();
@@ -110,6 +135,29 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('settings-view')).toBeVisible();
   await expect(page.getByTestId('theme-switcher')).toBeVisible();
   await expect(page.getByTestId('locale-switcher')).toBeVisible();
+
+  // Verify Chinese runtime cards render concise labels without truncation
+  await page.getByTestId('locale-option-zh').click();
+  await page.getByTestId('nav-home').click();
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  const zhRuntimeCards = await runtimeLabelLocator.evaluateAll((els) =>
+    els.map((el) => ({
+      text: el.textContent?.trim() || '',
+      truncated: el.scrollWidth > el.clientWidth,
+    }))
+  );
+  expect(zhRuntimeCards).toEqual([
+    { text: 'Java', truncated: false },
+    { text: '.NET', truncated: false },
+    { text: 'Node.js', truncated: false },
+    { text: 'PHP', truncated: false },
+    { text: '经典ASP', truncated: false },
+  ]);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+  await page.getByTestId('nav-settings').click();
+  await page.getByTestId('locale-option-system').click();
 
   // Clicking footer MCP status navigates back to MCP Access cleanly
   await page.getByTestId('footer-mcp-status').click();

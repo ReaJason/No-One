@@ -42,12 +42,20 @@ import {
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type I18nKey } from '@/lib/i18n';
+import {
+  buildJavaContainerKpis,
+  buildVisibleComponentTypes,
+  componentMatchesEndpointPath,
+  isOrderedPipelineComponent,
+  typeBadgeVariant,
+  type JavaContainerTypeFilter,
+} from '@/lib/javaContainerHelpers';
 import { formatLocalDateTime } from '@/lib/time';
 import type {
   JavaContainerComponent,
-  JavaContainerComponentType,
   JavaContainerHistoryEntry,
   JavaContainerSnapshotResponse,
+  JavaContainerSummary,
   Site,
 } from '@/types';
 
@@ -60,7 +68,17 @@ interface Props {
   reconnecting?: boolean;
 }
 
-type TypeFilter = 'all' | JavaContainerComponentType;
+type TypeFilter = JavaContainerTypeFilter;
+
+const EMPTY_SUMMARY: JavaContainerSummary = {
+  context_count: 0,
+  total_count: 0,
+  servlet_count: 0,
+  filter_count: 0,
+  listener_count: 0,
+  valve_count: 0,
+  suspicious_count: 0,
+};
 
 const REASON_KEY_MAP: Record<string, I18nKey> = {
   no_class_on_disk: 'jc.reason_no_class_on_disk',
@@ -68,6 +86,7 @@ const REASON_KEY_MAP: Record<string, I18nKey> = {
   anomalous_class_loader: 'jc.reason_anomalous_class_loader',
   undeclared_runtime_listener: 'jc.reason_undeclared_runtime_listener',
   undeclared_runtime_filter: 'jc.reason_undeclared_runtime_filter',
+  bytecode_hook_agent: 'jc.reason_bytecode_hook_agent',
   wildcard_intercept: 'jc.reason_wildcard_intercept',
 };
 
@@ -81,70 +100,6 @@ function shortCodeSource(src?: string): string {
   const cleaned = src.replace(/\/+$/, '');
   const idx = cleaned.lastIndexOf('/');
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
-}
-
-function componentMatchesEndpointPath(comp: JavaContainerComponent, endpoint?: string): boolean {
-  if (comp.active_endpoint) return true;
-  let epPath = '/';
-  if (endpoint) {
-    try {
-      epPath = new URL(endpoint).pathname || '/';
-    } catch {
-      epPath = '/';
-    }
-  }
-  const ctxPrefix =
-    comp.context_path && comp.context_path !== '/' && comp.context_path.startsWith('/')
-      ? comp.context_path.replace(/\/+$/, '')
-      : '';
-  if (comp.type === 'valve') {
-    if (comp.scope === 'engine' || comp.scope === 'host') return true;
-    return !ctxPrefix || epPath === ctxPrefix || epPath.startsWith(`${ctxPrefix}/`);
-  }
-  if (
-    (comp.servlet_names?.length ?? 0) > 0 &&
-    (!comp.url_patterns || comp.url_patterns.length === 0)
-  ) {
-    return !ctxPrefix || epPath === ctxPrefix || epPath.startsWith(`${ctxPrefix}/`);
-  }
-  if (!comp.url_patterns || comp.url_patterns.length === 0) return false;
-  let relPath = epPath;
-  if (ctxPrefix) {
-    if (epPath === ctxPrefix) {
-      relPath = '/';
-    } else if (epPath.startsWith(`${ctxPrefix}/`)) {
-      relPath = epPath.slice(ctxPrefix.length);
-    } else {
-      return false;
-    }
-  }
-  return comp.url_patterns.some((raw) => {
-    const p = raw.trim();
-    if (p === '/*' || p === '/' || p === '*') return true;
-    if (p.endsWith('/*')) {
-      const prefix = p.slice(0, -1);
-      return relPath.startsWith(prefix);
-    }
-    if (p.startsWith('*.')) {
-      return relPath.endsWith(p.slice(1));
-    }
-    return relPath === p;
-  });
-}
-
-function typeBadgeVariant(
-  type: JavaContainerComponentType
-): 'default' | 'secondary' | 'outline' | 'destructive' {
-  switch (type) {
-    case 'valve':
-      return 'secondary';
-    case 'filter':
-      return 'default';
-    case 'listener':
-      return 'outline';
-    case 'servlet':
-      return 'secondary';
-  }
 }
 
 export function JavaContainerView({
@@ -368,15 +323,13 @@ export function JavaContainerView({
     return snapshot?.components.find((c) => c.id === selectedId) ?? null;
   }, [selectedId, snapshot]);
 
-  const summary = snapshot?.summary ?? {
-    context_count: 0,
-    total_count: 0,
-    servlet_count: 0,
-    filter_count: 0,
-    listener_count: 0,
-    valve_count: 0,
-    suspicious_count: 0,
-  };
+  const summary = snapshot?.summary ?? EMPTY_SUMMARY;
+
+  const kpis = useMemo(() => buildJavaContainerKpis(snapshot, summary), [snapshot, summary]);
+  const visibleTypePills = useMemo(
+    () => buildVisibleComponentTypes(snapshot, typeFilter),
+    [snapshot, typeFilter]
+  );
 
   const selfLockoutRisk = removeTarget
     ? componentMatchesEndpointPath(removeTarget, site.endpoint)
@@ -413,6 +366,7 @@ export function JavaContainerView({
         <div className="flex flex-wrap items-center gap-2">
           {snapshot && snapshot.contexts.length > 0 && (
             <NativeSelect
+              size="sm"
               aria-label={t('jc.detail_context')}
               data-testid="java-container-context-select"
               value={contextFilter}
@@ -436,6 +390,7 @@ export function JavaContainerView({
           {history.length > 0 && (
             <div className="flex items-center gap-1">
               <NativeSelect
+                size="sm"
                 aria-label={t('jc.history_placeholder')}
                 data-testid="java-container-history-select"
                 value={activeHistoryId}
@@ -480,34 +435,7 @@ export function JavaContainerView({
       {/* KPI Summary Strip & Filters */}
       <div className="flex shrink-0 flex-col gap-3 border-b border-border bg-muted/30 px-4 py-3">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {[
-            { key: 'all', label: t('jc.kpi_total'), value: summary.total_count, alert: false },
-            {
-              key: 'servlet',
-              label: t('jc.kpi_servlets'),
-              value: summary.servlet_count,
-              alert: false,
-            },
-            {
-              key: 'filter',
-              label: t('jc.kpi_filters'),
-              value: summary.filter_count,
-              alert: false,
-            },
-            {
-              key: 'listener',
-              label: t('jc.kpi_listeners'),
-              value: summary.listener_count,
-              alert: false,
-            },
-            { key: 'valve', label: t('jc.kpi_valves'), value: summary.valve_count, alert: false },
-            {
-              key: 'suspicious',
-              label: t('jc.kpi_suspicious'),
-              value: summary.suspicious_count,
-              alert: summary.suspicious_count > 0,
-            },
-          ].map((kpi) => (
+          {kpis.map((kpi) => (
             <button
               key={kpi.key}
               type="button"
@@ -515,7 +443,7 @@ export function JavaContainerView({
                 if (kpi.key === 'suspicious') {
                   setSuspiciousOnly((v) => !v);
                 } else {
-                  setTypeFilter(kpi.key as TypeFilter);
+                  setTypeFilter(kpi.key);
                   setSuspiciousOnly(false);
                 }
               }}
@@ -527,7 +455,7 @@ export function JavaContainerView({
                   'ring-1 ring-primary'
               )}
             >
-              <span className="text-xs text-muted-foreground">{kpi.label}</span>
+              <span className="text-xs text-muted-foreground">{t(kpi.labelKey)}</span>
               <span
                 className={cn(
                   'font-mono text-lg font-semibold leading-none',
@@ -542,7 +470,7 @@ export function JavaContainerView({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1">
-            {(['all', 'servlet', 'filter', 'listener', 'valve'] as TypeFilter[]).map((item) => (
+            {visibleTypePills.map((item) => (
               <Button
                 key={item}
                 size="sm"
@@ -689,12 +617,10 @@ export function JavaContainerView({
                         <div className="flex flex-col items-start gap-1">
                           <Badge variant={typeBadgeVariant(comp.type)}>
                             {comp.type}
-                            {comp.type === 'filter' || comp.type === 'valve'
-                              ? ` #${comp.order}`
-                              : ''}
+                            {isOrderedPipelineComponent(comp.type) ? ` #${comp.order}` : ''}
                           </Badge>
                           <span className="font-mono text-xs text-muted-foreground">
-                            {comp.type === 'valve' ? comp.scope : comp.context_path}
+                            {comp.scope !== 'context' ? comp.scope : comp.context_path}
                           </span>
                         </div>
                       </TableCell>
@@ -719,24 +645,43 @@ export function JavaContainerView({
                       <TableCell className="align-top">
                         <div className="flex flex-wrap gap-1">
                           {(comp.url_patterns ?? []).map((pat) => (
-                            <Badge key={pat} variant="outline" className="font-mono text-xs">
-                              {pat}
+                            <Badge
+                              key={pat}
+                              variant="outline"
+                              className="max-w-64 font-mono text-xs"
+                              title={pat}
+                            >
+                              <span className="truncate">{pat}</span>
                             </Badge>
                           ))}
                           {(comp.servlet_names ?? []).map((sn) => (
-                            <Badge key={sn} variant="secondary" className="font-mono text-xs">
-                              {`servlet:${sn}`}
+                            <Badge
+                              key={sn}
+                              variant="secondary"
+                              className="max-w-64 font-mono text-xs"
+                              title={sn}
+                            >
+                              <span className="truncate">{`servlet:${sn}`}</span>
                             </Badge>
                           ))}
                           {comp.type === 'listener' &&
                             (comp.interfaces ?? []).slice(0, 2).map((iface) => (
-                              <Badge key={iface} variant="outline" className="font-mono text-xs">
-                                {shortClassName(iface)}
+                              <Badge
+                                key={iface}
+                                variant="outline"
+                                className="max-w-64 font-mono text-xs"
+                                title={iface}
+                              >
+                                <span className="truncate">{shortClassName(iface)}</span>
                               </Badge>
                             ))}
                           {comp.type === 'valve' && (
-                            <Badge variant="outline" className="font-mono text-xs">
-                              {`${comp.scope}:${comp.context_path}`}
+                            <Badge
+                              variant="outline"
+                              className="max-w-64 font-mono text-xs"
+                              title={`${comp.scope}:${comp.context_path}`}
+                            >
+                              <span className="truncate">{`${comp.scope}:${comp.context_path}`}</span>
                             </Badge>
                           )}
                         </div>
@@ -791,19 +736,8 @@ export function JavaContainerView({
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={
-                              offlineCachedMode ||
-                              removing ||
-                              comp.is_basic ||
-                              snapshot?.container_type === 'undertow'
-                            }
-                            title={
-                              comp.is_basic
-                                ? t('jc.basic_valve_tooltip')
-                                : snapshot?.container_type === 'undertow'
-                                  ? t('jc.undertow_remove_unsupported')
-                                  : undefined
-                            }
+                            disabled={offlineCachedMode || removing || comp.is_basic}
+                            title={comp.is_basic ? t('jc.basic_valve_tooltip') : undefined}
                             data-testid={`java-container-remove-${comp.type}-${comp.name}`}
                             onClick={() => setRemoveTarget(comp)}
                           >
@@ -1052,7 +986,11 @@ function DetailList({ label, items }: { label: string; items: string[] }) {
       <span className="text-xs text-muted-foreground">{label}</span>
       <div className="flex flex-wrap gap-1">
         {items.map((item) => (
-          <Badge key={item} variant="outline" className="select-text break-all font-mono text-xs">
+          <Badge
+            key={item}
+            variant="outline"
+            className="h-auto min-h-5 max-w-full py-1 font-mono text-xs whitespace-normal break-all select-text"
+          >
             {item}
           </Badge>
         ))}

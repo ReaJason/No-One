@@ -37,6 +37,7 @@ export interface SiteConfigModalProps {
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenProxyPresetsSettings?: () => void;
   onOpenGenerator?: (profileId?: string) => void;
+  onSwitchToImport?: () => void;
 }
 
 export function useSiteConfigController(props: SiteConfigModalProps) {

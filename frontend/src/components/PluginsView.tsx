@@ -145,7 +145,7 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
       >
         <span
           className={cn(
-            'w-12 shrink-0 rounded-sm px-2 py-1 text-center font-mono text-[10px] font-medium',
+            'min-w-14 w-fit shrink-0 whitespace-nowrap rounded-sm px-2 py-1 text-center font-mono text-[10px] font-medium',
             item.error_message
               ? 'bg-destructive/15 text-destructive'
               : item.action === 'exec'

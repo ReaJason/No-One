@@ -9,6 +9,7 @@ import {
   CpuIcon,
   Database01Icon,
   Folder01Icon,
+  Link01Icon,
   PencilEdit01Icon,
   PuzzleIcon,
   Radar01Icon,
@@ -39,6 +40,7 @@ import {
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { canShareSite, getShareSiteDisabledReason } from '@/lib/siteShare';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
 import type { Site, SiteTab } from '@/types';
@@ -53,6 +55,7 @@ interface Props {
   onClose: () => void;
   onEnterSite: (site: Site, tab?: SiteTab, mode?: 'cached') => void;
   onPingSite: (site: Site) => void;
+  onShareSite: (site: Site) => void;
   onEditSite: (site: Site) => void;
   onArchiveToggle: (site: Site) => void;
   onCopyEndpoint: (endpoint: string) => void;
@@ -68,6 +71,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
   onClose,
   onEnterSite,
   onPingSite,
+  onShareSite,
   onEditSite,
   onArchiveToggle,
   onCopyEndpoint,
@@ -403,6 +407,19 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} data-icon="inline-start" />
               {site.archived_at ? t('sites.unarchive') : t('sites.archive')}
             </Button>
+            <DisabledTooltipWrapper reason={getShareSiteDisabledReason(site, t)}>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-testid="inspector-share-site-btn"
+                disabled={isBusy || !canShareSite(site)}
+                onClick={() => onShareSite(site)}
+              >
+                <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('share.copy_link')}
+              </Button>
+            </DisabledTooltipWrapper>
           </div>
 
           <Button

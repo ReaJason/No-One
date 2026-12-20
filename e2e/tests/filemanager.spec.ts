@@ -7,6 +7,7 @@ import path from 'node:path';
 import Module from 'node:module';
 
 import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
@@ -681,6 +682,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
       timeout: 15_000,
     });
     await expect(page.getByTestId('xfer-stat-completed')).toHaveText('5', { timeout: 10_000 });
+    await assertVisibleBadgesUnclipped(page, 'file-transfers-table');
     expect(fs.readFileSync(path.join(sandboxDir, resumeUploadName)).equals(resumePayload)).toBe(true);
     const resumeChunks = targetUploadChunkRequestCount - chunksBeforeResume;
     expect(resumeChunks).toBe(4);

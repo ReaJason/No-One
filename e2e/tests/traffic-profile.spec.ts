@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { execFileSync, spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -20,6 +20,43 @@ let workspaceDir = '';
 let tmpConnectorDir = '';
 let baseURL = '';
 let mcpPort = 0;
+
+async function installClipboardSpy(ctx: BrowserContext) {
+  await ctx.addInitScript(() => {
+    const state = { lastCopied: '' };
+    (window as unknown as { __copiedSpy: typeof state }).__copiedSpy = state;
+    const origClipboard = navigator.clipboard;
+    const writeText = async (text: string) => {
+      state.lastCopied = text;
+      if (origClipboard?.writeText) {
+        try {
+          await origClipboard.writeText(text);
+        } catch {
+          // Headless WebKit rejects OS clipboard writes without native window focus
+        }
+      }
+    };
+    const readText = async () => state.lastCopied;
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText, readText },
+      });
+    } catch {
+      if (origClipboard) {
+        origClipboard.writeText = writeText;
+        origClipboard.readText = readText;
+      }
+    }
+  });
+}
+
+async function readCopiedText(page: Page): Promise<string> {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __copiedSpy?: { lastCopied: string } }).__copiedSpy?.lastCopied || ''
+  );
+}
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -146,12 +183,43 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   });
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
+  await installClipboardSpy(page.context());
   await page.goto(baseURL);
   await expect(page.getByTestId('nav-traffic-profiles')).toBeVisible();
 
-  // 1. Traffic Profiles Library CRUD
+  // 1. Traffic Profiles Library CRUD & dual-pane independent scrolling
   await page.getByTestId('nav-traffic-profiles').click();
   await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+  // Verify keyword search filter + clear button and independent left/right pane scrolling
+  await page.getByTestId('tp-library-search-input').fill('soap');
+  await expect(page.locator('[data-testid^="traffic-profile-card-"]')).toHaveCount(1);
+  await expect(page.getByTestId('traffic-profile-card-nnep-soap-v1')).toBeVisible();
+  await page.getByTestId('tp-library-search-clear').click();
+  await expect(page.getByTestId('traffic-profile-card-nnep-json-api-v1')).toBeVisible();
+
+  const scrollIsolation = await page.evaluate(async () => {
+    const docEl = document.scrollingElement || document.documentElement;
+    const listEl = document.querySelector<HTMLElement>('[data-testid="tp-library-scroll"]')!;
+    const detailEl = document.querySelector<HTMLElement>('[data-testid="tp-detail-scroll"]')!;
+    const detailHeader = document.querySelector<HTMLElement>('[data-testid="tp-detail-header"]')!;
+    const headerTopBefore = detailHeader.getBoundingClientRect().top;
+
+    detailEl.scrollTop = 320;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const afterDetailScroll = {
+      docScrollTop: docEl.scrollTop,
+      listScrollTop: listEl.scrollTop,
+      detailScrollTop: detailEl.scrollTop,
+      headerTopAfter: detailHeader.getBoundingClientRect().top,
+    };
+    detailEl.scrollTop = 0;
+    return { headerTopBefore, ...afterDetailScroll };
+  });
+  expect(scrollIsolation.docScrollTop).toBe(0);
+  expect(scrollIsolation.listScrollTop).toBe(0);
+  expect(scrollIsolation.detailScrollTop).toBeGreaterThan(0);
+  expect(Math.abs(scrollIsolation.headerTopAfter - scrollIsolation.headerTopBefore)).toBeLessThan(1);
 
   // Select built-in JSON REST API Envelope (wire spec read-only, connection password editable)
   const jsonBuiltinCard = page.getByTestId('traffic-profile-card-nnep-json-api-v1');
@@ -265,6 +333,56 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await page.getByTestId('tp-library-delete-confirm').click();
   await expect(page.getByTestId('traffic-profiles-view')).not.toContainText('Blue Team JSON v2');
 
+  // Verify clipboard JSON export & interactive clipboard JSON import (builtin collision rename + custom update)
+  await jsonBuiltinCard.click();
+  await page.getByTestId('tp-library-export-btn').click();
+  const copiedProfileRaw = await readCopiedText(page);
+  const copiedProfileObj = JSON.parse(copiedProfileRaw) as {
+    name: string;
+    password?: string;
+    request: { method: string };
+  };
+  expect(copiedProfileObj.name).toBe('JSON REST API Envelope');
+  expect(copiedProfileObj.password).toBe('e2e-json-profile-pass');
+
+  await page.getByTestId('tp-library-import-btn').click();
+  await expect(page.getByTestId('tp-import-modal')).toBeVisible();
+  await page.getByTestId('tp-import-paste-btn').click();
+  await expect(page.getByTestId('tp-import-preview-section')).toBeVisible();
+  await expect(page.getByTestId('tp-import-conflict-badge-0')).toBeVisible();
+  await expect(page.getByTestId('tp-import-password-mode')).toHaveValue('keep');
+  await expect(page.getByTestId('tp-import-submit-btn')).toBeEnabled();
+  await page.getByTestId('tp-import-submit-btn').click();
+  await expect(page.getByTestId('tp-import-modal')).toHaveCount(0);
+
+  const importedCustomName = await page.getByTestId('tp-library-edit-name').inputValue();
+  expect(importedCustomName).toContain('JSON REST API Envelope');
+  await expect(page.getByTestId('tp-password-input')).toHaveValue('e2e-json-profile-pass');
+
+  // Re-import modified JSON matching the custom profile name -> update_existing updates description in-place
+  await page.getByTestId('tp-library-import-btn').click();
+  await expect(page.getByTestId('tp-import-modal')).toBeVisible();
+  await page.getByTestId('tp-import-textarea').fill(
+    JSON.stringify({
+      ...JSON.parse(copiedProfileRaw),
+      name: importedCustomName,
+      description: 'Updated via clipboard JSON import',
+    })
+  );
+  await expect(page.getByTestId('tp-import-conflict-policy')).toHaveValue('update_existing');
+  await expect(page.getByTestId('tp-import-submit-btn')).toBeEnabled();
+  await page.getByTestId('tp-import-submit-btn').click();
+  await expect(page.getByTestId('tp-import-modal')).toHaveCount(0);
+  await expect(page.getByTestId('tp-library-edit-desc')).toHaveValue(
+    'Updated via clipboard JSON import'
+  );
+
+  // Clean up imported custom profile
+  await page.getByTestId('tp-library-delete-btn').click();
+  await expect(page.getByTestId('tp-library-delete-dialog')).toBeVisible();
+  await page.getByTestId('tp-library-delete-confirm').click();
+  await expect(page.getByTestId('traffic-profiles-view')).not.toContainText(importedCustomName);
+
   // 2. Open Generator directly from Traffic Profile Library -> compile Node.js connector -> pair TWO sites with same profile
   await jsonBuiltinCard.click();
   await page.getByTestId('tp-open-generator-btn').click();
@@ -339,6 +457,7 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
   // Pair a second site against the exact same Profile & endpoint
+  await page.getByTestId('nav-home').click();
   await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await selectWizardRuntime(page, 'nodejs');
@@ -391,7 +510,7 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('36');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('preview_traffic_profile');
@@ -421,12 +540,12 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
   await expect(mcpToggleSpinner).toHaveCount(0);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('36');
   await mcpToggleBtn.click();
   await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
   await expect(mcpToggleSpinner).toHaveCount(0);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('36');
 
   // 5. Audit Log View: verify new audit events logged
   await page.getByTestId('nav-local').click();
@@ -450,6 +569,7 @@ test('WebSocket Traffic Profile preset, protocol-aware editor options, and RawWe
   });
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
+  await installClipboardSpy(page.context());
   await page.goto(baseURL);
   await page.getByTestId('nav-traffic-profiles').click();
   await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();

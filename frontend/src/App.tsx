@@ -4,13 +4,13 @@ import {
   AppWindowIcon,
   ArrowRight01Icon,
   Audit02Icon,
-  CodeIcon,
   Key01Icon,
   McpServerIcon,
   RefreshIcon,
   Search01Icon,
   Settings01Icon,
-  SlidersHorizontalIcon,
+  TestTube01Icon,
+  VenetianMaskIcon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
@@ -29,6 +29,7 @@ import {
   type SessionSource,
 } from '@/api';
 import { FailedState } from '@/components/empty/FailedState';
+import { DeferredSiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { GroupModal } from '@/components/GroupModal';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
@@ -100,6 +101,7 @@ import {
 import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,
+  type GeneratorSessionSnapshot,
   type RuntimeType,
   type Site,
   type SiteGroup,
@@ -375,6 +377,14 @@ function MainControlWindow({
     ConnectionPatch | undefined
   >(undefined);
   const [generatorProfileId, setGeneratorProfileId] = useState<string | null>(null);
+  const [generatorProfileJumpNonce, setGeneratorProfileJumpNonce] = useState(0);
+  const [generatorSession, setGeneratorSession] = useState<GeneratorSessionSnapshot | null>(null);
+  const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [pairModalDefaults, setPairModalDefaults] = useState<{
+    runtime?: RuntimeType;
+    profileId?: string;
+    connectionPatch?: ConnectionPatch;
+  }>({});
   const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
     query: string;
     nonce: number;
@@ -406,6 +416,17 @@ function MainControlWindow({
     setWindowsMenuOpen(false);
     setTab(next);
   }, []);
+
+  const openGeneratorWithProfile = useCallback(
+    (profileId?: string) => {
+      if (profileId) {
+        setGeneratorProfileId(profileId);
+        setGeneratorProfileJumpNonce((n) => n + 1);
+      }
+      switchHubTab('generator');
+    },
+    [switchHubTab]
+  );
 
   // Reap closed browser tabs using BroadcastChannel liveness probe
   const probeBrowserSiteWindows = useCallback(() => {
@@ -838,6 +859,9 @@ function MainControlWindow({
   };
 
   const isSettingsView = tab === 'settings' && !initialLoading && !initialError;
+  const isTrafficProfilesView = tab === 'traffic-profiles' && !initialLoading && !initialError;
+  const isGeneratorView = tab === 'generator' && !initialLoading && !initialError;
+  const isViewportLockedView = isSettingsView || isTrafficProfilesView || isGeneratorView;
 
   const openWindowCount = openSiteIds.size;
 
@@ -891,7 +915,7 @@ function MainControlWindow({
                     data-testid="nav-generator"
                     onClick={() => switchHubTab('generator')}
                   >
-                    <HugeiconsIcon icon={CodeIcon} strokeWidth={2} />
+                    <HugeiconsIcon icon={TestTube01Icon} strokeWidth={2} />
                     <span>{t('nav.generator')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -903,7 +927,7 @@ function MainControlWindow({
                     data-testid="nav-traffic-profiles"
                     onClick={() => switchHubTab('traffic-profiles')}
                   >
-                    <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
+                    <HugeiconsIcon icon={VenetianMaskIcon} strokeWidth={2} />
                     <span>{t('nav.traffic_profiles')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -1009,10 +1033,10 @@ function MainControlWindow({
       <SidebarInset
         className={cn(
           'min-w-0 overflow-x-clip',
-          isSettingsView && 'h-[calc(100svh/var(--noone-css-zoom,1))] overflow-hidden'
+          isViewportLockedView && 'h-[calc(100svh/var(--noone-css-zoom,1))] overflow-hidden'
         )}
       >
-        <PageScrollBar enabled={!isSettingsView} topOffset={48} />
+        <PageScrollBar enabled={!isViewportLockedView} topOffset={48} />
         <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
           <div className="flex min-w-0 items-center gap-3">
             <SidebarTrigger />
@@ -1116,8 +1140,12 @@ function MainControlWindow({
 
         <div
           className={cn(
-            'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-            isSettingsView && 'min-h-0 overflow-hidden pb-0'
+            'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6',
+            isTrafficProfilesView || isGeneratorView
+              ? 'min-h-0 overflow-hidden pt-4 pb-0'
+              : isSettingsView
+                ? 'min-h-0 overflow-hidden pt-6 pb-0'
+                : 'py-6'
           )}
         >
           {initialLoading ? (
@@ -1170,7 +1198,7 @@ function MainControlWindow({
               key={tab}
               className={cn(
                 'noone-view-enter flex flex-1 flex-col gap-6',
-                isSettingsView && 'min-h-0 overflow-hidden'
+                isViewportLockedView && 'min-h-0 overflow-hidden'
               )}
             >
               <RouteErrorBoundary
@@ -1205,10 +1233,7 @@ function MainControlWindow({
                       onSelectGroup={handleSelectGroup}
                       onCreateGroup={handleOpenCreateGroup}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                      onOpenGenerator={(profileId) => {
-                        if (profileId) setGeneratorProfileId(profileId);
-                        switchHubTab('generator');
-                      }}
+                      onOpenGenerator={openGeneratorWithProfile}
                       onOpenProxyPresetsSettings={() => {
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
@@ -1232,10 +1257,7 @@ function MainControlWindow({
                       onEnterSite={handleEnterSite}
                       onRefresh={refreshAll}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                      onOpenGenerator={(profileId) => {
-                        if (profileId) setGeneratorProfileId(profileId);
-                        switchHubTab('generator');
-                      }}
+                      onOpenGenerator={openGeneratorWithProfile}
                       onOpenProxyPresetsSettings={() => {
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
@@ -1245,14 +1267,18 @@ function MainControlWindow({
                   {tab === 'generator' && (
                     <GeneratorView
                       initialProfileId={generatorProfileId}
+                      profileJumpNonce={generatorProfileJumpNonce}
+                      sessionSnapshot={generatorSession}
+                      onSessionSnapshotChange={setGeneratorSession}
+                      pairModalOpen={pairModalOpen}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
                       onPairSite={(rt, profileId, connectionPatch) => {
-                        setPendingCreateRuntime(rt);
-                        setPendingCreateProfileId(profileId);
-                        setPendingCreateConnectionPatch(connectionPatch);
-                        setPendingCreateSite(true);
-                        switchHubTab('home');
-                        setSelectedGroupId(null);
+                        setPairModalDefaults({
+                          runtime: rt,
+                          profileId,
+                          connectionPatch,
+                        });
+                        setPairModalOpen(true);
                       }}
                     />
                   )}
@@ -1260,10 +1286,7 @@ function MainControlWindow({
                     <TrafficProfilesView
                       sites={sites}
                       onRefreshSites={() => refreshAll()}
-                      onOpenGenerator={(profileId) => {
-                        setGeneratorProfileId(profileId);
-                        switchHubTab('generator');
-                      }}
+                      onOpenGenerator={openGeneratorWithProfile}
                     />
                   )}
                   {tab === 'mcp' && (
@@ -1300,6 +1323,40 @@ function MainControlWindow({
           )}
         </div>
       </SidebarInset>
+
+      <DeferredSiteConfigModal
+        open={pairModalOpen}
+        onOpenChange={(nextOpen) => {
+          setPairModalOpen(nextOpen);
+          if (!nextOpen) {
+            setPairModalDefaults({});
+          }
+        }}
+        site={null}
+        groups={groups}
+        allSites={sites}
+        defaultGroupId={DEFAULT_GROUP_ID}
+        defaultRuntime={pairModalDefaults.runtime}
+        defaultTrafficProfileId={pairModalDefaults.profileId}
+        defaultConnectionPatch={pairModalDefaults.connectionPatch}
+        onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+        onOpenProxyPresetsSettings={() => {
+          setSettingsTab('proxy_presets');
+          switchHubTab('settings');
+        }}
+        onCreated={async (created, { enterAfter }) => {
+          await refreshAll(created.id);
+          if (enterAfter) {
+            await handleEnterSite(created);
+          } else {
+            pushToast(t('sites.toast_added', { name: created.name }), 'success', 5500, {
+              label: t('sites.enter_site'),
+              testId: 'enter-created-site-btn',
+              onClick: () => void handleEnterSite(created),
+            });
+          }
+        }}
+      />
 
       <GroupModal
         open={groupModalOpen}

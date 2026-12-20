@@ -437,7 +437,8 @@
     corner-shape: superellipse(1.25);
   }
 
-  .rounded-full {
+  .rounded-full,
+  [data-slot='badge'] {
     corner-shape: round;
   }
 }
@@ -618,12 +619,12 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .noone-tree-children {
-  animation: noone-tree-enter 180ms var(--nav-ease) both;
+  animation: noone-tree-enter 180ms var(--nav-ease) backwards;
 }
 
 @keyframes noone-view-fade {
@@ -633,12 +634,12 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .noone-view-enter {
-  animation: noone-view-fade 170ms var(--nav-ease) both;
+  animation: noone-view-fade 170ms var(--nav-ease) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -657,7 +658,7 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -671,11 +672,11 @@
 }
 
 .noone-empty-enter {
-  animation: noone-empty-rise 300ms var(--nav-ease) both;
+  animation: noone-empty-rise 300ms var(--nav-ease) backwards;
 }
 
 .noone-content-enter {
-  animation: noone-empty-fade 180ms ease-out both;
+  animation: noone-empty-fade 180ms ease-out backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

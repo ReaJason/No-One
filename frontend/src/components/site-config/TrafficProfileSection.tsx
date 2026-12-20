@@ -4,13 +4,16 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   ArrowUpRight01Icon,
+  CodeIcon,
   Copy01Icon,
   Delete02Icon,
   RefreshIcon,
   SlidersHorizontalIcon,
+  Upload01Icon,
 } from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
+import { ImportTrafficProfileModal } from '@/components/site-config/ImportTrafficProfileModal';
 import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
 import {
   AlertDialog,
@@ -48,6 +51,11 @@ import {
   shortContractHash,
   suggestCloneName,
 } from '@/lib/trafficProfile';
+import {
+  copyTrafficProfileJSON,
+  showTrafficProfileImportToast,
+  type ImportTrafficProfileResultSummary,
+} from '@/lib/trafficProfileClipboard';
 import type { Site, TrafficProfile, TrafficProfilePreview, TrafficProfileProtocol } from '@/types';
 
 interface Props {
@@ -125,6 +133,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   const [cloneDesc, setCloneDesc] = useState('');
 
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const selectedLibraryItem = profiles.find((item) => item.id === selectedProfileId);
   const visibleProfiles = profiles.filter(
@@ -265,6 +274,19 @@ export const TrafficProfileSection: React.FC<Props> = ({
     }
   }
 
+  async function handleSectionImported(result: ImportTrafficProfileResultSummary) {
+    const refreshed = await api.listTrafficProfiles();
+    const list = refreshed.traffic_profiles || [];
+    onProfilesChange(list);
+    const primary = result.created[0] || result.updated[0] || result.items[0]?.profile;
+    if (primary) {
+      const latest = list.find((item) => item.id === primary.id) || primary;
+      onSelectProfile(latest);
+      setPreview(null);
+    }
+    showTrafficProfileImportToast(result, t);
+  }
+
   return (
     <div
       className={
@@ -330,7 +352,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 aria-label={t('tp.select_profile_aria')}
                 className="min-w-44 flex-1"
                 data-testid="traffic-profile-select"
-                value={selectedProfileId}
+                value={selectedLibraryItem ? selectedProfileId : ''}
                 onChange={(e) => {
                   if (!e.target.value) {
                     onSelectProfile(null);
@@ -457,6 +479,29 @@ export const TrafficProfileSection: React.FC<Props> = ({
                   {t('tp.apply_to_site')}
                 </Button>
               )}
+              {currentProfile && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="tp-section-copy-json-btn"
+                  disabled={hasTrafficInputError}
+                  onClick={() => void copyTrafficProfileJSON(currentProfile, t)}
+                >
+                  <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('tp.export_json')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-testid="tp-section-import-json-btn"
+                onClick={() => setImportModalOpen(true)}
+              >
+                <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('tp.import_json')}
+              </Button>
               {onOpenTrafficProfilesLibrary && (
                 <Button
                   type="button"
@@ -652,6 +697,13 @@ export const TrafficProfileSection: React.FC<Props> = ({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ImportTrafficProfileModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        existingProfiles={profiles}
+        onImported={(result) => handleSectionImported(result)}
+      />
     </div>
   );
 };

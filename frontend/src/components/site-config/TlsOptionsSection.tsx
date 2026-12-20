@@ -115,6 +115,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
             <FieldLabel htmlFor="create-site-tls-fp-select">{t('modal.tls_fp_label')}</FieldLabel>
             <NativeSelect
               id="create-site-tls-fp-select"
+              size="sm"
               className="w-full"
               data-testid="create-site-tls-fingerprint"
               value={tlsFingerprint}

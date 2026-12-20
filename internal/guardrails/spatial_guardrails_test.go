@@ -205,3 +205,165 @@ func TestFrontendMonotonicNestingAndFieldDescribedBy(t *testing.T) {
 		t.Fatalf("walk frontend/src: %v", err)
 	}
 }
+
+type jsxTagSpan struct {
+	line int
+	raw  string
+}
+
+func extractJSXOpeningTags(src, tagName string) []jsxTagSpan {
+	prefix := "<" + tagName
+	var out []jsxTagSpan
+	line := 1
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\n' {
+			line++
+			continue
+		}
+		if !strings.HasPrefix(src[i:], prefix) {
+			continue
+		}
+		nextIdx := i + len(prefix)
+		if nextIdx >= len(src) {
+			break
+		}
+		nextCh := src[nextIdx]
+		if nextCh != ' ' && nextCh != '\t' && nextCh != '\n' && nextCh != '\r' && nextCh != '>' && nextCh != '/' {
+			continue
+		}
+		startLine := line
+		braceDepth := 0
+		var quote byte
+		end := -1
+		for j := nextIdx; j < len(src); j++ {
+			ch := src[j]
+			if quote != 0 {
+				if ch == '\\' && j+1 < len(src) {
+					j++
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch ch {
+			case '"', '\'', '`':
+				quote = ch
+			case '{':
+				braceDepth++
+			case '}':
+				if braceDepth > 0 {
+					braceDepth--
+				}
+			case '>':
+				if braceDepth == 0 {
+					end = j + 1
+				}
+			}
+			if end >= 0 {
+				break
+			}
+		}
+		if end > i {
+			out = append(out, jsxTagSpan{line: startLine, raw: src[i:end]})
+		}
+	}
+	return out
+}
+
+func TestFrontendBadgeNoClippingGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	// 1. Badge primitive must never set overflow-hidden/clip or transition-all on its bordered shell,
+	//    preventing WKWebView shared-backing RenderLayer border clipping and width transition clipping.
+	badgePath := filepath.Join(root, "frontend", "src", "components", "ui", "badge.tsx")
+	badgeRaw, err := os.ReadFile(badgePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", badgePath, err)
+	}
+	badgeSrc := string(badgeRaw)
+	for _, forbidden := range []string{"overflow-hidden", "overflow-clip", "overflow-x-hidden", "overflow-y-hidden", "transition-all"} {
+		if strings.Contains(badgeSrc, forbidden) {
+			t.Errorf("frontend/src/components/ui/badge.tsx must not contain %q (clips badge borders in composited scroll/table surfaces)", forbidden)
+		}
+	}
+	for _, required := range []string{"transition-colors", "bg-clip-padding", "shrink-0", "whitespace-nowrap"} {
+		if !strings.Contains(badgeSrc, required) {
+			t.Errorf("frontend/src/components/ui/badge.tsx missing required unclipped badge token %q", required)
+		}
+	}
+
+	// 2. Global styles.css must keep [data-slot='badge'] on standard round corner-shape and
+	//    avoid retaining permanent transform layers via animation-fill-mode: both/forwards on view wrappers.
+	cssPath := filepath.Join(root, "frontend", "src", "styles.css")
+	cssRaw, err := os.ReadFile(cssPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", cssPath, err)
+	}
+	cssSrc := string(cssRaw)
+	if strings.Contains(cssSrc, "corner-shape: superellipse") {
+		reBadgeRound := regexp.MustCompile(`\[data-slot=['"]badge['"]\][\s\S]{0,80}?corner-shape:\s*round;`)
+		if !reBadgeRound.MatchString(cssSrc) {
+			t.Errorf("frontend/src/styles.css uses corner-shape: superellipse without resetting [data-slot='badge'] to corner-shape: round;")
+		}
+	}
+	rePersistentViewTransform := regexp.MustCompile(`\.(?:noone-view-enter|noone-content-enter|noone-empty-enter|noone-tree-children)\s*\{[^}]*\b(?:both|forwards)\b`)
+	if m := rePersistentViewTransform.FindString(cssSrc); m != "" {
+		t.Errorf("frontend/src/styles.css retains post-animation transform compositing layer (%q); use backwards fill mode", m)
+	}
+
+	// 3. Audit every <Badge ...> usage across frontend/src:
+	//    - Outer <Badge> must not carry overflow-hidden/overflow-clip/truncate (truncate belongs on an inner <span>).
+	//    - Wrapping <Badge> (break-all / break-words / wrap-anywhere / whitespace-normal) must set both whitespace-normal and h-auto.
+	reBadgeOuterClip := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:overflow-(?:hidden|clip|[xy]-hidden)|truncate)(?:[^A-Za-z0-9_-]|$)`)
+	reBadgeWrap := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:break-all|break-words|wrap-anywhere|whitespace-normal)(?:[^A-Za-z0-9_-]|$)`)
+	reWhitespaceNormal := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])whitespace-normal(?:[^A-Za-z0-9_-]|$)`)
+	reHeightAuto := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])h-auto(?:[^A-Za-z0-9_-]|$)`)
+
+	srcDir := filepath.Join(root, "frontend", "src")
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".tsx") {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		src := string(raw)
+		for _, tag := range extractJSXOpeningTags(src, "Badge") {
+			if m := reBadgeOuterClip.FindString(tag.raw); m != "" {
+				t.Errorf("%s:%d applies %q directly on <Badge>; keep outer border unclipped and truncate an inner <span> instead", filepath.ToSlash(rel), tag.line, strings.TrimSpace(m))
+			}
+			if reBadgeWrap.MatchString(tag.raw) {
+				if !reWhitespaceNormal.MatchString(tag.raw) || !reHeightAuto.MatchString(tag.raw) {
+					t.Errorf("%s:%d enables text wrapping on <Badge> without both whitespace-normal and h-auto (causes single-line height/width clipping)", filepath.ToSlash(rel), tag.line)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for <Badge> usages: %v", err)
+	}
+
+	// 4. Guard against narrow fixed-width column/pill regressions that clip long badge labels
+	//    such as ESTABLISHED (ProcNetView) or Invoke/Unload (PluginsView).
+	procNetPath := filepath.Join(root, "frontend", "src", "components", "ProcNetView.tsx")
+	procNetRaw, err := os.ReadFile(procNetPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", procNetPath, err)
+	}
+	if strings.Contains(string(procNetRaw), `w-[92px]`) {
+		t.Errorf("frontend/src/components/ProcNetView.tsx must not constrain port State column to w-[92px] (clips ESTABLISHED badge)")
+	}
+
+	pluginsPath := filepath.Join(root, "frontend", "src", "components", "PluginsView.tsx")
+	pluginsRaw, err := os.ReadFile(pluginsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", pluginsPath, err)
+	}
+	if strings.Contains(string(pluginsRaw), `'w-12 shrink-0 rounded-sm px-2`) {
+		t.Errorf("frontend/src/components/PluginsView.tsx must not lock action badge to w-12 with px-2 (clips Invoke/Unload labels)")
+	}
+}

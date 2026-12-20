@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AppWindowIcon,
+  Download01Icon,
   Globe02Icon,
   McpServerIcon,
   PlusSignIcon,
@@ -11,6 +12,7 @@ import {
 import { cn } from 'cn';
 
 import { api, formatErrorHint } from '@/api';
+import { DeferredImportSiteModal as ImportSiteModal } from '@/components/DeferredImportSiteModal';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { SitesView } from '@/components/SitesView';
 import { SitesOnboardingView } from '@/components/sites/SitesOnboardingView';
@@ -24,6 +26,7 @@ import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { computeHomeSiteMetrics } from '@/lib/homeMetrics';
+import { finalizeSiteShareImport } from '@/lib/siteShare';
 import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,
@@ -83,6 +86,7 @@ export const HomeView: React.FC<Props> = ({
   const fleetSectionRef = useRef<HTMLElement | null>(null);
 
   const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [createDefaultRuntime, setCreateDefaultRuntime] = useState<RuntimeType | undefined>(
     undefined
   );
@@ -213,6 +217,7 @@ export const HomeView: React.FC<Props> = ({
       {sites.length === 0 ? (
         <SitesOnboardingView
           onStartWizard={openCreateModal}
+          onImportSite={() => setImportModalOpen(true)}
           onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
           onOpenMcpAccess={onOpenMcpAccess}
         />
@@ -236,6 +241,15 @@ export const HomeView: React.FC<Props> = ({
                 {showCheckingAllSpinner ? t('sites.checking') : t('sites.check_all')}
               </Button>
             )}
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="open-import-site-btn"
+              onClick={() => setImportModalOpen(true)}
+            >
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('import_site.open_btn')}
+            </Button>
             <Button size="sm" data-testid="open-create-site-btn" onClick={() => openCreateModal()}>
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
               {t('sites.new_site')}
@@ -457,6 +471,7 @@ export const HomeView: React.FC<Props> = ({
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
         onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+        onSwitchToImport={() => setImportModalOpen(true)}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);
           if (enterAfter) {
@@ -469,6 +484,22 @@ export const HomeView: React.FC<Props> = ({
             });
           }
         }}
+      />
+
+      <ImportSiteModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        groups={groups}
+        defaultGroupId={DEFAULT_GROUP_ID}
+        onManageProxyPresets={onOpenProxyPresetsSettings}
+        onImported={(res, { enterSite }) =>
+          finalizeSiteShareImport(res, {
+            enterSite,
+            t,
+            onRefresh,
+            onEnterSite,
+          })
+        }
       />
     </div>
   );

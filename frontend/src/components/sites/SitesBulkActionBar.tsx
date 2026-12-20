@@ -6,6 +6,7 @@ import {
   Delete02Icon,
   Download01Icon,
   Folder01Icon,
+  Link01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 
@@ -30,6 +31,7 @@ interface Props {
   onArchive: () => void;
   onUnarchive: () => void;
   onRetest: () => void;
+  onShare: () => void;
   onExport: () => void;
   onMoveGroup: (groupId: string) => void;
   onRequestDelete: () => void;
@@ -46,6 +48,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
   onArchive,
   onUnarchive,
   onRetest,
+  onShare,
   onExport,
   onMoveGroup,
   onRequestDelete,
@@ -94,6 +97,16 @@ export const SitesBulkActionBar: React.FC<Props> = ({
       <Button size="xs" variant="outline" disabled={bulkBusy} onClick={onRetest}>
         <HugeiconsIcon icon={Wifi01Icon} strokeWidth={2} data-icon="inline-start" />
         {t('sites.bulk_retest')}
+      </Button>
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={bulkBusy}
+        data-testid="sites-bulk-share-btn"
+        onClick={onShare}
+      >
+        <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
+        {t('share.bulk_copy_links')}
       </Button>
       <Button size="xs" variant="outline" disabled={bulkBusy} onClick={onExport}>
         <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />

@@ -376,6 +376,50 @@ export interface DraftScriptPreview {
   script: GeneratedScript;
 }
 
+export interface GeneratorHistoryEntry {
+  id: string;
+  created_at: string;
+  runtime: RuntimeType;
+  mode: 'builtin' | 'javagen';
+  profile_id?: string;
+  traffic_profile_id?: string;
+  traffic_profile_name?: string;
+  traffic_profile_hash?: string;
+  filename: string;
+  sha256: string;
+  byte_size: number;
+  java_options?: JavaGenOptions;
+  script: GeneratedScript;
+}
+
+export interface GeneratorHistoryAppendInput {
+  runtime: RuntimeType;
+  mode: 'builtin' | 'javagen';
+  profile_id?: string;
+  traffic_profile_id?: string;
+  traffic_profile_name?: string;
+  traffic_profile_hash?: string;
+  filename: string;
+  sha256: string;
+  byte_size: number;
+  java_options?: JavaGenOptions;
+  script: GeneratedScript;
+}
+
+export interface GeneratorSessionSnapshot {
+  selectedProfileId: string;
+  runtime: RuntimeType;
+  scriptProfile: string;
+  javaGenMode: 'builtin' | 'advanced';
+  javaOpts: JavaGenOptions;
+  script: GeneratedScript | null;
+  generatedBuiltinKey: string | null;
+  generatedJavaOptsKey: string | null;
+  draftState: { id: string; profileKey: string } | null;
+  activeHistoryId: string | null;
+  appliedProfileJumpNonce: number;
+}
+
 export interface DraftConnectionResult {
   ok: boolean;
   runtime_reported: string;
@@ -1173,7 +1217,20 @@ export interface HttpRepeaterHistoryRecord {
   response?: HttpRepeaterSendResponse;
 }
 
-export type JavaContainerComponentType = 'servlet' | 'filter' | 'listener' | 'valve';
+export type JavaContainerComponentType =
+  | 'servlet'
+  | 'filter'
+  | 'listener'
+  | 'valve'
+  | 'customizer'
+  | 'websocket'
+  | 'interceptor'
+  | 'controller'
+  | 'webflux_filter'
+  | 'webflux_handler_method'
+  | 'webflux_handler_function'
+  | 'netty_handler'
+  | 'agent';
 
 export interface JavaContainerContextInfo {
   path: string;
@@ -1216,6 +1273,14 @@ export interface JavaContainerSummary {
   filter_count: number;
   listener_count: number;
   valve_count: number;
+  customizer_count?: number;
+  websocket_count?: number;
+  interceptor_count?: number;
+  controller_count?: number;
+  webflux_filter_count?: number;
+  webflux_handler_count?: number;
+  netty_handler_count?: number;
+  agent_count?: number;
   suspicious_count: number;
 }
 
@@ -1352,4 +1417,101 @@ export interface PluginActionHistoryEntry {
 export interface SitePluginsCacheResponse {
   snapshot: PluginSnapshotCacheEntry | null;
   history: PluginActionHistoryEntry[];
+}
+
+export type SiteShareConflictPolicy = 'update_existing' | 'skip_existing' | 'create';
+export type SiteShareProxyMode = 'keep' | 'clear' | 'override';
+
+export interface SiteShareLinkItem {
+  site_id: string;
+  site_name: string;
+  runtime: RuntimeType;
+  endpoint: string;
+  has_proxy: boolean;
+  is_loopback_proxy: boolean;
+  share_link: string;
+}
+
+export interface CreateSiteShareLinksResponse {
+  items: SiteShareLinkItem[];
+  links: string[];
+  text: string;
+}
+
+export interface SiteSharePayloadPreview {
+  v: number;
+  name: string;
+  runtime: RuntimeType;
+  endpoint: string;
+  psk_hex: string;
+  site_base_id_hex?: string;
+  traffic_profile: TrafficProfile;
+  deployed_traffic_hash?: string;
+  proxy_url?: string;
+  tls_verify?: boolean;
+  ca_cert_pem?: string;
+  tls_fingerprint?: string;
+  tls_ja3?: string;
+  custom_headers?: Record<string, string>;
+  custom_query_params?: Record<string, string>;
+  preferred_stream_mode?: string;
+  group_path?: string[];
+  env_tags?: string[];
+}
+
+export interface ConflictSiteSummary {
+  id: string;
+  name: string;
+  group_id: string;
+  archived: boolean;
+  same_credential: boolean;
+}
+
+export interface ParsedSiteShareItem {
+  index: number;
+  raw_link: string;
+  valid: boolean;
+  error_code?: string;
+  error_message?: string;
+  payload?: SiteSharePayloadPreview;
+  has_proxy: boolean;
+  is_loopback_proxy: boolean;
+  traffic_profile_name?: string;
+  contract_hash?: string;
+  matched_local_profile_id?: string;
+  conflict_site?: ConflictSiteSummary;
+}
+
+export interface ParseSiteShareLinksResponse {
+  items: ParsedSiteShareItem[];
+  total_count: number;
+  valid_count: number;
+  invalid_count: number;
+  conflict_count: number;
+  loopback_proxy_count: number;
+  group_path_count: number;
+}
+
+export interface ImportSiteShareInput {
+  raw_text?: string;
+  links?: string[];
+  group_id?: string;
+  preserve_group_path?: boolean;
+  conflict_policy?: SiteShareConflictPolicy;
+  proxy_mode?: SiteShareProxyMode;
+  override_proxy_url?: string;
+  name_override?: string;
+}
+
+export interface ImportedSiteShareItem {
+  index: number;
+  action: 'created' | 'updated' | 'skipped';
+  site: Site;
+}
+
+export interface ImportSiteShareResponse {
+  created: Site[];
+  updated: Site[];
+  skipped: Site[];
+  items: ImportedSiteShareItem[];
 }

@@ -8,6 +8,7 @@ import {
   Delete02Icon,
   Folder01Icon,
   InboxIcon,
+  Link01Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
   Wifi01Icon,
@@ -49,6 +50,7 @@ import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { resolveSiteOsDisplay } from '@/lib/siteOs';
 import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
+import { canShareSite, getShareSiteDisabledReason } from '@/lib/siteShare';
 import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
 import { DEFAULT_GROUP_ID, type Site } from '@/types';
 
@@ -103,6 +105,7 @@ interface Props {
   onSelectGroup: (groupId: string) => void;
   onCopyEndpoint: (endpoint: string) => void;
   onPingSite: (site: Site) => void;
+  onShareSite: (site: Site) => void;
   onEditSite: (site: Site) => void;
   onArchiveToggle: (site: Site) => void;
   onRequestDelete: (site: Site) => void;
@@ -130,6 +133,7 @@ export const SitesTable: React.FC<Props> = ({
   onSelectGroup,
   onCopyEndpoint,
   onPingSite,
+  onShareSite,
   onEditSite,
   onArchiveToggle,
   onRequestDelete,
@@ -557,6 +561,17 @@ export const SitesTable: React.FC<Props> = ({
                           <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
                           {t('sites.open_cached_mode')}
                         </DropdownMenuItem>
+                        <DisabledTooltipWrapper reason={getShareSiteDisabledReason(st, t)}>
+                          <DropdownMenuItem
+                            className="whitespace-nowrap"
+                            data-testid={`share-site-${st.id}`}
+                            disabled={isRowBusy || !canShareSite(st)}
+                            onClick={() => onShareSite(st)}
+                          >
+                            <HugeiconsIcon icon={Link01Icon} strokeWidth={2} />
+                            {t('share.copy_link')}
+                          </DropdownMenuItem>
+                        </DisabledTooltipWrapper>
                         <DropdownMenuSeparator />
                         {canPing && (
                           <DropdownMenuItem

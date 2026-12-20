@@ -224,11 +224,104 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   expect(genBody.script.profile).toBe('esm');
   expect(genBody.script.filename).toBe('noone-middleware.mjs');
   await expect(page.getByTestId('create-site-script-panel')).toContainText('noone-middleware.mjs');
+  await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+  await expect(page.getByTestId('generator-artifact-code')).toContainText(
+    genBody.script.content.split('\n')[0]
+  );
+  await expect(page.getByTestId('generator-toggle-wrap-btn')).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  );
+  await page.getByTestId('generator-toggle-wrap-btn').click();
+  await expect(page.getByTestId('generator-toggle-wrap-btn')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await page.getByTestId('generator-toggle-wrap-btn').click();
   await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
+
+  const generatorScrollIsolation = await page.evaluate(async () => {
+    const docEl = document.scrollingElement || document.documentElement;
+    const configEl = document.querySelector<HTMLElement>(
+      '[data-testid="generator-config-scroll"]'
+    )!;
+    const resultEl = document.querySelector<HTMLElement>(
+      '[data-testid="generator-result-scroll"]'
+    )!;
+    const artifactHeader = document.querySelector<HTMLElement>(
+      '[data-testid="generator-artifact-header"]'
+    )!;
+    const headerTopBefore = artifactHeader.getBoundingClientRect().top;
+    resultEl.scrollTop = 120;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const state = {
+      docLocked: docEl.scrollHeight <= docEl.clientHeight,
+      docScrollTop: docEl.scrollTop,
+      configScrollTop: configEl.scrollTop,
+      resultScrollTop: resultEl.scrollTop,
+      resultCanScroll: resultEl.scrollHeight > resultEl.clientHeight,
+      headerTopBefore,
+      headerTopAfter: artifactHeader.getBoundingClientRect().top,
+    };
+    resultEl.scrollTop = 0;
+    return state;
+  });
+  expect(generatorScrollIsolation.docLocked).toBe(true);
+  expect(generatorScrollIsolation.docScrollTop).toBe(0);
+  expect(generatorScrollIsolation.configScrollTop).toBe(0);
+  if (generatorScrollIsolation.resultCanScroll) {
+    expect(generatorScrollIsolation.resultScrollTop).toBeGreaterThan(0);
+  }
+  expect(
+    Math.abs(generatorScrollIsolation.headerTopAfter - generatorScrollIsolation.headerTopBefore)
+  ).toBeLessThan(1);
+
   await page.getByTestId('wizard-tab-rollback').click();
   await expect(page.getByTestId('wizard-inline-rollback-guide')).toBeVisible();
+  await expect(page.getByTestId('generator-history-toggle-btn')).toContainText('1');
 
-  // 2. Pair Site button jumps straight to single-step CreateSiteModal with runtime & profile pre-selected
+  // 1b. Navigating away to Traffic Profiles and returning preserves active Generator state
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await page.getByTestId('nav-generator').click();
+  await expect(page.getByTestId('generator-view')).toBeVisible();
+  await expect(page.getByTestId('wizard-runtime-card-nodejs')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+  await expect(page.getByTestId('create-site-script-panel')).toContainText('noone-middleware.mjs');
+
+  // 1c. Full page reload loads persisted SQLite Generation History and restores parameters + artifact
+  await page.reload();
+  await expect(page.getByTestId('generator-view')).toBeVisible();
+  await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+  await expect(page.getByTestId('generator-history-panel')).toBeVisible();
+  await expect(page.getByTestId('generator-history-panel')).toContainText('noone-middleware.mjs');
+  await page.locator('[data-testid^="generator-history-item-"]').first().click();
+  await expect(page.getByTestId('wizard-runtime-card-nodejs')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByTestId('script-profile-option-esm')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+  await expect(page.getByTestId('generator-artifact-code')).toContainText(
+    genBody.script.content.split('\n')[0]
+  );
+
+  // 2. Pair Site button opens single-step CreateSiteModal in-place over Generator without page jump
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  expect(page.url()).toContain('tab=generator');
+  await expect(page.getByTestId('generator-view')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+  expect(page.url()).toContain('tab=generator');
+  await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+
   await page.getByTestId('generator-pair-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await expect(page.getByTestId('wizard-runtime-card-nodejs')).toHaveAttribute(
@@ -257,7 +350,7 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   await page.getByTestId('proxy-preset-charles').click();
   await expect(page.getByTestId('create-site-proxy')).toHaveValue('http://127.0.0.1:8888');
 
-  // Save site in one step
+  // Save site in one step -> stays on Generator with artifact intact
   const createRespPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
   );
@@ -266,8 +359,17 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   expect(createResp.status()).toBe(201);
   const createdSiteId = (await createResp.json()).site.id as string;
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+  expect(page.url()).toContain('tab=generator');
+  await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
+
+  // Delete record from Generation History panel and navigate to Home Dashboard
+  await page.getByTestId('generator-history-toggle-btn').click();
+  await expect(page.getByTestId('generator-history-panel')).toBeVisible();
+  await page.locator('[data-testid^="generator-history-delete-"]').first().click();
+  await expect(page.getByTestId('generator-history-toggle-btn')).toHaveCount(0);
 
   // 3. Home Dashboard: KPI cards, embedded fleet table & inspector
+  await page.getByTestId('nav-home').click();
   await expect(page.getByTestId('home-view')).toBeVisible();
   await expect(page.getByTestId('home-kpi-grid')).toBeVisible();
   await expect(page.getByTestId('home-fleet-section')).toBeVisible();

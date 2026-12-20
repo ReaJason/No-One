@@ -2038,7 +2038,7 @@ export const ProcNetView: React.FC<Props> = ({
                               setSelectedTagId((prev) => (prev === rule.id ? null : rule.id))
                             }
                             className={cn(
-                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] leading-none font-medium whitespace-nowrap transition-all',
+                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] leading-none font-medium whitespace-nowrap transition-colors',
                               processTagBadgeClass(rule.tone),
                               active
                                 ? 'ring-2 ring-ring/50 ring-offset-1 ring-offset-card'
@@ -2456,7 +2456,7 @@ export const ProcNetView: React.FC<Props> = ({
                                       variant="outline"
                                       data-testid={`procnet-proc-tag-${proc.pid}-${tag.id}`}
                                       className={cn(
-                                        'h-5 shrink-0 gap-1 px-2 py-0 text-[11px] leading-none font-medium',
+                                        'h-5 max-w-full shrink-0 gap-1 px-2 py-0 text-[11px] leading-none font-medium',
                                         processTagBadgeClass(tag.tone)
                                       )}
                                     >
@@ -2466,7 +2466,9 @@ export const ProcNetView: React.FC<Props> = ({
                                           processTagDotClass(tag.tone)
                                         )}
                                       />
-                                      <span>{formatProcessTagRuleLabel(tag, t)}</span>
+                                      <span className="truncate">
+                                        {formatProcessTagRuleLabel(tag, t)}
+                                      </span>
                                     </Badge>
                                   ))}
                                   {!hasSeparateCommand && copyCommandButton}
@@ -2755,7 +2757,7 @@ export const ProcNetView: React.FC<Props> = ({
                       <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
                         <TableRow>
                           <TableHead
-                            className="w-[46px] px-1"
+                            className="w-14 ps-3 pe-2"
                             aria-sort={
                               portSortKey === 'protocol'
                                 ? portSortDir === 'asc'
@@ -2780,7 +2782,7 @@ export const ProcNetView: React.FC<Props> = ({
                             </button>
                           </TableHead>
                           <TableHead
-                            className="px-1"
+                            className="px-2"
                             aria-sort={
                               portSortKey === 'local'
                                 ? portSortDir === 'asc'
@@ -2805,7 +2807,7 @@ export const ProcNetView: React.FC<Props> = ({
                             </button>
                           </TableHead>
                           <TableHead
-                            className="px-1"
+                            className="px-2"
                             aria-sort={
                               portSortKey === 'remote'
                                 ? portSortDir === 'asc'
@@ -2830,7 +2832,7 @@ export const ProcNetView: React.FC<Props> = ({
                             </button>
                           </TableHead>
                           <TableHead
-                            className="w-[92px] px-1"
+                            className="px-2 whitespace-nowrap"
                             aria-sort={
                               portSortKey === 'state'
                                 ? portSortDir === 'asc'
@@ -2855,7 +2857,7 @@ export const ProcNetView: React.FC<Props> = ({
                             </button>
                           </TableHead>
                           <TableHead
-                            className="px-1 text-right"
+                            className="ps-2 pe-3 text-right"
                             aria-sort={
                               portSortKey === 'pid'
                                 ? portSortDir === 'asc'
@@ -2928,13 +2930,13 @@ export const ProcNetView: React.FC<Props> = ({
                             >
                               <TableCell
                                 role="gridcell"
-                                className="px-1 py-2 font-mono text-[11px] uppercase text-muted-foreground"
+                                className="ps-3 pe-2 py-2 font-mono text-[11px] uppercase text-muted-foreground"
                               >
                                 {port.protocol}
                               </TableCell>
                               <TableCell
                                 role="gridcell"
-                                className="px-1 py-2 font-mono text-xs font-medium text-foreground"
+                                className="px-2 py-2 font-mono text-xs font-medium text-foreground"
                                 title={localEndpoint}
                               >
                                 <div className="flex flex-col gap-1">
@@ -2947,7 +2949,7 @@ export const ProcNetView: React.FC<Props> = ({
                                         <Badge
                                           variant="outline"
                                           data-testid={`procnet-port-diff-new-${port.local_port}-${port.pid}`}
-                                          className="h-5 shrink-0 border-status-ok/35 bg-status-ok/10 px-1 py-0 font-mono text-[11px] font-medium whitespace-nowrap text-emerald-800 dark:text-emerald-300"
+                                          className="h-5 shrink-0 border-status-ok/35 bg-status-ok/10 px-2 py-0 font-mono text-[11px] font-medium whitespace-nowrap text-emerald-800 dark:text-emerald-300"
                                         >
                                           {t('procnet.diff_badge_new')}
                                         </Badge>
@@ -2962,7 +2964,7 @@ export const ProcNetView: React.FC<Props> = ({
                                             <Badge
                                               variant="outline"
                                               data-testid="procnet-port-endpoint-badge"
-                                              className="h-5 shrink-0 border-primary/35 bg-primary/10 px-1 py-0 font-sans text-[11px] font-medium whitespace-nowrap text-sky-800 dark:text-sky-300"
+                                              className="h-5 shrink-0 border-primary/35 bg-primary/10 px-2 py-0 font-sans text-[11px] font-medium whitespace-nowrap text-sky-800 dark:text-sky-300"
                                             >
                                               {t('procnet.endpoint_port_badge')}
                                             </Badge>
@@ -2974,23 +2976,24 @@ export const ProcNetView: React.FC<Props> = ({
                               </TableCell>
                               <TableCell
                                 role="gridcell"
-                                className="px-1 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap"
+                                className="px-2 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap"
                                 title={remoteEndpoint}
                               >
                                 {remoteEndpoint}
                               </TableCell>
-                              <TableCell role="gridcell" className="px-1 py-2">
+                              <TableCell role="gridcell" className="px-2 py-2 whitespace-nowrap">
                                 <Badge
                                   variant="outline"
+                                  data-testid={`procnet-port-state-${port.local_port}-${port.pid}`}
                                   className={cn(
-                                    'px-1 py-0 font-mono text-[11px]',
+                                    'px-2 py-0 font-mono text-[11px]',
                                     stateBadgeClass(port.state)
                                   )}
                                 >
                                   {port.state}
                                 </Badge>
                               </TableCell>
-                              <TableCell role="gridcell" className="px-1 py-2 text-right">
+                              <TableCell role="gridcell" className="ps-2 pe-3 py-2 text-right">
                                 {port.pid > 0 ? (
                                   <button
                                     type="button"
@@ -3050,7 +3053,7 @@ export const ProcNetView: React.FC<Props> = ({
                               data-testid={`procnet-port-diff-exited-${port.local_port}-${port.pid}`}
                               className="bg-destructive/[0.04] text-muted-foreground opacity-80"
                             >
-                              <TableCell className="px-2 py-2 font-mono text-[11px] uppercase line-through">
+                              <TableCell className="ps-3 pe-2 py-2 font-mono text-[11px] uppercase line-through">
                                 {port.protocol}
                               </TableCell>
                               <TableCell
@@ -3064,7 +3067,7 @@ export const ProcNetView: React.FC<Props> = ({
                                   <div>
                                     <Badge
                                       variant="outline"
-                                      className="h-5 shrink-0 border-destructive/35 bg-destructive/10 px-1 py-0 font-mono text-[11px] font-medium whitespace-nowrap text-red-800 dark:text-red-300"
+                                      className="h-5 shrink-0 border-destructive/35 bg-destructive/10 px-2 py-0 font-mono text-[11px] font-medium whitespace-nowrap text-red-800 dark:text-red-300"
                                     >
                                       {t('procnet.diff_badge_exited')}
                                     </Badge>
@@ -3072,7 +3075,7 @@ export const ProcNetView: React.FC<Props> = ({
                                 </div>
                               </TableCell>
                               <TableCell
-                                className="truncate px-2 py-2 font-mono text-[11px] line-through"
+                                className="px-2 py-2 font-mono text-[11px] whitespace-nowrap line-through"
                                 title={remoteEndpoint}
                               >
                                 {remoteEndpoint}
@@ -3080,7 +3083,7 @@ export const ProcNetView: React.FC<Props> = ({
                               <TableCell className="px-2 py-2 font-mono text-[11px] line-through">
                                 {port.state}
                               </TableCell>
-                              <TableCell className="px-2 py-2 text-right font-mono text-[11px] line-through">
+                              <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-[11px] line-through">
                                 {port.pid > 0
                                   ? `${port.pid}${port.process ? ` · ${port.process}` : ''}`
                                   : t('procnet.unknown_pid')}

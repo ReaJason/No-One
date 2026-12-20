@@ -9,6 +9,7 @@ import {
   PackageIcon,
   RefreshIcon,
   ShuffleIcon,
+  TestTube01Icon,
 } from '@hugeicons/core-free-icons';
 
 import { PackerSelector } from '@/components/site-config/PackerSelector';
@@ -491,7 +492,7 @@ const JavaGenTrafficGateSection: React.FC<{
           data-testid="javagen-traffic-gate-content"
         >
           <FieldDescription id="javagen-traffic-gate-desc">
-            {t('modal.javagen_traffic_gate_desc')}
+            {t('modal.javagen_traffic_gate_desc')} {t('modal.gate_precedence_note')}
           </FieldDescription>
 
           <Field>
@@ -888,7 +889,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     : t('modal.javagen_url_pattern_global');
 
   const formBody = javaGenAvailable && javaGenMode === 'advanced' && (
-    <div className="flex flex-col gap-4" data-testid="javagen-advanced-form">
+    <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor="javagen-container-select">
@@ -1012,7 +1013,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             <FieldLabel className="text-muted-foreground">
               {t('modal.javagen_url_pattern')}
             </FieldLabel>
-            <div className="flex h-8 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-3 text-[11px] text-muted-foreground">
+            <div className="flex h-7 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-3 text-[11px] text-muted-foreground">
               <TruncatedTooltip content={urlPatternHint} className="min-w-0 flex-1">
                 {urlPatternHint}
               </TruncatedTooltip>
@@ -1023,11 +1024,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
       <Separator />
 
-      <div className="flex flex-col gap-3">
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          {t('modal.gate_precedence_note')}
-        </p>
-
+      <div className="flex flex-col gap-2">
         <JavaGenTrafficGateSection
           javaOpts={javaOpts}
           isStandalone={isStandalone}
@@ -1083,8 +1080,10 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
                   data-icon="inline-start"
                   className="text-status-ok"
                 />
-              ) : (
+              ) : hasGenerated ? (
                 <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+              ) : (
+                <HugeiconsIcon icon={TestTube01Icon} strokeWidth={2} data-icon="inline-start" />
               )}
               {!hasGenerated
                 ? t('modal.javagen_generate')
@@ -1116,7 +1115,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-foreground">{t('modal.javagen_mode')}</span>
+        <span className="text-xs font-semibold text-foreground">{t('modal.javagen_mode')}</span>
         <div className="inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/60 p-1">
           <Button
             type="button"

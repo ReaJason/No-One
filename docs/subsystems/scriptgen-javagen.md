@@ -19,17 +19,17 @@
 
 ### 1. 内置五语言生成路径
 
-`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET 的 ASP.NET Core 与 IIS `.ashx`、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展。PHP、Classic ASP 以及 .NET 的 IIS Web Forms `.aspx` 与 ASMX `.asmx` 不提供流扩展；其中 .NET Web Forms 与 ASMX 的 `transport_stage` 返回 `capability_unsupported`，显式传输升级返回 `stream_unsupported`。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`Content` 包含完整内联 PSK 并直接用于复制与下载（前端不内联展示生成源码，内置与高级模式均通过复制或下载获取产物）。
+`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET 的 ASP.NET Core 与 IIS `.ashx`、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展。PHP、Classic ASP 以及 .NET 的 IIS Web Forms `.aspx` 与 ASMX `.asmx` 不提供流扩展；其中 .NET Web Forms 与 ASMX 的 `transport_stage` 返回 `capability_unsupported`，显式传输升级返回 `stream_unsupported`。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`Content` 包含完整内联 PSK 并直接用于预览、复制与下载（独立载荷生成器 [`GeneratorView.tsx`](../../frontend/src/components/GeneratorView.tsx) 在右侧结果面板内联展示明文源码、单行载荷自动换行或二进制产物的十六进制/Base64 预览，站点编辑弹窗 [`ScriptPreviewPanel.tsx`](../../frontend/src/components/site-config/ScriptPreviewPanel.tsx) 通过复制或下载获取产物）。
 
 | 运行时 | 支持 profile | 默认产物文件 |
 | --- | --- | --- |
-| `java` | `jsp` | `noone.jsp` |
+| `java` | `jsp`、`jspx` | `noone.jsp`、`noone.jspx` |
 | `php` | `standalone`、`prepend` | `noone.php`、`noone-prepend.php` |
 | `dotnet` | `iis-aspx`、`aspnet-core`、`iis-ashx`、`iis-asmx` | `noone.aspx`、`NoOneMiddleware.cs`、`noone.ashx`、`noone.asmx` |
 | `nodejs` | `cjs`、`esm` | `noone-middleware.js`、`noone-middleware.mjs` |
 | `asp` | `standalone` | `noone.asp` |
 
-内置 JSP、ASP.NET Core、IIS `.ashx`、IIS Web Forms `.aspx`、ASMX `.asmx` 与 Node.js 宿主仅保留轻量请求门控、Unary 编解码和动态桥接槽。未 Stage 时请求入口不产生 `X-NNEP-Upgrade`、`X-NNEP-Duplex`、`Upgrade: websocket` 或 `application/grpc+nnep` 特征。显式升级后，JSP 与 Servlet 宿主委托对应 Servlet 桥接器，ASP.NET Core 使用可回收 `AssemblyLoadContext` 安装 `DotNetCoreStreamBridge`，IIS `.ashx` 使用 `NoOneMuxEngine.dll` 内置 BCL Stream 桥接，Node.js 编译 `node_mux_ext.js` 并注册可卸载的 `upgrade` 监听器。未通过 NoOne 认证的宿主升级请求继续执行原业务中间件或监听器。`iis-aspx` 通过 `Page_Load` 截获请求，`iis-asmx` 通过 `WebService` 与 `SoapExtensionAttribute` 截获请求并在生成前强制校验 SOAP 兼容流量模板；两者仅支持 Unary HTTP，生成代码兼容 .NET 3.5 / C# 3 语法。
+内置 JSP/JSPX、ASP.NET Core、IIS `.ashx`、IIS Web Forms `.aspx`、ASMX `.asmx` 与 Node.js 宿主仅保留轻量请求门控、Unary 编解码和动态桥接槽。未 Stage 时请求入口不产生 `X-NNEP-Upgrade`、`X-NNEP-Duplex`、`Upgrade: websocket` 或 `application/grpc+nnep` 特征。显式升级后，JSP/JSPX 与 Servlet 宿主委托对应 Servlet 桥接器，ASP.NET Core 使用可回收 `AssemblyLoadContext` 安装 `DotNetCoreStreamBridge`，IIS `.ashx` 使用 `NoOneMuxEngine.dll` 内置 BCL Stream 桥接，Node.js 编译 `node_mux_ext.js` 并注册可卸载的 `upgrade` 监听器。未通过 NoOne 认证的宿主升级请求继续执行原业务中间件或监听器。`iis-aspx` 通过 `Page_Load` 截获请求，`iis-asmx` 通过 `WebService` 与 `SoapExtensionAttribute` 截获请求并在生成前强制校验 SOAP 兼容流量模板；两者仅支持 Unary HTTP，生成代码兼容 .NET 3.5 / C# 3 语法。
 
 ### 2. JavaGen CLI 调用与发现路径
 
@@ -73,9 +73,9 @@ WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法�
 
 ### 6. 生成事务、密钥轮换与回滚
 
-- **生成与预览隔离**：`POST /api/scripts/preview` 无持久化副作用，支持直接传入 `traffic_profile_id` 或内联 `traffic_profile` 按模板连接密码确定性派生 PSK 编译产物（独立生成器 [`GeneratorView.tsx`](../../frontend/src/components/GeneratorView.tsx) 通过该入口编译单文件或多产物列表，并在跳转新建站点弹窗时透传 `connection_patch` 自动预填建议门控头与查询参数）；`POST /api/sites/{id}/script` 与 MCP `download_script` 仅用目标 `TrafficProfile` 编译产物并在成功后更新 `pending_hash`，不修改站点当前生效 `TrafficProfile` 或 `deployed_traffic_hash`。
+- **生成与预览隔离**：`POST /api/scripts/preview` 无持久化副作用，支持直接传入 `traffic_profile_id` 或内联 `traffic_profile` 按模板连接密码确定性派生 PSK 编译产物（独立生成器 [`GeneratorView.tsx`](../../frontend/src/components/GeneratorView.tsx) 通过该入口编译单文件或多产物列表后经 `/api/generator/history` 将生成参数与完整产物持久化至工作区 SQLite `generator_history`，跨标签页切换保留当前活跃会话并在当前页面直接弹出新建站点配对弹窗透传 `connection_patch` 自动预填建议门控头与查询参数）；`POST /api/sites/{id}/script` 与 MCP `download_script` 仅用目标 `TrafficProfile` 编译产物并在成功后更新 `pending_hash`，不修改站点当前生效 `TrafficProfile` 或 `deployed_traffic_hash`。
 - **密钥轮换回滚**：`POST /api/sites/{id}/rotate-key` 先生成并校验新脚本，成功后写入 SQLite `sites.psk_hex` 与绑定状态；任一步失败时通过独立回滚上下文恢复旧密钥、旧绑定状态、旧运行时和旧 `pending_hash`。
-- **落盘与清理**：脚本下载写临时文件（权限 `0600`）校验通过后原子重命名，失败时删除临时文件。已部署 JSP 在加载成功后应从磁盘移除；内存型组件通过容器注销或重启清理。
+- **落盘与清理**：脚本下载写临时文件（权限 `0600`）校验通过后原子重命名，失败时删除临时文件。已部署 JSP/JSPX 在加载成功后应从磁盘移除；内存型组件通过容器注销或重启清理。
 
 ## 约束与失败行为
 

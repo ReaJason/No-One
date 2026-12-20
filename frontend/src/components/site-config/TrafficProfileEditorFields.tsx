@@ -76,6 +76,8 @@ interface Props {
   readOnly?: boolean;
   muteDefaultGateWarning?: boolean;
   preview: TrafficProfilePreview | null;
+  previewSample?: string;
+  onChangePreviewSample?: (next: string) => void;
   onChangeMode: (nextMode: 'structured' | 'json') => void;
   onChangeProfile: (next: TrafficProfile) => void;
   onChangeRawJSON: (raw: string) => void;
@@ -147,6 +149,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   readOnly = false,
   muteDefaultGateWarning = false,
   preview,
+  previewSample,
+  onChangePreviewSample,
   onChangeMode,
   onChangeProfile,
   onChangeRawJSON,
@@ -382,10 +386,10 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
     <div className="flex flex-col gap-3">
       {profile && (
         <section
-          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+          className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
           data-testid="tp-burp-workbench"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-foreground">{t('tp.burp_title')}</span>
               <SegmentedControl
@@ -421,14 +425,32 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             )}
           </div>
 
-          <p className="text-[11px] text-muted-foreground">{t('tp.burp_hint')}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/10 px-3 py-2">
+            <p className="min-w-0 flex-1 text-[11px] text-muted-foreground">{t('tp.burp_hint')}</p>
+            {onChangePreviewSample && (
+              <div className="flex shrink-0 items-center gap-2">
+                <label
+                  htmlFor="tp-preview-sample"
+                  className="text-[11px] whitespace-nowrap text-muted-foreground"
+                >
+                  {t('tp.preview_sample_label')}
+                </label>
+                <Input
+                  id="tp-preview-sample"
+                  size="sm"
+                  data-testid="tp-preview-sample"
+                  className="w-44 bg-background text-xs"
+                  value={previewSample ?? ''}
+                  onChange={(event) => onChangePreviewSample(event.target.value)}
+                  placeholder={t('tp.preview_sample_placeholder')}
+                />
+              </div>
+            )}
+          </div>
 
           {httpTab === 'edit' ? (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <div
-                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3"
-                data-testid="tp-http-request-pane"
-              >
+            <div className="grid grid-cols-1 divide-y divide-border/70 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+              <div className="flex min-w-0 flex-col gap-2 p-3" data-testid="tp-http-request-pane">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-semibold text-foreground">
@@ -482,7 +504,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     aria-describedby={reqHttpErr ? 'tp-http-request-error' : undefined}
                     readOnly={readOnly}
                     spellCheck={false}
-                    className="min-h-56 bg-background font-mono text-xs leading-relaxed"
+                    className="min-h-48 bg-muted/15 font-mono text-xs leading-relaxed"
                     value={reqHttpText}
                     onFocus={() => {
                       reqFocusedRef.current = true;
@@ -503,10 +525,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 </Field>
               </div>
 
-              <div
-                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3"
-                data-testid="tp-http-response-pane"
-              >
+              <div className="flex min-w-0 flex-col gap-2 p-3" data-testid="tp-http-response-pane">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-semibold text-foreground">
@@ -560,7 +579,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     aria-describedby={respHttpErr ? 'tp-http-response-error' : undefined}
                     readOnly={readOnly}
                     spellCheck={false}
-                    className="min-h-56 bg-background font-mono text-xs leading-relaxed"
+                    className="min-h-48 bg-muted/15 font-mono text-xs leading-relaxed"
                     value={respHttpText}
                     onFocus={() => {
                       respFocusedRef.current = true;
@@ -585,10 +604,10 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <div
               ref={previewBoxRef}
               tabIndex={-1}
-              className="flex flex-col gap-3 outline-none"
+              className="flex flex-col outline-none"
               data-testid="traffic-profile-preview-box"
             >
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/10 px-3 py-2 font-mono text-[10px] text-muted-foreground">
                 <span className="font-semibold text-foreground">{t('tp.preview_run_result')}</span>
                 <span className="text-foreground">
                   {t('tp.script_hash_label')} {shortContractHash(preview.contract_hash)}
@@ -614,15 +633,35 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-                  <div className="text-[11px] font-semibold text-foreground">
-                    {t('tp.burp_req_pane')}
+              <div className="grid grid-cols-1 divide-y divide-border/70 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                <div className="flex min-w-0 flex-col gap-2 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-foreground">
+                      {t('tp.burp_req_pane')}
+                    </span>
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t('common.copy')}
+                      onClick={() => {
+                        void copyText(preview.request_text).then((ok) => {
+                          if (ok) {
+                            pushToast(
+                              t('common.copied_item', { label: t('tp.burp_req_pane') }),
+                              'success'
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
                   </div>
                   <ScrollArea
                     as="pre"
                     orientation="both"
-                    className="max-h-60 rounded-md bg-background"
+                    className="max-h-60 rounded-md border border-border/60 bg-muted/15"
                     viewportClassName="p-3 font-mono text-xs leading-relaxed text-foreground"
                     viewportProps={{ 'data-testid': 'traffic-preview-request' }}
                     padContent={false}
@@ -630,14 +669,34 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     {preview.request_text}
                   </ScrollArea>
                 </div>
-                <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-                  <div className="text-[11px] font-semibold text-foreground">
-                    {t('tp.burp_resp_pane')}
+                <div className="flex min-w-0 flex-col gap-2 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-foreground">
+                      {t('tp.burp_resp_pane')}
+                    </span>
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t('common.copy')}
+                      onClick={() => {
+                        void copyText(preview.response_text).then((ok) => {
+                          if (ok) {
+                            pushToast(
+                              t('common.copied_item', { label: t('tp.burp_resp_pane') }),
+                              'success'
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
                   </div>
                   <ScrollArea
                     as="pre"
                     orientation="both"
-                    className="max-h-60 rounded-md bg-background"
+                    className="max-h-60 rounded-md border border-border/60 bg-muted/15"
                     viewportClassName="p-3 font-mono text-xs leading-relaxed text-foreground"
                     viewportProps={{ 'data-testid': 'traffic-preview-response' }}
                     padContent={false}
@@ -648,21 +707,23 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <EmptyState
-              size="row"
-              title={t('tp.task_trial_run')}
-              actions={
-                onRequestPreview
-                  ? [
-                      {
-                        label: t('tp.task_trial_run'),
-                        onClick: onRequestPreview,
-                        variant: 'secondary',
-                      },
-                    ]
-                  : undefined
-              }
-            />
+            <div className="p-3">
+              <EmptyState
+                size="row"
+                title={t('tp.task_trial_run')}
+                actions={
+                  onRequestPreview
+                    ? [
+                        {
+                          label: t('tp.task_trial_run'),
+                          onClick: onRequestPreview,
+                          variant: 'secondary',
+                        },
+                      ]
+                    : undefined
+                }
+              />
+            </div>
           )}
         </section>
       )}
@@ -1454,6 +1515,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <FieldLabel htmlFor="tp-tls-fp-select">{t('modal.tls_fp_label')}</FieldLabel>
             <NativeSelect
               id="tp-tls-fp-select"
+              size="sm"
               className="w-full"
               data-testid="tp-tls-fingerprint"
               disabled={readOnly}

@@ -431,6 +431,7 @@ jobs:
             tests/scrollbars.spec.ts \
             tests/settings.spec.ts \
             tests/sidebar-refresh.spec.ts \
+            tests/site-share.spec.ts \
             tests/site-wizard-home.spec.ts \
             tests/site-workbench.spec.ts \
             tests/spatial-system.spec.ts \

@@ -12,6 +12,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
+import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 async function expectNoOuterPageScrollbar(page: import('@playwright/test').Page) {
@@ -1270,6 +1271,7 @@ http.createServer((req, res) => mw(req, res, () => {
         await expectNoOuterPageScrollbar(page);
         await expectInternalScrollContainer(page, 'portscan-results-scroll');
         await assertScrollableInside(page.getByTestId('portscan-results-scroll'));
+        await assertVisibleBadgesUnclipped(page, `portscan-${vp.width}`);
       }
 
       // 2. Process & Port Correlation: both panels scroll independently in wide & narrow viewports, even with detail card expanded
@@ -1297,15 +1299,18 @@ http.createServer((req, res) => mw(req, res, () => {
           await expectInternalScrollContainer(page, 'procnet-proc-scroll');
           await expectInternalScrollContainer(page, 'procnet-port-scroll');
           await assertScrollableInside(page.getByTestId('procnet-proc-scroll'));
+          await assertVisibleBadgesUnclipped(page, `procnet-split-${vp.width}`);
         } else {
           // Below 960px container width, ProcNetView switches to compact single-pane mode
           await page.getByTestId('procnet-layout-proc-btn').click();
           await expectNoOuterPageScrollbar(page);
           await expectInternalScrollContainer(page, 'procnet-proc-scroll');
           await assertScrollableInside(page.getByTestId('procnet-proc-scroll'));
+          await assertVisibleBadgesUnclipped(page, `procnet-compact-proc-${vp.width}`);
           await page.getByTestId('procnet-layout-port-btn').click();
           await expectNoOuterPageScrollbar(page);
           await expectInternalScrollContainer(page, 'procnet-port-scroll');
+          await assertVisibleBadgesUnclipped(page, `procnet-compact-port-${vp.width}`);
         }
       }
 
@@ -1326,6 +1331,7 @@ http.createServer((req, res) => mw(req, res, () => {
       await page.getByTestId('http-repeater-send-btn').click();
       expect((await sendPromise).ok()).toBeTruthy();
       await expect(page.getByTestId('http-repeater-status-badge')).toContainText('200');
+      await assertVisibleBadgesUnclipped(page, 'http-repeater-response');
       await page.getByTestId('http-repeater-json-expand-all').click();
 
       for (const vp of [

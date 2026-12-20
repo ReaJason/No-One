@@ -4,10 +4,11 @@ import {
   AlertCircleIcon,
   ArrowDown01Icon,
   ArrowRight01Icon,
-  CodeIcon,
+  Download01Icon,
   Key01Icon,
   Link01Icon,
-  SlidersHorizontalIcon,
+  TestTube01Icon,
+  VenetianMaskIcon,
 } from '@hugeicons/core-free-icons';
 
 import { AdvancedOptionsFields } from '@/components/site-config/AdvancedOptionsAccordion';
@@ -51,6 +52,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     onOpenTrafficProfilesLibrary,
     onOpenProxyPresetsSettings,
     onOpenGenerator,
+    onSwitchToImport,
   } = props;
   const { t } = useI18n();
   const c = useSiteConfigController({ ...props, site: null });
@@ -151,10 +153,24 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
         data-testid="create-site-modal"
       >
         <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
-          <DialogTitle className="flex items-center gap-2 pe-8">
-            <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
-            <span>{t('create_site.title')}</span>
-          </DialogTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2 pe-8">
+            <DialogTitle className="flex items-center gap-2">
+              <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
+              <span>{t('create_site.title')}</span>
+            </DialogTitle>
+            {onSwitchToImport && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-testid="create-site-switch-import-btn"
+                onClick={() => c.requestClose(onSwitchToImport)}
+              >
+                <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('import_site.switch_from_create')}
+              </Button>
+            )}
+          </div>
           <p className="text-xs text-muted-foreground">{t('create_site.subtitle')}</p>
         </DialogHeader>
 
@@ -221,7 +237,11 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                             )
                           }
                         >
-                          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                          <HugeiconsIcon
+                            icon={TestTube01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
                           {t('create_site.open_generator')}
                         </Button>
                       )}
@@ -233,7 +253,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                           onClick={() => c.requestClose(onOpenTrafficProfilesLibrary)}
                         >
                           <HugeiconsIcon
-                            icon={SlidersHorizontalIcon}
+                            icon={VenetianMaskIcon}
                             strokeWidth={2}
                             data-icon="inline-start"
                           />
@@ -244,6 +264,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   </div>
                   <NativeSelect
                     id="create-site-profile-select"
+                    size="sm"
                     className="w-full"
                     data-testid="create-site-profile-select"
                     value={c.selectedTrafficProfileID}
@@ -267,7 +288,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   </NativeSelect>
                   {selectedProfile && (
                     <div
-                      className="flex flex-wrap items-center gap-3 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-[11px]"
+                      className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-[11px]"
                       data-testid="create-site-profile-summary"
                     >
                       <span className="font-mono text-muted-foreground">
@@ -304,6 +325,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   </FieldLabel>
                   <Input
                     id="create-site-endpoint-input"
+                    size="sm"
                     data-testid="create-site-endpoint"
                     className="font-mono text-xs"
                     value={c.endpoint}
@@ -331,6 +353,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     <Input
                       id="create-site-name-input"
                       ref={nameInputRef}
+                      size="sm"
                       data-testid="create-site-name"
                       value={c.name}
                       onChange={(e) => c.setName(e.target.value)}
@@ -348,6 +371,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     <FieldLabel htmlFor="create-site-group-select">{t('modal.group')}</FieldLabel>
                     <NativeSelect
                       id="create-site-group-select"
+                      size="sm"
                       className="w-full"
                       data-testid="create-site-group"
                       value={c.groupId}
@@ -414,6 +438,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-6 py-3">
             <Button
               type="button"
+              size="sm"
               variant="ghost"
               disabled={c.isBusy}
               onClick={() => c.requestClose()}
@@ -423,6 +448,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             {c.testState.status === 'ok' && (
               <Button
                 type="button"
+                size="sm"
                 variant="outline"
                 data-testid="create-site-submit-enter"
                 disabled={submitDisabled}
@@ -433,7 +459,12 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </Button>
             )}
             <DisabledTooltipWrapper reason={submitDisabledReason}>
-              <Button type="submit" data-testid="create-site-submit" disabled={submitDisabled}>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="create-site-submit"
+                disabled={submitDisabled}
+              >
                 {showSavingSpinner === 'save' && <Spinner data-icon="inline-start" />}
                 {c.savingMode === 'save' ? t('modal.adding') : t('modal.add_site')}
               </Button>

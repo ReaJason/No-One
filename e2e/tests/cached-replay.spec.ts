@@ -94,6 +94,8 @@ http.createServer((req, res) => mw(req, res, () => {
     );
     await page.getByTestId('create-site-submit').click();
     const siteId = ((await (await createPromise).json()) as { site: { id: string } }).site.id;
+    await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+    await page.getByTestId('nav-home').click();
     const pendingRuntimeCell = page.getByTestId(`site-runtime-${siteId}`);
     await expect(pendingRuntimeCell).toHaveText('Node.js');
     await expect(pendingRuntimeCell.locator('[data-runtime="nodejs"]')).toBeVisible();

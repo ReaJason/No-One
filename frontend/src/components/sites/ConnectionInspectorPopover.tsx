@@ -6,6 +6,7 @@ import {
   Cancel01Icon,
   Copy01Icon,
   Database01Icon,
+  Link01Icon,
   RefreshIcon,
   Tick02Icon,
   Wifi01Icon,
@@ -27,6 +28,7 @@ import {
 import { copyText } from '@/lib/clipboard';
 import type { TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { canShareSite, copySiteShareLinks } from '@/lib/siteShare';
 import { formatTLSFingerprintLabel } from '@/lib/tlsFingerprint';
 import {
   effectiveTrafficProtocol,
@@ -216,6 +218,8 @@ export function ConnectionInspectorPopover({
   }
 
   const showEnterCachedFooter = !gateActive && !cachedMode;
+  const canShare = canShareSite(site);
+  const showFooter = showEnterCachedFooter || canShare;
 
   return (
     <div className="flex min-w-0 items-center gap-2">
@@ -715,23 +719,42 @@ export function ConnectionInspectorPopover({
             </div>
           </div>
 
-          {showEnterCachedFooter && (
+          {showFooter && (
             <>
               <Separator />
-              <div className="flex shrink-0 items-center justify-between gap-2 rounded-b-lg bg-muted/30 px-3 py-2">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  data-testid="site-enter-cached-btn"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onEnterCachedMode();
-                  }}
-                >
-                  <HugeiconsIcon icon={Database01Icon} strokeWidth={2} data-icon="inline-start" />
-                  {t('ws.switch_to_cached_short')}
-                </Button>
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-b-lg bg-muted/30 px-3 py-2">
+                {showEnterCachedFooter ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid="site-enter-cached-btn"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onEnterCachedMode();
+                    }}
+                  >
+                    <HugeiconsIcon icon={Database01Icon} strokeWidth={2} data-icon="inline-start" />
+                    {t('ws.switch_to_cached_short')}
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                {canShare && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid="workspace-share-site-btn"
+                    onClick={() => {
+                      onOpenChange(false);
+                      void copySiteShareLinks([site], t);
+                    }}
+                  >
+                    <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
+                    {t('share.copy_link')}
+                  </Button>
+                )}
               </div>
             </>
           )}

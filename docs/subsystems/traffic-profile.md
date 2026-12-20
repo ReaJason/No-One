@@ -6,7 +6,7 @@
 
 | 组件 | 职责 | 源码与配置入口 |
 | --- | --- | --- |
-| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、SOAP 兼容判定（`IsSOAPCompatible`）、`HTTPFrameCodec`、7 个内置预设（`BuiltinTrafficProfiles`）、报文预览（`PreviewHTTPExchange`）以及前端 Burp 风格双向原始 HTTP 模板编解码 | [`profile.go`](../../internal/comm/traffic/profile.go)、[`trafficHttpCodec.ts`](../../frontend/src/lib/trafficHttpCodec.ts) |
+| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、SOAP 兼容判定（`IsSOAPCompatible`）、`HTTPFrameCodec`、7 个内置预设（`BuiltinTrafficProfiles`）、报文预览（`PreviewHTTPExchange`）、前端 Burp 风格双向原始 HTTP 模板编解码以及剪贴板 JSON 复制与导入解析/冲突规划 | [`profile.go`](../../internal/comm/traffic/profile.go)、[`trafficHttpCodec.ts`](../../frontend/src/lib/trafficHttpCodec.ts)、[`trafficProfileTransfer.ts`](../../frontend/src/lib/trafficProfileTransfer.ts) |
 | NNEP/2.0 Unary HTTP 载体 | 应用流量契约、校验与合并站点自定义 Header/Query（`ValidateCustomHeaders` / `ValidateCustomQueryParams`）及 Cookie、执行 gzip 解压与容量限制 | [`carrier.go`](../../internal/comm/carrier/carrier.go)、[`http_unary.go`](../../internal/comm/carrier/http_unary.go)、[`http_profile_request.go`](../../internal/comm/carrier/http_profile_request.go)、[`helpers.go`](../../internal/comm/carrier/helpers.go) |
 | NNEP/2.0 HTTPDuplex 载体 | 带内认证控制帧、TrafficProfile 双向请求、SSE 下行解析与上行 ACK 校验 | [`http_duplex.go`](../../internal/comm/carrier/http_duplex.go) |
 | 多语言适配器生成 | 为 PHP、Node.js、Java JSP、.NET、Classic ASP 生成与 Go 一致的门控、编解码、载体与 Fallback 逻辑；Java 高级组件通过 CLI 注入 | [`hooks`](../../internal/builder/hooks)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp)、[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java) |

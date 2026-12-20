@@ -482,7 +482,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     c.setJavaGenMode(nextMode);
                     if (nextMode === 'builtin') {
                       c.setGeneratedJavaOptsKey(null);
-                      void c.refreshPreviewForRuntime('java', false, 'jsp', null);
+                      void c.refreshPreviewForRuntime(
+                        'java',
+                        false,
+                        c.scriptProfile || 'jsp',
+                        null
+                      );
                     }
                   }}
                   onChangeJavaOpts={c.setJavaOpts}

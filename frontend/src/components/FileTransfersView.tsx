@@ -1054,7 +1054,7 @@ export const FileTransfersView: React.FC<Props> = ({
         <TooltipGroup side="top" sideOffset={4}>
           <Table
             data-testid="xfer-table"
-            className="w-full min-w-[860px] table-fixed"
+            className="w-full min-w-[880px] table-fixed"
             containerClassName="overflow-visible"
           >
             <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
@@ -1072,7 +1072,7 @@ export const FileTransfersView: React.FC<Props> = ({
                     <span>{t('xfer.col_file')}</span>
                   </div>
                 </TableHead>
-                <TableHead className="w-[138px]">{t('xfer.col_params')}</TableHead>
+                <TableHead className="w-[156px]">{t('xfer.col_params')}</TableHead>
                 <TableHead align="end" className="w-[162px]">
                   {t('xfer.col_progress')}
                 </TableHead>
@@ -1241,7 +1241,7 @@ export const FileTransfersView: React.FC<Props> = ({
 
                       <TableCell className="align-top">
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-1 whitespace-nowrap">
+                          <div className="flex flex-wrap items-center gap-1">
                             <Badge
                               variant="secondary"
                               className="h-5 shrink-0 px-2 font-mono text-[11px] whitespace-nowrap tabular-nums"
@@ -1341,7 +1341,7 @@ export const FileTransfersView: React.FC<Props> = ({
                         </div>
                       </TableCell>
 
-                      <TableCell className="overflow-hidden align-top whitespace-normal">
+                      <TableCell className="align-top whitespace-normal">
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-1">
                             {renderStatusBadge(task)}
@@ -1695,9 +1695,11 @@ export const FileTransfersView: React.FC<Props> = ({
                       <Badge
                         key={`${f.name}-${f.size}-${f.lastModified}-${idx}`}
                         variant="secondary"
-                        className="font-mono text-[11px]"
+                        className="max-w-full font-mono text-[11px]"
+                        title={`${f.name} (${fmtSize(f.size, false)})`}
                       >
-                        {f.name} ({fmtSize(f.size, false)})
+                        <span className="truncate">{f.name}</span>
+                        <span className="shrink-0">({fmtSize(f.size, false)})</span>
                       </Badge>
                     ))}
                     {uploadFiles.length > 6 && (

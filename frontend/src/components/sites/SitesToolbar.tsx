@@ -2,6 +2,7 @@ import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowRight01Icon,
+  Download01Icon,
   FolderAddIcon,
   PlusSignIcon,
   RefreshIcon,
@@ -40,6 +41,7 @@ interface Props {
   onCheckAll: () => void;
   onRefresh: () => void;
   onCreateSite: () => void;
+  onImportSite?: () => void;
 }
 
 export const SitesToolbar: React.FC<Props> = ({
@@ -62,6 +64,7 @@ export const SitesToolbar: React.FC<Props> = ({
   onCheckAll,
   onRefresh,
   onCreateSite,
+  onImportSite,
 }) => {
   const { t } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
@@ -189,6 +192,17 @@ export const SitesToolbar: React.FC<Props> = ({
             <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
             {t('common.refresh')}
           </Button>
+          {!hideCreateButton && onImportSite && (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="open-import-site-btn"
+              onClick={onImportSite}
+            >
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('import_site.open_btn')}
+            </Button>
+          )}
           {!hideCreateButton && (
             <Button size="sm" data-testid="open-create-site-btn" onClick={onCreateSite}>
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />

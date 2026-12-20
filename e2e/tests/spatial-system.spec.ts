@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
@@ -130,6 +131,7 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
     await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
     await openGenerator(page);
+    await expect(page.getByTestId('wizard-runtime-card-php')).toBeVisible();
     const generatorAudit = await page.evaluate(() => {
       const view = document.querySelector('[data-testid="generator-view"]');
       const radioCard = document.querySelector('[data-testid="wizard-runtime-card-php"]');
@@ -150,12 +152,22 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
       };
     });
 
-    expect(generatorAudit.cardPadding).toBe(16);
+    expect(generatorAudit.cardPadding).toBe(8);
     expect(generatorAudit.optionsInnerGap).toBe(12);
     expect(generatorAudit.optionsPadding).toBe(16);
     expect(generatorAudit.sectionGap).toBe(24);
+    expect(generatorAudit.cardPadding).toBeLessThan(generatorAudit.optionsPadding);
     expect(generatorAudit.optionsInnerGap).toBeLessThan(generatorAudit.optionsPadding);
     expect(generatorAudit.optionsPadding).toBeLessThan(generatorAudit.sectionGap);
     expect(generatorAudit.radioHasDesc).toBe(true);
+
+    // 3. Verify Settings -> Process Tags & About badges render with overflow: visible, round corner-shape, and zero clipping.
+    await page.goto(`${server.baseURL}/?tab=settings&settingsTab=process_tags`);
+    await expect(page.getByTestId('settings-pane-process_tags')).toBeVisible();
+    await assertVisibleBadgesUnclipped(page, 'spatial-settings-process-tags');
+
+    await page.goto(`${server.baseURL}/?tab=settings&settingsTab=about`);
+    await expect(page.getByTestId('settings-pane-about')).toBeVisible();
+    await assertVisibleBadgesUnclipped(page, 'spatial-settings-about');
   });
 });

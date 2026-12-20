@@ -359,8 +359,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     const siteId: string = created.site.id;
     createdSiteIds[spec.runtime] = siteId;
 
-    await expect(page.getByTestId('sites-view')).toBeVisible();
+    await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
     await expect(page.getByTestId('toast-container')).toContainText(spec.name);
+    await page.getByTestId('nav-home').click();
+    await expect(page.getByTestId('sites-view')).toBeVisible();
     await expect(page.getByTestId(`site-row-${siteId}`)).toBeVisible();
     await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(spec.runtimeLabel);
     await expect(page.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);

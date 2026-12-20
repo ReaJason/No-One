@@ -411,6 +411,7 @@ test('Site connection failure from site window and edit modal syncs table status
     const created = (await createResp.json()) as { site: { id: string } };
     const siteId = created.site.id;
     await expect(page.getByTestId('create-site-modal')).toBeHidden();
+    await page.getByTestId('nav-home').click();
 
     // 1. Open site window while target is alive -> connects and syncs table to Connected.
     const [connectedPage] = await Promise.all([
