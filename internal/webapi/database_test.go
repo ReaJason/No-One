@@ -3,13 +3,20 @@ package webapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"noone/internal/app"
+	"noone/internal/assets"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
+	"noone/internal/dbmanager"
 	"noone/internal/opsec"
 )
 
@@ -212,17 +219,94 @@ func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
 		t.Fatalf("delete connection status = %d: %s", delRec.Code, delRec.Body.String())
 	}
 
-	// 8. Verify database route count == 31 and total routes == 150 (119 existing + 31 database).
+	// 8. Verify database route count == 32 and total routes == 151 (119 existing + 32 database).
 	dbRoutes := 0
 	for _, rt := range srv.Routes() {
 		if rt.Category == "database" {
 			dbRoutes++
 		}
 	}
-	if dbRoutes != 31 {
-		t.Fatalf("database WebAPI routes = %d, want 31", dbRoutes)
+	if dbRoutes != 32 {
+		t.Fatalf("database WebAPI routes = %d, want 32", dbRoutes)
 	}
-	if got := len(srv.Routes()); got != 150 {
-		t.Fatalf("total WebAPI routes = %d, want 150", got)
+	if got := len(srv.Routes()); got != 151 {
+		t.Fatalf("total WebAPI routes = %d, want 151", got)
+	}
+
+	// 9. Verify inspect-site route rejects malformed JSON and nonexistent sites cleanly.
+	badInspRec := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+site.ID+"/database/inspect-site", strings.NewReader("{bad"))
+	badInspRec.Header.Set("X-NoOne-Token", token)
+	badInspRec.Header.Set("Content-Type", "application/json")
+	badInspW := httptest.NewRecorder()
+	h.ServeHTTP(badInspW, badInspRec)
+	if badInspW.Code != http.StatusBadRequest {
+		t.Fatalf("inspect-site invalid JSON status = %d, want 400", badInspW.Code)
+	}
+	missingSiteInsp := reqJSON(http.MethodPost, "/api/sites/site_missing/database/inspect-site", map[string]any{})
+	if missingSiteInsp.Code != http.StatusNotFound {
+		t.Fatalf("inspect-site missing site status = %d, want 404 (%s)", missingSiteInsp.Code, missingSiteInsp.Body.String())
+	}
+}
+
+func TestDatabaseWebAPIInspectSiteRoundTrip(t *testing.T) {
+	if _, err := assets.ResolveBaselinePluginArtifact(assets.PluginIDDBInspector, "nodejs"); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("db.inspector dist payload not yet built on this branch")
+	}
+	ctx := context.Background()
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "DB-InspectSite-WebAPI",
+		Runtime: "nodejs",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	psk, err := hex.DecodeString(site.PSKHex)
+	if err != nil {
+		t.Fatalf("decode PSK: %v", err)
+	}
+	nnepSrv, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		if ntlv.ScalarString(req["plugin_id"]) == dbmanager.InspectorPluginID {
+			raw, _ := json.Marshal(map[string]any{
+				"kind":    "site_db_inspection",
+				"runtime": map[string]any{"language": "nodejs", "version": "v22.0.0", "os": "linux"},
+				"candidates": []map[string]any{
+					{
+						"source_type":   "env_var",
+						"source_detail": "DATABASE_URL",
+						"confidence":    "medium",
+						"url":           "mysql://root:webapiPlainSecret!@127.0.0.1:3306/shop",
+					},
+				},
+			})
+			return map[string]any{
+				"status":      "ok",
+				"runtime":     "nodejs",
+				"cache_mode":  "vm_context",
+				"duration_ms": int64(3),
+				"data":        map[string]any{"ok": "1", "rj": string(raw)},
+			}
+		}
+		return map[string]any{"status": "error", "error_code": "unexpected_plugin"}
+	})
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &nnepSrv.URL}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+site.ID+"/database/inspect-site", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set("X-NoOne-Token", token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inspect-site status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(opsec.HeaderOpsecOperation) != opsec.OperationDatabaseQuery {
+		t.Fatalf("inspect-site opsec header = %q, want %q", rec.Header().Get(opsec.HeaderOpsecOperation), opsec.OperationDatabaseQuery)
+	}
+	if !strings.Contains(rec.Body.String(), "webapiPlainSecret!") {
+		t.Fatalf("inspect-site response missing plaintext password: %s", rec.Body.String())
 	}
 }

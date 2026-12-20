@@ -43,6 +43,12 @@ func NormalizeFlavor(engine string, srv *ServerInfo) string {
 			return "mysql5"
 		}
 		return "mysql8"
+	case strings.Contains(prod, "h2"):
+		return "h2"
+	case strings.Contains(prod, "hsql"):
+		return "hsqldb"
+	case strings.Contains(prod, "derby"):
+		return "derby"
 	default:
 		return eng
 	}
@@ -58,11 +64,22 @@ func CatalogQueries(family, flavor, action, database, schema, table, pattern str
 	if schema == "" && database != "" && (family == FamilyMySQL || family == FamilyOracle) {
 		schema = database
 	}
-	if schema == "" && family == FamilyPostgreSQL {
-		schema = "public"
-	}
-	if schema == "" && family == FamilySQLServer {
-		schema = "dbo"
+	if schema == "" {
+		switch strings.ToLower(strings.TrimSpace(flavor)) {
+		case "h2", "hsqldb":
+			schema = "PUBLIC"
+		case "derby":
+			schema = "APP"
+		case EngineGeneric:
+			// Generic JDBC connections should not assume PostgreSQL's lowercase "public" schema.
+		default:
+			switch family {
+			case FamilyPostgreSQL:
+				schema = "public"
+			case FamilySQLServer:
+				schema = "dbo"
+			}
+		}
 	}
 
 	switch act {
@@ -679,7 +696,7 @@ func parseCatalogItems(action string, qr *QueryResult, family, database, schema 
 				name = cellStr(row[1])
 			}
 		} else {
-			name = rowCellByKey(row, idx, "name", "table_name", "schema_name", "datname", "username")
+			name = rowCellByKey(row, idx, "name", "table_name", "schema_name", "table_schem", "table_cat", "datname", "username")
 			if name == "" {
 				name = cellStr(row[0])
 			}
@@ -710,9 +727,9 @@ func parseCatalogItems(action string, qr *QueryResult, family, database, schema 
 			Name:       name,
 			Type:       itemType,
 			Database:   database,
-			Schema:     rowCellByKey(row, idx, "schema_name", "table_schema", "owner"),
+			Schema:     rowCellByKey(row, idx, "schema_name", "table_schema", "table_schem", "owner"),
 			Engine:     rowCellByKey(row, idx, "engine"),
-			Comment:    rowCellByKey(row, idx, "comment"),
+			Comment:    rowCellByKey(row, idx, "comment", "remarks"),
 			Definition: rowCellByKey(row, idx, "definition", "sql"),
 		}
 		if item.Schema == "" {
@@ -768,19 +785,19 @@ func parseCatalogColumns(qr *QueryResult, family, schema, table string) []Column
 		} else {
 			col.Name = rowCellByKey(row, idx, "name", "column_name")
 			col.Label = col.Name
-			col.NativeType = rowCellByKey(row, idx, "native_type", "column_type", "data_type", "type_name")
+			col.NativeType = rowCellByKey(row, idx, "native_type", "column_type", "type_name", "data_type")
 			nullStr := strings.ToUpper(rowCellByKey(row, idx, "is_nullable", "nullable"))
 			col.Nullable = nullStr == "YES" || nullStr == "Y" || nullStr == "1" || nullStr == "TRUE"
-			col.DefaultValue = rowCellByKey(row, idx, "default_value", "column_default")
+			col.DefaultValue = rowCellByKey(row, idx, "default_value", "column_default", "column_def")
 			col.Comment = rowCellByKey(row, idx, "comment", "remarks")
 			keyStr := strings.ToUpper(rowCellByKey(row, idx, "column_key"))
 			col.PrimaryKey = keyStr == "PRI"
-			extra := strings.ToLower(rowCellByKey(row, idx, "extra", "is_identity"))
-			col.AutoIncrement = strings.Contains(extra, "auto_increment") || extra == "1" || extra == "true"
-			if p, err := strconv.Atoi(rowCellByKey(row, idx, "precision")); err == nil {
+			extra := strings.ToLower(rowCellByKey(row, idx, "extra", "is_identity", "is_autoincrement"))
+			col.AutoIncrement = strings.Contains(extra, "auto_increment") || extra == "1" || extra == "true" || extra == "yes"
+			if p, err := strconv.Atoi(rowCellByKey(row, idx, "precision", "column_size")); err == nil {
 				col.Precision = p
 			}
-			if s, err := strconv.Atoi(rowCellByKey(row, idx, "scale")); err == nil {
+			if s, err := strconv.Atoi(rowCellByKey(row, idx, "scale", "decimal_digits")); err == nil {
 				col.Scale = s
 			}
 		}
@@ -856,7 +873,7 @@ func parseCatalogIndexes(qr *QueryResult, family string) []IndexMeta {
 				Type:       rowCellByKey(row, idx, "index_type", "type"),
 				DDL:        ddl,
 				Definition: ddl,
-				Primary:    strings.EqualFold(name, "PRIMARY"),
+				Primary:    strings.EqualFold(name, "PRIMARY") || strings.HasPrefix(strings.ToUpper(name), "PRIMARY_KEY") || strings.HasPrefix(strings.ToUpper(name), "SYS_IDX_PK_"),
 			}
 			if u := rowCellByKey(row, idx, "unique", "is_unique"); u == "1" || strings.EqualFold(u, "true") || strings.EqualFold(u, "t") {
 				entry.Unique = true
@@ -992,28 +1009,32 @@ func parseCatalogConstraints(qr *QueryResult, family string) []ConstraintMeta {
 	byName := make(map[string]*ConstraintMeta)
 	var order []string
 	for _, row := range qr.Rows {
-		name := rowCellByKey(row, idx, "name", "constraint_name")
+		name := rowCellByKey(row, idx, "name", "constraint_name", "fk_name")
 		if name == "" {
 			continue
 		}
 		entry, exists := byName[name]
 		if !exists {
+			cType := rowCellByKey(row, idx, "type", "constraint_type")
+			if cType == "" && rowCellByKey(row, idx, "pktable_name") != "" {
+				cType = "FOREIGN KEY"
+			}
 			entry = &ConstraintMeta{
 				Name:       name,
-				Type:       rowCellByKey(row, idx, "type", "constraint_type"),
+				Type:       cType,
 				Definition: rowCellByKey(row, idx, "definition"),
-				RefSchema:  rowCellByKey(row, idx, "ref_schema"),
-				RefTable:   rowCellByKey(row, idx, "ref_table"),
-				OnUpdate:   rowCellByKey(row, idx, "on_update"),
-				OnDelete:   rowCellByKey(row, idx, "on_delete"),
+				RefSchema:  rowCellByKey(row, idx, "ref_schema", "pktable_schem"),
+				RefTable:   rowCellByKey(row, idx, "ref_table", "pktable_name"),
+				OnUpdate:   rowCellByKey(row, idx, "on_update", "update_rule"),
+				OnDelete:   rowCellByKey(row, idx, "on_delete", "delete_rule"),
 			}
 			byName[name] = entry
 			order = append(order, name)
 		}
-		if c := rowCellByKey(row, idx, "column_name"); c != "" {
+		if c := rowCellByKey(row, idx, "column_name", "fkcolumn_name"); c != "" {
 			entry.Columns = append(entry.Columns, c)
 		}
-		if rc := rowCellByKey(row, idx, "ref_column"); rc != "" {
+		if rc := rowCellByKey(row, idx, "ref_column", "pkcolumn_name"); rc != "" {
 			entry.RefColumns = append(entry.RefColumns, rc)
 		}
 	}

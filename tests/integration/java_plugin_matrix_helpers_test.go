@@ -22,6 +22,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -110,6 +111,9 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertJavaMatrixDBManager(t, ctx, env, actor, site.ID)
+	})
+	t.Run("db_inspector", func(t *testing.T) {
+		assertJavaMatrixDBInspector(t, ctx, env, actor, site.ID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
@@ -1484,6 +1488,20 @@ func assertJavaMatrixDBManager(
 	}
 }
 
+func assertJavaMatrixDBInspector(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	res, err := env.svc.InspectSiteDatabases(ctx, actor, siteID, dbmanager.SiteInspectionRequest{})
+	if err != nil || res == nil || res.Runtime == nil || res.Runtime.Language != "java" {
+		t.Fatalf("InspectSiteDatabases(java) failed: res=%+v err=%v", res, err)
+	}
+}
+
 func assertJavaMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1518,6 +1536,7 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDBytecodeLoader,
 		assets.PluginIDShiroKey,
 		assets.PluginIDDBManager,
+		assets.PluginIDDBInspector,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

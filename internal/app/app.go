@@ -320,6 +320,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return privilege.PluginVer, nil
 	case dbmanager.PluginID:
 		return dbmanager.PluginVer, nil
+	case dbmanager.InspectorPluginID:
+		return dbmanager.InspectorPluginVer, nil
 	default:
 		return "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
 	}
@@ -4482,6 +4484,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
 		{dbmanager.PluginID, dbmanager.PluginVer, "Cross-language database management, query console, catalog inspection, row mutations, and exports across all 5 runtimes"},
+		{dbmanager.InspectorPluginID, dbmanager.InspectorPluginVer, "Cross-language site database discovery for pools, framework configs, environment credentials, JDBC drivers, and local database files"},
 	}
 	for _, sp := range specs {
 		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)

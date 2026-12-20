@@ -357,6 +357,42 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     const dbClose = await callDb({ a: 'close' }, false);
     assert.strictEqual(dbClose.ok, '1');
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'db.manager' }).unloaded, 1);
+
+    const dbInspPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'db_inspector', 'node', 'db_inspector.js'));
+    fs.writeFileSync(path.join(temp, '.env'), 'DATABASE_URL=postgres://interop_user:interopPlainPass!@127.0.0.1:5432/interop_db\n');
+    const inspNonce = Buffer.alloc(12);
+    inspNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+    inspNonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
+    const inspWire = packFrame(keys, endpointID, 0, 0, inspNonce, crypto.randomBytes(16), 0, encodeNTLV({
+      op: 'plugin_exec',
+      plugin_id: 'db.inspector',
+      plugin_ver: '1.0.0',
+      cache: true,
+      payload: dbInspPayload,
+      args: { a: 'inspect', roots: [temp] },
+    }));
+    const inspRw = await connector.handleInboundFrameAsync(inspWire, Math.floor(Date.now() / 1000));
+    assert(inspRw, 'db.inspector async response missing');
+    const inspIv = Buffer.alloc(16); inspIv.writeUInt32LE(1, 0); inspRw.copy(inspIv, 4, 20, 32);
+    const inspDec = crypto.createDecipheriv('chacha20', keys.e2cEnc, inspIv);
+    const inspParsed = decodeNTLV(Buffer.concat([inspDec.update(inspRw.subarray(56, inspRw.length - 16)), inspDec.final()]), true);
+    assert.strictEqual(inspParsed.status, 'ok');
+    const inspData = inspParsed.data;
+    assert(String(inspData.ok) === '1' || inspData.ok === true, 'node db.inspector ok mismatch');
+    let inspJsonRaw;
+    if (inspData.rj !== undefined && inspData.rj !== null) {
+      let raw = Buffer.isBuffer(inspData.rj) ? inspData.rj : Buffer.from(String(inspData.rj), 'utf8');
+      if (inspData.z === 'g') raw = zlib.gunzipSync(raw);
+      inspJsonRaw = raw.toString('utf8');
+    } else {
+      const dStr = Buffer.isBuffer(inspData.d) ? inspData.d.toString('utf8') : String(inspData.d || '');
+      inspJsonRaw = dStr.startsWith('gz64:') ? zlib.gunzipSync(Buffer.from(dStr.slice(5).trim(), 'base64')).toString('utf8') : dStr;
+    }
+    const inspObj = JSON.parse(inspJsonRaw);
+    assert.strictEqual(inspObj.kind, 'site_db_inspection');
+    assert.strictEqual(inspObj.runtime.language, 'nodejs');
+    assert(inspJsonRaw.includes('interopPlainPass!'), 'node db.inspector omitted plaintext credential');
+    assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'db.inspector' }).unloaded, 1);
   } finally {
     await new Promise((resolve) => openSrv.close(resolve));
     fs.rmSync(temp, { recursive: true, force: true });

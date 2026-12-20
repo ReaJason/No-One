@@ -102,6 +102,7 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/database/connections/{connId}/query":       OperationDatabaseQuery,
 	"POST /api/sites/{id}/database/connections/{connId}/fetch":       OperationDatabaseQuery,
 	"POST /api/sites/{id}/database/drivers/inspect":                  OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/inspect-site":                     OperationDatabaseQuery,
 	"POST /api/sites/{id}/database/exports":                          OperationDatabaseQuery,
 	"POST /api/sites/{id}/database/connections/{connId}/execute":     OperationDatabaseExec,
 	"POST /api/sites/{id}/database/connections/{connId}/mutate":      OperationDatabaseExec,

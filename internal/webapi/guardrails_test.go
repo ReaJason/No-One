@@ -356,6 +356,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/database/connections/{connId}/mutate":       {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/mutate", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/database/connections/{connId}/transaction":  {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/transaction", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/database/drivers/inspect":                   {http.MethodPost, "/api/sites/missing-site/database/drivers/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/inspect-site":                      {http.MethodPost, "/api/sites/missing-site/database/inspect-site", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/database/history":                            {http.MethodGet, "/api/sites/missing-site/database/history", "", "", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}/database/history/{entryId}":               {http.MethodDelete, "/api/sites/missing-site/database/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}/database/history":                         {http.MethodDelete, "/api/sites/missing-site/database/history", `{"confirm":true}`, "application/json", http.StatusNotFound, "not_found"},
@@ -841,6 +842,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/database/drivers/inspect": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/drivers/inspect", []byte(`{"engine":"sqlite"}`), "application/json")
 		},
+		"POST /api/sites/{id}/database/inspect-site": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/inspect-site", []byte(`{}`), "application/json")
+		},
 		"DELETE /api/sites/{id}/database/history": func() {
 			rec := send(http.MethodDelete, "/api/sites/"+siteID+"/database/history", []byte(`{"confirm":true}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -1033,6 +1037,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/database/connections/{connId}/mutate",
 		"POST /api/sites/{id}/database/connections/{connId}/transaction",
 		"POST /api/sites/{id}/database/drivers/inspect",
+		"POST /api/sites/{id}/database/inspect-site",
 		"DELETE /api/sites/{id}/database/history",
 		"POST /api/sites/{id}/database/saved-queries",
 		"PUT /api/sites/{id}/database/saved-queries/{queryId}",

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -942,6 +944,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDShiroKey:       {"run_target_toolkit"},
 		assets.PluginIDPrivCore:       {"get_site_privilege_status", "elevate_site", "unelevate_site"},
 		assets.PluginIDDBManager:      {"db_list_connections", "db_inspect", "db_query", "db_execute"},
+		assets.PluginIDDBInspector:    {"db_inspect"},
 	}
 
 	sess := connectMCP(t, st.URL, issued.Token)
@@ -1324,4 +1327,77 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 		"connection_id": allowedConn.ID,
 		"sql":           "DELETE FROM users",
 	}, "read_only_violation")
+
+	// 4. db_inspect with action=site_connections / discover works without connection_id and enforces allowed_roots + plaintext visibility.
+	t.Run("site_connections_discovery", func(t *testing.T) {
+		if _, err := assets.ResolveBaselinePluginArtifact(assets.PluginIDDBInspector, "nodejs"); errors.Is(err, fs.ErrNotExist) {
+			t.Skip("db.inspector dist payload not yet built on this branch")
+		}
+		nodeSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:    "MCP-DB-Discover-Site",
+			Runtime: "nodejs",
+		})
+		if err != nil {
+			t.Fatalf("CreateSite: %v", err)
+		}
+		psk := mustDecodePSK(t, nodeSite.PSKHex)
+		nnepSrv, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+			if ntlv.ScalarString(req["plugin_id"]) == dbmanager.InspectorPluginID {
+				raw, _ := json.Marshal(map[string]any{
+					"kind":    "site_db_inspection",
+					"runtime": map[string]any{"language": "nodejs", "version": "v22.0.0", "os": "linux"},
+					"candidates": []map[string]any{
+						{
+							"source_type":   "env_var",
+							"source_detail": "DATABASE_URL",
+							"confidence":    "medium",
+							"url":           "postgres://mcpuser:mcpPlainSecret!@pg.local:5432/app",
+						},
+						{
+							"source_type":   "local_db_file",
+							"source_detail": "/etc/outside.sqlite",
+							"confidence":    "low",
+							"path":          "/etc/outside.sqlite",
+						},
+					},
+				})
+				return map[string]any{
+					"status":      "ok",
+					"runtime":     "nodejs",
+					"cache_mode":  "vm_context",
+					"duration_ms": int64(2),
+					"data":        map[string]any{"ok": "1", "rj": string(raw)},
+				}
+			}
+			return map[string]any{"status": "error", "error_code": "unexpected_plugin"}
+		})
+		if _, err := svc.UpdateSite(ctx, nodeSite.ID, app.UpdateSiteInput{Endpoint: &nnepSrv.URL}); err != nil {
+			t.Fatalf("UpdateSite: %v", err)
+		}
+		if _, err := svc.SetMCPSitePermission(ctx, nodeSite.ID, app.MCPSitePermissionInput{
+			Scopes:       []string{app.ScopeDBRead},
+			AllowedRoots: []string{"/var/data"},
+		}); err != nil {
+			t.Fatalf("SetMCPSitePermission: %v", err)
+		}
+
+		// Omit connection_id completely — must succeed for site_connections and discover.
+		out := callToolOK(t, ctx, sess, "db_inspect", map[string]any{
+			"site_id": nodeSite.ID,
+			"action":  "site_connections",
+		})
+		if !strings.Contains(out, "mcpPlainSecret!") {
+			t.Fatalf("db_inspect(site_connections) omitted plaintext password: %s", out)
+		}
+		if strings.Contains(out, "/etc/outside.sqlite") {
+			t.Fatalf("db_inspect(site_connections) leaked out-of-root sqlite candidate: %s", out)
+		}
+		out2 := callToolOK(t, ctx, sess, "db_inspect", map[string]any{
+			"site_id": nodeSite.ID,
+			"action":  "discover",
+		})
+		if !strings.Contains(out2, "mcpPlainSecret!") {
+			t.Fatalf("db_inspect(discover) omitted plaintext password: %s", out2)
+		}
+	})
 }

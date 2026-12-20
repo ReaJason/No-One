@@ -12,6 +12,7 @@ const procNetPath = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net'
 const procNet58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net_js58_win.asp.js');
 const httpRepPath = path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'asp', 'http_repeater.asp.js');
 const dbManagerPath = path.join(__dirname, '..', '..', '..', 'plugins', 'db_manager', 'asp', 'db_manager.asp.js');
+const dbInspectorPath = path.join(__dirname, '..', '..', '..', 'plugins', 'db_inspector', 'asp', 'db_inspector.asp.js');
 const source = fs.readFileSync(aspPath, 'utf8').match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/)[1];
 const diagSource = fs.readFileSync(diagPath, 'utf8');
 const portScanSource = fs.readFileSync(portScanPath, 'utf8');
@@ -20,9 +21,10 @@ const procNetSource = fs.readFileSync(procNetPath, 'utf8');
 const procNet58Source = fs.readFileSync(procNet58Path, 'utf8');
 const httpRepSource = fs.readFileSync(httpRepPath, 'utf8');
 const dbManagerSource = fs.readFileSync(dbManagerPath, 'utf8');
+const dbInspectorSource = fs.readFileSync(dbInspectorPath, 'utf8');
 for (const re of [/\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/, /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/, /\bJSON\b/]) {
   if (re.test(source)) throw new Error('non-ES3 connector construct: ' + re);
-  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource], ['db_manager', dbManagerSource]]) {
+  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource], ['db_manager', dbManagerSource], ['db_inspector', dbInspectorSource]]) {
     if (re.test(code)) throw new Error('non-ES3 ' + label + ' plugin construct: ' + re);
   }
 }
@@ -30,7 +32,7 @@ const v = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
 const hex = h => Array.from(Buffer.from(h, 'hex'));
 const now = v.frames.timestamp_unix;
 function makeHost() {
-  const env = ['APP_ENV=lab-isolated', 'TEST_DB_SECRET=super-secret-password-999', 'COMPUTERNAME=ASP-LAB-01', 'OS=Windows_NT', 'PROCESSOR_ARCHITECTURE=AMD64', 'OTHER_OPERATIONAL_FLAG=enabled'];
+  const env = ['APP_ENV=lab-isolated', 'TEST_DB_SECRET=super-secret-password-999', 'DATABASE_URL=mssql://sa:interopAspPass!@127.0.0.1:1433/aspdb', 'COMPUTERNAME=ASP-LAB-01', 'OS=Windows_NT', 'PROCESSOR_ARCHITECTURE=AMD64', 'OTHER_OPERATIONAL_FLAG=enabled'];
   const serverVars = { SERVER_SOFTWARE: 'Microsoft-IIS/10.0', SERVER_PROTOCOL: 'HTTP/1.1', SERVER_PORT: '80', APPL_PHYSICAL_PATH: 'C:\\inetpub\\wwwroot\\app' };
   const com = {
     'Scripting.FileSystemObject': { GetSpecialFolder: () => 'C:\\Windows\\Temp', Drives: [] },
@@ -156,6 +158,16 @@ const dbCloseRes = call({ op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver
 assert(host.nnepGetStr(host.nnepGet(dbCloseRes, 'data'), 'ok') === '1', 'asp db.manager close failed');
 const dbUnloadRes = call({ op: 'plugin_unload', plugin_id: 'db.manager' }, 'db_unload');
 assert(host.nnepGet(dbUnloadRes, 'unloaded') === 1, 'asp db.manager unload failed');
+const dbInspRes = call({ op: 'plugin_exec', plugin_id: 'db.inspector', plugin_ver: '1.0.0', payload: host.nnepStringBytes(dbInspectorSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(dbInspectorSource))), cache: true, args: { a: 'inspect' } }, 'db_inspector');
+const dbInspData = host.nnepGet(dbInspRes, 'data');
+assert(host.nnepGetStr(dbInspData, 'ok') === '1' || host.nnepGetStr(dbInspData, 'ok') === 'true', 'asp db.inspector failed');
+const dbInspPayload = host.nnepGet(dbInspData, 'rj') || host.nnepGet(dbInspData, 'd');
+const dbInspText = Array.isArray(dbInspPayload) ? Buffer.from(dbInspPayload).toString('utf8') : String(dbInspPayload || '');
+const dbInspObj = JSON.parse(dbInspText);
+assert(dbInspObj.kind === 'site_db_inspection' && dbInspObj.runtime.language === 'asp', 'asp db.inspector payload mismatch');
+assert(dbInspText.indexOf('interopAspPass!') >= 0, 'asp db.inspector omitted plaintext credential');
+const dbInspUnloadRes = call({ op: 'plugin_unload', plugin_id: 'db.inspector' }, 'db_inspector_unload');
+assert(host.nnepGet(dbInspUnloadRes, 'unloaded') === 1, 'asp db.inspector unload failed');
 const ephHost = makeHost(); vm.createContext(ephHost); vm.runInContext(source, ephHost);
 const eph = new ephHost.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base_id_hex), 'ephemeral');
 assert(eph.cacheMode === 'ephemeral', 'ephemeral cache mode missing');

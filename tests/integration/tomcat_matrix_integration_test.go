@@ -33,6 +33,7 @@ var (
 		assets.PluginIDBytecodeLoader: "java5-universal",
 		assets.PluginIDShiroKey:       "java5-universal",
 		assets.PluginIDDBManager:      "java5-universal",
+		assets.PluginIDDBInspector:    "java5-universal",
 	}
 	java8LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:    "java5-universal",
@@ -48,6 +49,7 @@ var (
 		assets.PluginIDBytecodeLoader: "java5-universal",
 		assets.PluginIDShiroKey:       "java5-universal",
 		assets.PluginIDDBManager:      "java5-universal",
+		assets.PluginIDDBInspector:    "java5-universal",
 	}
 	java11LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:    "java5-universal",
@@ -63,6 +65,7 @@ var (
 		assets.PluginIDBytecodeLoader: "java5-universal",
 		assets.PluginIDShiroKey:       "java5-universal",
 		assets.PluginIDDBManager:      "java5-universal",
+		assets.PluginIDDBInspector:    "java5-universal",
 	}
 )
 

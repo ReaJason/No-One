@@ -1758,8 +1758,8 @@ type dbListConnectionsArgs struct {
 
 type dbInspectArgs struct {
 	SiteID       string `json:"site_id" jsonschema:"Target site ID"`
-	ConnectionID string `json:"connection_id" jsonschema:"Saved database connection ID belonging to the site"`
-	Action       string `json:"action" jsonschema:"Catalog inspection action: databases, schemas, objects, tables, views, columns, indexes, constraints, foreign_keys, triggers, routines, ddl, capabilities, or drivers"`
+	ConnectionID string `json:"connection_id,omitempty" jsonschema:"Saved database connection ID belonging to the site (optional when action is site_connections or discover)"`
+	Action       string `json:"action" jsonschema:"Catalog inspection action: databases, schemas, objects, tables, views, columns, indexes, constraints, foreign_keys, triggers, routines, ddl, capabilities, drivers, or site_connections (discover)"`
 	Database     string `json:"database,omitempty" jsonschema:"Optional database name override"`
 	Schema       string `json:"schema,omitempty" jsonschema:"Optional schema/owner name"`
 	Table        string `json:"table,omitempty" jsonschema:"Optional table or view name"`
@@ -1813,10 +1813,10 @@ func (s *Server) databaseTools() []ToolSpec {
 		),
 		newToolSpec(
 			"db_inspect",
-			"Inspect database catalog metadata, table schemas, DDL, capabilities, or target drivers for a saved site connection (db.manager plugin; requires per-site db:read authorization).",
+			"Inspect database catalog metadata, table schemas, DDL, capabilities, target drivers for a saved site connection (db.manager plugin), or discover target site database pools, configs, env credentials, and local files via action=site_connections/discover (db.inspector plugin; requires per-site db:read authorization).",
 			"database",
 			app.ScopeDBRead,
-			[]string{"database.inspect", "mcp.db_inspect"},
+			[]string{"database.inspect", "database.site_inspect", "mcp.db_inspect"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args dbInspectArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
@@ -1824,6 +1824,14 @@ func (s *Server) databaseTools() []ToolSpec {
 				roots, denied := s.authorizePluginTool(ctx, actor, "db_inspect", args.SiteID, args.ConnectionID, app.ScopeDBRead)
 				if denied != nil {
 					return denied, nil, nil
+				}
+				act := strings.ToLower(strings.TrimSpace(args.Action))
+				if act == "site_connections" || act == "discover" {
+					res, err := s.app.MCPInspectSiteDatabases(ctx, actor, args.SiteID, roots)
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					return nil, toMap(res), nil
 				}
 				res, err := s.app.MCPInspectDatabase(ctx, actor, args.SiteID, args.ConnectionID, dbmanager.CatalogRequest{
 					Action:      args.Action,

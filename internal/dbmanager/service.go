@@ -1752,6 +1752,18 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		epID = sess.EndpointID
 		bootID = sess.BootInstanceID
 	}
+	if flavor == EngineGeneric {
+		urlLower := strings.ToLower(strings.TrimSpace(conn.URLOverride))
+		switch {
+		case strings.HasPrefix(urlLower, "jdbc:h2:"):
+			flavor = "h2"
+		case strings.HasPrefix(urlLower, "jdbc:hsqldb:"):
+			flavor = "hsqldb"
+		case strings.HasPrefix(urlLower, "jdbc:derby:"):
+			flavor = "derby"
+		}
+	}
+	isGenericOrEmbedded := conn.Engine == EngineGeneric || flavor == "h2" || flavor == "hsqldb" || flavor == "derby"
 
 	effectiveLimit := req.Limit
 	if effectiveLimit <= 0 || effectiveLimit > MaxRowsLimit {
@@ -1806,22 +1818,34 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		}
 	}
 
-	// Fallback to native driver metadata on Java & .NET only for eligible catalog SQL errors.
+	// Fallback to native driver metadata on Java & .NET for eligible catalog SQL errors,
+	// and for generic/embedded JDBC databases (H2, HSQLDB, Derby) when SQL queries fail or return empty.
 	// For action=="ddl", degrade smoothly to AssembleTableDDL instead of failing when viewdef errors on a table.
 	source := "sql"
+	canMetaFallback := siteCtx.Runtime == "java" || siteCtx.Runtime == "dotnet"
 	if lastErr != nil && len(queries) > 0 {
 		switch {
 		case action == "ddl" && isCatalogFallbackEligibleError(lastErr):
 			qr = nil
-		case isCatalogFallbackEligibleError(lastErr) && (siteCtx.Runtime == "java" || siteCtx.Runtime == "dotnet"):
+		case isCatalogFallbackEligibleError(lastErr) && canMetaFallback:
 			fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action)
 			if fbErr != nil || fbRes == nil {
-				return nil, lastErr
+				if !isGenericOrEmbedded || (action != "triggers" && action != "routines") {
+					return nil, lastErr
+				}
+				qr = &QueryResult{Kind: "meta"}
+				source = "meta_fallback"
+			} else {
+				qr = fbRes
+				source = "meta_fallback"
 			}
-			qr = fbRes
-			source = "meta_fallback"
 		default:
 			return nil, lastErr
+		}
+	} else if isGenericOrEmbedded && canMetaFallback && action != "ddl" && (qr == nil || len(qr.Rows) == 0) {
+		if fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action); fbErr == nil && fbRes != nil && len(fbRes.Rows) > 0 {
+			qr = fbRes
+			source = "meta_fallback"
 		}
 	}
 
@@ -1853,9 +1877,12 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		catRes.Schemas = names
 	case "objects":
 		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		if source == "meta_fallback" {
+			items = filterMetaFallbackCatalogItems(items, req.Schema, req.NamePattern, isGenericOrEmbedded)
+		}
 		catRes.Items = items
 		catRes.Objects = items
-		if family != FamilySQLite {
+		if family != FamilySQLite && source != "meta_fallback" {
 			if routineQueries := catalogRoutinesSQL(family, req.Schema, effectiveLimit); len(routineQueries) > 0 {
 				for _, rSQL := range routineQueries {
 					if rQR, rErr := m.Query(ctx, siteCtx, conn, QueryRequest{
@@ -1877,11 +1904,17 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		}
 	case "tables":
 		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		if source == "meta_fallback" {
+			items = filterMetaFallbackCatalogItems(items, req.Schema, req.NamePattern, isGenericOrEmbedded)
+		}
 		catRes.Items = items
 		catRes.Objects = items
 		catRes.Tables = items
 	case "views":
 		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		if source == "meta_fallback" {
+			items = filterMetaFallbackCatalogItems(items, req.Schema, req.NamePattern, isGenericOrEmbedded)
+		}
 		catRes.Items = items
 		catRes.Objects = items
 		catRes.Views = items
@@ -1977,7 +2010,33 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 			if conRes != nil {
 				cons = conRes.Constraints
 			}
-			ddlText = AssembleTableDDL(family, req.Schema, req.Table, colsRes.Columns, idxs, cons)
+			cols := append([]ColumnMeta(nil), colsRes.Columns...)
+			hasPK := false
+			for _, col := range cols {
+				if col.PrimaryKey {
+					hasPK = true
+					break
+				}
+			}
+			if !hasPK && len(idxs) > 0 {
+				pkSet := make(map[string]bool)
+				for _, idx := range idxs {
+					if idx.Primary {
+						for _, c := range idx.Columns {
+							pkSet[strings.ToLower(strings.TrimSpace(c))] = true
+						}
+					}
+				}
+				for i := range cols {
+					if pkSet[strings.ToLower(strings.TrimSpace(cols[i].Name))] {
+						cols[i].PrimaryKey = true
+					}
+				}
+			}
+			ddlText = AssembleTableDDL(family, req.Schema, req.Table, cols, idxs, cons)
+			if colsRes.Source == "meta_fallback" {
+				catRes.Source = "meta_fallback"
+			}
 		}
 		catRes.DDL = ddlText
 	}
@@ -2005,13 +2064,34 @@ func isCatalogFallbackEligibleError(err error) bool {
 	}
 }
 
+func filterMetaFallbackCatalogItems(items []CatalogItem, reqSchema, pattern string, filterSystemSchemas bool) []CatalogItem {
+	pat := strings.ToLower(strings.TrimSpace(pattern))
+	out := make([]CatalogItem, 0, len(items))
+	for _, it := range items {
+		if pat != "" && !strings.Contains(strings.ToLower(it.Name), pat) {
+			continue
+		}
+		if filterSystemSchemas && strings.TrimSpace(reqSchema) == "" {
+			switch strings.ToUpper(strings.TrimSpace(it.Schema)) {
+			case "INFORMATION_SCHEMA", "SYS", "SYSIBM", "SYSCAT", "SYSCS_DIAG", "SYSCS_UTIL", "SYSFUN", "SYSPROC", "SYSSTAT", "SQLJ", "SYSTEM_LOBS":
+				continue
+			}
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, conn *Connection, req CatalogRequest, action string) (*QueryResult, error) {
 	if siteCtx.Runtime != "java" && siteCtx.Runtime != "dotnet" {
 		return nil, NewError(CodeCapabilityUnsupported, "meta_fallback only supported on java and dotnet")
 	}
 	fbOp := action
-	if fbOp == "objects" || fbOp == "views" {
+	switch fbOp {
+	case "objects", "views":
 		fbOp = "tables"
+	case "constraints":
+		fbOp = "foreign_keys"
 	}
 	switch fbOp {
 	case "databases", "schemas", "tables", "columns", "indexes", "foreign_keys":
@@ -2024,12 +2104,19 @@ func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, con
 	}
 	defer m.releaseSessionExec(sess)
 
-	catFilter := map[string]any{
-		"catalog": req.Database,
-		"schema":  req.Schema,
-		"table":   req.Table,
+	catFilter := map[string]any{}
+	if db := strings.TrimSpace(req.Database); db != "" {
+		catFilter["catalog"] = db
+	}
+	if sch := strings.TrimSpace(req.Schema); sch != "" {
+		catFilter["schema"] = sch
+	}
+	if tbl := strings.TrimSpace(req.Table); tbl != "" {
+		catFilter["table"] = tbl
 	}
 	switch action {
+	case "objects":
+		catFilter["types"] = []any{"TABLE", "VIEW"}
 	case "views":
 		catFilter["types"] = []any{"VIEW"}
 	case "tables":

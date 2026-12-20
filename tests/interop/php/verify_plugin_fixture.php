@@ -40,6 +40,7 @@ $cmd = file_get_contents($plugins . 'cmd_exec/php/cmd_exec.php');
 $diag = file_get_contents($plugins . 'diag_sys_info/php/diag_sys_info.php');
 $portScan = file_get_contents($plugins . 'port_scan/php/port_scan.php');
 $dbManager = file_get_contents($plugins . 'db_manager/php/db_manager.php');
+$dbInspector = file_get_contents($plugins . 'db_inspector/php/db_inspector.php');
 $nested = array('options' => array('path' => $dir, 'page_size' => 10, 'sort' => 'name'), 'metadata' => array('tags' => array('nested', 'binary')));
 $list = callPlugin($node, array('_name' => 'fs_list', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs), 'sha256' => new NoOneBytes(hash('sha256', $fs, true)), 'cache' => true, 'args' => array('action' => 'list', 'path' => $dir, 'page_size' => 10, 'options' => array('sort' => 'name'))), $now, $counter);
 $listedEntries = json_decode($list['data']['entries'], true);
@@ -198,6 +199,26 @@ if (extension_loaded('pdo_sqlite') || extension_loaded('sqlite3')) {
 $dbClose = callPlugin($node, array('_name' => 'db_close', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'close')), $now, $counter);
 assertPlugin($dbClose['data']['ok'] === '1', 'php db.manager close failed');
 callPlugin($node, array('_name' => 'db_unload', 'op' => 'plugin_unload', 'plugin_id' => 'db.manager'), $now, $counter);
+
+$envFile = $dir . '/.env';
+file_put_contents($envFile, "DATABASE_URL=postgres://interop_user:interopPlainPass!@127.0.0.1:5432/interop_db\n");
+$dbInsp = callPlugin($node, array('_name' => 'db_inspector', 'op' => 'plugin_exec', 'plugin_id' => 'db.inspector', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($dbInspector), 'sha256' => new NoOneBytes(hash('sha256', $dbInspector, true)), 'cache' => true, 'args' => array('a' => 'inspect', 'roots' => array($dir))), $now, $counter);
+assertPlugin($dbInsp['data']['ok'] === '1' || $dbInsp['data']['ok'] === true, 'php db.inspector failed');
+if (isset($dbInsp['data']['rj'])) {
+    $dbInspObj = $decodeDbResp($dbInsp['data']);
+    $dbInspRaw = json_encode($dbInspObj);
+} else {
+    $dRaw = is_object($dbInsp['data']['d']) && isset($dbInsp['data']['d']->data) ? $dbInsp['data']['d']->data : (string) $dbInsp['data']['d'];
+    if (substr($dRaw, 0, 5) === 'gz64:') {
+        $dRaw = gzdecode(base64_decode(trim(substr($dRaw, 5))));
+    }
+    $dbInspRaw = $dRaw;
+    $dbInspObj = json_decode($dRaw, true);
+}
+assertPlugin(is_array($dbInspObj) && $dbInspObj['kind'] === 'site_db_inspection' && $dbInspObj['runtime']['language'] === 'php', 'php db.inspector payload mismatch');
+assertPlugin(strpos($dbInspRaw, 'interopPlainPass!') !== false, 'php db.inspector omitted plaintext credential');
+callPlugin($node, array('_name' => 'db_inspector_unload', 'op' => 'plugin_unload', 'plugin_id' => 'db.inspector'), $now, $counter);
+@unlink($envFile);
 unlink($path); rmdir($dir);
 file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/2.0)', 'responses' => $responses)));
 echo 'Verified PHP nested plugin args, built-in APIs, cache lifecycle and inline execution (' . count($responses) . " calls)\n";

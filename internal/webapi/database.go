@@ -277,6 +277,20 @@ func (s *Server) handleInspectDatabaseDrivers(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{"inspection": insp})
 }
 
+func (s *Server) handleInspectSiteDatabases(w http.ResponseWriter, r *http.Request) {
+	var req dbmanager.SiteInspectionRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	res, err := s.app.InspectSiteDatabases(r.Context(), app.AdminActor(), r.PathValue("id"), req)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": res})
+}
+
 func (s *Server) handleListDatabaseHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter := store.DatabaseQueryHistoryFilter{

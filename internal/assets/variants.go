@@ -24,6 +24,7 @@ const (
 	PluginIDShiroKey       = "java.shiro_key"
 	PluginIDPrivCore       = "priv.core"
 	PluginIDDBManager      = "db.manager"
+	PluginIDDBInspector    = "db.inspector"
 )
 
 const (
@@ -303,6 +304,14 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "php53-universal", PluginID: PluginIDDBManager, Runtime: "php", DistPath: "dist/plugins/db_manager.php", SourcePath: "plugins/db_manager/php/db_manager.php", Baseline: true},
 	{VariantID: "node16-universal", PluginID: PluginIDDBManager, Runtime: "nodejs", DistPath: "dist/plugins/db_manager.js", SourcePath: "plugins/db_manager/node/db_manager.js", Baseline: true},
 	{VariantID: "asp-universal", PluginID: PluginIDDBManager, Runtime: "asp", DistPath: "dist/plugins/db_manager.asp.js", SourcePath: "plugins/db_manager/asp/db_manager.asp.js", Baseline: true},
+
+	// ==================== db.inspector ====================
+	{VariantID: "java5-universal", PluginID: PluginIDDBInspector, Runtime: "java", DistPath: "dist/plugins/DbInspectorPlugin.class", SourcePath: "plugins/db_inspector/java/DbInspectorPlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "net35-universal", PluginID: PluginIDDBInspector, Runtime: "dotnet", DistPath: "dist/plugins/DbInspectorPlugin.dll", SourcePath: "plugins/db_inspector/dotnet/DbInspectorPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDBInspector, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DbInspectorPlugin_net8.dll", SourcePath: "plugins/db_inspector/dotnet/DbInspectorPluginModern.cs", Entry: "NoOnePlugin"},
+	{VariantID: "php53-universal", PluginID: PluginIDDBInspector, Runtime: "php", DistPath: "dist/plugins/db_inspector.php", SourcePath: "plugins/db_inspector/php/db_inspector.php", Baseline: true},
+	{VariantID: "node16-universal", PluginID: PluginIDDBInspector, Runtime: "nodejs", DistPath: "dist/plugins/db_inspector.js", SourcePath: "plugins/db_inspector/node/db_inspector.js", Baseline: true},
+	{VariantID: "asp-universal", PluginID: PluginIDDBInspector, Runtime: "asp", DistPath: "dist/plugins/db_inspector.asp.js", SourcePath: "plugins/db_inspector/asp/db_inspector.asp.js", Baseline: true},
 }
 
 func AllPluginVariants() []PluginVariantSpec {

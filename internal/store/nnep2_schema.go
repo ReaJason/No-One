@@ -283,6 +283,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"a":{"type":"string","enum":["hello","open","test","close","ping","query","exec","meta_fallback","tx","fetch","close_cursor","cancel","drivers"]},"sid":{"type":"string"},"q":{"type":"string"},"mx":{"type":"integer"},"bb":{"type":"integer"},"to":{"type":"integer"},"ro":{"type":"boolean"}}}`,
 		},
+		{
+			PluginID: "db.inspector", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"a":{"type":"string"},"roots":{"type":"array","items":{"type":"string"}},"max_files":{"type":"integer"}}}`,
+		},
 	}
 	for _, entry := range builtins {
 		if _, err := s.db.Exec(

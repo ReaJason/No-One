@@ -79,7 +79,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/MemoryDumpPlugin.class \
     internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
-    internal/assets/dist/plugins/DbManagerPlugin.class
+    internal/assets/dist/plugins/DbManagerPlugin.class \
+    internal/assets/dist/plugins/DbInspectorPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
     internal/assets/dist/plugins "$work_dir/jc-split-j8"
   java_os_suffix="unix"
@@ -98,7 +99,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/MemoryDumpPlugin.class \
     internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
-    internal/assets/dist/plugins/DbManagerPlugin.class
+    internal/assets/dist/plugins/DbManagerPlugin.class \
+    internal/assets/dist/plugins/DbInspectorPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
@@ -118,7 +120,9 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
       internal/assets/dist/plugins/EgressProbePlugin.class \
       internal/assets/dist/plugins/MemoryDumpPlugin.class \
       internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
-      internal/assets/dist/plugins/ShiroKeyPlugin.class
+      internal/assets/dist/plugins/ShiroKeyPlugin.class \
+      internal/assets/dist/plugins/DbManagerPlugin.class \
+      internal/assets/dist/plugins/DbInspectorPlugin.class
     "$modern_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
       internal/assets/dist/plugins "$work_dir/jc-split-modern"
   fi
@@ -168,7 +172,8 @@ if command -v dotnet >/dev/null; then
     internal/assets/dist/plugins/DiagSysInfoPlugin.dll internal/assets/dist/plugins/ProcNetPlugin.dll internal/assets/dist/plugins/HttpRepeaterPlugin.dll \
     internal/assets/dist/plugins/FsManagerPlugin_net8_unix.dll internal/assets/dist/plugins/CmdExecPlugin_net8_unix.dll internal/assets/dist/plugins/PortScanPlugin_net8.dll \
     "internal/assets/dist/plugins/ProcNetPlugin_net8_${dotnet_os_suffix}.dll" internal/assets/dist/plugins/HttpRepeaterPlugin_net8.dll \
-    internal/assets/dist/plugins/DbManagerPlugin.dll internal/assets/dist/plugins/DbManagerPlugin_net8.dll
+    internal/assets/dist/plugins/DbManagerPlugin.dll internal/assets/dist/plugins/DbManagerPlugin_net8.dll \
+    internal/assets/dist/plugins/DbInspectorPlugin.dll internal/assets/dist/plugins/DbInspectorPlugin_net8.dll
   dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
   dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \

@@ -36,22 +36,32 @@ func TestDatabaseSchema12CRUDCascadePruneAndBackup(t *testing.T) {
 		t.Fatalf("CreateSite: %v", err)
 	}
 
-	// Verify capability_registry contains db.manager across all 5 runtimes.
+	// Verify capability_registry contains db.manager and db.inspector across all 5 runtimes.
 	caps, err := s.ListCapabilities(ctx)
 	if err != nil {
 		t.Fatalf("ListCapabilities: %v", err)
 	}
-	foundCap := false
+	foundMgrCap := false
+	foundInspCap := false
 	for _, c := range caps {
 		if c.PluginID == "db.manager" {
-			foundCap = true
+			foundMgrCap = true
 			if c.Version != "1.0.0" || c.RiskLevel != "mutating" || c.ExecutionMode != "in_process_payload" || len(c.SupportedRuntimes) != 5 {
 				t.Fatalf("unexpected db.manager capability entry: %+v", c)
 			}
 		}
+		if c.PluginID == "db.inspector" {
+			foundInspCap = true
+			if c.Version != "1.0.0" || c.RiskLevel != "read_only" || c.ExecutionMode != "in_process_payload" || len(c.SupportedRuntimes) != 5 {
+				t.Fatalf("unexpected db.inspector capability entry: %+v", c)
+			}
+		}
 	}
-	if !foundCap {
+	if !foundMgrCap {
 		t.Fatalf("db.manager missing from capability_registry")
+	}
+	if !foundInspCap {
+		t.Fatalf("db.inspector missing from capability_registry")
 	}
 
 	// Create connection & verify unique name conflict.

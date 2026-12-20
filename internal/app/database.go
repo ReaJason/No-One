@@ -148,6 +148,14 @@ func (s *Service) bestEffortCloseRemoteDBSessions(ctx context.Context, siteID st
 }
 
 func (s *Service) buildDBSiteContext(ctx context.Context, siteID string, timeout time.Duration) (*dbmanager.SiteContext, func(), error) {
+	return s.buildDBPluginSiteContext(ctx, siteID, dbmanager.PluginID, timeout)
+}
+
+func (s *Service) buildDBInspectorSiteContext(ctx context.Context, siteID string, timeout time.Duration) (*dbmanager.SiteContext, func(), error) {
+	return s.buildDBPluginSiteContext(ctx, siteID, dbmanager.InspectorPluginID, timeout)
+}
+
+func (s *Service) buildDBPluginSiteContext(ctx context.Context, siteID, pluginID string, timeout time.Duration) (*dbmanager.SiteContext, func(), error) {
 	if timeout <= 0 {
 		timeout = s.fileTimeout
 	}
@@ -155,11 +163,11 @@ func (s *Service) buildDBSiteContext(ctx context.Context, siteID string, timeout
 	if err != nil {
 		return nil, func() {}, err
 	}
-	payload, entry, pluginVer, variantID, err := s.resolveBuiltinPluginArtifact(call.ctx, call.site, call.keys, call.sess, dbmanager.PluginID)
+	payload, entry, pluginVer, variantID, err := s.resolveBuiltinPluginArtifact(call.ctx, call.site, call.keys, call.sess, pluginID)
 	if err != nil {
 		call.cancel()
 		if errors.Is(err, assets.ErrUnsupportedRuntime) {
-			return nil, func() {}, dbmanager.NewError(dbmanager.CodeEngineUnsupported, fmt.Sprintf("db.manager plugin is not available for runtime %q", call.site.Runtime))
+			return nil, func() {}, dbmanager.NewError(dbmanager.CodeEngineUnsupported, fmt.Sprintf("%s plugin is not available for runtime %q", pluginID, call.site.Runtime))
 		}
 		return nil, func() {}, err
 	}
@@ -179,7 +187,7 @@ func (s *Service) buildDBSiteContext(ctx context.Context, siteID string, timeout
 		TrafficProfile:  tp,
 		Invoke: func(invCtx context.Context, args map[string]any, opts dbmanager.InvokeOptions) (*dbmanager.InvokeResponse, error) {
 			resp, invErr := call.sess.InvokePlugin(invCtx, session.PluginExecRequest{
-				PluginID:   dbmanager.PluginID,
+				PluginID:   pluginID,
 				PluginVer:  pluginVer,
 				Payload:    payload,
 				Entry:      entry,
@@ -1235,6 +1243,139 @@ func (s *Service) InspectDatabaseDrivers(ctx context.Context, actor Actor, siteI
 		Params:  map[string]any{"engine": engine, "libs": libs},
 	})
 	return res, nil
+}
+
+func (s *Service) InspectSiteDatabases(ctx context.Context, actor Actor, siteID string, req dbmanager.SiteInspectionRequest) (*dbmanager.SiteInspectionResult, error) {
+	return s.inspectSiteDatabasesInternal(ctx, actor, siteID, req, nil)
+}
+
+func (s *Service) MCPInspectSiteDatabases(ctx context.Context, actor Actor, siteID string, allowedRoots []string) (*dbmanager.SiteInspectionResult, error) {
+	req := dbmanager.SiteInspectionRequest{}
+	if len(allowedRoots) > 0 {
+		req.Roots = append([]string(nil), allowedRoots...)
+	}
+	return s.inspectSiteDatabasesInternal(ctx, actor, siteID, req, allowedRoots)
+}
+
+func (s *Service) inspectSiteDatabasesInternal(
+	ctx context.Context,
+	actor Actor,
+	siteID string,
+	req dbmanager.SiteInspectionRequest,
+	allowedRoots []string,
+) (*dbmanager.SiteInspectionResult, error) {
+	if len(allowedRoots) > 0 {
+		req.Roots = append([]string(nil), allowedRoots...)
+	}
+	siteCtx, cleanup, err := s.buildDBInspectorSiteContext(ctx, siteID, max(s.fileTimeout, 30*time.Second))
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "database.site_inspect", siteID, "", "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary: "Site database discovery failed",
+			Params:  map[string]any{"roots": req.Roots, "max_files": req.MaxFiles},
+			Result:  dbErrorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer cleanup()
+
+	existingConns, err := s.dbMgr.ListConnections(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "database.site_inspect", siteID, "", "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary: "Site database discovery failed while loading existing connections",
+			Result:  dbErrorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	res, err := s.dbMgr.InspectSite(ctx, siteCtx, req, existingConns)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "database.site_inspect", siteID, "", "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary: "Site database discovery returned error",
+			Params:  map[string]any{"roots": req.Roots, "max_files": req.MaxFiles},
+			Result:  dbErrorResultDetails(err),
+		})
+		return nil, err
+	}
+	if len(allowedRoots) > 0 {
+		filterSiteInspectionByAllowedRoots(siteCtx.Runtime, res, allowedRoots)
+	}
+	s.logActivityWithDetails(ctx, actor, "database.site_inspect", siteID, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Discovered site database configurations and drivers",
+		Params:  map[string]any{"roots": req.Roots, "max_files": req.MaxFiles},
+		Result: map[string]any{
+			"candidates": len(res.Candidates),
+			"drivers":    len(res.AvailableDrivers),
+			"elapsed_ms": res.ElapsedMS,
+		},
+	})
+	return res, nil
+}
+
+func filterSiteInspectionByAllowedRoots(runtime string, res *dbmanager.SiteInspectionResult, allowedRoots []string) {
+	if res == nil || len(allowedRoots) == 0 {
+		return
+	}
+	isPathAllowed := func(p string) bool {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || strings.EqualFold(trimmed, ":memory:") {
+			return true
+		}
+		return fsmanager.CheckAllowedRoots(trimmed, allowedRoots) == nil
+	}
+	filterPaths := func(paths []string) []string {
+		if len(paths) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(paths))
+		for _, p := range paths {
+			if isPathAllowed(p) {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+
+	filteredDrivers := make([]dbmanager.DiscoveredDriverInfo, 0, len(res.AvailableDrivers))
+	for _, drv := range res.AvailableDrivers {
+		if drv.JarPath != "" && !isPathAllowed(drv.JarPath) {
+			drv.JarPath = ""
+		}
+		filteredDrivers = append(filteredDrivers, drv)
+	}
+	res.AvailableDrivers = filteredDrivers
+
+	filteredCandidates := make([]dbmanager.DiscoveredDatabaseCandidate, 0, len(res.Candidates))
+	for _, cand := range res.Candidates {
+		cand.DriverLibs = filterPaths(cand.DriverLibs)
+		if cand.SuggestedConfig.Java != nil {
+			cand.SuggestedConfig.Java.DriverLibs = filterPaths(cand.SuggestedConfig.Java.DriverLibs)
+		}
+		if cand.SuggestedConfig.DotNet != nil {
+			cand.SuggestedConfig.DotNet.ProviderPaths = filterPaths(cand.SuggestedConfig.DotNet.ProviderPaths)
+		}
+		if cand.SuggestedConfig.NodeJS != nil && cand.SuggestedConfig.NodeJS.CLIPath != "" && !isPathAllowed(cand.SuggestedConfig.NodeJS.CLIPath) {
+			cand.SuggestedConfig.NodeJS.CLIPath = ""
+		}
+		if cand.Path != "" && !isPathAllowed(cand.Path) {
+			continue
+		}
+		if cand.SuggestedConfig.Path != "" && !isPathAllowed(cand.SuggestedConfig.Path) {
+			continue
+		}
+		if cand.SourceType == "local_db_file" && cand.SourceDetail != "" && !isPathAllowed(cand.SourceDetail) {
+			continue
+		}
+		if cand.URL != "" {
+			if parsed := dbmanager.ParseConnectionURL(cand.URL); parsed.Path != "" && !isPathAllowed(parsed.Path) {
+				continue
+			}
+		}
+		if err := checkDBConnectionAllowedRoots(runtime, &dbmanager.Connection{ConnectionConfig: cand.SuggestedConfig}, allowedRoots); err != nil {
+			continue
+		}
+		filteredCandidates = append(filteredCandidates, cand)
+	}
+	res.Candidates = filteredCandidates
 }
 
 // ==================== History & Saved Queries ====================

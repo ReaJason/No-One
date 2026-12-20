@@ -211,6 +211,32 @@ public static class BuiltinPluginsHarness
                     if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "1")) return 32;
                     if (!plugin.Equals(new object[] { "close" })) return 33;
                 }
+                else if (path.IndexOf("DbInspector", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string envPath = Path.Combine(root, ".env");
+                    File.WriteAllText(envPath, "DATABASE_URL=postgres://interop_user:interopPlainPass!@127.0.0.1:5432/interop_db\n");
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "a", "inspect" },
+                        { "roots", new List<object> { root } }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 34;
+                    string okStr = output.ContainsKey("ok") ? Convert.ToString(output["ok"]) : "";
+                    if (okStr != "1" && !string.Equals(okStr, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.Error.WriteLine("db.inspector inspect failed");
+                        return 35;
+                    }
+                    string inspJson = DecodeDbPayload(output);
+                    if (inspJson.IndexOf("\"kind\":\"site_db_inspection\"", StringComparison.Ordinal) < 0 ||
+                        inspJson.IndexOf("\"language\":\"dotnet\"", StringComparison.Ordinal) < 0 ||
+                        inspJson.IndexOf("interopPlainPass!", StringComparison.Ordinal) < 0)
+                    {
+                        Console.Error.WriteLine("db.inspector payload mismatch: " + inspJson);
+                        return 36;
+                    }
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };
@@ -228,7 +254,7 @@ public static class BuiltinPluginsHarness
                     }
                 }
             }
-            Console.WriteLine("Verified fs.manager, cmd.exec, net.port_scan, diag.sys_info, sys.proc_net, net.http_repeater and db.manager nested NTLV ABI and stream entry");
+            Console.WriteLine("Verified fs.manager, cmd.exec, net.port_scan, diag.sys_info, sys.proc_net, net.http_repeater, db.manager and db.inspector nested NTLV ABI and stream entry");
             return 0;
         }
         finally { Directory.Delete(root, true); }
@@ -236,24 +262,44 @@ public static class BuiltinPluginsHarness
 
     private static string DecodeDbPayload(Dictionary<string, object> output)
     {
-        byte[] raw = output["rj"] as byte[] ?? Encoding.UTF8.GetBytes(output["rj"] as string ?? "");
-        string z = output.ContainsKey("z") ? (output["z"] as string ?? "") : "";
-        if (z == "g")
+        if (output.ContainsKey("rj") && output["rj"] != null)
         {
-            using (var ms = new MemoryStream(raw))
-            using (var gz = new GZipStream(ms, CompressionMode.Decompress))
-            using (var dst = new MemoryStream())
+            byte[] raw = output["rj"] as byte[] ?? Encoding.UTF8.GetBytes(output["rj"] as string ?? "");
+            string z = output.ContainsKey("z") ? (output["z"] as string ?? "") : "";
+            if (z == "g")
             {
-                gz.CopyTo(dst);
-                raw = dst.ToArray();
+                using (var ms = new MemoryStream(raw))
+                using (var gz = new GZipStream(ms, CompressionMode.Decompress))
+                using (var dst = new MemoryStream())
+                {
+                    gz.CopyTo(dst);
+                    raw = dst.ToArray();
+                }
             }
+            if (output.ContainsKey("sz"))
+            {
+                int expected = int.Parse(Convert.ToString(output["sz"]));
+                if (raw.Length != expected) throw new InvalidOperationException("db.manager sz mismatch: " + raw.Length + " != " + expected);
+            }
+            return Encoding.UTF8.GetString(raw);
         }
-        if (output.ContainsKey("sz"))
+        if (output.ContainsKey("d") && output["d"] != null)
         {
-            int expected = int.Parse(Convert.ToString(output["sz"]));
-            if (raw.Length != expected) throw new InvalidOperationException("db.manager sz mismatch: " + raw.Length + " != " + expected);
+            string dStr = output["d"] is byte[] db ? Encoding.UTF8.GetString(db) : Convert.ToString(output["d"]);
+            if (dStr.StartsWith("gz64:", StringComparison.Ordinal))
+            {
+                byte[] comp = Convert.FromBase64String(dStr.Substring(5).Trim());
+                using (var ms = new MemoryStream(comp))
+                using (var gz = new GZipStream(ms, CompressionMode.Decompress))
+                using (var dst = new MemoryStream())
+                {
+                    gz.CopyTo(dst);
+                    return Encoding.UTF8.GetString(dst.ToArray());
+                }
+            }
+            return dStr;
         }
-        return Encoding.UTF8.GetString(raw);
+        return "";
     }
 
     private sealed class Sink

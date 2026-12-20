@@ -21,6 +21,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -83,6 +84,9 @@ func runPHPMatrixFullPluginsSuite(
 	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertPHPMatrixDBManagerAllActions(t, ctx, env, actor, site.ID)
+	})
+	t.Run("db_inspector", func(t *testing.T) {
+		assertPHPMatrixDBInspector(t, ctx, env, actor, site.ID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
@@ -1035,6 +1039,20 @@ func assertPHPMatrixDBManagerAllActions(
 	}
 }
 
+func assertPHPMatrixDBInspector(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	res, err := env.svc.InspectSiteDatabases(ctx, actor, siteID, dbmanager.SiteInspectionRequest{})
+	if err != nil || res == nil || res.Runtime == nil || res.Runtime.Language != "php" {
+		t.Fatalf("InspectSiteDatabases(php) failed: res=%+v err=%v", res, err)
+	}
+}
+
 func assertPHPMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1097,6 +1115,7 @@ func assertPHPMatrixPluginLifecycle(
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
 		assets.PluginIDDBManager,
+		assets.PluginIDDBInspector,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in %s cache after suite: %+v", id, wantCacheMode, listResp.Builtins)

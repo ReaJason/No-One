@@ -21,6 +21,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -60,6 +61,9 @@ func runDotNetMatrixFullPluginsSuite(
 	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertDotNetMatrixDBManager(t, ctx, env, actor, siteID)
+	})
+	t.Run("db_inspector", func(t *testing.T) {
+		assertDotNetMatrixDBInspector(t, ctx, env, actor, siteID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertDotNetMatrixPluginLifecycle(t, ctx, env, actor, siteID, expect.expectedPluginVariants)
@@ -1002,6 +1006,20 @@ func assertDotNetMatrixDBManager(
 	}
 }
 
+func assertDotNetMatrixDBInspector(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	res, err := env.svc.InspectSiteDatabases(ctx, actor, siteID, dbmanager.SiteInspectionRequest{})
+	if err != nil || res == nil || res.Runtime == nil || res.Runtime.Language != "dotnet" {
+		t.Fatalf("InspectSiteDatabases(dotnet) failed: res=%+v err=%v", res, err)
+	}
+}
+
 func assertDotNetMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1028,6 +1046,7 @@ func assertDotNetMatrixPluginLifecycle(
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
 		assets.PluginIDDBManager,
+		assets.PluginIDDBInspector,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

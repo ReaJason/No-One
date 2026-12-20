@@ -84,6 +84,9 @@ func TestDatabaseManagerDockerIntegration(t *testing.T) {
 	t.Run("optional_commercial_and_xinchuang_hooks", func(t *testing.T) {
 		runDatabaseLabOptionalCommercialHooks(t, ctx, stack)
 	})
+	t.Run("db_inspector_discover_and_query", func(t *testing.T) {
+		runDatabaseLabInspectorSuite(t, ctx, stack)
+	})
 }
 
 func startDatabaseLabStack(t *testing.T, ctx context.Context) *dbLabStack {
@@ -2069,6 +2072,143 @@ func ensureNpgsqlNet8Dll(t *testing.T) string {
 	}
 	t.Fatalf("lib/net8.0/Npgsql.dll not found in %s", nupkgPath)
 	return ""
+}
+
+func runDatabaseLabInspectorSuite(t *testing.T, ctx context.Context, stack *dbLabStack) {
+	t.Helper()
+	env := newTestEnv(t)
+	actor := app.AdminActor()
+
+	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{Name: "DB-Lab-Inspector-Node", Runtime: "nodejs"})
+	if err != nil {
+		t.Fatalf("CreateSite(inspector-nodejs): %v", err)
+	}
+	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "cjs")
+	if err != nil {
+		t.Fatalf("GenerateScriptWithProfile(inspector-nodejs, cjs): %v", err)
+	}
+
+	const hostServerJS = `'use strict';
+const http = require('http');
+const mw = require('/opt/noone/noone-middleware.cjs');
+const server = http.createServer((req, res) => {
+  if (req.url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+    return;
+  }
+  mw(req, res, () => {
+    res.writeHead(404);
+    res.end('not found');
+  });
+});
+server.listen(8080, '0.0.0.0', () => console.log('NODE_DB_INSPECTOR_LAB_READY'));
+`
+	pgURL := fmt.Sprintf("postgres://%s:%s@%s:5432/%s?sslmode=disable", dbLabPGUser, dbLabPGPass, dbLabPGHost, dbLabPGDB)
+	envFileContent := fmt.Sprintf("MYSQL_URL=mysql://%s:%s@%s:3306/%s\n", dbLabMySQLUser, dbLabMySQLPass, dbLabMySQLHost, dbLabMySQLDB)
+
+	nodeCtr, err := testcontainers.Run(ctx, dbLabNodeImage,
+		testcontainers.WithLogger(tclog.TestLogger(t)),
+		tcnetwork.WithNetwork(nil, stack.netw),
+		testcontainers.WithExposedPorts("8080/tcp"),
+		testcontainers.WithEnv(map[string]string{
+			"DATABASE_URL": pgURL,
+		}),
+		testcontainers.WithFiles(
+			testcontainers.ContainerFile{
+				Reader:            strings.NewReader(gen.Content),
+				ContainerFilePath: "/opt/noone/noone-middleware.cjs",
+				FileMode:          0o644,
+			},
+			testcontainers.ContainerFile{
+				Reader:            strings.NewReader(hostServerJS),
+				ContainerFilePath: "/opt/noone/server.cjs",
+				FileMode:          0o644,
+			},
+			testcontainers.ContainerFile{
+				Reader:            strings.NewReader(envFileContent),
+				ContainerFilePath: "/opt/noone/.env",
+				FileMode:          0o644,
+			},
+		),
+		testcontainers.WithCmd("sh", "-c", "cd /opt/noone && exec node /opt/noone/server.cjs"),
+		dbLabLoopbackPortBinding(ctx, "8080/tcp"),
+		testcontainers.WithWaitStrategy(
+			wait.ForHTTP("/health").
+				WithPort("8080/tcp").
+				WithForcedIPv4LocalHost().
+				WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
+				WithStartupTimeout(90*time.Second),
+		),
+		testcontainers.WithLabels(map[string]string{"org.noone.test.scope": "database-integration"}),
+	)
+	testcontainers.CleanupContainer(t, nodeCtr)
+	if err != nil {
+		t.Fatalf("start inspector node container (%s): %v\n%s", dbLabNodeImage, err, readContainerLogs(nodeCtr))
+	}
+
+	endpoint := dbLabContainerBaseURL(t, ctx, nodeCtr, "8080/tcp") + "/noone"
+	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+		t.Fatalf("UpdateSite(inspector-nodejs): %v", err)
+	}
+	if _, err := env.svc.ConnectSite(ctx, actor, site.ID); err != nil {
+		t.Fatalf("ConnectSite(inspector-nodejs): %v\n%s", err, readContainerLogs(nodeCtr))
+	}
+
+	inspRes, err := env.svc.InspectSiteDatabases(ctx, actor, site.ID, dbmanager.SiteInspectionRequest{
+		Roots: []string{"/opt/noone"},
+	})
+	if err != nil {
+		t.Fatalf("InspectSiteDatabases: %v", err)
+	}
+	var pgCand *dbmanager.DiscoveredDatabaseCandidate
+	for i := range inspRes.Candidates {
+		c := &inspRes.Candidates[i]
+		if c.Engine == dbmanager.EnginePostgreSQL && c.Host == dbLabPGHost && c.Database == dbLabPGDB {
+			pgCand = c
+			break
+		}
+	}
+	if pgCand == nil {
+		t.Fatalf("db.inspector did not discover PostgreSQL candidate (%s/%s): %+v", dbLabPGHost, dbLabPGDB, inspRes.Candidates)
+	}
+	if pgCand.Password != dbLabPGPass || pgCand.SuggestedConfig.Password != dbLabPGPass {
+		t.Fatalf("db.inspector omitted plaintext password: cand=%q suggested=%q", pgCand.Password, pgCand.SuggestedConfig.Password)
+	}
+	if pgCand.AlreadySaved {
+		t.Fatalf("expected newly discovered PostgreSQL candidate AlreadySaved=false")
+	}
+
+	created, err := env.svc.CreateDatabaseConnection(ctx, actor, site.ID, pgCand.SuggestedConfig)
+	if err != nil {
+		t.Fatalf("CreateDatabaseConnection from SuggestedConfig: %v", err)
+	}
+
+	// Re-scan and confirm AlreadySaved + MatchedConnectionID.
+	rescan, err := env.svc.InspectSiteDatabases(ctx, actor, site.ID, dbmanager.SiteInspectionRequest{
+		Roots: []string{"/opt/noone"},
+	})
+	if err != nil {
+		t.Fatalf("InspectSiteDatabases(rescan): %v", err)
+	}
+	matched := false
+	for _, c := range rescan.Candidates {
+		if c.Engine == dbmanager.EnginePostgreSQL && c.Host == dbLabPGHost && c.AlreadySaved && c.MatchedConnectionID == created.ID {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("rescan did not mark discovered connection %s as AlreadySaved: %+v", created.ID, rescan.Candidates)
+	}
+
+	// Query through the connection created directly from SuggestedConfig.
+	qr, err := env.svc.QueryDatabase(ctx, actor, site.ID, created.ID, dbmanager.QueryRequest{
+		SQL: "SELECT COUNT(*) AS cnt FROM paging_items",
+	})
+	if err != nil || qr == nil || len(qr.Rows) != 1 || fmt.Sprint(qr.Rows[0][0]) == "0" {
+		t.Fatalf("QueryDatabase on discovered connection failed: qr=%+v err=%v", qr, err)
+	}
 }
 
 func assertDBErrorCode(t *testing.T, err error, wantCode, label string) {

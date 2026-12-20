@@ -22,6 +22,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/handshake"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -105,6 +106,9 @@ func runNodeFullPluginsSuite(
 	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertNodeMatrixDBManager(t, ctx, env, actor, siteID)
+	})
+	t.Run("db_inspector", func(t *testing.T) {
+		assertNodeMatrixDBInspector(t, ctx, env, actor, siteID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertNodeMatrixPluginLifecycle(t, ctx, env, actor, siteID, target.expectedPluginVariants, openPort)
@@ -1139,6 +1143,20 @@ func assertNodeMatrixDBManager(
 	}
 }
 
+func assertNodeMatrixDBInspector(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	res, err := env.svc.InspectSiteDatabases(ctx, actor, siteID, dbmanager.SiteInspectionRequest{})
+	if err != nil || res == nil || res.Runtime == nil || res.Runtime.Language != "nodejs" {
+		t.Fatalf("InspectSiteDatabases(nodejs) failed: res=%+v err=%v", res, err)
+	}
+}
+
 func assertNodeMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1166,6 +1184,7 @@ func assertNodeMatrixPluginLifecycle(
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
 		assets.PluginIDDBManager,
+		assets.PluginIDDBInspector,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

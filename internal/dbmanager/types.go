@@ -182,11 +182,18 @@ func (c ConnectionConfig) Validate() error {
 	if norm.Port < 0 || norm.Port > 65535 {
 		return NewError(CodeInvalidArgument, "port must be between 0 and 65535")
 	}
-	if norm.Engine == EngineSQLite {
+	switch norm.Engine {
+	case EngineSQLite:
 		if norm.Path == "" && norm.Database == "" && norm.URLOverride == "" && norm.ConnectionStringOverride == "" {
 			return NewError(CodeInvalidArgument, "sqlite connection requires path, database, or url_override")
 		}
-	} else if norm.Engine != EngineGeneric {
+	case EngineGeneric:
+		if norm.URLOverride == "" && norm.ConnectionStringOverride == "" && norm.Host == "" && norm.Path == "" &&
+			(norm.ASP == nil || strings.TrimSpace(norm.ASP.ConnectionStringOverride) == "") &&
+			(norm.PHP == nil || strings.TrimSpace(norm.PHP.ODBCDSN) == "") {
+			return NewError(CodeInvalidArgument, "generic connection requires url_override, connection_string_override, host, or path")
+		}
+	default:
 		if norm.Host == "" && norm.URLOverride == "" && norm.ConnectionStringOverride == "" &&
 			(norm.ASP == nil || strings.TrimSpace(norm.ASP.ConnectionStringOverride) == "") &&
 			(norm.PHP == nil || strings.TrimSpace(norm.PHP.ODBCDSN) == "") {

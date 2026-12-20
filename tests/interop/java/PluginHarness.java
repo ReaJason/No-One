@@ -193,7 +193,8 @@ public final class PluginHarness extends ClassLoader {
                 ? new String[]{args[10], args[11], args[12], args[13], args[14]}
                 : null;
             String dbManagerPath = args.length >= 16 ? args[15] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath);
+            String dbInspectorPath = args.length >= 17 ? args[16] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath);
         }
     }
 
@@ -209,22 +210,55 @@ public final class PluginHarness extends ClassLoader {
 
     private static String decodeDbResultJson(Map out) throws Exception {
         Object rjObj = out.get("rj");
-        byte[] raw = rjObj instanceof byte[] ? (byte[]) rjObj : String.valueOf(rjObj).getBytes("UTF-8");
-        String z = out.get("z") instanceof byte[] ? new String((byte[]) out.get("z"), "UTF-8") : String.valueOf(out.get("z") != null ? out.get("z") : "");
-        if ("g".equals(z)) {
-            raw = gunzip(raw);
-        }
-        Object szObj = out.get("sz");
-        if (szObj != null) {
-            int expected = Integer.parseInt(szObj instanceof byte[] ? new String((byte[]) szObj, "UTF-8") : String.valueOf(szObj));
-            if (raw.length != expected) {
-                throw new RuntimeException("db.manager sz mismatch: decoded=" + raw.length + " sz=" + expected);
+        if (rjObj != null) {
+            byte[] raw = rjObj instanceof byte[] ? (byte[]) rjObj : String.valueOf(rjObj).getBytes("UTF-8");
+            String z = out.get("z") instanceof byte[] ? new String((byte[]) out.get("z"), "UTF-8") : String.valueOf(out.get("z") != null ? out.get("z") : "");
+            if ("g".equals(z)) {
+                raw = gunzip(raw);
             }
+            Object szObj = out.get("sz");
+            if (szObj != null) {
+                int expected = Integer.parseInt(szObj instanceof byte[] ? new String((byte[]) szObj, "UTF-8") : String.valueOf(szObj));
+                if (raw.length != expected) {
+                    throw new RuntimeException("db.manager sz mismatch: decoded=" + raw.length + " sz=" + expected);
+                }
+            }
+            return new String(raw, "UTF-8");
         }
-        return new String(raw, "UTF-8");
+        Object dObj = out.get("d");
+        if (dObj == null) {
+            return "";
+        }
+        String dStr = dObj instanceof byte[] ? new String((byte[]) dObj, "UTF-8") : String.valueOf(dObj);
+        if (dStr.startsWith("gz64:")) {
+            byte[] decoded = decodeBase64Compat(dStr.substring(5).trim());
+            return new String(gunzip(decoded), "UTF-8");
+        }
+        return dStr;
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath) throws Exception {
+    private static byte[] decodeBase64Compat(String s) {
+        int[] map = new int[128];
+        for (int i = 0; i < map.length; i++) map[i] = -1;
+        String alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < alpha.length(); i++) map[alpha.charAt(i)] = i;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int buf = 0, bits = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '=') break;
+            if (ch >= 128 || map[ch] < 0) continue;
+            buf = (buf << 6) | map[ch];
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((buf >> bits) & 0xFF);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -581,6 +615,35 @@ public final class PluginHarness extends ClassLoader {
             }
             if (!db.equals(new Object[]{"close"})) throw new RuntimeException("db.manager lifecycle close rejected");
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager and 5 toolkit plugins Map ABI");
+        if (dbInspectorPath != null) {
+            java.io.File inspDir = new java.io.File(new java.io.File(tempPath).getParentFile(), "db-inspector-interop");
+            inspDir.mkdirs();
+            java.io.File envFile = new java.io.File(inspDir, ".env");
+            java.io.FileOutputStream envOut = new java.io.FileOutputStream(envFile);
+            envOut.write("DATABASE_URL=postgres://interop_user:interopPlainPass!@127.0.0.1:5432/interop_db\n".getBytes("UTF-8"));
+            envOut.close();
+            try {
+                Object insp = loader.loadAnonymousPlugin(dbInspectorPath);
+                args = new java.util.LinkedHashMap();
+                args.put("a", "inspect");
+                java.util.List roots = new java.util.ArrayList();
+                roots.add(inspDir.getAbsolutePath());
+                args.put("roots", roots);
+                out = new java.util.LinkedHashMap();
+                if (!insp.equals(new Object[]{"exec", args, out})) throw new RuntimeException("db.inspector Map ABI rejected");
+                String okVal = String.valueOf(out.get("ok"));
+                if (!"1".equals(okVal) && !"true".equalsIgnoreCase(okVal)) {
+                    throw new RuntimeException("db.inspector inspect failed: " + out);
+                }
+                String inspJson = decodeDbResultJson(out);
+                if (inspJson.indexOf("\"kind\":\"site_db_inspection\"") < 0 || inspJson.indexOf("\"language\":\"java\"") < 0 || inspJson.indexOf("interopPlainPass!") < 0) {
+                    throw new RuntimeException("db.inspector payload mismatch: " + inspJson);
+                }
+            } finally {
+                envFile.delete();
+                inspDir.delete();
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager, db.inspector and 5 toolkit plugins Map ABI");
     }
 }
