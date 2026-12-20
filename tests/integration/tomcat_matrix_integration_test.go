@@ -28,6 +28,7 @@ var (
 		assets.PluginIDHttpRepeater:  "java5-universal",
 		assets.PluginIDJavaContainer: "java5-tomcat",
 		assets.PluginIDArchivePack:   "java5-universal",
+		assets.PluginIDEgressProbe:   "java5-universal",
 	}
 	java8LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:   "java5-universal",
@@ -38,6 +39,7 @@ var (
 		assets.PluginIDHttpRepeater:  "java8-universal",
 		assets.PluginIDJavaContainer: "java5-tomcat",
 		assets.PluginIDArchivePack:   "java5-universal",
+		assets.PluginIDEgressProbe:   "java5-universal",
 	}
 	java11LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:   "java5-universal",
@@ -48,6 +50,7 @@ var (
 		assets.PluginIDHttpRepeater:  "java8-universal",
 		assets.PluginIDJavaContainer: "java5-tomcat",
 		assets.PluginIDArchivePack:   "java5-universal",
+		assets.PluginIDEgressProbe:   "java5-universal",
 	}
 )
 
