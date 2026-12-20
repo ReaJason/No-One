@@ -24,6 +24,7 @@ interface UseSiteConnectionTestParams {
   caCertPem: string;
   tlsFingerprint: string;
   tlsJa3: string;
+  tlsJa3Error: string;
   headerRows: KeyValueRow[];
   initialHeadersJSON: string;
   setInitialHeadersJSON: (val: string) => void;
@@ -34,6 +35,7 @@ interface UseSiteConnectionTestParams {
   initialTrafficProfileJSON: string;
   setInitialTrafficProfileJSON: (val: string) => void;
   trafficJsonError: string;
+  trafficRawHttpError: boolean;
   parsedTrafficProfile: TrafficProfile | undefined;
   selectedTrafficProfileID: string;
   draftId: string;
@@ -55,6 +57,7 @@ export function useSiteConnectionTest({
   caCertPem,
   tlsFingerprint,
   tlsJa3,
+  tlsJa3Error,
   headerRows,
   initialHeadersJSON,
   setInitialHeadersJSON,
@@ -65,6 +68,7 @@ export function useSiteConnectionTest({
   initialTrafficProfileJSON,
   setInitialTrafficProfileJSON,
   trafficJsonError,
+  trafficRawHttpError,
   parsedTrafficProfile,
   selectedTrafficProfileID,
   draftId,
@@ -112,8 +116,16 @@ export function useSiteConnectionTest({
       setTestState({ status: 'error', elapsedMs: 0, errorText: t('modal.test_need_endpoint') });
       return;
     }
-    if (trafficJsonError) {
-      setTestState({ status: 'error', elapsedMs: 0, errorText: trafficJsonError });
+    if (tlsJa3Error) {
+      setTestState({ status: 'error', elapsedMs: 0, errorText: tlsJa3Error });
+      return;
+    }
+    if (trafficJsonError || trafficRawHttpError) {
+      setTestState({
+        status: 'error',
+        elapsedMs: 0,
+        errorText: trafficJsonError || t('tp.json_error_title'),
+      });
       return;
     }
     testAbortRef.current?.abort();
@@ -259,7 +271,9 @@ export function useSiteConnectionTest({
     }
   }, [
     endpoint,
+    tlsJa3Error,
     trafficJsonError,
+    trafficRawHttpError,
     setError,
     headerRows,
     initialHeadersJSON,

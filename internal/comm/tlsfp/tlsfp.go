@@ -178,6 +178,20 @@ func UAFamilyForPreset(preset string) string {
 	}
 }
 
+// UAFamilyForConfig returns a concrete browser User-Agent family synchronized with the resolved preset or JA3 template.
+func UAFamilyForConfig(preset string, parsedJA3 *ParsedJA3) string {
+	if normalizePresetToken(preset) == PresetCustomJA3 && parsedJA3 != nil {
+		if fam := uaFamilyForCanonicalJA3(parsedJA3.Canonical, parsedJA3.MD5Hex); fam != "" {
+			return fam
+		}
+	}
+	fam := UAFamilyForPreset(preset)
+	if fam == "random" {
+		return UAFamilyForPreset(PickRandomBrowserPreset())
+	}
+	return fam
+}
+
 func clientHelloIDForPreset(preset string) (utls.ClientHelloID, bool) {
 	switch preset {
 	case PresetChrome:

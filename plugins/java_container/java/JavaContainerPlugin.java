@@ -1,7 +1,9 @@
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.security.CodeSource;
 import java.security.ProtectionDomain;
@@ -26,6 +28,7 @@ import java.util.zip.GZIPOutputStream;
 public final class JavaContainerPlugin {
 
     private static final int GZIP_THRESHOLD = 512;
+    private static volatile Object cachedUndertowDeployment = null;
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -55,14 +58,16 @@ public final class JavaContainerPlugin {
 
     private static void handleList(Map args, Map out, boolean nativeTypes) {
         String filterCtx = normalizeCtxFilter(argStr(args, "c", ""));
+        StackTraceElement[] stack = captureCallStack();
         List env = discoverEnvironment();
         String ctype = (String) env.get(0);
         if (ctype == null || ctype.length() == 0) {
             setErr(out, "container_not_detected", "no active servlet container found in current JVM");
             return;
         }
+        Set activeClasses = resolveActiveEndpointClasses(stack, env);
         String serverInfo = (String) env.get(1);
-        String json = buildInventoryJson(env, filterCtx);
+        String json = buildInventoryJson(env, filterCtx, activeClasses);
         writePayload(out, ctype, serverInfo, json, false, nativeTypes);
     }
 
@@ -72,6 +77,8 @@ public final class JavaContainerPlugin {
         String scope = argStr(args, "sc", "").trim().toLowerCase();
         String name = argStr(args, "n", "").trim();
         String clsName = argStr(args, "cls", "").trim();
+        boolean force = "1".equals(argStr(args, "force", "").trim());
+        StackTraceElement[] stack = captureCallStack();
 
         if (!"servlet".equals(compType) && !"filter".equals(compType)
                 && !"listener".equals(compType) && !"valve".equals(compType)) {
@@ -89,18 +96,19 @@ public final class JavaContainerPlugin {
             setErr(out, "container_not_detected", "no active servlet container found in current JVM");
             return;
         }
+        Set activeClasses = resolveActiveEndpointClasses(stack, env);
         String serverInfo = (String) env.get(1);
 
         String errCode = null;
         String errMsg = null;
         if ("tomcat".equals(ctype)) {
-            String[] res = removeTomcatComponent(env, compType, ctxPath, scope, name, clsName);
+            String[] res = removeTomcatComponent(env, compType, ctxPath, scope, name, clsName, force, activeClasses);
             if (res != null) {
                 errCode = res[0];
                 errMsg = res[1];
             }
         } else if ("jetty".equals(ctype)) {
-            String[] res = removeJettyComponent(env, compType, ctxPath, name, clsName);
+            String[] res = removeJettyComponent(env, compType, ctxPath, name, clsName, force, activeClasses);
             if (res != null) {
                 errCode = res[0];
                 errMsg = res[1];
@@ -124,7 +132,7 @@ public final class JavaContainerPlugin {
             env = refreshed;
             serverInfo = (String) refreshed.get(1);
         }
-        String json = buildInventoryJson(env, filterCtx);
+        String json = buildInventoryJson(env, filterCtx, activeClasses);
         writePayload(out, ctype, serverInfo, json, true, nativeTypes);
     }
 
@@ -207,7 +215,7 @@ public final class JavaContainerPlugin {
             serverInfo = resolveTomcatServerInfo(loaders, contexts);
         }
 
-        // 4. Jetty discovery
+        // 4. Jetty discovery (Jetty 9-12 including ee8/ee9/ee10/ee11)
         if (ctype.length() == 0) {
             for (int i = 0; i < loaders.size(); i++) {
                 ClassLoader cl = (ClassLoader) loaders.get(i);
@@ -216,32 +224,14 @@ public final class JavaContainerPlugin {
                     if (jettyServer == null) {
                         jettyServer = invokeNoArg(found, "getServer");
                     }
-                    if (!seenContexts.containsKey(found)) {
-                        seenContexts.put(found, Boolean.TRUE);
-                        contexts.add(found);
-                    }
+                    registerJettyCandidateContext(found, seenContexts, contexts);
+                }
+                if (jettyServer == null) {
+                    jettyServer = discoverJettyServerFromConnection(cl);
                 }
             }
             if (jettyServer != null) {
-                try {
-                    Class chClass = loadClassQuiet(jettyServer.getClass().getClassLoader(), "org.eclipse.jetty.server.handler.ContextHandler");
-                    if (chClass != null) {
-                        Method m = findMethod(jettyServer.getClass(), "getChildHandlersByClass", new Class[]{Class.class});
-                        if (m != null) {
-                            Object arr = m.invoke(jettyServer, new Object[]{chClass});
-                            if (arr != null && arr.getClass().isArray()) {
-                                int len = Array.getLength(arr);
-                                for (int k = 0; k < len; k++) {
-                                    Object h = Array.get(arr, k);
-                                    if (h != null && !seenContexts.containsKey(h)) {
-                                        seenContexts.put(h, Boolean.TRUE);
-                                        contexts.add(h);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
+                collectJettyServerContexts(jettyServer, seenContexts, contexts);
             }
             if (!contexts.isEmpty()) {
                 ctype = "jetty";
@@ -258,12 +248,18 @@ public final class JavaContainerPlugin {
                     Object reqCtx = invokeNoArg(srcClass, null, "current");
                     if (reqCtx != null) {
                         Object dep = invokeNoArg(reqCtx, "getDeployment");
-                        if (dep != null && !seenContexts.containsKey(dep)) {
-                            seenContexts.put(dep, Boolean.TRUE);
-                            contexts.add(dep);
+                        if (dep != null) {
+                            cachedUndertowDeployment = dep;
+                            addUnique(dep, seenContexts, contexts);
                         }
                     }
                 }
+            }
+            if (contexts.isEmpty() && cachedUndertowDeployment != null) {
+                addUnique(cachedUndertowDeployment, seenContexts, contexts);
+            }
+            if (contexts.isEmpty()) {
+                discoverUndertowFromLoaders(loaders, seenContexts, contexts);
             }
             if (!contexts.isEmpty()) {
                 ctype = "undertow";
@@ -504,22 +500,145 @@ public final class JavaContainerPlugin {
     }
 
     private static Object discoverJettyContext(ClassLoader cl) {
-        try {
-            Class ch = loadClassQuiet(cl, "org.eclipse.jetty.server.handler.ContextHandler");
-            if (ch != null) {
+        String[] ctxClasses = new String[]{
+            "org.eclipse.jetty.ee11.servlet.ServletContextHandler",
+            "org.eclipse.jetty.ee10.servlet.ServletContextHandler",
+            "org.eclipse.jetty.ee9.nested.ContextHandler",
+            "org.eclipse.jetty.ee8.nested.ContextHandler",
+            "org.eclipse.jetty.server.handler.ContextHandler"
+        };
+        for (int i = 0; i < ctxClasses.length; i++) {
+            try {
+                Class ch = loadClassQuiet(cl, ctxClasses[i]);
+                if (ch == null) continue;
                 Object sc = invokeNoArg(ch, null, "getCurrentContext");
                 if (sc != null) {
+                    Object sch = invokeNoArg(sc, "getServletContextHandler");
+                    if (sch != null) return sch;
                     Object handler = invokeNoArg(sc, "getContextHandler");
-                    if (handler != null) return handler;
+                    if (handler != null) return unwrapJettyServletContextHandler(handler);
+                }
+                Object curHandler = invokeNoArg(ch, null, "getCurrentContextHandler");
+                if (curHandler != null) return unwrapJettyServletContextHandler(curHandler);
+            } catch (Throwable ignored) {}
+        }
+        if (cl != null) {
+            String clName = cl.getClass().getName();
+            if (clName.indexOf("WebAppClassLoader") >= 0 && clName.indexOf("jetty") >= 0) {
+                Object ctx = invokeNoArg(cl, "getContext");
+                if (ctx != null) return unwrapJettyServletContextHandler(ctx);
+            }
+        }
+        return null;
+    }
+
+    private static Object discoverJettyServerFromConnection(ClassLoader cl) {
+        String[] connClasses = new String[]{
+            "org.eclipse.jetty.server.HttpConnection",
+            "org.eclipse.jetty.ee9.nested.HttpConnection",
+            "org.eclipse.jetty.ee8.nested.HttpConnection"
+        };
+        for (int i = 0; i < connClasses.length; i++) {
+            try {
+                Class hc = loadClassQuiet(cl, connClasses[i]);
+                if (hc == null) continue;
+                Object conn = invokeNoArg(hc, null, "getCurrentConnection");
+                if (conn != null) {
+                    Object connector = invokeNoArg(conn, "getConnector");
+                    Object server = invokeNoArg(connector, "getServer");
+                    if (server != null) return server;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static Object unwrapJettyServletContextHandler(Object handler) {
+        if (handler == null) return null;
+        if (invokeNoArg(handler, "getServletHandler") != null) {
+            return handler;
+        }
+        Object cur = handler;
+        for (int depth = 0; depth < 6 && cur != null; depth++) {
+            Object inner = invokeNoArg(cur, "getHandler");
+            if (inner == null || inner == cur) break;
+            if (invokeNoArg(inner, "getServletHandler") != null) {
+                return inner;
+            }
+            cur = inner;
+        }
+        return handler;
+    }
+
+    private static void registerJettyCandidateContext(Object candidate, IdentityHashMap seenContexts, List contexts) {
+        if (candidate == null) return;
+        Object unwrapped = unwrapJettyServletContextHandler(candidate);
+        if (unwrapped != null && invokeNoArg(unwrapped, "getContextPath") != null) {
+            addUnique(unwrapped, seenContexts, contexts);
+        }
+    }
+
+    private static void collectJettyServerContexts(Object jettyServer, IdentityHashMap seenContexts, List contexts) {
+        if (jettyServer == null) return;
+        ClassLoader srvLoader = jettyServer.getClass().getClassLoader();
+        List rawHandlers = new ArrayList();
+        try {
+            Class chClass = loadClassQuiet(srvLoader, "org.eclipse.jetty.server.handler.ContextHandler");
+            if (chClass != null) {
+                Method m = findMethod(jettyServer.getClass(), "getChildHandlersByClass", new Class[]{Class.class});
+                if (m != null) {
+                    List items = toObjectList(m.invoke(jettyServer, new Object[]{chClass}));
+                    rawHandlers.addAll(items);
                 }
             }
         } catch (Throwable ignored) {}
-        String clName = cl.getClass().getName();
-        if (clName.indexOf("WebAppClassLoader") >= 0 && clName.indexOf("jetty") >= 0) {
-            Object ctx = invokeNoArg(cl, "getContext");
-            if (ctx != null) return ctx;
+        try {
+            Class hClass = loadClassQuiet(srvLoader, "org.eclipse.jetty.server.Handler");
+            if (hClass == null) hClass = Object.class;
+            Method gd = findMethod(jettyServer.getClass(), "getDescendants", new Class[]{Class.class});
+            if (gd != null) {
+                List items = toObjectList(gd.invoke(jettyServer, new Object[]{hClass}));
+                rawHandlers.addAll(items);
+            }
+        } catch (Throwable ignored) {}
+
+        // Prefer handlers exposing getServletHandler() so Jetty 12 outer core ContextHandler wrappers do not duplicate ee8-ee11 contexts.
+        List fallbackContexts = new ArrayList();
+        Set pathsWithServletHandler = new HashSet();
+        for (int i = 0; i < rawHandlers.size(); i++) {
+            Object h = unwrapJettyServletContextHandler(rawHandlers.get(i));
+            if (h == null || invokeNoArg(h, "getContextPath") == null) continue;
+            String p = normalizeCtxPath(strOrEmpty(invokeNoArg(h, "getContextPath")));
+            if (invokeNoArg(h, "getServletHandler") != null) {
+                pathsWithServletHandler.add(p);
+                addUnique(h, seenContexts, contexts);
+            } else {
+                fallbackContexts.add(h);
+            }
         }
-        return null;
+        for (int i = 0; i < fallbackContexts.size(); i++) {
+            Object h = fallbackContexts.get(i);
+            String p = normalizeCtxPath(strOrEmpty(invokeNoArg(h, "getContextPath")));
+            if (!pathsWithServletHandler.contains(p)) {
+                addUnique(h, seenContexts, contexts);
+            }
+        }
+    }
+
+    private static void discoverUndertowFromLoaders(List loaders, IdentityHashMap seenContexts, List contexts) {
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            if (cl == null) continue;
+            // Check JSR-356 Undertow WebSocket container or deployment fields attached to webapp classloaders / services.
+            Object sc = getFieldValue(cl, "servletContext");
+            if (sc != null) {
+                Object dep = invokeNoArg(sc, "getDeployment");
+                if (dep != null) {
+                    cachedUndertowDeployment = dep;
+                    addUnique(dep, seenContexts, contexts);
+                }
+            }
+        }
     }
 
     private static String resolveTomcatServerInfo(List loaders, List contexts) {
@@ -553,7 +672,7 @@ public final class JavaContainerPlugin {
 
     // ==================== Inventory Serialization ====================
 
-    private static String buildInventoryJson(List env, String filterCtx) {
+    private static String buildInventoryJson(List env, String filterCtx, Set activeClasses) {
         String ctype = (String) env.get(0);
         String serverInfo = (String) env.get(1);
         List engines = (List) env.get(2);
@@ -564,11 +683,11 @@ public final class JavaContainerPlugin {
         List compJsonList = new ArrayList();
 
         if ("tomcat".equals(ctype)) {
-            collectTomcatInventory(engines, hosts, contexts, filterCtx, ctxJsonList, compJsonList);
+            collectTomcatInventory(engines, hosts, contexts, filterCtx, activeClasses, ctxJsonList, compJsonList);
         } else if ("jetty".equals(ctype)) {
-            collectJettyInventory(contexts, filterCtx, ctxJsonList, compJsonList);
+            collectJettyInventory(contexts, filterCtx, activeClasses, ctxJsonList, compJsonList);
         } else if ("undertow".equals(ctype)) {
-            collectUndertowInventory(contexts, filterCtx, ctxJsonList, compJsonList);
+            collectUndertowInventory(contexts, filterCtx, activeClasses, ctxJsonList, compJsonList);
         }
 
         StringBuffer sb = new StringBuffer(4096);
@@ -591,18 +710,20 @@ public final class JavaContainerPlugin {
     }
 
     private static void collectTomcatInventory(List engines, List hosts, List contexts,
-                                               String filterCtx, List ctxJsonList, List compJsonList) {
-        // Engine valves
-        for (int i = 0; i < engines.size(); i++) {
-            Object eng = engines.get(i);
-            String engName = strOrEmpty(invokeNoArg(eng, "getName"));
-            collectTomcatValves(eng, "engine", engName.length() > 0 ? engName : "/", compJsonList);
-        }
-        // Host valves
-        for (int i = 0; i < hosts.size(); i++) {
-            Object host = hosts.get(i);
-            String hostName = strOrEmpty(invokeNoArg(host, "getName"));
-            collectTomcatValves(host, "host", hostName.length() > 0 ? hostName : "/", compJsonList);
+                                               String filterCtx, Set activeClasses, List ctxJsonList, List compJsonList) {
+        if (filterCtx.length() == 0) {
+            // Engine valves
+            for (int i = 0; i < engines.size(); i++) {
+                Object eng = engines.get(i);
+                String engName = strOrEmpty(invokeNoArg(eng, "getName"));
+                collectTomcatValves(eng, "engine", engName.length() > 0 ? engName : "/", activeClasses, compJsonList);
+            }
+            // Host valves
+            for (int i = 0; i < hosts.size(); i++) {
+                Object host = hosts.get(i);
+                String hostName = strOrEmpty(invokeNoArg(host, "getName"));
+                collectTomcatValves(host, "host", hostName.length() > 0 ? hostName : "/", activeClasses, compJsonList);
+            }
         }
 
         // Contexts
@@ -634,14 +755,14 @@ public final class JavaContainerPlugin {
                 continue;
             }
 
-            collectTomcatValves(ctx, "context", ctxPath, compJsonList);
-            collectTomcatFilters(ctx, ctxPath, compJsonList);
-            collectTomcatListeners(ctx, ctxPath, compJsonList);
-            collectTomcatServlets(ctx, ctxPath, compJsonList);
+            collectTomcatValves(ctx, "context", ctxPath, activeClasses, compJsonList);
+            collectTomcatFilters(ctx, ctxPath, activeClasses, compJsonList);
+            collectTomcatListeners(ctx, ctxPath, activeClasses, compJsonList);
+            collectTomcatServlets(ctx, ctxPath, activeClasses, compJsonList);
         }
     }
 
-    private static void collectTomcatValves(Object container, String scope, String scopePath, List out) {
+    private static void collectTomcatValves(Object container, String scope, String scopePath, Set activeClasses, List out) {
         Object pipeline = invokeNoArg(container, "getPipeline");
         if (pipeline == null) return;
         Object basic = invokeNoArg(pipeline, "getBasic");
@@ -677,12 +798,12 @@ public final class JavaContainerPlugin {
                 id, "valve", scopePath, scope, name, fqcn, fqcn, i,
                 new ArrayList(), new ArrayList(), new ArrayList(),
                 collectInterfaces(vCls), initParams, -1, asyncSup,
-                true, isBasic, "", vCls
+                true, isBasic, "", vCls, activeClasses
             ));
         }
     }
 
-    private static void collectTomcatServlets(Object ctx, String ctxPath, List out) {
+    private static void collectTomcatServlets(Object ctx, String ctxPath, Set activeClasses, List out) {
         Map mappingsByName = new HashMap();
         Object smObj = invokeNoArg(ctx, "findServletMappings");
         if (smObj != null && smObj.getClass().isArray()) {
@@ -749,12 +870,12 @@ public final class JavaContainerPlugin {
                 id, "servlet", ctxPath, "context", name, clsName, instanceClass, i,
                 urls, new ArrayList(), new ArrayList(),
                 probeCls != null ? collectInterfaces(probeCls) : new ArrayList(),
-                initParams, loadOnStartup, asyncSup, true, false, "", probeCls
+                initParams, loadOnStartup, asyncSup, true, false, "", probeCls, activeClasses
             ));
         }
     }
 
-    private static void collectTomcatFilters(Object ctx, String ctxPath, List out) {
+    private static void collectTomcatFilters(Object ctx, String ctxPath, Set activeClasses, List out) {
         Map defsByName = new LinkedHashMap();
         Object fdefs = invokeNoArg(ctx, "findFilterDefs");
         if (fdefs != null && fdefs.getClass().isArray()) {
@@ -769,7 +890,7 @@ public final class JavaContainerPlugin {
             }
         }
 
-        Map filterConfigs = getTomcatFilterConfigsMap(ctx);
+        Map filterConfigs = snapshotTomcatFilterConfigs(ctx);
         Map urlsByName = new HashMap();
         Map servletsByName = new HashMap();
         Map dispatchersByName = new HashMap();
@@ -848,12 +969,12 @@ public final class JavaContainerPlugin {
                 id, "filter", ctxPath, "context", fname, clsName, instanceClass, order,
                 urls, servlets, dispatchers,
                 probeCls != null ? collectInterfaces(probeCls) : new ArrayList(),
-                initParams, -1, asyncSup, declared, false, "", probeCls
+                initParams, -1, asyncSup, declared, false, "", probeCls, activeClasses
             ));
         }
     }
 
-    private static void collectTomcatListeners(Object ctx, String ctxPath, List out) {
+    private static void collectTomcatListeners(Object ctx, String ctxPath, Set activeClasses, List out) {
         Set declaredClasses = new HashSet();
         Object declArr = invokeNoArg(ctx, "findApplicationListeners");
         if (declArr != null && declArr.getClass().isArray()) {
@@ -864,11 +985,11 @@ public final class JavaContainerPlugin {
             }
         }
 
-        collectTomcatListenerArray(invokeNoArg(ctx, "getApplicationEventListeners"), "event", ctxPath, declaredClasses, out);
-        collectTomcatListenerArray(invokeNoArg(ctx, "getApplicationLifecycleListeners"), "lifecycle", ctxPath, declaredClasses, out);
+        collectTomcatListenerArray(invokeNoArg(ctx, "getApplicationEventListeners"), "event", ctxPath, declaredClasses, activeClasses, out);
+        collectTomcatListenerArray(invokeNoArg(ctx, "getApplicationLifecycleListeners"), "lifecycle", ctxPath, declaredClasses, activeClasses, out);
     }
 
-    private static void collectTomcatListenerArray(Object arr, String kind, String ctxPath, Set declaredClasses, List out) {
+    private static void collectTomcatListenerArray(Object arr, String kind, String ctxPath, Set declaredClasses, Set activeClasses, List out) {
         if (arr == null || !arr.getClass().isArray()) return;
         int len = Array.getLength(arr);
         for (int i = 0; i < len; i++) {
@@ -883,12 +1004,12 @@ public final class JavaContainerPlugin {
                 id, "listener", ctxPath, "context", name, fqcn, fqcn, i,
                 new ArrayList(), new ArrayList(), new ArrayList(),
                 collectInterfaces(lCls), new LinkedHashMap(), -1, false,
-                declared, false, kind, lCls
+                declared, false, kind, lCls, activeClasses
             ));
         }
     }
 
-    private static void collectJettyInventory(List contexts, String filterCtx, List ctxJsonList, List compJsonList) {
+    private static void collectJettyInventory(List contexts, String filterCtx, Set activeClasses, List ctxJsonList, List compJsonList) {
         for (int i = 0; i < contexts.size(); i++) {
             Object ctx = contexts.get(i);
             String ctxPath = normalizeCtxPath(strOrEmpty(invokeNoArg(ctx, "getContextPath")));
@@ -907,22 +1028,19 @@ public final class JavaContainerPlugin {
 
             if (filterCtx.length() > 0 && !filterCtx.equals(ctxPath)) continue;
 
-            // Event listeners
-            Object listeners = invokeNoArg(ctx, "getEventListeners");
-            if (listeners instanceof List) {
-                List ll = (List) listeners;
-                for (int k = 0; k < ll.size(); k++) {
-                    Object l = ll.get(k);
-                    if (l == null) continue;
-                    Class c = l.getClass();
-                    String fqcn = c.getName();
-                    compJsonList.add(serializeComponent(
-                        "listener:" + ctxPath + ":event:" + k + ":" + fqcn,
-                        "listener", ctxPath, "context", simpleClassName(fqcn), fqcn, fqcn, k,
-                        new ArrayList(), new ArrayList(), new ArrayList(),
-                        collectInterfaces(c), new LinkedHashMap(), -1, false, true, false, "event", c
-                    ));
-                }
+            // Event listeners (Jetty 9 returns EventListener[], Jetty 10-12 returns List<EventListener>)
+            List ll = toObjectList(invokeNoArg(ctx, "getEventListeners"));
+            for (int k = 0; k < ll.size(); k++) {
+                Object l = ll.get(k);
+                if (l == null) continue;
+                Class c = l.getClass();
+                String fqcn = c.getName();
+                compJsonList.add(serializeComponent(
+                    "listener:" + ctxPath + ":event:" + k + ":" + fqcn,
+                    "listener", ctxPath, "context", simpleClassName(fqcn), fqcn, fqcn, k,
+                    new ArrayList(), new ArrayList(), new ArrayList(),
+                    collectInterfaces(c), new LinkedHashMap(), -1, false, true, false, "event", c, activeClasses
+                ));
             }
 
             Object sh = invokeNoArg(ctx, "getServletHandler");
@@ -946,15 +1064,17 @@ public final class JavaContainerPlugin {
                     Object h = Array.get(servs, k);
                     String name = strOrEmpty(invokeNoArg(h, "getName"));
                     String clsName = strOrEmpty(invokeNoArg(h, "getClassName"));
+                    Object inst = invokeNoArg(h, "getServlet");
                     Object held = invokeNoArg(h, "getHeldClass");
-                    Class probe = held instanceof Class ? (Class) held : null;
+                    Class probe = inst != null ? inst.getClass() : (held instanceof Class ? (Class) held : null);
+                    String instCls = inst != null ? inst.getClass().getName() : (probe != null ? probe.getName() : "");
                     compJsonList.add(serializeComponent(
                         "servlet:" + ctxPath + ":" + name,
-                        "servlet", ctxPath, "context", name, clsName, probe != null ? probe.getName() : "", k,
+                        "servlet", ctxPath, "context", name, clsName.length() > 0 ? clsName : instCls, instCls, k,
                         listOrEmpty((List) sMaps.get(name)), new ArrayList(), new ArrayList(),
                         probe != null ? collectInterfaces(probe) : new ArrayList(),
                         new LinkedHashMap(), intOrDefault(invokeNoArg(h, "getInitOrder"), -1),
-                        boolOrFalse(invokeNoArg(h, "isAsyncSupported")), true, false, "", probe
+                        boolOrFalse(invokeNoArg(h, "isAsyncSupported")), true, false, "", probe, activeClasses
                     ));
                 }
             }
@@ -981,23 +1101,25 @@ public final class JavaContainerPlugin {
                     Object h = Array.get(filts, k);
                     String name = strOrEmpty(invokeNoArg(h, "getName"));
                     String clsName = strOrEmpty(invokeNoArg(h, "getClassName"));
+                    Object inst = invokeNoArg(h, "getFilter");
                     Object held = invokeNoArg(h, "getHeldClass");
-                    Class probe = held instanceof Class ? (Class) held : null;
+                    Class probe = inst != null ? inst.getClass() : (held instanceof Class ? (Class) held : null);
+                    String instCls = inst != null ? inst.getClass().getName() : (probe != null ? probe.getName() : "");
                     Integer ord = (Integer) fOrd.get(name);
                     compJsonList.add(serializeComponent(
                         "filter:" + ctxPath + ":" + name,
-                        "filter", ctxPath, "context", name, clsName, probe != null ? probe.getName() : "",
+                        "filter", ctxPath, "context", name, clsName.length() > 0 ? clsName : instCls, instCls,
                         ord != null ? ord.intValue() : (1000 + k),
                         listOrEmpty((List) fMaps.get(name)), listOrEmpty((List) fServs.get(name)), new ArrayList(),
                         probe != null ? collectInterfaces(probe) : new ArrayList(),
-                        new LinkedHashMap(), -1, boolOrFalse(invokeNoArg(h, "isAsyncSupported")), true, false, "", probe
+                        new LinkedHashMap(), -1, boolOrFalse(invokeNoArg(h, "isAsyncSupported")), true, false, "", probe, activeClasses
                     ));
                 }
             }
         }
     }
 
-    private static void collectUndertowInventory(List deployments, String filterCtx, List ctxJsonList, List compJsonList) {
+    private static void collectUndertowInventory(List deployments, String filterCtx, Set activeClasses, List ctxJsonList, List compJsonList) {
         for (int i = 0; i < deployments.size(); i++) {
             Object dep = deployments.get(i);
             Object info = invokeNoArg(dep, "getDeploymentInfo");
@@ -1014,17 +1136,27 @@ public final class JavaContainerPlugin {
 
             if (filterCtx.length() > 0 && !filterCtx.equals(ctxPath)) continue;
 
-            // Servlets
+            // Servlets (ManagedServlets.getServletHandlers() -> Map<String, ServletHandler> -> getManagedServlet() -> getServletInfo())
             Object servlets = invokeNoArg(dep, "getServlets");
-            Object managedServlets = invokeNoArg(servlets, "getManagedServlets");
-            if (managedServlets instanceof Map) {
+            Object servletHandlers = invokeNoArg(servlets, "getServletHandlers");
+            if (!(servletHandlers instanceof Map)) {
+                servletHandlers = getFieldValue(servlets, "managedServletMap");
+            }
+            if (!(servletHandlers instanceof Map)) {
+                servletHandlers = invokeNoArg(info, "getServlets");
+            }
+            if (servletHandlers instanceof Map) {
                 int idx = 0;
-                Iterator it = ((Map) managedServlets).entrySet().iterator();
+                Iterator it = ((Map) servletHandlers).entrySet().iterator();
                 while (it.hasNext()) {
                     Map.Entry me = (Map.Entry) it.next();
                     String name = String.valueOf(me.getKey());
-                    Object ms = me.getValue();
-                    Object si = invokeNoArg(ms, "getServletInfo");
+                    Object entryVal = me.getValue();
+                    Object ms = invokeNoArg(entryVal, "getManagedServlet");
+                    Object si = ms != null ? invokeNoArg(ms, "getServletInfo") : invokeNoArg(entryVal, "getServletInfo");
+                    if (si == null && invokeNoArg(entryVal, "getServletClass") != null) {
+                        si = entryVal;
+                    }
                     Object clsObj = invokeNoArg(si, "getServletClass");
                     Class probe = clsObj instanceof Class ? (Class) clsObj : null;
                     String fqcn = probe != null ? probe.getName() : "";
@@ -1034,20 +1166,62 @@ public final class JavaContainerPlugin {
                         List ml = (List) mappings;
                         for (int k = 0; k < ml.size(); k++) urls.add(String.valueOf(ml.get(k)));
                     }
+                    Map initParams = new LinkedHashMap();
+                    Object ipObj = invokeNoArg(si, "getInitParams");
+                    if (ipObj instanceof Map) {
+                        Iterator pit = ((Map) ipObj).entrySet().iterator();
+                        while (pit.hasNext()) {
+                            Map.Entry pe = (Map.Entry) pit.next();
+                            initParams.put(String.valueOf(pe.getKey()), pe.getValue() != null ? String.valueOf(pe.getValue()) : "");
+                        }
+                    }
                     compJsonList.add(serializeComponent(
                         "servlet:" + ctxPath + ":" + name,
                         "servlet", ctxPath, "context", name, fqcn, fqcn, idx++,
                         urls, new ArrayList(), new ArrayList(),
                         probe != null ? collectInterfaces(probe) : new ArrayList(),
-                        new LinkedHashMap(), intOrDefault(invokeNoArg(si, "getLoadOnStartup"), -1),
-                        boolOrFalse(invokeNoArg(si, "isAsyncSupported")), true, false, "", probe
+                        initParams, intOrDefault(invokeNoArg(si, "getLoadOnStartup"), -1),
+                        boolOrFalse(invokeNoArg(si, "isAsyncSupported")), true, false, "", probe, activeClasses
                     ));
                 }
             }
 
-            // Filters
+            // Filter mappings from DeploymentInfo.getFilterMappings()
+            Map fUrls = new HashMap();
+            Map fServs = new HashMap();
+            Map fDisp = new HashMap();
+            Map fOrd = new HashMap();
+            List fmList = toObjectList(invokeNoArg(info, "getFilterMappings"));
+            for (int k = 0; k < fmList.size(); k++) {
+                Object fmi = fmList.get(k);
+                if (fmi == null) continue;
+                String fn = strOrEmpty(invokeNoArg(fmi, "getFilterName"));
+                if (fn.length() == 0) continue;
+                if (!fOrd.containsKey(fn)) fOrd.put(fn, new Integer(k));
+                String mType = strOrEmpty(invokeNoArg(fmi, "getMappingType"));
+                String mapping = strOrEmpty(invokeNoArg(fmi, "getMapping"));
+                if (mapping.length() > 0) {
+                    if ("SERVLET".equalsIgnoreCase(mType)) {
+                        appendUniqueStrings(fServs, fn, new String[]{mapping});
+                    } else {
+                        appendUniqueStrings(fUrls, fn, new String[]{mapping});
+                    }
+                }
+                String disp = strOrEmpty(invokeNoArg(fmi, "getDispatcher"));
+                if (disp.length() > 0) {
+                    appendUniqueStrings(fDisp, fn, new String[]{disp});
+                }
+            }
+
+            // Filters (ManagedFilters.getFilters() -> Map<String, ManagedFilter> -> getFilterInfo())
             Object filters = invokeNoArg(dep, "getFilters");
-            Object managedFilters = invokeNoArg(filters, "getManagedFilters");
+            Object managedFilters = invokeNoArg(filters, "getFilters");
+            if (!(managedFilters instanceof Map)) {
+                managedFilters = getFieldValue(filters, "managedFilterMap");
+            }
+            if (!(managedFilters instanceof Map)) {
+                managedFilters = invokeNoArg(info, "getFilters");
+            }
             if (managedFilters instanceof Map) {
                 int idx = 0;
                 Iterator it = ((Map) managedFilters).entrySet().iterator();
@@ -1056,36 +1230,64 @@ public final class JavaContainerPlugin {
                     String name = String.valueOf(me.getKey());
                     Object mf = me.getValue();
                     Object fi = invokeNoArg(mf, "getFilterInfo");
+                    if (fi == null && invokeNoArg(mf, "getFilterClass") != null) {
+                        fi = mf;
+                    }
+                    Object liveInst = getFieldValue(mf, "filter");
                     Object clsObj = invokeNoArg(fi, "getFilterClass");
-                    Class probe = clsObj instanceof Class ? (Class) clsObj : null;
-                    String fqcn = probe != null ? probe.getName() : "";
+                    Class probe = liveInst != null ? liveInst.getClass() : (clsObj instanceof Class ? (Class) clsObj : null);
+                    String fqcn = clsObj instanceof Class ? ((Class) clsObj).getName() : (probe != null ? probe.getName() : "");
+                    String instCls = liveInst != null ? liveInst.getClass().getName() : fqcn;
+                    Map initParams = new LinkedHashMap();
+                    Object ipObj = invokeNoArg(fi, "getInitParams");
+                    if (ipObj instanceof Map) {
+                        Iterator pit = ((Map) ipObj).entrySet().iterator();
+                        while (pit.hasNext()) {
+                            Map.Entry pe = (Map.Entry) pit.next();
+                            initParams.put(String.valueOf(pe.getKey()), pe.getValue() != null ? String.valueOf(pe.getValue()) : "");
+                        }
+                    }
+                    Integer ord = (Integer) fOrd.get(name);
+                    int order = ord != null ? ord.intValue() : (1000 + (idx++));
                     compJsonList.add(serializeComponent(
                         "filter:" + ctxPath + ":" + name,
-                        "filter", ctxPath, "context", name, fqcn, fqcn, idx++,
-                        new ArrayList(), new ArrayList(), new ArrayList(),
+                        "filter", ctxPath, "context", name, fqcn, instCls, order,
+                        listOrEmpty((List) fUrls.get(name)),
+                        listOrEmpty((List) fServs.get(name)),
+                        listOrEmpty((List) fDisp.get(name)),
                         probe != null ? collectInterfaces(probe) : new ArrayList(),
-                        new LinkedHashMap(), -1, boolOrFalse(invokeNoArg(fi, "isAsyncSupported")), true, false, "", probe
+                        initParams, -1, boolOrFalse(invokeNoArg(fi, "isAsyncSupported")), true, false, "", probe, activeClasses
                     ));
                 }
             }
 
-            // Listeners
+            // Listeners (ApplicationListeners.allListeners field -> List<ManagedListener> -> getListenerInfo())
             Object lMgr = invokeNoArg(dep, "getApplicationListeners");
-            Object allL = invokeNoArg(lMgr, "getAllListeners");
+            Object allL = getFieldValue(lMgr, "allListeners");
+            if (!(allL instanceof List)) {
+                allL = invokeNoArg(info, "getListeners");
+            }
             if (allL instanceof List) {
                 List ll = (List) allL;
                 for (int k = 0; k < ll.size(); k++) {
                     Object ml = ll.get(k);
+                    if (ml == null) continue;
                     Object li = invokeNoArg(ml, "getListenerInfo");
+                    if (li == null && invokeNoArg(ml, "getListenerClass") != null) {
+                        li = ml;
+                    }
+                    Object liveInst = invokeNoArg(ml, "instance");
                     Object clsObj = invokeNoArg(li, "getListenerClass");
-                    Class probe = clsObj instanceof Class ? (Class) clsObj : null;
-                    String fqcn = probe != null ? probe.getName() : "";
+                    Class probe = liveInst != null ? liveInst.getClass() : (clsObj instanceof Class ? (Class) clsObj : null);
+                    String fqcn = clsObj instanceof Class ? ((Class) clsObj).getName() : (probe != null ? probe.getName() : "");
+                    String instCls = liveInst != null ? liveInst.getClass().getName() : fqcn;
+                    boolean programmatic = boolOrFalse(invokeNoArg(ml, "isProgramatic")) || boolOrFalse(invokeNoArg(li, "isProgramatic"));
                     compJsonList.add(serializeComponent(
                         "listener:" + ctxPath + ":event:" + k + ":" + fqcn,
-                        "listener", ctxPath, "context", simpleClassName(fqcn), fqcn, fqcn, k,
+                        "listener", ctxPath, "context", simpleClassName(fqcn), fqcn, instCls, k,
                         new ArrayList(), new ArrayList(), new ArrayList(),
                         probe != null ? collectInterfaces(probe) : new ArrayList(),
-                        new LinkedHashMap(), -1, false, true, false, "event", probe
+                        new LinkedHashMap(), -1, false, !programmatic, false, "event", probe, activeClasses
                     ));
                 }
             }
@@ -1095,7 +1297,8 @@ public final class JavaContainerPlugin {
     // ==================== Component Removal ====================
 
     private static String[] removeTomcatComponent(List env, String compType, String ctxPath,
-                                                    String scope, String name, String clsName) {
+                                                    String scope, String name, String clsName,
+                                                    boolean force, Set activeClasses) {
         List engines = (List) env.get(2);
         List hosts = (List) env.get(3);
         List contexts = (List) env.get(4);
@@ -1140,6 +1343,9 @@ public final class JavaContainerPlugin {
                     if (v == basic || isBasicCatalinaValveClass(fqcn)) {
                         return new String[]{"cannot_remove_basic_valve", "basic container valve cannot be removed: " + fqcn};
                     }
+                    if (!force && isActiveEndpointClass(fqcn, fqcn, activeClasses)) {
+                        return new String[]{"cannot_remove_active_endpoint", "cannot remove active connector component serving current session: " + fqcn};
+                    }
                     Method rv = findMethod(pipeline.getClass(), "removeValve", null);
                     if (rv == null) {
                         return new String[]{"unsupported_operation", "pipeline.removeValve not found"};
@@ -1148,7 +1354,7 @@ public final class JavaContainerPlugin {
                         rv.invoke(pipeline, new Object[]{v});
                         return null;
                     } catch (Throwable t) {
-                        return new String[]{"remove_failed", String.valueOf(t.getMessage())};
+                        return new String[]{"remove_failed", unwrapErrorMessage(t)};
                     }
                 }
             }
@@ -1168,13 +1374,14 @@ public final class JavaContainerPlugin {
             if (wrapper == null) {
                 return new String[]{"component_not_found", "servlet not found: " + name};
             }
-            if (clsName.length() > 0) {
-                String actualCls = strOrEmpty(invokeNoArg(wrapper, "getServletClass"));
-                Object inst = invokeNoArg(wrapper, "getServlet");
-                String instCls = inst != null ? inst.getClass().getName() : "";
-                if (!clsName.equals(actualCls) && !clsName.equals(instCls)) {
-                    return new String[]{"component_not_found", "servlet class mismatch for " + name};
-                }
+            String actualCls = strOrEmpty(invokeNoArg(wrapper, "getServletClass"));
+            Object inst = invokeNoArg(wrapper, "getServlet");
+            String instCls = inst != null ? inst.getClass().getName() : "";
+            if (clsName.length() > 0 && !clsName.equals(actualCls) && !clsName.equals(instCls)) {
+                return new String[]{"component_not_found", "servlet class mismatch for " + name};
+            }
+            if (!force && isActiveEndpointClass(actualCls, instCls, activeClasses)) {
+                return new String[]{"cannot_remove_active_endpoint", "cannot remove active connector component serving current session: " + (instCls.length() > 0 ? instCls : actualCls)};
             }
             Object smObj = invokeNoArg(ctx, "findServletMappings");
             if (smObj != null && smObj.getClass().isArray()) {
@@ -1197,7 +1404,6 @@ public final class JavaContainerPlugin {
                 }
             }
             try {
-                Object inst = invokeNoArg(wrapper, "getServlet");
                 if (inst != null) {
                     Method dealloc = findMethod(wrapper.getClass(), "deallocate", null);
                     if (dealloc != null && dealloc.getParameterTypes().length == 1) {
@@ -1213,7 +1419,7 @@ public final class JavaContainerPlugin {
                 remChild.invoke(ctx, new Object[]{wrapper});
                 return null;
             } catch (Throwable t) {
-                return new String[]{"remove_failed", String.valueOf(t.getMessage())};
+                return new String[]{"remove_failed", unwrapErrorMessage(t)};
             }
         }
 
@@ -1222,8 +1428,16 @@ public final class JavaContainerPlugin {
                 return new String[]{"invalid_input", "filter name is required"};
             }
             Object fdef = invokeOneStringArg(ctx, "findFilterDef", name);
-            Map filterConfigs = getTomcatFilterConfigsMap(ctx);
-            boolean inConfigs = filterConfigs != null && filterConfigs.containsKey(name);
+            Object filterLock = getTomcatFilterDefsLock(ctx);
+            Map rawConfigs = getTomcatFilterConfigsMap(ctx);
+            Object liveCfg = null;
+            boolean inConfigs = false;
+            if (rawConfigs != null) {
+                synchronized (filterLock) {
+                    inConfigs = rawConfigs.containsKey(name);
+                    if (inConfigs) liveCfg = rawConfigs.get(name);
+                }
+            }
 
             List matchingMaps = new ArrayList();
             Object fmaps = invokeNoArg(ctx, "findFilterMaps");
@@ -1239,6 +1453,21 @@ public final class JavaContainerPlugin {
 
             if (fdef == null && !inConfigs && matchingMaps.isEmpty()) {
                 return new String[]{"component_not_found", "filter not found: " + name};
+            }
+
+            String defCls = fdef != null ? strOrEmpty(invokeNoArg(fdef, "getFilterClass")) : "";
+            Object inst = fdef != null ? invokeNoArg(fdef, "getFilter") : null;
+            if (inst == null && liveCfg != null) {
+                inst = invokeNoArg(liveCfg, "getFilter");
+                if (inst == null) inst = getFieldValue(liveCfg, "filter");
+            }
+            String instCls = inst != null ? inst.getClass().getName() : "";
+            if (clsName.length() > 0 && (defCls.length() > 0 || instCls.length() > 0)
+                    && !clsName.equals(defCls) && !clsName.equals(instCls)) {
+                return new String[]{"component_not_found", "filter class mismatch for " + name};
+            }
+            if (!force && isActiveEndpointClass(defCls, instCls, activeClasses)) {
+                return new String[]{"cannot_remove_active_endpoint", "cannot remove active connector component serving current session: " + (instCls.length() > 0 ? instCls : defCls)};
             }
 
             // 1. Remove FilterMaps
@@ -1261,9 +1490,12 @@ public final class JavaContainerPlugin {
                 }
             }
 
-            // 3. Remove live ApplicationFilterConfig directly (avoids re-initializing unrelated filters)
-            if (filterConfigs != null) {
-                Object removedCfg = filterConfigs.remove(name);
+            // 3. Remove live ApplicationFilterConfig under StandardContext.filterDefs lock
+            if (rawConfigs != null) {
+                Object removedCfg = null;
+                synchronized (filterLock) {
+                    removedCfg = rawConfigs.remove(name);
+                }
                 if (removedCfg != null) {
                     invokeNoArg(removedCfg, "release");
                 }
@@ -1287,7 +1519,7 @@ public final class JavaContainerPlugin {
                         setEvt.invoke(ctx, new Object[]{eventRes[1]});
                         removed = true;
                     } catch (Throwable t) {
-                        return new String[]{"remove_failed", String.valueOf(t.getMessage())};
+                        return new String[]{"remove_failed", unwrapErrorMessage(t)};
                     }
                 }
             }
@@ -1300,7 +1532,7 @@ public final class JavaContainerPlugin {
                         setLc.invoke(ctx, new Object[]{lcRes[1]});
                         removed = true;
                     } catch (Throwable t) {
-                        return new String[]{"remove_failed", String.valueOf(t.getMessage())};
+                        return new String[]{"remove_failed", unwrapErrorMessage(t)};
                     }
                 }
             }
@@ -1347,7 +1579,8 @@ public final class JavaContainerPlugin {
         return new Object[]{Boolean.TRUE, newArr};
     }
 
-    private static String[] removeJettyComponent(List env, String compType, String ctxPath, String name, String clsName) {
+    private static String[] removeJettyComponent(List env, String compType, String ctxPath,
+                                                   String name, String clsName, boolean force, Set activeClasses) {
         List contexts = (List) env.get(4);
         Object ctx = null;
         for (int i = 0; i < contexts.size(); i++) {
@@ -1361,27 +1594,43 @@ public final class JavaContainerPlugin {
             return new String[]{"component_not_found", "jetty context not found: " + ctxPath};
         }
         if ("listener".equals(compType)) {
-            Object listeners = invokeNoArg(ctx, "getEventListeners");
-            if (listeners instanceof List) {
-                List ll = (List) listeners;
-                for (int i = 0; i < ll.size(); i++) {
-                    Object l = ll.get(i);
-                    if (l == null) continue;
-                    String fqcn = l.getClass().getName();
-                    if ((clsName.length() > 0 && clsName.equals(fqcn)) || (clsName.length() == 0 && name.equals(simpleClassName(fqcn)))) {
-                        Method rm = findSingleArgMethod(ctx.getClass(), "removeEventListener");
-                        if (rm != null) {
-                            try {
-                                rm.invoke(ctx, new Object[]{l});
-                                return null;
-                            } catch (Throwable t) {
-                                return new String[]{"remove_failed", String.valueOf(t.getMessage())};
-                            }
-                        }
-                    }
+            Object rawListeners = invokeNoArg(ctx, "getEventListeners");
+            List ll = toObjectList(rawListeners);
+            List keepL = new ArrayList();
+            Object targetListener = null;
+            for (int i = 0; i < ll.size(); i++) {
+                Object l = ll.get(i);
+                if (l == null) continue;
+                String fqcn = l.getClass().getName();
+                boolean match = (clsName.length() > 0 && clsName.equals(fqcn))
+                    || (clsName.length() == 0 && name.length() > 0 && (name.equals(fqcn) || name.equals(simpleClassName(fqcn))));
+                if (match && targetListener == null) {
+                    targetListener = l;
+                } else {
+                    keepL.add(l);
                 }
             }
-            return new String[]{"component_not_found", "listener not found"};
+            if (targetListener == null) {
+                return new String[]{"component_not_found", "listener not found"};
+            }
+            Method rm = findSingleArgMethod(ctx.getClass(), "removeEventListener");
+            if (rm != null) {
+                try {
+                    rm.invoke(ctx, new Object[]{targetListener});
+                    return null;
+                } catch (Throwable t) {
+                    return new String[]{"remove_failed", unwrapErrorMessage(t)};
+                }
+            }
+            if (rawListeners != null && rawListeners.getClass().isArray()) {
+                try {
+                    invokeSetTypedArray(ctx, "setEventListeners", rawListeners.getClass().getComponentType(), keepL);
+                    return null;
+                } catch (Throwable t) {
+                    return new String[]{"remove_failed", unwrapErrorMessage(t)};
+                }
+            }
+            return new String[]{"unsupported_operation", "jetty removeEventListener not found"};
         }
         Object sh = invokeNoArg(ctx, "getServletHandler");
         if (sh == null) {
@@ -1391,14 +1640,24 @@ public final class JavaContainerPlugin {
             Object filts = invokeNoArg(sh, "getFilters");
             if (filts != null && filts.getClass().isArray()) {
                 List keepH = new ArrayList();
-                boolean found = false;
+                Object matchedHolder = null;
                 int len = Array.getLength(filts);
                 for (int i = 0; i < len; i++) {
                     Object h = Array.get(filts, i);
-                    if (name.equals(strOrEmpty(invokeNoArg(h, "getName")))) found = true;
+                    if (name.equals(strOrEmpty(invokeNoArg(h, "getName")))) matchedHolder = h;
                     else keepH.add(h);
                 }
-                if (!found) return new String[]{"component_not_found", "filter not found: " + name};
+                if (matchedHolder == null) return new String[]{"component_not_found", "filter not found: " + name};
+                String hCls = strOrEmpty(invokeNoArg(matchedHolder, "getClassName"));
+                Object inst = invokeNoArg(matchedHolder, "getFilter");
+                String instCls = inst != null ? inst.getClass().getName() : "";
+                if (clsName.length() > 0 && (hCls.length() > 0 || instCls.length() > 0)
+                        && !clsName.equals(hCls) && !clsName.equals(instCls)) {
+                    return new String[]{"component_not_found", "filter class mismatch for " + name};
+                }
+                if (!force && isActiveEndpointClass(hCls, instCls, activeClasses)) {
+                    return new String[]{"cannot_remove_active_endpoint", "cannot remove active connector component serving current session: " + (instCls.length() > 0 ? instCls : hCls)};
+                }
                 Object fmaps = invokeNoArg(sh, "getFilterMappings");
                 List keepM = new ArrayList();
                 if (fmaps != null && fmaps.getClass().isArray()) {
@@ -1408,12 +1667,17 @@ public final class JavaContainerPlugin {
                         if (!name.equals(strOrEmpty(invokeNoArg(m, "getFilterName")))) keepM.add(m);
                     }
                 }
+                Class fmapType = fmaps != null && fmaps.getClass().isArray()
+                    ? fmaps.getClass().getComponentType()
+                    : resolveSiblingJettyClass(sh, "FilterMapping");
                 try {
-                    invokeSetTypedArray(sh, "setFilterMappings", fmaps.getClass().getComponentType(), keepM);
+                    if (fmapType != null) {
+                        invokeSetTypedArray(sh, "setFilterMappings", fmapType, keepM);
+                    }
                     invokeSetTypedArray(sh, "setFilters", filts.getClass().getComponentType(), keepH);
                     return null;
                 } catch (Throwable t) {
-                    return new String[]{"remove_failed", String.valueOf(t.getMessage())};
+                    return new String[]{"remove_failed", unwrapErrorMessage(t)};
                 }
             }
         }
@@ -1421,14 +1685,24 @@ public final class JavaContainerPlugin {
             Object servs = invokeNoArg(sh, "getServlets");
             if (servs != null && servs.getClass().isArray()) {
                 List keepH = new ArrayList();
-                boolean found = false;
+                Object matchedHolder = null;
                 int len = Array.getLength(servs);
                 for (int i = 0; i < len; i++) {
                     Object h = Array.get(servs, i);
-                    if (name.equals(strOrEmpty(invokeNoArg(h, "getName")))) found = true;
+                    if (name.equals(strOrEmpty(invokeNoArg(h, "getName")))) matchedHolder = h;
                     else keepH.add(h);
                 }
-                if (!found) return new String[]{"component_not_found", "servlet not found: " + name};
+                if (matchedHolder == null) return new String[]{"component_not_found", "servlet not found: " + name};
+                String hCls = strOrEmpty(invokeNoArg(matchedHolder, "getClassName"));
+                Object inst = invokeNoArg(matchedHolder, "getServlet");
+                String instCls = inst != null ? inst.getClass().getName() : "";
+                if (clsName.length() > 0 && (hCls.length() > 0 || instCls.length() > 0)
+                        && !clsName.equals(hCls) && !clsName.equals(instCls)) {
+                    return new String[]{"component_not_found", "servlet class mismatch for " + name};
+                }
+                if (!force && isActiveEndpointClass(hCls, instCls, activeClasses)) {
+                    return new String[]{"cannot_remove_active_endpoint", "cannot remove active connector component serving current session: " + (instCls.length() > 0 ? instCls : hCls)};
+                }
                 Object smaps = invokeNoArg(sh, "getServletMappings");
                 List keepM = new ArrayList();
                 if (smaps != null && smaps.getClass().isArray()) {
@@ -1438,12 +1712,17 @@ public final class JavaContainerPlugin {
                         if (!name.equals(strOrEmpty(invokeNoArg(m, "getServletName")))) keepM.add(m);
                     }
                 }
+                Class smapType = smaps != null && smaps.getClass().isArray()
+                    ? smaps.getClass().getComponentType()
+                    : resolveSiblingJettyClass(sh, "ServletMapping");
                 try {
-                    invokeSetTypedArray(sh, "setServletMappings", smaps.getClass().getComponentType(), keepM);
+                    if (smapType != null) {
+                        invokeSetTypedArray(sh, "setServletMappings", smapType, keepM);
+                    }
                     invokeSetTypedArray(sh, "setServlets", servs.getClass().getComponentType(), keepH);
                     return null;
                 } catch (Throwable t) {
-                    return new String[]{"remove_failed", String.valueOf(t.getMessage())};
+                    return new String[]{"remove_failed", unwrapErrorMessage(t)};
                 }
             }
         }
@@ -1473,10 +1752,347 @@ public final class JavaContainerPlugin {
         return null;
     }
 
+    private static Object getTomcatFilterDefsLock(Object ctx) {
+        Object lock = getFieldValue(ctx, "filterDefs");
+        return lock != null ? lock : ctx;
+    }
+
     private static Map getTomcatFilterConfigsMap(Object ctx) {
         Object val = getFieldValue(ctx, "filterConfigs");
         if (val instanceof Map) return (Map) val;
         return null;
+    }
+
+    private static Map snapshotTomcatFilterConfigs(Object ctx) {
+        Map raw = getTomcatFilterConfigsMap(ctx);
+        if (raw == null) return null;
+        Object lock = getTomcatFilterDefsLock(ctx);
+        synchronized (lock) {
+            return new LinkedHashMap(raw);
+        }
+    }
+
+    private static Class resolveSiblingJettyClass(Object sh, String simpleName) {
+        if (sh == null) return null;
+        String shName = sh.getClass().getName();
+        int idx = shName.lastIndexOf('.');
+        String pkg = idx > 0 ? shName.substring(0, idx) : "org.eclipse.jetty.servlet";
+        Class cls = loadClassQuiet(sh.getClass().getClassLoader(), pkg + "." + simpleName);
+        if (cls != null) return cls;
+        return loadClassQuiet(sh.getClass().getClassLoader(), "org.eclipse.jetty.servlet." + simpleName);
+    }
+
+    private static List toObjectList(Object arrOrList) {
+        List out = new ArrayList();
+        if (arrOrList == null) return out;
+        if (arrOrList instanceof List) {
+            out.addAll((List) arrOrList);
+        } else if (arrOrList.getClass().isArray()) {
+            int len = Array.getLength(arrOrList);
+            for (int i = 0; i < len; i++) {
+                out.add(Array.get(arrOrList, i));
+            }
+        }
+        return out;
+    }
+
+    private static StackTraceElement[] captureCallStack() {
+        try {
+            return new Throwable().getStackTrace();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String stripInnerClass(String fqcn) {
+        if (fqcn == null) return "";
+        int idx = fqcn.indexOf('$');
+        return idx > 0 ? fqcn.substring(0, idx) : fqcn;
+    }
+
+    private static boolean equalsOrInnerClass(String fqcn, String target) {
+        return target.equals(fqcn) || fqcn.startsWith(target + "$");
+    }
+
+    private static boolean isContainerDispatchBoundary(String fqcn) {
+        if (fqcn == null || fqcn.length() == 0) return false;
+        if (equalsOrInnerClass(fqcn, "org.apache.catalina.core.ApplicationFilterChain")
+                || equalsOrInnerClass(fqcn, "org.apache.catalina.core.StandardWrapperValve")
+                || equalsOrInnerClass(fqcn, "org.apache.catalina.core.StandardContextValve")
+                || equalsOrInnerClass(fqcn, "org.apache.catalina.core.StandardHostValve")
+                || equalsOrInnerClass(fqcn, "org.apache.catalina.core.StandardEngineValve")
+                || equalsOrInnerClass(fqcn, "org.apache.catalina.core.StandardContext")
+                || equalsOrInnerClass(fqcn, "org.apache.catalina.core.StandardPipeline")
+                || equalsOrInnerClass(fqcn, "org.apache.jasper.runtime.HttpJspBase")
+                || equalsOrInnerClass(fqcn, "org.apache.jasper.servlet.JspServlet")
+                || equalsOrInnerClass(fqcn, "org.apache.jasper.servlet.JspServletWrapper")) {
+            return true;
+        }
+        if (fqcn.startsWith("org.eclipse.jetty.")) {
+            String base = stripInnerClass(fqcn);
+            if (base.endsWith(".ServletHandler")
+                    || fqcn.endsWith("$Chain")
+                    || fqcn.endsWith("$CachedChain")
+                    || base.endsWith(".FilterHolder")
+                    || base.endsWith(".ServletHolder")
+                    || base.endsWith(".ContextHandler")
+                    || base.endsWith(".ScopedHandler")) {
+                return true;
+            }
+        }
+        if (equalsOrInnerClass(fqcn, "io.undertow.servlet.handlers.FilterHandler")
+                || equalsOrInnerClass(fqcn, "io.undertow.servlet.handlers.ServletHandler")
+                || equalsOrInnerClass(fqcn, "io.undertow.servlet.handlers.ServletInitialHandler")
+                || equalsOrInnerClass(fqcn, "io.undertow.servlet.core.ApplicationListeners")) {
+            return true;
+        }
+        return "javax.servlet.http.HttpServlet".equals(fqcn)
+                || "jakarta.servlet.http.HttpServlet".equals(fqcn)
+                || "javax.servlet.GenericFilter".equals(fqcn)
+                || "jakarta.servlet.GenericFilter".equals(fqcn)
+                || equalsOrInnerClass(fqcn, "org.springframework.web.servlet.DispatcherServlet")
+                || equalsOrInnerClass(fqcn, "org.springframework.web.servlet.FrameworkServlet")
+                || equalsOrInnerClass(fqcn, "org.springframework.web.servlet.HandlerExecutionChain");
+    }
+
+    private static void addCandidateComponentClass(Set out, String fqcn) {
+        if (fqcn == null || fqcn.length() == 0) return;
+        if (isBasicCatalinaValveClass(fqcn) || isContainerDispatchBoundary(fqcn)) return;
+        out.add(fqcn);
+    }
+
+    private static void collectTomcatValveCandidates(Object container, Set out) {
+        Object pipeline = invokeNoArg(container, "getPipeline");
+        if (pipeline == null) return;
+        Object valvesObj = invokeNoArg(pipeline, "getValves");
+        if (valvesObj != null && valvesObj.getClass().isArray()) {
+            int len = Array.getLength(valvesObj);
+            for (int i = 0; i < len; i++) {
+                Object v = Array.get(valvesObj, i);
+                if (v != null) addCandidateComponentClass(out, v.getClass().getName());
+            }
+        }
+    }
+
+    private static Set collectRegisteredComponentClasses(List env) {
+        Set out = new HashSet();
+        if (env == null || env.size() < 5) return out;
+        String ctype = (String) env.get(0);
+        List engines = (List) env.get(2);
+        List hosts = (List) env.get(3);
+        List contexts = (List) env.get(4);
+
+        if ("tomcat".equals(ctype)) {
+            for (int i = 0; i < engines.size(); i++) collectTomcatValveCandidates(engines.get(i), out);
+            for (int i = 0; i < hosts.size(); i++) collectTomcatValveCandidates(hosts.get(i), out);
+            for (int i = 0; i < contexts.size(); i++) {
+                Object ctx = contexts.get(i);
+                collectTomcatValveCandidates(ctx, out);
+                Object children = invokeNoArg(ctx, "findChildren");
+                if (children != null && children.getClass().isArray()) {
+                    int len = Array.getLength(children);
+                    for (int k = 0; k < len; k++) {
+                        Object w = Array.get(children, k);
+                        if (w == null) continue;
+                        addCandidateComponentClass(out, strOrEmpty(invokeNoArg(w, "getServletClass")));
+                        Object inst = invokeNoArg(w, "getServlet");
+                        if (inst != null) addCandidateComponentClass(out, inst.getClass().getName());
+                    }
+                }
+                Object fdefs = invokeNoArg(ctx, "findFilterDefs");
+                if (fdefs != null && fdefs.getClass().isArray()) {
+                    int len = Array.getLength(fdefs);
+                    for (int k = 0; k < len; k++) {
+                        Object fd = Array.get(fdefs, k);
+                        if (fd == null) continue;
+                        addCandidateComponentClass(out, strOrEmpty(invokeNoArg(fd, "getFilterClass")));
+                        Object inst = invokeNoArg(fd, "getFilter");
+                        if (inst != null) addCandidateComponentClass(out, inst.getClass().getName());
+                    }
+                }
+                Map rawConfigs = getTomcatFilterConfigsMap(ctx);
+                if (rawConfigs != null) {
+                    Object filterLock = getTomcatFilterDefsLock(ctx);
+                    synchronized (filterLock) {
+                        Iterator it = rawConfigs.values().iterator();
+                        while (it.hasNext()) {
+                            Object fc = it.next();
+                            if (fc == null) continue;
+                            Object inst = invokeNoArg(fc, "getFilter");
+                            if (inst == null) inst = getFieldValue(fc, "filter");
+                            if (inst != null) addCandidateComponentClass(out, inst.getClass().getName());
+                        }
+                    }
+                }
+                Object evL = invokeNoArg(ctx, "getApplicationEventListeners");
+                if (evL != null && evL.getClass().isArray()) {
+                    int len = Array.getLength(evL);
+                    for (int k = 0; k < len; k++) {
+                        Object l = Array.get(evL, k);
+                        if (l != null) addCandidateComponentClass(out, l.getClass().getName());
+                    }
+                }
+                Object lcL = invokeNoArg(ctx, "getApplicationLifecycleListeners");
+                if (lcL != null && lcL.getClass().isArray()) {
+                    int len = Array.getLength(lcL);
+                    for (int k = 0; k < len; k++) {
+                        Object l = Array.get(lcL, k);
+                        if (l != null) addCandidateComponentClass(out, l.getClass().getName());
+                    }
+                }
+            }
+        } else if ("jetty".equals(ctype)) {
+            for (int i = 0; i < contexts.size(); i++) {
+                Object ctx = contexts.get(i);
+                List ll = toObjectList(invokeNoArg(ctx, "getEventListeners"));
+                for (int k = 0; k < ll.size(); k++) {
+                    Object l = ll.get(k);
+                    if (l != null) addCandidateComponentClass(out, l.getClass().getName());
+                }
+                Object sh = invokeNoArg(ctx, "getServletHandler");
+                if (sh == null) continue;
+                Object servs = invokeNoArg(sh, "getServlets");
+                if (servs != null && servs.getClass().isArray()) {
+                    int len = Array.getLength(servs);
+                    for (int k = 0; k < len; k++) {
+                        Object h = Array.get(servs, k);
+                        addCandidateComponentClass(out, strOrEmpty(invokeNoArg(h, "getClassName")));
+                        Object inst = invokeNoArg(h, "getServlet");
+                        Object held = invokeNoArg(h, "getHeldClass");
+                        if (inst != null) addCandidateComponentClass(out, inst.getClass().getName());
+                        if (held instanceof Class) addCandidateComponentClass(out, ((Class) held).getName());
+                    }
+                }
+                Object filts = invokeNoArg(sh, "getFilters");
+                if (filts != null && filts.getClass().isArray()) {
+                    int len = Array.getLength(filts);
+                    for (int k = 0; k < len; k++) {
+                        Object h = Array.get(filts, k);
+                        addCandidateComponentClass(out, strOrEmpty(invokeNoArg(h, "getClassName")));
+                        Object inst = invokeNoArg(h, "getFilter");
+                        Object held = invokeNoArg(h, "getHeldClass");
+                        if (inst != null) addCandidateComponentClass(out, inst.getClass().getName());
+                        if (held instanceof Class) addCandidateComponentClass(out, ((Class) held).getName());
+                    }
+                }
+            }
+        } else if ("undertow".equals(ctype)) {
+            for (int i = 0; i < contexts.size(); i++) {
+                Object dep = contexts.get(i);
+                Object info = invokeNoArg(dep, "getDeploymentInfo");
+                Object servlets = invokeNoArg(dep, "getServlets");
+                Object shMap = invokeNoArg(servlets, "getServletHandlers");
+                if (!(shMap instanceof Map)) shMap = getFieldValue(servlets, "managedServletMap");
+                if (!(shMap instanceof Map)) shMap = invokeNoArg(info, "getServlets");
+                if (shMap instanceof Map) {
+                    Iterator it = ((Map) shMap).values().iterator();
+                    while (it.hasNext()) {
+                        Object entryVal = it.next();
+                        Object ms = invokeNoArg(entryVal, "getManagedServlet");
+                        Object si = ms != null ? invokeNoArg(ms, "getServletInfo") : invokeNoArg(entryVal, "getServletInfo");
+                        if (si == null && invokeNoArg(entryVal, "getServletClass") != null) si = entryVal;
+                        Object clsObj = invokeNoArg(si, "getServletClass");
+                        if (clsObj instanceof Class) addCandidateComponentClass(out, ((Class) clsObj).getName());
+                    }
+                }
+                Object filters = invokeNoArg(dep, "getFilters");
+                Object mfMap = invokeNoArg(filters, "getFilters");
+                if (!(mfMap instanceof Map)) mfMap = getFieldValue(filters, "managedFilterMap");
+                if (!(mfMap instanceof Map)) mfMap = invokeNoArg(info, "getFilters");
+                if (mfMap instanceof Map) {
+                    Iterator it = ((Map) mfMap).values().iterator();
+                    while (it.hasNext()) {
+                        Object mf = it.next();
+                        Object fi = invokeNoArg(mf, "getFilterInfo");
+                        if (fi == null && invokeNoArg(mf, "getFilterClass") != null) fi = mf;
+                        Object liveInst = getFieldValue(mf, "filter");
+                        if (liveInst != null) addCandidateComponentClass(out, liveInst.getClass().getName());
+                        Object clsObj = invokeNoArg(fi, "getFilterClass");
+                        if (clsObj instanceof Class) addCandidateComponentClass(out, ((Class) clsObj).getName());
+                    }
+                }
+                Object lMgr = invokeNoArg(dep, "getApplicationListeners");
+                Object allL = getFieldValue(lMgr, "allListeners");
+                if (!(allL instanceof List)) allL = invokeNoArg(info, "getListeners");
+                if (allL instanceof List) {
+                    List ll = (List) allL;
+                    for (int k = 0; k < ll.size(); k++) {
+                        Object ml = ll.get(k);
+                        Object li = invokeNoArg(ml, "getListenerInfo");
+                        if (li == null && invokeNoArg(ml, "getListenerClass") != null) li = ml;
+                        Object liveInst = invokeNoArg(ml, "instance");
+                        if (liveInst != null) addCandidateComponentClass(out, liveInst.getClass().getName());
+                        Object clsObj = invokeNoArg(li, "getListenerClass");
+                        if (clsObj instanceof Class) addCandidateComponentClass(out, ((Class) clsObj).getName());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Set resolveActiveEndpointClasses(StackTraceElement[] frames, List env) {
+        Set out = new HashSet();
+        if (frames == null || frames.length == 0) return out;
+        Set candidates = collectRegisteredComponentClasses(env);
+        if (candidates.isEmpty()) return out;
+        String selfClass = JavaContainerPlugin.class.getName();
+        for (int i = 0; i < frames.length; i++) {
+            StackTraceElement frame = frames[i];
+            if (frame == null) continue;
+            String cls = frame.getClassName();
+            if (cls == null || cls.length() == 0 || selfClass.equals(cls)) continue;
+            if (isContainerDispatchBoundary(cls)) {
+                break;
+            }
+            if (candidates.contains(cls)) {
+                out.add(cls);
+                break;
+            }
+            String outer = stripInnerClass(cls);
+            if (outer.length() > 0 && candidates.contains(outer)) {
+                out.add(outer);
+                break;
+            }
+        }
+        return out;
+    }
+
+    private static boolean isActiveEndpointClass(String className, String instanceClass, Set activeClasses) {
+        if (activeClasses == null || activeClasses.isEmpty()) return false;
+        if (instanceClass != null && instanceClass.length() > 0 && !isBasicCatalinaValveClass(instanceClass) && !isContainerDispatchBoundary(instanceClass) && activeClasses.contains(instanceClass)) {
+            return true;
+        }
+        if (className != null && className.length() > 0 && !isBasicCatalinaValveClass(className) && !isContainerDispatchBoundary(className) && activeClasses.contains(className)) {
+            return true;
+        }
+        return false;
+    }
+
+    private static String unwrapErrorMessage(Throwable t) {
+        Throwable cur = t;
+        int guard = 0;
+        while (cur != null && guard < 8) {
+            if (cur instanceof InvocationTargetException) {
+                Throwable target = ((InvocationTargetException) cur).getTargetException();
+                if (target != null && target != cur) {
+                    cur = target;
+                    guard++;
+                    continue;
+                }
+            }
+            Throwable cause = cur.getCause();
+            if ((cur.getMessage() == null || cur.getMessage().length() == 0) && cause != null && cause != cur) {
+                cur = cause;
+                guard++;
+                continue;
+            }
+            break;
+        }
+        if (cur == null) return "unknown reflection failure";
+        String msg = cur.getMessage();
+        if (msg != null && msg.length() > 0) return msg;
+        return cur.getClass().getName();
     }
 
     private static ClassLoader extractTomcatWebappLoader(Object ctx) {
@@ -1501,7 +2117,7 @@ public final class JavaContainerPlugin {
                                              List urlPatterns, List servletNames, List dispatchers,
                                              List interfaces, Map initParams, int loadOnStartup,
                                              boolean asyncSupported, boolean declared, boolean isBasic,
-                                             String listenerKind, Class probeCls) {
+                                             String listenerKind, Class probeCls, Set activeClasses) {
         String loaderName = "";
         String codeSource = "";
         boolean classOnDisk = false;
@@ -1552,7 +2168,9 @@ public final class JavaContainerPlugin {
         sb.append(",\"listener_kind\":"); appendJsonStr(sb, listenerKind);
         sb.append(",\"class_loader\":"); appendJsonStr(sb, loaderName);
         sb.append(",\"code_source\":"); appendJsonStr(sb, codeSource);
+        boolean activeEndpoint = isActiveEndpointClass(className, instanceClass, activeClasses);
         sb.append(",\"class_on_disk\":").append(classOnDisk ? "true" : "false");
+        sb.append(",\"active_endpoint\":").append(activeEndpoint ? "true" : "false");
         sb.append('}');
         return sb.toString();
     }
@@ -1677,9 +2295,61 @@ public final class JavaContainerPlugin {
         }
     }
 
+    private static Method findPublicInterfaceMethod(Class[] ifaces, String name, Class[] paramTypes, int depth) {
+        if (ifaces == null || depth > 8) return null;
+        for (int i = 0; i < ifaces.length; i++) {
+            Class iface = ifaces[i];
+            if (iface == null) continue;
+            if (Modifier.isPublic(iface.getModifiers())) {
+                if (paramTypes != null) {
+                    try {
+                        return iface.getMethod(name, paramTypes);
+                    } catch (Throwable ignored) {}
+                } else {
+                    Method[] ms = iface.getMethods();
+                    for (int k = 0; k < ms.length; k++) {
+                        if (name.equals(ms[k].getName())) return ms[k];
+                    }
+                }
+            }
+            Method sub = findPublicInterfaceMethod(iface.getInterfaces(), name, paramTypes, depth + 1);
+            if (sub != null) return sub;
+        }
+        return null;
+    }
+
     private static Method findMethod(Class cls, String name, Class[] paramTypes) {
+        // First prefer methods declared on public classes or public interfaces so cross-module/package-private implementations never fail access checks.
         Class cur = cls;
         int depth = 0;
+        while (cur != null && depth < 16) {
+            if (Modifier.isPublic(cur.getModifiers())) {
+                if (paramTypes != null) {
+                    try {
+                        Method m = cur.getMethod(name, paramTypes);
+                        if (Modifier.isPublic(m.getDeclaringClass().getModifiers())) {
+                            return m;
+                        }
+                    } catch (Throwable ignored) {}
+                } else {
+                    Method[] ms = cur.getMethods();
+                    for (int i = 0; i < ms.length; i++) {
+                        if (name.equals(ms[i].getName()) && Modifier.isPublic(ms[i].getDeclaringClass().getModifiers())) {
+                            return ms[i];
+                        }
+                    }
+                }
+            }
+            Method ifaceMethod = findPublicInterfaceMethod(cur.getInterfaces(), name, paramTypes, 0);
+            if (ifaceMethod != null) {
+                return ifaceMethod;
+            }
+            cur = cur.getSuperclass();
+            depth++;
+        }
+
+        cur = cls;
+        depth = 0;
         while (cur != null && depth < 16) {
             if (paramTypes != null) {
                 try {

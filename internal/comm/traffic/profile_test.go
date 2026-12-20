@@ -392,8 +392,8 @@ func TestProfilePasswordAndPSKDerivation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DerivePSKFromPassword raw hex: %v", err)
 	}
-	if len(directRaw) != 32 || gotHex != strings.ToLower(directHex) {
-		t.Fatalf("expected raw 64-hex passthrough, got %q", gotHex)
+	if len(directRaw) != 32 || !strings.EqualFold(gotHex, directHex) || gotHex != strings.ToLower(gotHex) {
+		t.Fatalf("expected lowercase raw 64-hex passthrough, got %q", gotHex)
 	}
 
 	for _, bad := range []string{"", "   ", "bad\npassword", "bad\x00key", "bad\x7fkey"} {

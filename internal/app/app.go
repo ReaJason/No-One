@@ -821,7 +821,11 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		}
 		psk = resolved
 	case in.TrafficProfile != nil:
-		if resolved, _, resErr := in.TrafficProfile.ResolvePSK(); resErr == nil {
+		if strings.TrimSpace(in.TrafficProfile.Password) != "" || strings.TrimSpace(in.TrafficProfile.PSKHex) != "" {
+			resolved, _, resErr := in.TrafficProfile.ResolvePSK()
+			if resErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, resErr)
+			}
 			psk = resolved
 		} else {
 			var genErr error
@@ -987,10 +991,29 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	}
 	var nextSitePSKHex string
 	if in.TrafficProfile != nil {
-		if strings.TrimSpace(in.TrafficProfile.Password) == "" && strings.TrimSpace(in.TrafficProfile.PSKHex) == "" && in.TrafficProfileID != nil && strings.TrimSpace(*in.TrafficProfileID) != "" {
-			if stored, loadErr := s.resolveTrafficProfile(ctx, *in.TrafficProfileID); loadErr == nil && stored != nil {
-				in.TrafficProfile.Password = stored.Password
-				in.TrafficProfile.PSKHex = stored.PSKHex
+		targetProfileID := strings.TrimSpace(originalSite.TrafficProfileID)
+		if in.TrafficProfileID != nil && strings.TrimSpace(*in.TrafficProfileID) != "" {
+			targetProfileID = strings.TrimSpace(*in.TrafficProfileID)
+		} else if strings.TrimSpace(in.TrafficProfile.ID) != "" {
+			targetProfileID = strings.TrimSpace(in.TrafficProfile.ID)
+		}
+		switchingProfile := targetProfileID != "" && targetProfileID != strings.TrimSpace(originalSite.TrafficProfileID)
+		if strings.TrimSpace(in.TrafficProfile.Password) == "" && strings.TrimSpace(in.TrafficProfile.PSKHex) == "" {
+			if switchingProfile {
+				if stored, loadErr := s.resolveTrafficProfile(ctx, targetProfileID); loadErr == nil && stored != nil {
+					in.TrafficProfile.Password = stored.Password
+					in.TrafficProfile.PSKHex = stored.PSKHex
+				}
+			} else if strings.TrimSpace(originalSite.PSKHex) != "" {
+				// Preserve legacy or site-rotated PSK when editing inline traffic settings without changing profile binding.
+				origPSK := strings.ToLower(strings.TrimSpace(originalSite.PSKHex))
+				if stored, loadErr := s.resolveTrafficProfile(ctx, targetProfileID); loadErr == nil && stored != nil && strings.EqualFold(stored.PSKHex, origPSK) {
+					in.TrafficProfile.Password = stored.Password
+					in.TrafficProfile.PSKHex = stored.PSKHex
+				} else {
+					in.TrafficProfile.Password = origPSK
+					in.TrafficProfile.PSKHex = origPSK
+				}
 			}
 		}
 		if err := in.TrafficProfile.Validate(); err != nil {
@@ -1006,7 +1029,11 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.TrafficProfile = &profile
 		site.TrafficProfileID = profile.ID
 		site.TrafficProfileHash = profile.Hash
-		if _, hexKey, pskErr := profile.ResolvePSK(); pskErr == nil {
+		if strings.TrimSpace(profile.Password) != "" || strings.TrimSpace(profile.PSKHex) != "" {
+			_, hexKey, pskErr := profile.ResolvePSK()
+			if pskErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, pskErr)
+			}
 			nextSitePSKHex = hexKey
 		}
 	}
@@ -1088,7 +1115,10 @@ func (s *Service) SetSitePSKHex(ctx context.Context, siteID, pskHex string) erro
 	if err := s.store.SetSiteCredentialBound(ctx, siteID, true); err != nil {
 		return err
 	}
-	s.invalidateSiteCache(siteID, false)
+	s.mu.Lock()
+	delete(s.pluginClients, siteID)
+	s.mu.Unlock()
+	s.invalidateSiteCache(siteID, true)
 	return nil
 }
 
@@ -1208,7 +1238,11 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 			return nil, err
 		}
 	case trafficProfile != nil:
-		if resolved, _, pskErr := trafficProfile.ResolvePSK(); pskErr == nil {
+		if strings.TrimSpace(trafficProfile.Password) != "" || strings.TrimSpace(trafficProfile.PSKHex) != "" {
+			resolved, _, pskErr := trafficProfile.ResolvePSK()
+			if pskErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, pskErr)
+			}
 			psk = resolved
 			resolvedDraftID = s.createDraftPSKFromBytes(psk)
 		} else {
@@ -1974,7 +2008,10 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 	if err := s.store.UpdateSitePendingTrafficHash(ctx, site.ID, trafficProfile.Hash); err != nil {
 		return nil, rollback(err, true, runtimeOverride != "" && runtime != site.Runtime, true)
 	}
-	s.invalidateSiteCache(site.ID, false)
+	s.mu.Lock()
+	delete(s.pluginClients, site.ID)
+	s.mu.Unlock()
+	s.invalidateSiteCache(site.ID, true)
 	s.logActivityWithDetails(ctx, AdminActor(), "site.rotate_key", site.ID, "", "allow", "ok", &store.ActivityDetails{
 		Summary: "Rotated site PSK and regenerated connector script",
 		Params: map[string]any{
@@ -3406,6 +3443,7 @@ func sitePrivilegeConfigChanged(before, after store.Site) bool {
 		before.ProxyURL != after.ProxyURL ||
 		before.TLSVerify != after.TLSVerify ||
 		before.CACertPEM != after.CACertPEM ||
+		!strings.EqualFold(before.PSKHex, after.PSKHex) ||
 		!maps.Equal(before.CustomHeaders, after.CustomHeaders) ||
 		!maps.Equal(before.CustomQueryParams, after.CustomQueryParams) ||
 		before.TrafficProfileID != after.TrafficProfileID ||

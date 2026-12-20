@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 10
+	SchemaVersion    = 11
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 )
@@ -1559,33 +1559,63 @@ func trafficProfileJSON(profile *traffic.TrafficProfile) string {
 	return string(raw)
 }
 
-func (s *Store) backfillTrafficProfileCredentials() error {
+func (s *Store) querySingleDistinctSitePSKForProfile(profileID string) string {
 	rows, err := s.db.Query(
-		`SELECT id, password, psk_hex, spec_json FROM traffic_profiles WHERE TRIM(psk_hex) = '' OR TRIM(password) = ''`,
+		`SELECT DISTINCT LOWER(TRIM(psk_hex)) FROM sites WHERE traffic_profile_id = ? AND LENGTH(TRIM(psk_hex)) = 64`,
+		profileID,
 	)
 	if err != nil {
-		return fmt.Errorf("query traffic profiles missing credentials: %w", err)
+		return ""
 	}
+	defer rows.Close()
+
+	var candidates []string
+	for rows.Next() {
+		var psk string
+		if err := rows.Scan(&psk); err != nil {
+			return ""
+		}
+		if _, _, derErr := traffic.DerivePSKFromPassword(psk); derErr == nil {
+			candidates = append(candidates, psk)
+		}
+	}
+	if rows.Err() != nil || len(candidates) != 1 {
+		return ""
+	}
+	return candidates[0]
+}
+
+func (s *Store) backfillTrafficProfileCredentials() error {
 	type pendingRow struct {
 		id       string
+		builtin  int
 		password string
 		pskHex   string
 		specJSON string
 	}
-	var pending []pendingRow
-	for rows.Next() {
-		var r pendingRow
-		if scanErr := rows.Scan(&r.id, &r.password, &r.pskHex, &r.specJSON); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	pending, err := func() ([]pendingRow, error) {
+		rows, qerr := s.db.Query(
+			`SELECT id, builtin, password, psk_hex, spec_json FROM traffic_profiles WHERE TRIM(psk_hex) = '' OR TRIM(password) = ''`,
+		)
+		if qerr != nil {
+			return nil, fmt.Errorf("query traffic profiles missing credentials: %w", qerr)
 		}
-		pending = append(pending, r)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
+		defer rows.Close()
+
+		var out []pendingRow
+		for rows.Next() {
+			var r pendingRow
+			if scanErr := rows.Scan(&r.id, &r.builtin, &r.password, &r.pskHex, &r.specJSON); scanErr != nil {
+				return nil, scanErr
+			}
+			out = append(out, r)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return nil, rerr
+		}
+		return out, nil
+	}()
+	if err != nil {
 		return err
 	}
 	for _, r := range pending {
@@ -1596,6 +1626,12 @@ func (s *Store) backfillTrafficProfileCredentials() error {
 		}
 		if strings.TrimSpace(r.pskHex) != "" {
 			spec.PSKHex = strings.TrimSpace(r.pskHex)
+		}
+		if r.builtin == 0 && strings.TrimSpace(spec.Password) == "" && strings.TrimSpace(spec.PSKHex) == "" {
+			if legacySitePSK := s.querySingleDistinctSitePSKForProfile(r.id); legacySitePSK != "" {
+				spec.Password = legacySitePSK
+				spec.PSKHex = legacySitePSK
+			}
 		}
 		var pw, pskHex string
 		if withCreds, credErr := spec.WithCredentials(""); credErr == nil {
@@ -1740,37 +1776,70 @@ func (s *Store) UpdateTrafficProfileCredentials(ctx context.Context, id, passwor
 	return nil
 }
 
-func (s *Store) SyncSitesForTrafficProfile(ctx context.Context, profileID, pskHex, profileJSON, contractHash string) ([]string, error) {
+func (s *Store) SyncSitesForTrafficProfile(ctx context.Context, profileID, prevPSKHex, pskHex, profileJSON, contractHash string, forcePSK bool) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM sites WHERE traffic_profile_id = ?`, profileID)
+	type boundSiteRow struct {
+		id     string
+		pskHex string
+	}
+	boundSites, err := func() ([]boundSiteRow, error) {
+		rows, qerr := tx.QueryContext(ctx, `SELECT id, psk_hex FROM sites WHERE traffic_profile_id = ?`, profileID)
+		if qerr != nil {
+			return nil, qerr
+		}
+		defer rows.Close()
+
+		var out []boundSiteRow
+		for rows.Next() {
+			var r boundSiteRow
+			if scanErr := rows.Scan(&r.id, &r.pskHex); scanErr != nil {
+				return nil, scanErr
+			}
+			out = append(out, r)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return nil, rerr
+		}
+		return out, nil
+	}()
 	if err != nil {
 		return nil, err
 	}
-	var siteIDs []string
-	for rows.Next() {
-		var sid string
-		if scanErr := rows.Scan(&sid); scanErr != nil {
-			_ = rows.Close()
-			return nil, scanErr
+
+	normPrev := strings.ToLower(strings.TrimSpace(prevPSKHex))
+	normNext := strings.ToLower(strings.TrimSpace(pskHex))
+	siteIDs := make([]string, 0, len(boundSites))
+	for _, st := range boundSites {
+		siteIDs = append(siteIDs, st.id)
+		curPSK := strings.ToLower(strings.TrimSpace(st.pskHex))
+		if forcePSK || curPSK == "" || (normPrev != "" && curPSK == normPrev) {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE sites SET psk_hex = ?, traffic_profile_json = ?, traffic_profile_hash = ? WHERE id = ?`,
+				normNext, profileJSON, contractHash, st.id,
+			); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		siteIDs = append(siteIDs, sid)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if len(siteIDs) > 0 {
+		// Preserve site-specific / legacy pre-migration PSK when syncing non-password contract edits.
+		siteProfileJSON := profileJSON
+		var parsed traffic.TrafficProfile
+		if json.Unmarshal([]byte(profileJSON), &parsed) == nil {
+			parsed.Password = curPSK
+			parsed.PSKHex = curPSK
+			if raw, merr := json.Marshal(parsed); merr == nil {
+				siteProfileJSON = string(raw)
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE sites SET psk_hex = ?, traffic_profile_json = ?, traffic_profile_hash = ? WHERE traffic_profile_id = ?`,
-			strings.ToLower(strings.TrimSpace(pskHex)), profileJSON, contractHash, profileID); err != nil {
+			`UPDATE sites SET traffic_profile_json = ?, traffic_profile_hash = ? WHERE id = ?`,
+			siteProfileJSON, contractHash, st.id,
+		); err != nil {
 			return nil, err
 		}
 	}

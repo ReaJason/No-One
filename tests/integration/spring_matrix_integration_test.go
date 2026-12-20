@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/diag"
+	"noone/internal/javacontainer"
 	"noone/internal/javagen"
 )
 
@@ -366,7 +368,26 @@ func runSpringMatrixCase(t *testing.T, ctx context.Context, ctr *springContainer
 		t.Fatalf("ConnectSite %s: %v\n%s", endpoint, err, readContainerLogs(ctr.DockerContainer))
 	}
 	assertSpringConnected(t, ctx, env, site.ID, target, result)
+	assertSpringJavaContainer(t, ctx, env, site.ID, target)
 	assertSpringStream(t, ctx, env, site.ID, target)
+}
+
+func assertSpringJavaContainer(t *testing.T, ctx context.Context, env *testEnv, siteID string, target springMatrixTarget) {
+	t.Helper()
+	snap, err := env.svc.InspectJavaContainer(ctx, app.AdminActor(), siteID, javacontainer.InspectRequest{})
+	if target.container == "spring_webflux" {
+		var jce *javacontainer.Error
+		if !errors.As(err, &jce) || jce.Code != "container_not_detected" {
+			t.Fatalf("expected container_not_detected on Spring WebFlux/Netty, got snap=%+v err=%v", snap, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(Spring MVC embedded Tomcat): %v", err)
+	}
+	if snap.ContainerType != "tomcat" || len(snap.Contexts) == 0 || snap.Summary.ServletCount == 0 {
+		t.Fatalf("unexpected Spring MVC embedded Tomcat snapshot: type=%q summary=%+v", snap.ContainerType, snap.Summary)
+	}
 }
 
 func assertSpringRuntimeVersions(t *testing.T, ctx context.Context, ctr *springContainer, target springMatrixTarget) error {

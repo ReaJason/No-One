@@ -10,6 +10,12 @@ import {
 test('validateJA3Input accepts all built-in browser templates and rejects invalid values', () => {
   for (const tpl of JA3_BROWSER_TEMPLATES) {
     assert.equal(validateJA3Input(tpl.ja3), null, `template ${tpl.id} should be valid`);
+    assert.equal(validateJA3Input(tpl.md5), null, `template ${tpl.id} md5 should be valid`);
+    assert.equal(
+      validateJA3Input(tpl.md5.toUpperCase()),
+      null,
+      `template ${tpl.id} uppercase md5 should be valid`
+    );
   }
   assert.equal(validateJA3Input(''), 'empty');
   assert.equal(validateJA3Input('deadbeefdeadbeefdeadbeefdeadbeef'), 'md5_only');

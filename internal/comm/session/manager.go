@@ -60,7 +60,7 @@ type SiteSpec struct {
 type Manager struct {
 	mu               sync.Mutex
 	sites            map[string]*endpointSession
-	byBaseID         map[[envelope.SiteBaseIDSize]byte]string
+	byBaseID         map[[envelope.SiteBaseIDSize]byte]map[string]struct{}
 	revoked          map[string]bool
 	proxyCooldownTTL time.Duration
 	nowFunc          func() time.Time
@@ -69,10 +69,30 @@ type Manager struct {
 func NewManager() *Manager {
 	return &Manager{
 		sites:            make(map[string]*endpointSession),
-		byBaseID:         make(map[[envelope.SiteBaseIDSize]byte]string),
+		byBaseID:         make(map[[envelope.SiteBaseIDSize]byte]map[string]struct{}),
 		revoked:          make(map[string]bool),
 		proxyCooldownTTL: DefaultProxyCooldownTTL,
 		nowFunc:          time.Now,
+	}
+}
+
+func (m *Manager) bindBaseIDLocked(baseID [envelope.SiteBaseIDSize]byte, siteID string) {
+	set := m.byBaseID[baseID]
+	if set == nil {
+		set = make(map[string]struct{}, 1)
+		m.byBaseID[baseID] = set
+	}
+	set[siteID] = struct{}{}
+}
+
+func (m *Manager) unbindBaseIDLocked(baseID [envelope.SiteBaseIDSize]byte, siteID string) {
+	set := m.byBaseID[baseID]
+	if set == nil {
+		return
+	}
+	delete(set, siteID)
+	if len(set) == 0 {
+		delete(m.byBaseID, baseID)
 	}
 }
 
@@ -82,6 +102,7 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		return nil, err
 	}
 	epID := envelope.MakeEndpointID(spec.SiteBaseID, [envelope.WorkerSubIDSize]byte{})
+	siteID := spec.SiteID
 	cfg := carrier.EndpointConfig{
 		Endpoint:          spec.Endpoint,
 		ProxyURL:          spec.ProxyURL,
@@ -95,7 +116,9 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		Timeout:           spec.Timeout,
 		Keys:              keys,
 		EndpointID:        epID,
-		OnBootstrap:       m.handleBootstrap,
+		OnBootstrap: func(bootEP [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
+			m.handleSiteBootstrap(siteID, bootEP, stubBootID)
+		},
 	}
 
 	m.mu.Lock()
@@ -125,7 +148,7 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 
 	if prev, exists := m.sites[spec.SiteID]; exists {
 		prev.close()
-		delete(m.byBaseID, prev.keys.SiteBaseID)
+		m.unbindBaseIDLocked(prev.keys.SiteBaseID, spec.SiteID)
 	}
 
 	sess := &endpointSession{
@@ -140,7 +163,7 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		activeMode: handshake.TransportUnaryHTTP,
 	}
 	m.sites[spec.SiteID] = sess
-	m.byBaseID[spec.SiteBaseID] = spec.SiteID
+	m.bindBaseIDLocked(spec.SiteBaseID, spec.SiteID)
 	if spec.Revoked {
 		m.revoked[spec.SiteID] = true
 	} else {
@@ -149,17 +172,11 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 	return sess, nil
 }
 
-func (m *Manager) handleBootstrap(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
-	var siteBaseID [envelope.SiteBaseIDSize]byte
-	copy(siteBaseID[:], epID[:envelope.SiteBaseIDSize])
-	m.mu.Lock()
-	siteID := m.byBaseID[siteBaseID]
-	sess := m.sites[siteID]
-	m.mu.Unlock()
+func resetSessionOnBootstrap(sess *endpointSession, epID [envelope.EndpointIDSize]byte, stubBootID [8]byte, now time.Time) {
 	if sess == nil {
 		return
 	}
-	sess.instances.ResetBootstrap(epID, stubBootID, m.nowFunc())
+	sess.instances.ResetBootstrap(epID, stubBootID, now)
 	sess.mu.Lock()
 	sess.caps = nil
 	sess.endpointID = epID
@@ -171,6 +188,31 @@ func (m *Manager) handleBootstrap(epID [envelope.EndpointIDSize]byte, stubBootID
 	sess.mu.Unlock()
 	if muxSession != nil {
 		_ = muxSession.Close()
+	}
+}
+
+func (m *Manager) handleSiteBootstrap(siteID string, epID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
+	m.mu.Lock()
+	sess := m.sites[siteID]
+	m.mu.Unlock()
+	resetSessionOnBootstrap(sess, epID, stubBootID, m.nowFunc())
+}
+
+func (m *Manager) handleBootstrap(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
+	var siteBaseID [envelope.SiteBaseIDSize]byte
+	copy(siteBaseID[:], epID[:envelope.SiteBaseIDSize])
+	m.mu.Lock()
+	ids := m.byBaseID[siteBaseID]
+	sessions := make([]*endpointSession, 0, len(ids))
+	for id := range ids {
+		if sess := m.sites[id]; sess != nil {
+			sessions = append(sessions, sess)
+		}
+	}
+	m.mu.Unlock()
+	now := m.nowFunc()
+	for _, sess := range sessions {
+		resetSessionOnBootstrap(sess, epID, stubBootID, now)
 	}
 }
 
@@ -194,7 +236,7 @@ func (m *Manager) RemoveSite(siteID string) {
 	sess := m.sites[siteID]
 	delete(m.sites, siteID)
 	if sess != nil {
-		delete(m.byBaseID, sess.keys.SiteBaseID)
+		m.unbindBaseIDLocked(sess.keys.SiteBaseID, siteID)
 	}
 	delete(m.revoked, siteID)
 	m.mu.Unlock()

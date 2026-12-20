@@ -12,11 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
-	"golang.org/x/net/http2"
 	"golang.org/x/net/proxy"
 )
 
@@ -46,20 +44,7 @@ type BuiltClient struct {
 	UAFamily        string
 }
 
-type preDialedConnKey struct{}
-
-type preDialedSlot struct {
-	mu   sync.Mutex
-	conn *utls.UConn
-}
-
-func (s *preDialedSlot) take() *utls.UConn {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.conn
-	s.conn = nil
-	return c
-}
+type plainHTTPTargetKey struct{}
 
 type bufferedConn struct {
 	net.Conn
@@ -70,8 +55,32 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
+// utlsConnAdapter bridges *utls.UConn to Go 1.27 stdlib net/http.Transport's
+// ConnectionState() tls.ConnectionState interface so ALPN ("h2" vs "http/1.1")
+// is negotiated natively on a single connection pool.
+type utlsConnAdapter struct {
+	net.Conn
+	uconn *utls.UConn
+}
+
+func (c *utlsConnAdapter) ConnectionState() tls.ConnectionState {
+	ucs := c.uconn.ConnectionState()
+	return tls.ConnectionState{
+		Version:                     ucs.Version,
+		HandshakeComplete:           ucs.HandshakeComplete,
+		DidResume:                   ucs.DidResume,
+		CipherSuite:                 ucs.CipherSuite,
+		NegotiatedProtocol:          ucs.NegotiatedProtocol,
+		ServerName:                  ucs.ServerName,
+		PeerCertificates:            ucs.PeerCertificates,
+		VerifiedChains:              ucs.VerifiedChains,
+		SignedCertificateTimestamps: ucs.SignedCertificateTimestamps,
+		OCSPResponse:                ucs.OCSPResponse,
+	}
+}
+
 // NewHTTPClient creates an *http.Client using uTLS for all outbound TLS handshakes
-// and randomized browser User-Agent strings whenever a request omits User-Agent.
+// and randomized browser User-Agent strings matching the resolved TLS browser family.
 func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 	normFP, normJA3, ja3Hash, err := ValidateConfig(opts.Fingerprint, opts.JA3)
 	if err != nil {
@@ -137,38 +146,42 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 		hsTimeout = 10 * time.Second
 	}
 
+	uaFamily := UAFamilyForConfig(resolvedPreset, parsedJA3)
+
 	rt := &utlsRoundTripper{
 		proxyURL:       proxyURL,
 		rootPool:       rootPool,
 		insecureSkip:   insecureSkip,
 		preset:         resolvedPreset,
 		parsedJA3:      parsedJA3,
-		uaFamily:       UAFamilyForPreset(resolvedPreset),
+		uaFamily:       uaFamily,
 		enableHTTP2:    opts.EnableHTTP2,
 		handshakeLimit: hsTimeout,
+		sessionCache:   utls.NewLRUClientSessionCache(64),
 		dialer: &net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
 		},
-		protoByAddr: make(map[string]string),
 	}
 
-	rt.h1 = &http.Transport{
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(opts.EnableHTTP2)
+
+	rt.tr = &http.Transport{
 		Proxy:                 httpOnlyProxyFn,
 		DialContext:           rt.dialer.DialContext,
-		DialTLSContext:        rt.dialTLSForH1,
+		DialTLSContext:        rt.dialTLSContext,
+		Protocols:             protocols,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   hsTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
-		// Disable stdlib auto-H2 so ALPN dispatch is controlled strictly by utlsRoundTripper.
-		TLSNextProto: make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-	}
-	if opts.EnableHTTP2 {
-		rt.h2 = &http2.Transport{
-			DialTLSContext: rt.dialTLSForH2,
-		}
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 30 * time.Second,
+			PingTimeout:     15 * time.Second,
+		},
 	}
 
 	return &BuiltClient{
@@ -181,7 +194,7 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 		},
 		EffectivePreset: resolvedPreset,
 		JA3Hash:         ja3Hash,
-		UAFamily:        rt.uaFamily,
+		UAFamily:        uaFamily,
 	}, nil
 }
 
@@ -194,113 +207,83 @@ type utlsRoundTripper struct {
 	uaFamily       string
 	enableHTTP2    bool
 	handshakeLimit time.Duration
+	sessionCache   utls.ClientSessionCache
 	dialer         *net.Dialer
-
-	h1 *http.Transport
-	h2 *http2.Transport
-
-	protoMu     sync.RWMutex
-	protoByAddr map[string]string
+	tr             *http.Transport
 }
 
 func (rt *utlsRoundTripper) CloseIdleConnections() {
-	if rt.h1 != nil {
-		rt.h1.CloseIdleConnections()
-	}
-	if rt.h2 != nil {
-		rt.h2.CloseIdleConnections()
+	if rt.tr != nil {
+		rt.tr.CloseIdleConnections()
 	}
 }
 
 func (rt *utlsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Header == nil || !HasExplicitUserAgent(req.Header) {
-		cloned := req.Clone(req.Context())
-		EnsureRequestUserAgent(cloned.Header, rt.uaFamily)
+	needClone := req.Header == nil || !HasExplicitUserAgent(req.Header)
+	plainViaHTTPSProxy := req.URL != nil &&
+		strings.EqualFold(req.URL.Scheme, "http") &&
+		rt.proxyURL != nil &&
+		strings.EqualFold(rt.proxyURL.Scheme, "https")
+
+	if needClone || plainViaHTTPSProxy {
+		ctx := req.Context()
+		if plainViaHTTPSProxy {
+			ctx = context.WithValue(ctx, plainHTTPTargetKey{}, true)
+		}
+		cloned := req.Clone(ctx)
+		if needClone {
+			EnsureRequestUserAgent(cloned.Header, rt.uaFamily)
+		}
 		req = cloned
 	}
-
-	if !strings.EqualFold(req.URL.Scheme, "https") {
-		return rt.h1.RoundTrip(req)
-	}
-	if !rt.enableHTTP2 || rt.h2 == nil {
-		return rt.h1.RoundTrip(req)
-	}
-
-	addr := canonicalAddr(req.URL)
-	rt.protoMu.RLock()
-	proto, known := rt.protoByAddr[addr]
-	rt.protoMu.RUnlock()
-
-	if known {
-		if proto == "h2" {
-			return rt.h2.RoundTrip(req)
-		}
-		return rt.h1.RoundTrip(req)
-	}
-
-	// First HTTPS request to addr: perform uTLS handshake, detect ALPN, then pass the conn to h2 or h1.
-	uconn, err := rt.dialUTLS(req.Context(), "tcp", addr, true)
-	if err != nil {
-		return nil, err
-	}
-	negotiated := uconn.ConnectionState().NegotiatedProtocol
-	if negotiated != "h2" {
-		negotiated = "http/1.1"
-	}
-
-	rt.protoMu.Lock()
-	rt.protoByAddr[addr] = negotiated
-	rt.protoMu.Unlock()
-
-	slot := &preDialedSlot{conn: uconn}
-	ctx := context.WithValue(req.Context(), preDialedConnKey{}, slot)
-	reqWithConn := req.WithContext(ctx)
-	defer func() {
-		if leftover := slot.take(); leftover != nil {
-			_ = leftover.Close()
-		}
-	}()
-
-	if negotiated == "h2" {
-		return rt.h2.RoundTrip(reqWithConn)
-	}
-	return rt.h1.RoundTrip(reqWithConn)
+	return rt.tr.RoundTrip(req)
 }
 
-func (rt *utlsRoundTripper) dialTLSForH1(ctx context.Context, network, addr string) (net.Conn, error) {
-	if slot, ok := ctx.Value(preDialedConnKey{}).(*preDialedSlot); ok {
-		if c := slot.take(); c != nil {
-			return c, nil
+func (rt *utlsRoundTripper) dialTLSContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	// When net/http.Transport connects to an https:// proxy for a plaintext http:// target,
+	// dial the proxy directly via raw TCP + HTTP/1.1 uTLS without re-entering dialTunnel.
+	if plain, _ := ctx.Value(plainHTTPTargetKey{}).(bool); plain {
+		rawProxyConn, err := rt.dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return rt.dialUTLS(ctx, network, addr, false)
-}
-
-func (rt *utlsRoundTripper) dialTLSForH2(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-	if slot, ok := ctx.Value(preDialedConnKey{}).(*preDialedSlot); ok {
-		if c := slot.take(); c != nil {
-			return c, nil
+		uconn, err := rt.handshakeUTLS(ctx, rawProxyConn, addr, false)
+		if err != nil {
+			return nil, err
 		}
+		return &utlsConnAdapter{Conn: uconn, uconn: uconn}, nil
 	}
-	return rt.dialUTLS(ctx, network, addr, true)
-}
 
-func (rt *utlsRoundTripper) dialUTLS(ctx context.Context, network, addr string, allowH2 bool) (*utls.UConn, error) {
 	rawConn, err := rt.dialTunnel(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
+	uconn, err := rt.handshakeUTLS(ctx, rawConn, addr, rt.enableHTTP2)
+	if err != nil {
+		return nil, err
+	}
+	return &utlsConnAdapter{Conn: uconn, uconn: uconn}, nil
+}
 
+func (rt *utlsRoundTripper) handshakeUTLS(ctx context.Context, rawConn net.Conn, addr string, allowH2 bool) (*utls.UConn, error) {
 	host, _, splitErr := net.SplitHostPort(addr)
 	if splitErr != nil {
 		host = addr
 	}
 
+	minVer := uint16(utls.VersionTLS12)
+	if rt.parsedJA3 != nil && rt.parsedJA3.TLSVersion < utls.VersionTLS12 {
+		minVer = rt.parsedJA3.TLSVersion
+	}
+
 	ucfg := &utls.Config{
-		ServerName:         host,
-		InsecureSkipVerify: rt.insecureSkip,
-		RootCAs:            rt.rootPool,
-		MinVersion:         utls.VersionTLS12,
+		ServerName:                         host,
+		InsecureSkipVerify:                 rt.insecureSkip,
+		RootCAs:                            rt.rootPool,
+		MinVersion:                         minVer,
+		ClientSessionCache:                 rt.sessionCache,
+		OmitEmptyPsk:                       true,
+		PreferSkipResumptionOnNilExtension: true,
 	}
 
 	uconn, err := rt.buildUConn(rawConn, ucfg, allowH2)
@@ -325,11 +308,19 @@ func (rt *utlsRoundTripper) dialUTLS(ctx context.Context, network, addr string, 
 
 func (rt *utlsRoundTripper) buildUConn(rawConn net.Conn, ucfg *utls.Config, allowH2 bool) (*utls.UConn, error) {
 	if rt.preset == PresetRandomizedTLS {
-		if allowH2 {
-			return utls.UClient(rawConn, ucfg, utls.HelloRandomizedALPN), nil
+		spec, err := utls.UTLSIdToSpec(utls.HelloRandomizedALPN)
+		if err != nil {
+			return nil, err
 		}
-		ucfg.NextProtos = []string{"http/1.1"}
-		return utls.UClient(rawConn, ucfg, utls.HelloRandomizedNoALPN), nil
+		reconcileRandomizedExtensions(spec.Extensions)
+		if !allowH2 {
+			spec.Extensions = forceHTTP1Extensions(spec.Extensions)
+		}
+		uconn := utls.UClient(rawConn, ucfg, utls.HelloCustom)
+		if err := uconn.ApplyPreset(&spec); err != nil {
+			return nil, err
+		}
+		return uconn, nil
 	}
 
 	if rt.preset == PresetCustomJA3 {
@@ -346,7 +337,7 @@ func (rt *utlsRoundTripper) buildUConn(rawConn net.Conn, ucfg *utls.Config, allo
 
 	helloID, ok := clientHelloIDForPreset(rt.preset)
 	if !ok {
-		helloID = utls.HelloChrome_133
+		return nil, fmt.Errorf("unsupported tls_fingerprint %q", rt.preset)
 	}
 	spec, err := utls.UTLSIdToSpec(helloID)
 	if err != nil {
@@ -360,6 +351,62 @@ func (rt *utlsRoundTripper) buildUConn(rawConn net.Conn, ucfg *utls.Config, allo
 		return nil, err
 	}
 	return uconn, nil
+}
+
+// reconcileRandomizedExtensions aligns uTLS HelloRandomized SupportedCurves and KeyShares
+// so X25519MLKEM768 is never advertised without a matching initial KeyShare (avoiding
+// unsupported HelloRetryRequest selection) and every KeyShare belongs to SupportedCurves.
+func reconcileRandomizedExtensions(exts []utls.TLSExtension) {
+	var curvesExt *utls.SupportedCurvesExtension
+	var ksExt *utls.KeyShareExtension
+	for _, ext := range exts {
+		switch e := ext.(type) {
+		case *utls.SupportedCurvesExtension:
+			curvesExt = e
+		case *utls.KeyShareExtension:
+			ksExt = e
+		}
+	}
+	if curvesExt == nil || ksExt == nil {
+		return
+	}
+	allowed := make(map[utls.CurveID]bool, len(curvesExt.Curves))
+	var firstECDHE utls.CurveID
+	for _, c := range curvesExt.Curves {
+		allowed[c] = true
+		if firstECDHE == 0 && (c == utls.X25519 || c == utls.CurveP256 || c == utls.CurveP384 || c == utls.CurveP521) {
+			firstECDHE = c
+		}
+	}
+	filtered := make([]utls.KeyShare, 0, len(ksExt.KeyShares)+1)
+	hasMLKEMShare := false
+	realShares := 0
+	for _, ks := range ksExt.KeyShares {
+		if IsGREASEUint16(uint16(ks.Group)) || ks.Group == utls.CurveID(utls.GREASE_PLACEHOLDER) {
+			filtered = append(filtered, ks)
+			continue
+		}
+		if !allowed[ks.Group] {
+			continue
+		}
+		if ks.Group == utls.X25519MLKEM768 {
+			hasMLKEMShare = true
+		}
+		realShares++
+		filtered = append(filtered, ks)
+	}
+	if allowed[utls.X25519MLKEM768] && !hasMLKEMShare {
+		filtered = append([]utls.KeyShare{{Group: utls.X25519MLKEM768}}, filtered...)
+		realShares++
+	}
+	if realShares == 0 {
+		if firstECDHE == 0 {
+			firstECDHE = utls.X25519
+			curvesExt.Curves = append(curvesExt.Curves, firstECDHE)
+		}
+		filtered = append(filtered, utls.KeyShare{Group: firstECDHE})
+	}
+	ksExt.KeyShares = filtered
 }
 
 func forceHTTP1Extensions(exts []utls.TLSExtension) []utls.TLSExtension {
@@ -397,15 +444,17 @@ func (rt *utlsRoundTripper) dialTunnel(ctx context.Context, network, addr string
 
 	case "http", "https":
 		proxyAddr := canonicalProxyAddr(rt.proxyURL)
-		var proxyConn net.Conn
-		var err error
-		if scheme == "https" {
-			proxyConn, err = rt.dialUTLS(ctx, network, proxyAddr, false)
-		} else {
-			proxyConn, err = rt.dialer.DialContext(ctx, network, proxyAddr)
-		}
+		rawProxyConn, err := rt.dialer.DialContext(ctx, network, proxyAddr)
 		if err != nil {
 			return nil, err
+		}
+		proxyConn := rawProxyConn
+		if scheme == "https" {
+			uconn, hsErr := rt.handshakeUTLS(ctx, rawProxyConn, proxyAddr, false)
+			if hsErr != nil {
+				return nil, hsErr
+			}
+			proxyConn = uconn
 		}
 		return rt.sendHTTPConnect(ctx, proxyConn, addr)
 
@@ -415,10 +464,18 @@ func (rt *utlsRoundTripper) dialTunnel(ctx context.Context, network, addr string
 }
 
 func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, targetAddr string) (net.Conn, error) {
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	connectDeadline := time.Now().Add(rt.handshakeLimit)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(connectDeadline) {
+		connectDeadline = ctxDeadline
 	}
+	_ = conn.SetDeadline(connectDeadline)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer func() {
+		stopCancel()
+		_ = conn.SetDeadline(time.Time{})
+	}()
 
 	var buf strings.Builder
 	fmt.Fprintf(&buf, "CONNECT %s HTTP/1.1\r\n", targetAddr)
@@ -434,6 +491,9 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 
 	if _, err := conn.Write([]byte(buf.String())); err != nil {
 		_ = conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 
@@ -441,6 +501,9 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		_ = conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	_ = resp.Body.Close()
@@ -452,19 +515,6 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 		return &bufferedConn{Conn: conn, r: br}, nil
 	}
 	return conn, nil
-}
-
-func canonicalAddr(u *url.URL) string {
-	host := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		if strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "wss") {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-	return net.JoinHostPort(host, port)
 }
 
 func canonicalProxyAddr(u *url.URL) string {

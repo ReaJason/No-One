@@ -13,6 +13,7 @@ import { useI18n } from '@/lib/i18n';
 import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
 import { DEFAULT_RUNTIME } from '@/lib/runtimeMeta';
 import { flattenGroupOptions } from '@/lib/siteGroups';
+import { validateJA3Input } from '@/lib/tlsFingerprint';
 import { parseTrafficProfileJSON, serializeTrafficProfile } from '@/lib/trafficProfile';
 import {
   DEFAULT_GROUP_ID,
@@ -31,6 +32,7 @@ export interface SiteFormInitParams {
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
   defaultTrafficProfileId?: string;
+  defaultConnectionPatch?: ConnectionPatch;
   onOpenChange: (open: boolean) => void;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site) => Promise<void> | void;
@@ -44,6 +46,7 @@ export function useSiteFormState({
   defaultGroupId = null,
   defaultRuntime,
   defaultTrafficProfileId,
+  defaultConnectionPatch,
   onOpenChange,
   onCreated,
   onUpdated,
@@ -78,6 +81,7 @@ export function useSiteFormState({
   const [lastValidTrafficJSON, setLastValidTrafficJSON] = useState('');
   const [initialTrafficProfileJSON, setInitialTrafficProfileJSON] = useState('');
   const [trafficJsonError, setTrafficJsonError] = useState('');
+  const [trafficRawHttpError, setTrafficRawHttpError] = useState(false);
   const [trafficProfileMode, setTrafficProfileMode] = useState<'structured' | 'json'>('structured');
   const [selectedTrafficProfileID, setSelectedTrafficProfileIDRaw] = useState('');
   const [showTrafficProfile, setShowTrafficProfile] = useState(false);
@@ -166,6 +170,38 @@ export function useSiteFormState({
       return undefined;
     }
   }, [trafficProfileJSON]);
+
+  const tlsJa3Error = useMemo(() => {
+    const mapCode = (code: ReturnType<typeof validateJA3Input>): string => {
+      switch (code) {
+        case 'empty':
+          return t('modal.tls_ja3_err_empty');
+        case 'md5_only':
+          return t('modal.tls_ja3_err_md5_only');
+        case 'field_count':
+          return t('modal.tls_ja3_err_field_count');
+        case 'invalid_version':
+          return t('modal.tls_ja3_err_invalid_version');
+        case 'empty_ciphers':
+          return t('modal.tls_ja3_err_empty_ciphers');
+        case 'invalid_number':
+          return t('modal.tls_ja3_err_invalid_number');
+        case 'too_many_grease':
+          return t('modal.tls_ja3_err_too_many_grease');
+        default:
+          return '';
+      }
+    };
+    if (tlsFingerprint.trim().toLowerCase() === 'custom') {
+      const siteCode = validateJA3Input(tlsJa3);
+      if (siteCode) return mapCode(siteCode);
+    }
+    if ((parsedTrafficProfile?.tls_fingerprint || '').trim().toLowerCase() === 'custom') {
+      const profCode = validateJA3Input(parsedTrafficProfile?.tls_ja3 || '');
+      if (profCode) return mapCode(profCode);
+    }
+    return '';
+  }, [tlsFingerprint, tlsJa3, parsedTrafficProfile, t]);
 
   const setValidTrafficProfile = useCallback(
     (profile: TrafficProfile | undefined, syncInitial = false) => {
@@ -256,6 +292,7 @@ export function useSiteFormState({
       setLastValidTrafficJSON('');
       setInitialTrafficProfileJSON('');
       setTrafficJsonError('');
+      setTrafficRawHttpError(false);
       setShowTrafficProfile(false);
       setSelectedTrafficProfileIDRaw('');
       setTrafficProfileMode('structured');
@@ -273,6 +310,7 @@ export function useSiteFormState({
     trafficTouchedRef.current = false;
     setError('');
     setTrafficJsonError('');
+    setTrafficRawHttpError(false);
     setProfilesErrorRaw(null);
 
     const loadSeq = ++detailSeqRef.current;
@@ -372,6 +410,8 @@ export function useSiteFormState({
         })
         .catch(() => {});
     } else {
+      const prefilledHeaders = defaultConnectionPatch?.suggested_headers || {};
+      const prefilledQuery = defaultConnectionPatch?.suggested_query_params || {};
       setLocalSite(null);
       setName('');
       setGroupId(defaultGroupId || DEFAULT_GROUP_ID);
@@ -383,12 +423,13 @@ export function useSiteFormState({
       setTlsFingerprint('');
       setTlsJa3('');
       setShowAdvancedTLS(false);
-      setHeaderRowsRaw([]);
-      setInitialHeadersJSON('{}');
-      setShowCustomHeaders(false);
-      setQueryParamRowsRaw([]);
-      setInitialQueryParamsJSON('{}');
-      setShowCustomQueryParams(false);
+      setHeaderRowsRaw(recordToKeyValueRows(prefilledHeaders, nextRowId));
+      setInitialHeadersJSON(JSON.stringify(prefilledHeaders));
+      setShowCustomHeaders(Object.keys(prefilledHeaders).length > 0);
+      setQueryParamRowsRaw(recordToKeyValueRows(prefilledQuery, nextRowId));
+      setInitialQueryParamsJSON(JSON.stringify(prefilledQuery));
+      setShowCustomQueryParams(Object.keys(prefilledQuery).length > 0);
+      lastSyncedGatePatchRef.current = defaultConnectionPatch;
       setValidTrafficProfile(undefined, true);
       setShowTrafficProfile(false);
       setSelectedTrafficProfileIDRaw('');
@@ -399,6 +440,7 @@ export function useSiteFormState({
     defaultGroupId,
     initialRuntime,
     defaultTrafficProfileId,
+    defaultConnectionPatch,
     nextRowId,
     setValidTrafficProfile,
   ]);
@@ -485,8 +527,12 @@ export function useSiteFormState({
 
   const handleApplyTrafficProfileToSite = useCallback(async () => {
     if (!isEdit || !localSite) return;
-    if (!parsedTrafficProfile || trafficJsonError) {
+    if (!parsedTrafficProfile || trafficJsonError || trafficRawHttpError) {
       setError(t('tp.json_error_title'));
+      return;
+    }
+    if (tlsJa3Error) {
+      setError(tlsJa3Error);
       return;
     }
     try {
@@ -506,6 +552,8 @@ export function useSiteFormState({
     localSite,
     parsedTrafficProfile,
     trafficJsonError,
+    trafficRawHttpError,
+    tlsJa3Error,
     selectedTrafficProfileID,
     trafficProfileJSON,
     onUpdated,
@@ -526,8 +574,12 @@ export function useSiteFormState({
         setError(t('modal.kv_empty_key_error'));
         return;
       }
-      if (trafficJsonError) {
-        setError(trafficJsonError);
+      if (tlsJa3Error) {
+        setError(tlsJa3Error);
+        return;
+      }
+      if (trafficJsonError || trafficRawHttpError) {
+        setError(trafficJsonError || t('tp.json_error_title'));
         return;
       }
       const customHeadersRec = keyValueRowsToRecord(headerRows);
@@ -601,7 +653,9 @@ export function useSiteFormState({
       name,
       endpointError,
       hasKeyValueError,
+      tlsJa3Error,
       trafficJsonError,
+      trafficRawHttpError,
       headerRows,
       initialHeadersJSON,
       queryParamRows,
@@ -753,6 +807,7 @@ export function useSiteFormState({
     setTlsFingerprint,
     tlsJa3,
     setTlsJa3,
+    tlsJa3Error,
     showAdvancedTLS,
     setShowAdvancedTLS,
     headerRows,
@@ -778,6 +833,8 @@ export function useSiteFormState({
     initialTrafficProfileJSON,
     setInitialTrafficProfileJSON,
     trafficJsonError,
+    trafficRawHttpError,
+    setTrafficRawHttpError,
     trafficProfileMode,
     setTrafficProfileMode,
     selectedTrafficProfileID,

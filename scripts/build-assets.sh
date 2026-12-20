@@ -162,6 +162,12 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
+  # 2c. Internal privilege runtime and Windows token-returning chain DLLs
+  build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
+  build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
+  build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
+  build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
+  build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
 }
 
 if command -v dotnet >/dev/null 2>&1; then
@@ -221,18 +227,17 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win" "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
+
+      build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
+      build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
+      build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
+      build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
+      build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
     ' _ "$work_dir" "$dist_dir"
 else
   echo 'Neither dotnet nor docker is available to build .NET connector/plugin assets.' >&2
   exit 1
 fi
-
-# 2c. Internal privilege runtime and Windows token-returning chain DLLs
-build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
-build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
-build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
-build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
-build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
 
 check_asset_size() {
   local path="$1"

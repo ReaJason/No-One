@@ -925,6 +925,7 @@ type removeJavaComponentArgs struct {
 	Scope       string `json:"scope,omitempty" jsonschema:"Optional valve pipeline scope: context, host, or engine"`
 	Name        string `json:"name,omitempty" jsonschema:"Component name (required for servlet and filter)"`
 	ClassName   string `json:"class_name,omitempty" jsonschema:"Fully qualified component class name (recommended for listener and valve)"`
+	Force       bool   `json:"force,omitempty" jsonschema:"Force removal even when the component is serving the active NoOne session (warning: disconnects the endpoint)"`
 }
 
 func (s *Server) javaContainerTools() []ToolSpec {
@@ -974,6 +975,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					Scope:       args.Scope,
 					Name:        args.Name,
 					ClassName:   args.ClassName,
+					Force:       args.Force,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {

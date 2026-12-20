@@ -45,7 +45,7 @@ NoOne 对本机前端提供基于 Go 标准库 `net/http` 的回环 WebAPI，对
     - 风险端口检测（`port_scan`，需 `port:scan`）：`scan_risk_ports`。
     - 进程端口采集（`proc_net`，需 `proc:read`）：`inspect_process_ports`。
     - HTTP 调试器（`http_repeater`，需 `http:send`）：`send_http_request`（面向 5 语言 `net.http_repeater` 插件，在 MCP 边界收口默认 `GET`、`http://` 协议补全、超时/响应上限钳制与缺省 `insecure_tls=true` 后调用内部显式校验层）。
-    - Java 容器组件管理（`java_container`，仅 Java 站点投影）：`list_java_components`（需 `container:read`）、`remove_java_component`（需 `container:manage`，高风险作用域）。
+    - Java 容器组件管理（`java_container`，仅 Java 站点投影）：`list_java_components`（需 `container:read`）、`remove_java_component`（需 `container:manage`，高风险作用域，支持可选 `force` 参数覆盖当前活跃入口组件卸载保护）。
     - 文件只读（`file_read`，需 `file:read` 与 `allowed_roots`）：`file_list`、`file_read`、`file_download`。
     - 文件写入（`file_write`，需 `file:write` 与 `allowed_roots`）：`file_write`、`file_upload`（要求 `local_path` 与 `content_base64` 二选一且互斥，支持 `overwrite` 控制与 `2 MiB` 内联载荷上限，匹配 MCP HTTP `4 MiB` 请求体限制）、`file_delete`。
     - 命令执行（`cmd_exec`，需 `cmd:exec`）：`exec_command`（面向 4 语言 `cmd.exec` 插件，Classic ASP 隐藏；支持 `identity` 参数并在响应中返回 `privilege`）。
@@ -56,7 +56,7 @@ NoOne 对本机前端提供基于 Go 标准库 `net/http` 的回环 WebAPI，对
 
 ### 4. 结构化错误与审计日志
 
-- WebAPI 统一通过 `writeErr` / `writeErrCode` 输出包含稳定 `error_code` 的结构化错误响应；`staticHandler` 对缺失的静态资源路径（`/assets/*` 及常见静态文件扩展名）返回 `404` 而不回退为 SPA HTML，`handleOpenSiteWindow` 白名单覆盖全部前端 `SiteTab`（含 `portscan`、`procnet`、`http_repeater` 及兼容别名 `transfers`）。
+- WebAPI 统一通过 `writeErr` / `writeErrCode` 输出包含稳定 `error_code` 的结构化错误响应；`staticHandler` 对缺失的静态资源路径（`/assets/*` 及常见静态文件扩展名）返回 `404` 而不回退为 SPA HTML，`handleOpenSiteWindow` 白名单覆盖全部前端 `SiteTab`（含 `portscan`、`procnet`、`http_repeater`、`container` 及兼容别名 `transfers`）。
 - 全部标记为 `RouteAuditRecorded` 的 WebAPI 路由与全部受控 MCP 工具调用均记录活动日志（含操作者、动作、资源 ID、结果码与原始请求详情）。
 
 ## 约束与失败行为

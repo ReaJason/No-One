@@ -245,7 +245,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			PluginID: "java.container", Version: "1.0.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
 	}
 	for _, entry := range builtins {

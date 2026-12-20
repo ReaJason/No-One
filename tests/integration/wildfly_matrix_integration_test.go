@@ -25,7 +25,7 @@ var wildflyTargets = []javaMatrixTarget{
 	{version: "23.0.2", image: "jboss/wildfly:23.0.2.Final", platform: "linux/amd64", targetJDK: 11, javaPrefix: "11.", classMajor: 55, servletAPI: "javax.servlet"},
 	{version: "26.1.3", image: "quay.io/wildfly/wildfly:26.1.3.Final-jdk11", targetJDK: 11, javaPrefix: "11.", classMajor: 55, servletAPI: "javax.servlet"},
 	{version: "27.0.1", image: "quay.io/wildfly/wildfly:27.0.1.Final-jdk11", targetJDK: 11, jakarta: true, javaPrefix: "11.", classMajor: 55, servletAPI: "jakarta.servlet"},
-	{version: "30.0.1", image: "quay.io/wildfly/wildfly:30.0.1.Final-jdk17", targetJDK: 17, jakarta: true, javaPrefix: "17.", classMajor: 61, servletAPI: "jakarta.servlet"},
+	{version: "30.0.1", image: "quay.io/wildfly/wildfly:30.0.1.Final-jdk17", targetJDK: 17, jakarta: true, javaPrefix: "17.", classMajor: 61, servletAPI: "jakarta.servlet", fullPlugins: true, expectedPluginVariants: java11LinuxPluginVariants},
 	{version: "36.0.0", image: "quay.io/wildfly/wildfly:36.0.0.Final-jdk21", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},
 	{version: "38.0.1", image: "quay.io/wildfly/wildfly:38.0.1.Final-jdk21", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},
 	{version: "41.0.0", image: "quay.io/wildfly/wildfly:41.0.0.Final-jdk21", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},

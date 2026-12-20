@@ -193,6 +193,12 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   abi_mismatch: 'plugin_error',
   operation_denied: 'plugin_error',
   result_too_large: 'plugin_error',
+  container_not_detected: 'plugin_error',
+  component_not_found: 'invalid_config',
+  cannot_remove_basic_valve: 'invalid_config',
+  cannot_remove_active_endpoint: 'invalid_config',
+  unsupported_operation: 'plugin_error',
+  remove_failed: 'plugin_error',
   network_error: 'network_error',
   connection_failed: 'network_error',
 };

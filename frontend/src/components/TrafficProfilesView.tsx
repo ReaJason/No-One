@@ -52,6 +52,7 @@ import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { pushToast } from '@/components/ui/toast';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n, type I18nKey } from '@/lib/i18n';
+import { validateJA3Input } from '@/lib/tlsFingerprint';
 import {
   cloneTrafficProfile,
   createBlankTrafficProfile,
@@ -168,6 +169,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
   const [rawJSON, setRawJSON] = useState('');
   const [lastValidJSON, setLastValidJSON] = useState('');
   const [jsonError, setJsonError] = useState('');
+  const [rawHttpError, setRawHttpError] = useState(false);
   const [editMode, setEditMode] = useState<'structured' | 'json'>('structured');
   const [preview, setPreview] = useState<TrafficProfilePreview | null>(null);
   const [previewSample, setPreviewSample] = useState(() => t('tp.preview_sample_default'));
@@ -242,6 +244,10 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }, [rawJSON]);
   const workingProfile = parsedEditingProfile || selectedProfile;
   const workingCategory = workingProfile ? getTrafficTaskCategory(workingProfile) : null;
+  const hasProfileJA3Error =
+    (workingProfile?.tls_fingerprint || '').trim().toLowerCase() === 'custom' &&
+    validateJA3Input(workingProfile?.tls_ja3 || '') !== null;
+  const hasEditorValidationError = Boolean(jsonError) || rawHttpError || hasProfileJA3Error;
   const visibleCategories = useMemo(
     () =>
       categoryFilter === 'all'
@@ -282,6 +288,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
       setRawJSON(serialized);
       setLastValidJSON(serialized);
       setJsonError('');
+      setRawHttpError(false);
       setPreview(null);
       setPreviewSample(t('tp.preview_sample_default'));
     },
@@ -439,7 +446,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }
 
   async function handlePreview() {
-    if (!parsedEditingProfile) {
+    if (!parsedEditingProfile || hasEditorValidationError) {
       setError(t('tp.json_error_title'));
       return;
     }
@@ -468,7 +475,14 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }
 
   async function handleSaveCustomChanges() {
-    if (!selectedProfile || selectedProfile.builtin || !parsedEditingProfile) return;
+    if (
+      !selectedProfile ||
+      selectedProfile.builtin ||
+      !parsedEditingProfile ||
+      hasEditorValidationError
+    ) {
+      return;
+    }
     if (!editName.trim()) {
       setError(t('tp.profile_name'));
       return;
@@ -497,6 +511,24 @@ export const TrafficProfilesView: React.FC<Props> = ({
     }
   }
 
+  function applyPasswordUpdatePreservingDraft(updated: TrafficProfile) {
+    setEditPassword(updated.password || '');
+    if (!isCustomDirty || selectedProfile?.builtin) {
+      loadEditorFromProfile(updated);
+      return;
+    }
+    if (parsedEditingProfile && !jsonError) {
+      const mergedDraft: TrafficProfile = {
+        ...parsedEditingProfile,
+        password: updated.password,
+        psk_hex: updated.psk_hex,
+      };
+      const nextSerialized = serializeTrafficProfile(mergedDraft);
+      setRawJSON(nextSerialized);
+      setLastValidJSON(nextSerialized);
+    }
+  }
+
   async function handleSavePassword() {
     if (!selectedProfile || !editPassword.trim()) return;
     setSavingAction('save-password');
@@ -507,7 +539,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
       });
       const updated = res.traffic_profile;
       setProfiles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      loadEditorFromProfile(updated);
+      applyPasswordUpdatePreservingDraft(updated);
       pushToast(t('tp.password_updated', { name: updated.name }), 'success');
       if (onRefreshSites) await onRefreshSites();
     } catch (err) {
@@ -525,7 +557,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
       const res = await api.updateTrafficProfilePassword(selectedProfile.id, { rotate: true });
       const updated = res.traffic_profile;
       setProfiles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      loadEditorFromProfile(updated);
+      applyPasswordUpdatePreservingDraft(updated);
       pushToast(t('tp.password_rotated', { name: updated.name }), 'success');
       if (onRefreshSites) await onRefreshSites();
     } catch (err) {
@@ -925,7 +957,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       size="xs"
                       variant={selectedProfile.builtin ? 'default' : 'ghost'}
                       data-testid="tp-library-preview-btn"
-                      disabled={previewLoading || Boolean(jsonError)}
+                      disabled={previewLoading || hasEditorValidationError}
                       onClick={handlePreview}
                     >
                       {showPreviewSpinner ? (
@@ -970,7 +1002,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           size="xs"
                           data-testid="tp-library-save-btn"
                           disabled={
-                            savingAction === 'save-custom' || Boolean(jsonError) || !editName.trim()
+                            savingAction === 'save-custom' ||
+                            hasEditorValidationError ||
+                            !editName.trim()
                           }
                           onClick={handleSaveCustomChanges}
                         >
@@ -1410,6 +1444,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   onResetToLastValidJSON={handleResetJSON}
                   onRequestPreview={handlePreview}
                   onRequestClone={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
+                  onRawHttpValidityChange={setRawHttpError}
                 />
               </>
             )}

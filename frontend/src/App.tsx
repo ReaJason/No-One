@@ -99,6 +99,7 @@ import {
 } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
+  type ConnectionPatch,
   type RuntimeType,
   type Site,
   type SiteGroup,
@@ -370,6 +371,9 @@ function MainControlWindow({
   const [pendingCreateProfileId, setPendingCreateProfileId] = useState<string | undefined>(
     undefined
   );
+  const [pendingCreateConnectionPatch, setPendingCreateConnectionPatch] = useState<
+    ConnectionPatch | undefined
+  >(undefined);
   const [generatorProfileId, setGeneratorProfileId] = useState<string | null>(null);
   const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
     query: string;
@@ -1187,10 +1191,12 @@ function MainControlWindow({
                       autoOpenCreateSite={pendingCreateSite}
                       initialCreateRuntime={pendingCreateRuntime}
                       initialCreateProfileId={pendingCreateProfileId}
+                      initialCreateConnectionPatch={pendingCreateConnectionPatch}
                       onConsumeAutoOpenCreateSite={() => {
                         setPendingCreateSite(false);
                         setPendingCreateRuntime(undefined);
                         setPendingCreateProfileId(undefined);
+                        setPendingCreateConnectionPatch(undefined);
                       }}
                       initialSearchQuery={pendingGlobalSearch?.query}
                       searchQuerySyncNonce={pendingGlobalSearch?.nonce ?? 0}
@@ -1240,9 +1246,10 @@ function MainControlWindow({
                     <GeneratorView
                       initialProfileId={generatorProfileId}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                      onPairSite={(rt, profileId) => {
+                      onPairSite={(rt, profileId, connectionPatch) => {
                         setPendingCreateRuntime(rt);
                         setPendingCreateProfileId(profileId);
+                        setPendingCreateConnectionPatch(connectionPatch);
                         setPendingCreateSite(true);
                         switchHubTab('home');
                         setSelectedGroupId(null);

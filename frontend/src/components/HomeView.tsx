@@ -26,6 +26,7 @@ import { useI18n } from '@/lib/i18n';
 import { computeHomeSiteMetrics } from '@/lib/homeMetrics';
 import {
   DEFAULT_GROUP_ID,
+  type ConnectionPatch,
   type MCPStatus,
   type RuntimeType,
   type Site,
@@ -42,6 +43,7 @@ interface Props {
   autoOpenCreateSite?: boolean;
   initialCreateRuntime?: RuntimeType;
   initialCreateProfileId?: string;
+  initialCreateConnectionPatch?: ConnectionPatch;
   onConsumeAutoOpenCreateSite?: () => void;
   initialSearchQuery?: string;
   searchQuerySyncNonce?: number;
@@ -64,6 +66,7 @@ export const HomeView: React.FC<Props> = ({
   autoOpenCreateSite = false,
   initialCreateRuntime,
   initialCreateProfileId,
+  initialCreateConnectionPatch,
   onConsumeAutoOpenCreateSite,
   initialSearchQuery,
   searchQuerySyncNonce = 0,
@@ -86,6 +89,9 @@ export const HomeView: React.FC<Props> = ({
   const [createDefaultProfileId, setCreateDefaultProfileId] = useState<string | undefined>(
     undefined
   );
+  const [createDefaultConnectionPatch, setCreateDefaultConnectionPatch] = useState<
+    ConnectionPatch | undefined
+  >(undefined);
   const [fleetFilter, setFleetFilter] = useState<SitesStatusFilter>('all');
   const [filterSyncNonce, setFilterSyncNonce] = useState(0);
   const [checkingAll, setCheckingAll] = useState(false);
@@ -96,12 +102,14 @@ export const HomeView: React.FC<Props> = ({
     if (!autoOpenCreateSite) return;
     setCreateDefaultRuntime(initialCreateRuntime);
     setCreateDefaultProfileId(initialCreateProfileId);
+    setCreateDefaultConnectionPatch(initialCreateConnectionPatch);
     setConfigModalOpen(true);
     onConsumeAutoOpenCreateSite?.();
   }, [
     autoOpenCreateSite,
     initialCreateRuntime,
     initialCreateProfileId,
+    initialCreateConnectionPatch,
     onConsumeAutoOpenCreateSite,
   ]);
 
@@ -125,6 +133,8 @@ export const HomeView: React.FC<Props> = ({
 
   function openCreateModal(initialRuntime?: RuntimeType) {
     setCreateDefaultRuntime(initialRuntime);
+    setCreateDefaultProfileId(undefined);
+    setCreateDefaultConnectionPatch(undefined);
     setConfigModalOpen(true);
   }
 
@@ -434,6 +444,7 @@ export const HomeView: React.FC<Props> = ({
           if (!nextOpen) {
             setCreateDefaultRuntime(undefined);
             setCreateDefaultProfileId(undefined);
+            setCreateDefaultConnectionPatch(undefined);
           }
         }}
         site={null}
@@ -442,6 +453,7 @@ export const HomeView: React.FC<Props> = ({
         defaultGroupId={DEFAULT_GROUP_ID}
         defaultRuntime={createDefaultRuntime}
         defaultTrafficProfileId={createDefaultProfileId}
+        defaultConnectionPatch={createDefaultConnectionPatch}
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
         onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}

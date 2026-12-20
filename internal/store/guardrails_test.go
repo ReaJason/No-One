@@ -82,7 +82,7 @@ func TestSchemaMigrationCreatesReadableBackup(t *testing.T) {
 	if version, err := reopened.UserVersion(); err != nil || version != SchemaVersion {
 		t.Fatalf("schema version = %d err=%v", version, err)
 	}
-	backups, err := filepath.Glob(path + ".schema10.*.bak")
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", path, SchemaVersion))
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("migration backups = %v err=%v", backups, err)
 	}
@@ -318,7 +318,7 @@ func TestMigrationFailureRestoresOriginalDatabaseAndRetainsBackup(t *testing.T) 
 		t.Fatalf("Open error = %v, want simulated migration failure", err)
 	}
 
-	backups, err := filepath.Glob(path + ".schema10.*.bak")
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", path, SchemaVersion))
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected backup retained after failed migration, got %v err=%v", backups, err)
 	}
@@ -382,7 +382,7 @@ func TestMigrationFailureRestoresOriginalDatabaseAndRetainsBackup(t *testing.T) 
 	}
 
 	// Retained backup must remain readable in read-only mode.
-	retainedBackups, err := filepath.Glob(path + ".schema10.*.bak")
+	retainedBackups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", path, SchemaVersion))
 	if err != nil || len(retainedBackups) == 0 {
 		t.Fatalf("expected retained backup after recovery, got %v err=%v", retainedBackups, err)
 	}
@@ -500,5 +500,105 @@ func TestListActivityFilteredAndExportLimits(t *testing.T) {
 	}
 	if len(cappedExport) != 502 || !truncated || cappedExport[0].ID != "act-0504" {
 		t.Fatalf("ListActivityExport(502) = len %d truncated=%v, want 502 true", len(cappedExport), truncated)
+	}
+}
+
+func TestSchema10To11MigrationPreservesLegacySitePSKAndDeleteHistoryErrNotFound(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "schema10-legacy.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+
+	customLegacyPSK := strings.Repeat("1a", 32)
+	sharedSiteAPSK := strings.Repeat("2b", 32)
+	sharedSiteBPSK := strings.Repeat("3c", 32)
+
+	if err := s.CreateTrafficProfile(ctx, TrafficProfileRecord{
+		ID:           "tp-custom-legacy",
+		Name:         "Custom Legacy Profile",
+		SpecJSON:     `{"id":"tp-custom-legacy","name":"Custom Legacy Profile"}`,
+		ContractHash: "hash-v1",
+		CreatedAt:    "2026-01-01T00:00:00Z",
+		UpdatedAt:    "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateTrafficProfile custom: %v", err)
+	}
+	if err := s.CreateTrafficProfile(ctx, TrafficProfileRecord{
+		ID:           "tp-shared-legacy",
+		Name:         "Shared Legacy Profile",
+		SpecJSON:     `{"id":"tp-shared-legacy","name":"Shared Legacy Profile"}`,
+		ContractHash: "hash-shared-v1",
+		CreatedAt:    "2026-01-01T00:00:00Z",
+		UpdatedAt:    "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateTrafficProfile shared: %v", err)
+	}
+	for _, st := range []Site{
+		{ID: "s-custom", Name: "Custom Legacy", Runtime: "php", PSKHex: customLegacyPSK, TrafficProfileID: "tp-custom-legacy", CredentialRef: "ref-1", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "s-shared-a", Name: "Shared A", Runtime: "php", PSKHex: sharedSiteAPSK, TrafficProfileID: "tp-shared-legacy", CredentialRef: "ref-2", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "s-shared-b", Name: "Shared B", Runtime: "nodejs", PSKHex: sharedSiteBPSK, TrafficProfileID: "tp-shared-legacy", CredentialRef: "ref-3", CreatedAt: "2026-01-01T00:00:00Z"},
+	} {
+		if err := s.CreateSite(ctx, st); err != nil {
+			t.Fatalf("CreateSite %s: %v", st.ID, err)
+		}
+	}
+
+	// Simulate a baseline Schema 10 workspace prior to profile-owned credentials.
+	if _, err := s.db.Exec(`UPDATE traffic_profiles SET password = '', psk_hex = ''`); err != nil {
+		t.Fatalf("clear profile credentials: %v", err)
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 10`); err != nil {
+		t.Fatalf("set user_version = 10: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Reopen Schema 10 -> 11: %v", err)
+	}
+	defer reopened.Close()
+
+	ver, err := reopened.UserVersion()
+	if err != nil || ver != SchemaVersion {
+		t.Fatalf("UserVersion = %d err=%v, want %d", ver, err, SchemaVersion)
+	}
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", dbPath, SchemaVersion))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 schema%d backup when upgrading from schema 10, got %v err=%v", SchemaVersion, backups, err)
+	}
+
+	// 1:1 custom profile adopts its single bound site's legacy PSK so both remain aligned.
+	tpCustom, err := reopened.GetTrafficProfile(ctx, "tp-custom-legacy")
+	if err != nil {
+		t.Fatalf("GetTrafficProfile custom: %v", err)
+	}
+	if tpCustom.PSKHex != customLegacyPSK {
+		t.Fatalf("1:1 custom profile PSKHex = %q, want adopted %q", tpCustom.PSKHex, customLegacyPSK)
+	}
+
+	// Shared profile has two sites with distinct legacy PSKs; non-password metadata sync must NOT clobber them.
+	tpShared, err := reopened.GetTrafficProfile(ctx, "tp-shared-legacy")
+	if err != nil {
+		t.Fatalf("GetTrafficProfile shared: %v", err)
+	}
+	if _, err := reopened.SyncSitesForTrafficProfile(ctx, "tp-shared-legacy", tpShared.PSKHex, tpShared.PSKHex, `{"id":"tp-shared-legacy","name":"Renamed"}`, "hash-shared-v2", false); err != nil {
+		t.Fatalf("SyncSitesForTrafficProfile(forcePSK=false): %v", err)
+	}
+	gotA, err := reopened.GetSite(ctx, "s-shared-a")
+	if err != nil || gotA.PSKHex != sharedSiteAPSK || gotA.TrafficProfileHash != "hash-shared-v2" {
+		t.Fatalf("s-shared-a after metadata sync = %+v err=%v, want PSK %q", gotA, err, sharedSiteAPSK)
+	}
+	gotB, err := reopened.GetSite(ctx, "s-shared-b")
+	if err != nil || gotB.PSKHex != sharedSiteBPSK || gotB.TrafficProfileHash != "hash-shared-v2" {
+		t.Fatalf("s-shared-b after metadata sync = %+v err=%v, want PSK %q", gotB, err, sharedSiteBPSK)
+	}
+
+	// DeleteJavaContainerHistory on missing entry returns store.ErrNotFound (not sql.ErrNoRows).
+	if err := reopened.DeleteJavaContainerHistory(ctx, "s-custom", "missing-entry"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteJavaContainerHistory missing = %v, want ErrNotFound", err)
 	}
 }
