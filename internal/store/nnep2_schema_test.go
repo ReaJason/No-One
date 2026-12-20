@@ -348,3 +348,58 @@ func TestAppendActivityAtomicWithCausalAudit(t *testing.T) {
 		t.Fatalf("expected rollback to keep both tables empty, got activity_log=%d causal_audit_logs=%d", actCount, auditCount)
 	}
 }
+
+func TestSeedBuiltinCapabilitiesPrunesStaleVersionsAndPreservesCustomEntries(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "cap_upgrade.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := s.UpsertCapability(ctx, CapabilityRegistryEntry{
+		PluginID: "fs.manager", Version: "1.1.0",
+		RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+		SupportedRuntimes: []string{"php"},
+		AIToolSchemaJSON:  `{"type":"object"}`,
+	}); err != nil {
+		t.Fatalf("seed stale fs.manager: %v", err)
+	}
+	if err := s.UpsertCapability(ctx, CapabilityRegistryEntry{
+		PluginID: "custom.audit_probe", Version: "0.3.0",
+		RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+		SupportedRuntimes: []string{"nodejs"},
+		AIToolSchemaJSON:  `{"type":"object"}`,
+	}); err != nil {
+		t.Fatalf("seed custom capability: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	caps, err := reopened.ListCapabilities(ctx)
+	if err != nil {
+		t.Fatalf("ListCapabilities: %v", err)
+	}
+	var fsVersions []string
+	foundCustom := false
+	for _, c := range caps {
+		if c.PluginID == "fs.manager" {
+			fsVersions = append(fsVersions, c.Version)
+		}
+		if c.PluginID == "custom.audit_probe" && c.Version == "0.3.0" {
+			foundCustom = true
+		}
+	}
+	if len(fsVersions) != 1 || fsVersions[0] != "1.2.0" {
+		t.Fatalf("fs.manager versions after reopen = %v, want [1.2.0]", fsVersions)
+	}
+	if !foundCustom {
+		t.Fatal("custom capability custom.audit_probe@0.3.0 was removed during builtin capability seeding")
+	}
+}

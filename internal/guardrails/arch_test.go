@@ -1133,3 +1133,174 @@ func TestFakeUserAgentTemplatesParity(t *testing.T) {
 		}
 	}
 }
+
+func isRegexStartContext(out string) bool {
+	trimmed := strings.TrimRight(out, " \t\r\n")
+	if trimmed == "" {
+		return true
+	}
+	last := trimmed[len(trimmed)-1]
+	switch last {
+	case '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '~', '^', '+', '-', '*', '%':
+		return true
+	}
+	for _, kw := range []string{"return", "case", "throw", "typeof", "void", "delete", "in", "instanceof", "new"} {
+		if strings.HasSuffix(trimmed, kw) {
+			prefixLen := len(trimmed) - len(kw)
+			if prefixLen == 0 {
+				return true
+			}
+			prev := trimmed[prefixLen-1]
+			if (prev < 'a' || prev > 'z') && (prev < 'A' || prev > 'Z') && (prev < '0' || prev > '9') && prev != '_' && prev != '$' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripJSCommentsStringsAndRegex(src string) string {
+	replaced := strings.ReplaceAll(src, "<%@", "   ")
+	replaced = strings.ReplaceAll(replaced, "<%", "  ")
+	replaced = strings.ReplaceAll(replaced, "%>", "  ")
+
+	var out strings.Builder
+	out.Grow(len(replaced))
+	for i := 0; i < len(replaced); {
+		c := replaced[i]
+		if c == '/' && i+1 < len(replaced) && replaced[i+1] == '/' {
+			for i < len(replaced) && replaced[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(replaced) && replaced[i+1] == '*' {
+			i += 2
+			for i+1 < len(replaced) && (replaced[i] != '*' || replaced[i+1] != '/') {
+				if replaced[i] == '\n' {
+					out.WriteByte('\n')
+				}
+				i++
+			}
+			if i+1 < len(replaced) {
+				i += 2
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote := c
+			out.WriteString(`""`)
+			i++
+			for i < len(replaced) {
+				if replaced[i] == '\\' && i+1 < len(replaced) {
+					i += 2
+					continue
+				}
+				if replaced[i] == quote {
+					i++
+					break
+				}
+				if replaced[i] == '\n' {
+					out.WriteByte('\n')
+				}
+				i++
+			}
+			continue
+		}
+		if c == '/' && isRegexStartContext(out.String()) {
+			out.WriteString(" /regex/ ")
+			i++
+			inClass := false
+		regexLoop:
+			for i < len(replaced) {
+				ch := replaced[i]
+				if ch == '\\' && i+1 < len(replaced) {
+					i += 2
+					continue
+				}
+				switch {
+				case ch == '[':
+					inClass = true
+				case ch == ']':
+					inClass = false
+				case ch == '/' && !inClass:
+					i++
+					for i < len(replaced) && (replaced[i] >= 'a' && replaced[i] <= 'z') {
+						i++
+					}
+					break regexLoop
+				case ch == '\n':
+					out.WriteByte('\n')
+					i++
+					break regexLoop
+				}
+				i++
+			}
+			continue
+		}
+		out.WriteByte(c)
+		i++
+	}
+	return out.String()
+}
+
+func checkClassicASPES3Source(path, text string, allowJScript58JSON bool) error {
+	clean := stripJSCommentsStringsAndRegex(text)
+	checks := []struct {
+		pattern *regexp.Regexp
+		reason  string
+	}{
+		{regexp.MustCompile("`"), "ES6 template literal"},
+		{regexp.MustCompile(`\b(?:let|const|class|import|export|async|await|yield)\b`), "ES6+ keyword"},
+		{regexp.MustCompile(`=>`), "ES6 arrow function"},
+		{regexp.MustCompile(`,\s*[}\]]`), "trailing comma in object/array literal"},
+		{regexp.MustCompile(`\b(?:Object\.(?:keys|values|entries|assign|create|defineProperty)|Array\.isArray)\b`), "ES5+ global builtin"},
+		{regexp.MustCompile(`\.(?:forEach|map|filter|reduce|some|every|trim|startsWith|endsWith|includes)\s*\(`), "ES5+ prototype method"},
+	}
+	for _, chk := range checks {
+		if loc := chk.pattern.FindString(clean); loc != "" {
+			return fmt.Errorf("%s contains non-ES3 %s (%q)", path, chk.reason, strings.TrimSpace(loc))
+		}
+	}
+	if !allowJScript58JSON {
+		if loc := regexp.MustCompile(`\bJSON\.(?:parse|stringify)\b`).FindString(clean); loc != "" {
+			return fmt.Errorf("%s uses JScript 5.8 %s in asp-universal target", path, loc)
+		}
+	}
+	return nil
+}
+
+func TestClassicASPES3SyntaxCompatibility(t *testing.T) {
+	root := repoRoot(t)
+	connPath := filepath.Join(root, "connectors", "asp", "NoOneConnector.asp")
+	connRaw, err := os.ReadFile(connPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", connPath, err)
+	}
+	if err := checkClassicASPES3Source("connectors/asp/NoOneConnector.asp", string(connRaw), false); err != nil {
+		t.Error(err)
+	}
+
+	for _, spec := range assets.AllPluginVariants() {
+		if spec.Runtime != "asp" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(spec.SourcePath)))
+		if err != nil {
+			t.Fatalf("read %s: %v", spec.SourcePath, err)
+		}
+		allowJSON := !spec.Baseline && (spec.MinMajor > 5 || (spec.MinMajor == 5 && spec.MinMinor >= 8))
+		if err := checkClassicASPES3Source(spec.SourcePath, string(raw), allowJSON); err != nil {
+			t.Error(err)
+		}
+	}
+
+	profile := traffic.DefaultTrafficProfile()
+	generated, err := scriptgen.GenerateWithTrafficProfile("asp", "standalone", strings.Repeat("01", 32), &profile)
+	if err != nil {
+		t.Fatalf("generate asp/standalone: %v", err)
+	}
+	if err := checkClassicASPES3Source("generated asp/standalone", generated.Content, false); err != nil {
+		t.Error(err)
+	}
+}

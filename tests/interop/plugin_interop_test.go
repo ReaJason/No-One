@@ -25,6 +25,7 @@ import (
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/diag"
+	"noone/internal/fsmanager"
 )
 
 type PluginStepFrame struct {
@@ -424,7 +425,7 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	fsRequest := session.PluginExecRequest{
-		PluginID: "fs.manager", PluginVer: "1.1.0", Payload: fsPayload,
+		PluginID: "fs.manager", PluginVer: fsmanager.PluginVer, Payload: fsPayload,
 		Args: map[string]any{"action": "read", "path": path, "offset": int64(0), "limit": int64(64)},
 	}
 	cold, err := endpoint.InvokePlugin(ctx, fsRequest)
@@ -439,8 +440,8 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 	if err != nil || !warm.OK || !warm.CacheHit {
 		t.Fatalf("warm fs.manager invocation: %+v err=%v", warm, err)
 	}
-	loaded, err := endpoint.PluginLoad(ctx, session.PluginLoadRequest{PluginID: "fs.manager", PluginVer: "1.1.0", Payload: fsPayload})
-	if err != nil || loaded.PluginVer != "1.1.0" {
+	loaded, err := endpoint.PluginLoad(ctx, session.PluginLoadRequest{PluginID: "fs.manager", PluginVer: fsmanager.PluginVer, Payload: fsPayload})
+	if err != nil || loaded.PluginVer != fsmanager.PluginVer {
 		t.Fatalf("PluginLoad: %+v err=%v", loaded, err)
 	}
 	listed, err := endpoint.PluginList(ctx)
@@ -532,7 +533,7 @@ func TestLiveNodeWebSocketStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := endpoint.PluginLoad(ctx, session.PluginLoadRequest{PluginID: "fs.manager", PluginVer: "1.1.0", Payload: fsPayload}); err != nil {
+	if _, err := endpoint.PluginLoad(ctx, session.PluginLoadRequest{PluginID: "fs.manager", PluginVer: fsmanager.PluginVer, Payload: fsPayload}); err != nil {
 		t.Fatalf("stage fs.manager for streams: %v", err)
 	}
 	download, err := endpoint.OpenStream(ctx, "fs.download", map[string]any{"path": path, "allowed_roots": tempDir})

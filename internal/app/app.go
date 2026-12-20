@@ -288,6 +288,10 @@ type cachedPluginClient struct {
 	probedJavaLayers    []string
 }
 
+func BuiltinPluginVersion(pluginID string) (string, error) {
+	return builtinPluginVersion(pluginID)
+}
+
 func builtinPluginVersion(pluginID string) (string, error) {
 	switch pluginID {
 	case diag.DiagPluginID:

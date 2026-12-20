@@ -838,11 +838,29 @@ func TestMCPInspectProcessPortsReturnsVerbatimOutput(t *testing.T) {
 	defer func() { _ = mcpSrv.Stop(ctx) }()
 
 	sess := connectMCP(t, st.URL, issued.Token)
+	listed, err := sess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var procToolDesc string
+	for _, tool := range listed.Tools {
+		if tool.Name == "inspect_process_ports" {
+			procToolDesc = tool.Description
+			break
+		}
+	}
+	if !strings.HasPrefix(procToolDesc, "[NO OPSEC] ") {
+		t.Fatalf("inspect_process_ports description = %q, want [NO OPSEC] prefix when OPSEC mode is enabled", procToolDesc)
+	}
+
 	text := callToolOK(t, ctx, sess, "inspect_process_ports", map[string]any{
 		"site_id": siteID,
 		"mode":    "all",
 	})
 
+	if !strings.Contains(text, `"opsec_operation":"net.procnet"`) {
+		t.Fatalf("inspect_process_ports missing opsec_operation net.procnet annotation: %s", text)
+	}
 	if !strings.Contains(text, rawCmdSecret) {
 		t.Fatalf("inspect_process_ports omitted raw password in command line: %s", text)
 	}

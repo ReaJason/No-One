@@ -2,6 +2,7 @@
 # to prevent silent weakening or removal of automated verification checks.
 /.github/CODEOWNERS @ReaJason
 /.github/workflows/ @ReaJason
+/AGENTS.md @ReaJason
 /docs/code-standards.md @ReaJason
 /e2e/ @ReaJason
 /internal/guardrails/ @ReaJason

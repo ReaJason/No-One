@@ -206,7 +206,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"scope":{"type":"string"}}}`,
 		},
 		{
-			PluginID: "fs.manager", Version: "1.1.0",
+			PluginID: "fs.manager", Version: "1.2.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string"},"path":{"type":"string"}}}`,
@@ -280,9 +280,21 @@ func (s *Store) seedBuiltinCapabilities() error {
 	}
 	for _, entry := range builtins {
 		if _, err := s.db.Exec(
-			`INSERT OR IGNORE INTO capability_registry
+			`DELETE FROM capability_registry WHERE plugin_id = ? AND version <> ?`,
+			entry.PluginID, entry.Version,
+		); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(
+			`INSERT INTO capability_registry
 			 (plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(plugin_id, version) DO UPDATE SET
+			   risk_level = excluded.risk_level,
+			   execution_mode = excluded.execution_mode,
+			   required_capabilities = excluded.required_capabilities,
+			   supported_runtimes = excluded.supported_runtimes,
+			   ai_tool_schema_json = excluded.ai_tool_schema_json`,
 			entry.PluginID, entry.Version, entry.RiskLevel, entry.ExecutionMode,
 			encodeStringSliceJSON(entry.RequiredCapabilities),
 			encodeStringSliceJSON(entry.SupportedRuntimes),

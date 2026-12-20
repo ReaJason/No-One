@@ -69,6 +69,7 @@ func TestProtectedTestPathsOwnedByCodeowners(t *testing.T) {
 	requiredPatterns := []string{
 		"/.github/CODEOWNERS",
 		"/.github/workflows/",
+		"/AGENTS.md",
 		"/docs/code-standards.md",
 		"/e2e/",
 		"/internal/guardrails/",

@@ -35,7 +35,23 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 	if op, ok := ToolOperation("exec_command"); !ok || op.ID != OperationCommandExec {
 		t.Fatalf("exec_command tool mapping = %+v, %v", op, ok)
 	}
+	if op, ok := ToolOperation("inspect_process_ports"); !ok || op.ID != OperationProcNet || !op.NoOpsec {
+		t.Fatalf("inspect_process_ports tool mapping = %+v, %v", op, ok)
+	}
+	if _, ok := ToolOperation("collect_proc_net"); ok {
+		t.Fatal("obsolete collect_proc_net alias must not remain in toolOperations")
+	}
 	if _, ok := ToolOperation("file_list"); ok {
 		t.Fatal("file_list tools must not be classified NO OPSEC")
+	}
+	routesCopy := RouteMappings()
+	routesCopy["GET /api/mutated"] = OperationCommandExec
+	if _, ok := RoutePatternOperation("GET /api/mutated"); ok {
+		t.Fatal("RouteMappings must return a defensive copy")
+	}
+	toolsCopy := ToolMappings()
+	toolsCopy["mutated_tool"] = OperationCommandExec
+	if _, ok := ToolOperation("mutated_tool"); ok {
+		t.Fatal("ToolMappings must return a defensive copy")
 	}
 }

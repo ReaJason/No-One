@@ -263,6 +263,16 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     category: 'site_onboarding',
   },
   {
+    name: 'export_site_share_links',
+    description: 'Export one or more active sites as noone://site/v1/... share links',
+    category: 'site_onboarding',
+  },
+  {
+    name: 'import_site_share_links',
+    description: 'Parse and import noone://site/v1/... share links into the workspace',
+    category: 'site_onboarding',
+  },
+  {
     name: 'list_traffic_profiles',
     description: 'List built-in and custom HTTP traffic profiles',
     category: 'traffic_profile',
