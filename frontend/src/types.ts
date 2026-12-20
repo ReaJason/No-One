@@ -1923,7 +1923,7 @@ export interface DatabaseHistoryEntry {
   row_count?: number;
   affected_rows?: number;
   truncated?: boolean;
-  result_preview_json?: string;
+  result_preview_json?: string | DatabaseResult;
   executed_at: string;
 }
 

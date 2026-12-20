@@ -105,11 +105,14 @@ export const DatabaseQueryTab: React.FC<Props> = ({
 
   // Hydrate offline preview from history entry when opened from history
   useEffect(() => {
-    if (!initialHistoryEntry?.result_preview_json) return;
+    const raw = initialHistoryEntry?.result_preview_json;
+    if (!raw) return;
     try {
-      const parsed = JSON.parse(initialHistoryEntry.result_preview_json) as DatabaseResult;
-      setResults([parsed]);
-      setActiveResultIdx(0);
+      const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as DatabaseResult;
+      if (parsed && typeof parsed === 'object') {
+        setResults([parsed]);
+        setActiveResultIdx(0);
+      }
     } catch {
       // ignore invalid preview json
     }
