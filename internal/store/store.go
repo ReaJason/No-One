@@ -694,6 +694,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateSiteCacheTables(); err != nil {
 		return err
 	}
+	if err := s.migrateGeneratorHistoryTable(); err != nil {
+		return err
+	}
 	if err := s.migrateNNEP2Tables(); err != nil {
 		return err
 	}
@@ -1208,6 +1211,49 @@ func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 		 WHERE id = ?`,
 		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth),
 		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateSiteFromImport(ctx context.Context, site Site, clearArchived bool) error {
+	if site.TrafficProfile != nil {
+		if err := site.TrafficProfile.Validate(); err != nil {
+			return err
+		}
+	}
+	groupID := strings.TrimSpace(site.GroupID)
+	if groupID == "" {
+		groupID = DefaultGroupID
+	}
+	if site.TrafficProfileID == "" {
+		site.TrafficProfileID = "nnep-http-raw-v1"
+	}
+	preferredStreamMode := strings.TrimSpace(site.PreferredStreamMode)
+	if err := ValidatePreferredStreamMode(preferredStreamMode); err != nil {
+		return err
+	}
+	siteBaseIDHex := strings.ToLower(strings.TrimSpace(site.SiteBaseIDHex))
+	query := `UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, psk_hex = ?, credential_bound = 1, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = '', deployed_traffic_hash = ?, site_base_id_hex = ?, preferred_stream_mode = ?, env_tags_json = ?`
+	if clearArchived {
+		query += `, archived_at = NULL, status = 'active'`
+	}
+	query += ` WHERE id = ?`
+	res, err := s.db.ExecContext(ctx,
+		query,
+		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth),
+		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3,
+		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
+		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams),
+		strings.ToLower(strings.TrimSpace(site.PSKHex)),
+		site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.DeployedTrafficHash,
+		siteBaseIDHex, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), site.ID,
 	)
 	if err != nil {
 		return err

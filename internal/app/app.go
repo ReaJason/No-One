@@ -2303,7 +2303,7 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 	if err != nil {
 		return nil, ErrCredentialMissing
 	}
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	siteBaseID, err := resolveSiteBaseID(psk, site.SiteBaseIDHex)
 	if err != nil {
 		return nil, err
 	}

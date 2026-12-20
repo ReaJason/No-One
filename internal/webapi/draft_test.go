@@ -193,6 +193,7 @@ func TestPreviewScriptWithBuiltinProfiles(t *testing.T) {
 		wantFilename string
 	}{
 		{runtime: "java", profile: "jsp", wantFilename: "noone.jsp"},
+		{runtime: "java", profile: "jspx", wantFilename: "noone.jspx"},
 		{runtime: "php", profile: "standalone", wantFilename: "noone.php"},
 		{runtime: "php", profile: "prepend", wantFilename: "noone-prepend.php"},
 		{runtime: "dotnet", profile: "aspnet-core", wantFilename: "NoOneMiddleware.cs"},

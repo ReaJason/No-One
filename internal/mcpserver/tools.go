@@ -157,6 +157,22 @@ type confirmDeploymentArgs struct {
 	TrafficProfileHash string `json:"traffic_profile_hash" jsonschema:"Pending or active traffic profile contract hash"`
 }
 
+type exportSiteShareLinksArgs struct {
+	SiteIDs      []string `json:"site_ids" jsonschema:"One or more active site IDs to export as noone://site/v1/... share links"`
+	IncludeProxy *bool    `json:"include_proxy,omitempty" jsonschema:"Include configured proxy_url in generated share links (default true)"`
+}
+
+type importSiteShareLinksArgs struct {
+	RawText           string   `json:"raw_text,omitempty" jsonschema:"Text containing one or more noone://site/v1/... share links (can include surrounding chat text)"`
+	Links             []string `json:"links,omitempty" jsonschema:"Optional explicit list of noone://site/v1/... share links"`
+	GroupID           string   `json:"group_id,omitempty" jsonschema:"Target site group ID (defaults to 'default')"`
+	PreserveGroupPath bool     `json:"preserve_group_path,omitempty" jsonschema:"Match or create nested site groups from each link's source group_path"`
+	ConflictPolicy    string   `json:"conflict_policy,omitempty" jsonschema:"Conflict resolution when (endpoint, runtime) already exists: update_existing (default), skip_existing, or create"`
+	ProxyMode         string   `json:"proxy_mode,omitempty" jsonschema:"Proxy handling mode: keep (default), clear, or override"`
+	OverrideProxyURL  string   `json:"override_proxy_url,omitempty" jsonschema:"Replacement proxy URL when proxy_mode is override"`
+	NameOverride      string   `json:"name_override,omitempty" jsonschema:"Optional site name override when importing a single share link"`
+}
+
 type previewTrafficProfileArgs struct {
 	TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Inline versioned HTTP traffic profile to validate and preview"`
 	TrafficProfileID string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a stored traffic profile to load and preview"`
@@ -539,6 +555,91 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					return errToolResult(err), nil, nil
 				}
 				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
+			},
+		),
+		newToolSpec(
+			"export_site_share_links",
+			"Export one or more active sites as self-contained noone://site/v1/... share links containing full NNEP/2.0 connection credentials, inline traffic profile, headers, query parameters, TLS settings, and optional proxy URL.",
+			"site_onboarding",
+			"",
+			[]string{"site.share"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, args exportSiteShareLinksArgs) (*mcp.CallToolResult, map[string]any, error) {
+				includeProxy := true
+				if args.IncludeProxy != nil {
+					includeProxy = *args.IncludeProxy
+				}
+				items, err := s.app.BuildSiteShareLinksAs(ctx, actorFromCtx(ctx), app.CreateSiteShareLinksInput{
+					SiteIDs:      args.SiteIDs,
+					IncludeProxy: includeProxy,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				links := make([]string, 0, len(items))
+				for _, it := range items {
+					links = append(links, it.ShareLink)
+				}
+				return nil, map[string]any{
+					"items": items,
+					"links": links,
+					"text":  strings.Join(links, "\n"),
+				}, nil
+			},
+		),
+		newToolSpec(
+			"import_site_share_links",
+			"Import one or more noone://site/v1/... site share links into the workspace with configurable conflict resolution (update_existing, skip_existing, or create), proxy handling (keep, clear, or override), and group placement.",
+			"site_onboarding",
+			"",
+			[]string{"site.import"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, args importSiteShareLinksArgs) (*mcp.CallToolResult, map[string]any, error) {
+				conflictPolicy := strings.TrimSpace(args.ConflictPolicy)
+				if conflictPolicy == "" {
+					conflictPolicy = app.ShareConflictUpdateExisting
+				}
+				proxyMode := strings.TrimSpace(args.ProxyMode)
+				if proxyMode == "" {
+					proxyMode = app.ShareProxyKeep
+				}
+				res, err := s.app.ImportSiteShareLinksAs(ctx, actorFromCtx(ctx), app.ImportSiteShareInput{
+					RawText:           args.RawText,
+					Links:             args.Links,
+					GroupID:           args.GroupID,
+					PreserveGroupPath: args.PreserveGroupPath,
+					ConflictPolicy:    conflictPolicy,
+					ProxyMode:         proxyMode,
+					OverrideProxyURL:  args.OverrideProxyURL,
+					NameOverride:      args.NameOverride,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				created := make([]map[string]any, 0, len(res.Created))
+				for _, st := range res.Created {
+					if st != nil {
+						created = append(created, s.enrichMCPSite(ctx, *st))
+					}
+				}
+				updated := make([]map[string]any, 0, len(res.Updated))
+				for _, st := range res.Updated {
+					if st != nil {
+						updated = append(updated, s.enrichMCPSite(ctx, *st))
+					}
+				}
+				skipped := make([]map[string]any, 0, len(res.Skipped))
+				for _, st := range res.Skipped {
+					if st != nil {
+						skipped = append(skipped, s.enrichMCPSite(ctx, *st))
+					}
+				}
+				return nil, map[string]any{
+					"created": created,
+					"updated": updated,
+					"skipped": skipped,
+				}, nil
 			},
 		),
 	}

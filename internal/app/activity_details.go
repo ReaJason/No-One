@@ -26,6 +26,7 @@ var highRiskActions = map[string]bool{
 	"mcp.exec_plugin":       true,
 	"cmd.exec":              true,
 	"site.rotate_key":       true,
+	"site.share":            true,
 	"site.delete":           true,
 	"mcp_key.generate":      true,
 	"mcp_key.rotate":        true,

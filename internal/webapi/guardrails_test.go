@@ -258,8 +258,14 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"DELETE /api/traffic-profiles/{id}":                          {http.MethodDelete, "/api/traffic-profiles/missing-tp", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/traffic-profiles/preview":                         {http.MethodPost, "/api/traffic-profiles/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/scripts/preview":                                  {http.MethodPost, "/api/scripts/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/generator/history":                                 {http.MethodGet, "/api/generator/history?limit=invalid", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/generator/history":                                {http.MethodPost, "/api/generator/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/generator/history/{entryId}":                    {http.MethodDelete, "/api/generator/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/test-draft":                                 {http.MethodPost, "/api/sites/test-draft", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites":                                            {http.MethodPost, "/api/sites", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/share-links":                                {http.MethodPost, "/api/sites/share-links", `{"site_ids":["missing-site"]}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/share-links/parse":                          {http.MethodPost, "/api/sites/share-links/parse", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/share-links/import":                         {http.MethodPost, "/api/sites/share-links/import", `{"raw_text":"no-links"}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}":                                        {http.MethodGet, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/preferences":                            {http.MethodGet, "/api/sites/missing-site/preferences", "", "", http.StatusNotFound, "not_found"},
 		"PUT /api/sites/{id}/preferences":                            {http.MethodPut, "/api/sites/missing-site/preferences", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -426,7 +432,16 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		groupID   string
 		profileID string
 		siteID    string
+		shareLink string
 	)
+	shareFixture, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "AuditShareFixture",
+		Runtime:  "php",
+		Endpoint: "http://127.0.0.1:19876/share.php",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite shareFixture: %v", err)
+	}
 
 	makeUploadBody := func() ([]byte, string) {
 		var buf bytes.Buffer
@@ -543,6 +558,30 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 			}
 			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 			siteID = resp.Site.ID
+		},
+		"POST /api/sites/share-links": func() {
+			rec := send(http.MethodPost, "/api/sites/share-links", []byte(`{"site_ids":["`+shareFixture.ID+`"]}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/share-links status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Links []string `json:"links"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			if len(resp.Links) == 0 {
+				t.Fatalf("POST /api/sites/share-links returned empty links: %s", rec.Body.String())
+			}
+			shareLink = resp.Links[0]
+		},
+		"POST /api/sites/share-links/import": func() {
+			body, _ := json.Marshal(map[string]any{
+				"links":           []string{shareLink},
+				"conflict_policy": "skip_existing",
+			})
+			rec := send(http.MethodPost, "/api/sites/share-links/import", body, "application/json")
+			if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/sites/share-links/import status = %d: %s", rec.Code, rec.Body.String())
+			}
 		},
 		"PATCH /api/sites/{id}": func() {
 			rec := send(http.MethodPatch, "/api/sites/"+siteID, []byte(`{"name":"AuditSiteUpdated"}`), "application/json")
@@ -771,6 +810,8 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"PATCH /api/traffic-profiles/{id}",
 		"DELETE /api/traffic-profiles/{id}",
 		"POST /api/sites",
+		"POST /api/sites/share-links",
+		"POST /api/sites/share-links/import",
 		"PATCH /api/sites/{id}",
 		"POST /api/sites/{id}/archive",
 		"POST /api/sites/{id}/unarchive",

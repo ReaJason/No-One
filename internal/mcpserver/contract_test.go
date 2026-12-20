@@ -329,6 +329,8 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"list_sites":               {args: map[string]any{}},
 		"get_site":                 {args: map[string]any{"site_id": siteID}},
 		"update_site":              {args: map[string]any{"site_id": siteID, "name": "MCP-Contract-Site-Updated"}},
+		"export_site_share_links":  {args: map[string]any{"site_ids": []string{siteID}}, wantError: true},
+		"import_site_share_links":  {args: map[string]any{"raw_text": "noone://site/v1/invalid!"}, wantError: true},
 		"download_script":          {args: map[string]any{"site_id": siteID}},
 		"confirm_deployment":       {args: map[string]any{"site_id": siteID, "traffic_profile_hash": "invalid"}, wantError: true},
 		"list_traffic_profiles":    {args: map[string]any{}},

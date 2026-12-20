@@ -631,6 +631,7 @@ func TestMCPUnknownSiteDeniesUniformlyGuardrail(t *testing.T) {
 	siteTools := map[string]map[string]any{
 		"get_site":                 {"site_id": missingID},
 		"update_site":              {"site_id": missingID, "name": "x"},
+		"export_site_share_links":  {"site_ids": []string{missingID}},
 		"download_script":          {"site_id": missingID},
 		"connect_site":             {"site_id": missingID},
 		"check_connection":         {"site_id": missingID},
