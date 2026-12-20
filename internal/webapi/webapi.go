@@ -827,18 +827,7 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 		v.LatestRunError = latestRun.ErrorCode
 	}
 
-	switch {
-	case st.ArchivedAt != nil:
-		v.Status = "archived"
-	case !st.CredentialBound:
-		v.Status = "credential_unbound"
-	case st.LastError != "":
-		v.Status = "offline"
-	case st.LastConnectedAt != nil:
-		v.Status = "connected"
-	default:
-		v.Status = "pending_deploy"
-	}
+	v.Status = st.DerivedStatus()
 	return v
 }
 

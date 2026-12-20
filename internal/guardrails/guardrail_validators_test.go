@@ -262,4 +262,55 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
 			t.Fatalf("expected 5 boundary violations, got %v", vs)
 		}
 	})
+
+	t.Run("mcp_tool_projection_and_scope_parity", func(t *testing.T) {
+		tools := []mcpserver.ToolSpec{
+			{Name: "list_sites", Category: "site_onboarding"},
+			{Name: "list_traffic_profiles", Category: "traffic_profile"},
+			{Name: "get_site", Category: "site_onboarding"},
+			{Name: "connect_site", Category: "diagnostics"},
+			{Name: "list_java_components", Category: "java_container"},
+		}
+		okProj := map[string][]string{
+			"java": {"connect_site", "list_java_components", "api:sys.env_probe"},
+			"php":  {"connect_site"},
+		}
+		okScoped := map[string][]string{
+			"java": {"list_sites", "list_traffic_profiles", "get_site", "connect_site", "list_java_components"},
+			"php":  {"list_sites", "list_traffic_profiles", "get_site", "connect_site"},
+		}
+		if vs := validateMCPToolProjectionAndScopeParity(tools, okProj, okScoped); len(vs) > 0 {
+			t.Fatalf("unexpected projection parity violations: %v", vs)
+		}
+		badProj := map[string][]string{
+			"java": {"get_site"},
+			"php":  {"connect_site"},
+		}
+		badScoped := map[string][]string{
+			"java": {"list_sites", "list_traffic_profiles", "get_site", "connect_site"},
+			"php":  {"list_sites", "list_traffic_profiles", "get_site", "connect_site", "list_java_components"},
+		}
+		if vs := validateMCPToolProjectionAndScopeParity(tools, badProj, badScoped); len(vs) < 4 {
+			t.Fatalf("expected control-plane, unprojected, and scope-mismatch violations, got %v", vs)
+		}
+	})
+
+	t.Run("frontend_empty_state_duplicate_live_regions", func(t *testing.T) {
+		okFiles := map[string]string{
+			"frontend/src/components/empty/EmptyState.tsx": `<div role="status" aria-live="polite" />`,
+			"frontend/src/components/A.tsx":                `<div className="sr-only" aria-live="polite">{msg}</div><EmptyState size="row" announce title="x" />`,
+			"frontend/src/components/B.tsx":                `<span aria-live={q && items.length > 0 ? 'polite' : 'off'}>{n}</span><EmptyState size="row" announce title="x" />`,
+			"frontend/src/components/C.tsx":                `<span aria-live="polite">{n}</span><EmptyState size="row" title="x" />`,
+		}
+		if vs := validateFrontendEmptyStateLiveRegions(okFiles); len(vs) > 0 {
+			t.Fatalf("unexpected duplicate aria-live violations: %v", vs)
+		}
+		badFiles := map[string]string{
+			"frontend/src/components/StaticBadge.tsx":  `<Badge aria-live="polite">{n}</Badge><EmptyState size="row" announce title="x" />`,
+			"frontend/src/components/UngatedCount.tsx": `<span aria-live={q ? 'polite' : 'off'}>{n}</span><EmptyState size="row" announce title="x" />`,
+		}
+		if vs := validateFrontendEmptyStateLiveRegions(badFiles); len(vs) != 2 {
+			t.Fatalf("expected 2 duplicate aria-live violations, got %v", vs)
+		}
+	})
 }

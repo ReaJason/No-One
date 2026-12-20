@@ -4,9 +4,8 @@ NoOne（无名）是面向异构 Web 运行时（Java、PHP、.NET、Node.js、C
 
 ## 文档导航
 
-- [子系统设计参考索引](docs/subsystems/README.md)：当前生效的子系统职责、事实源、运行路径、状态流转与验证命令。
-- [代码规范与工程护栏](docs/code-standards.md)：架构护栏测试清单、编码与安全边界、提交前验证门槛。
-- [编码 Agent 工作约定](AGENTS.md)：改动前文档核对路径、产物重建与无头联调参数。
+- [子系统运维参考索引](docs/subsystems/README.md)：低频发布签名、共享靶场锁与 Windows IIS 提权实验台边界说明。
+- [编码 Agent 工作约定](AGENTS.md)：零脱敏策略、关键边界指针与常用构建验证命令。
 
 ## 常用命令
 

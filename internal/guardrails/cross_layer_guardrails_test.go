@@ -2,10 +2,13 @@ package guardrails
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,9 +17,12 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"noone/internal/app"
 	"noone/internal/assets"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/sessiontest"
 	"noone/internal/mcpserver"
 	"noone/internal/opsec"
@@ -581,6 +587,352 @@ func TestHistoryDeletionBoundariesAndFrontendLazyStorageGuardrail(t *testing.T) 
 
 	violations := validateHistoryAndFrontendBoundaries(storeMethods, webSrv.Routes(), lazyFiles, repeaterFiles)
 	for _, v := range violations {
+		t.Error(v)
+	}
+}
+
+func validateMCPToolProjectionAndScopeParity(
+	registered []mcpserver.ToolSpec,
+	projectedByRT map[string][]string,
+	scopedListByRT map[string][]string,
+) []string {
+	var violations []string
+	controlPlane := make(map[string]bool)
+	siteBound := make(map[string]bool)
+	for _, spec := range registered {
+		if mcpserver.IsWorkspaceControlPlaneToolCategory(spec.Category) {
+			controlPlane[spec.Name] = true
+		} else {
+			siteBound[spec.Name] = true
+		}
+	}
+
+	projectedAnywhere := make(map[string]bool)
+	for _, rt := range sortedMapKeys(projectedByRT) {
+		projSet := make(map[string]bool)
+		for _, name := range projectedByRT[rt] {
+			if strings.HasPrefix(name, "api:") {
+				continue
+			}
+			projSet[name] = true
+			projectedAnywhere[name] = true
+			if controlPlane[name] {
+				violations = append(violations, fmt.Sprintf("runtime %q projectedToolsForSite must not include workspace control-plane tool %q", rt, name))
+			}
+		}
+
+		if scoped, hasScoped := scopedListByRT[rt]; hasScoped {
+			want := make(map[string]bool, len(controlPlane)+len(projSet))
+			for name := range controlPlane {
+				want[name] = true
+			}
+			for name := range projSet {
+				want[name] = true
+			}
+			got := make(map[string]bool, len(scoped))
+			for _, name := range scoped {
+				got[name] = true
+			}
+			for _, name := range sortedMapKeys(want) {
+				if !got[name] {
+					violations = append(violations, fmt.Sprintf("runtime %q tools/list?site_id omitted tool %q present in control-plane ∪ projectedToolsForSite", rt, name))
+				}
+			}
+			for _, name := range sortedMapKeys(got) {
+				if !want[name] {
+					violations = append(violations, fmt.Sprintf("runtime %q tools/list?site_id exposed tool %q absent from control-plane ∪ projectedToolsForSite", rt, name))
+				}
+			}
+		}
+	}
+
+	for _, name := range sortedMapKeys(siteBound) {
+		if !projectedAnywhere[name] {
+			violations = append(violations, fmt.Sprintf("site-bound MCP tool %q is registered but never projected in projectedToolsForSite for any runtime", name))
+		}
+	}
+	sort.Strings(violations)
+	return violations
+}
+
+func mcpJSONRPCPost(t *testing.T, endpointURL, token, siteHeader, body string) []byte {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpointURL, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new mcp request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	if siteHeader != "" {
+		req.Header.Set("X-NoOne-Site-ID", siteHeader)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("mcp request failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mcp status = %d, want 200", resp.StatusCode)
+	}
+	var buf strings.Builder
+	chunk := make([]byte, 4096)
+	for {
+		n, readErr := resp.Body.Read(chunk)
+		if n > 0 {
+			buf.Write(chunk[:n])
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	return []byte(buf.String())
+}
+
+func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
+	ctx := context.Background()
+	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("mcpSrv.Start: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	runtimes := []string{"java", "php", "dotnet", "nodejs", "asp"}
+	projectedByRT := make(map[string][]string, len(runtimes))
+	scopedListByRT := make(map[string][]string, len(runtimes))
+
+	for _, rt := range runtimes {
+		site, createErr := svc.CreateSite(ctx, app.CreateSiteInput{Name: "ProjParity-" + rt, Runtime: rt})
+		if createErr != nil {
+			t.Fatalf("CreateSite(%s): %v", rt, createErr)
+		}
+		if rt == "java" {
+			var javaKeys envelope.DerivedKeys
+			var javaEpID [envelope.EndpointIDSize]byte
+			javaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				hdr, _, unpackErr := envelope.UnpackFrame(javaKeys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+				if unpackErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				respPlain, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+					Status:         "ok",
+					BootInstanceID: "boot-java-guardrail",
+					Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17", WorkerModel: "resident"},
+					Capabilities: handshake.Capabilities{
+						MemoryResident:   true,
+						WebSocketUpgrade: true,
+						ChunkedStreaming: true,
+						HostTrack:        "java_servlet",
+					},
+					BuiltinAPIs: []string{"fs.stat_read"},
+				})
+				nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				wire, _ := envelope.PackFrame(javaKeys, envelope.Header{
+					Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: javaEpID, Nonce: nonce, TraceID: hdr.TraceID,
+				}, respPlain)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(wire)
+			}))
+			t.Cleanup(javaSrv.Close)
+			psk, decErr := hex.DecodeString(site.PSKHex)
+			if decErr != nil {
+				t.Fatalf("decode java site PSK: %v", decErr)
+			}
+			siteBaseID, baseErr := envelope.DefaultSiteBaseID(psk)
+			if baseErr != nil {
+				t.Fatalf("DefaultSiteBaseID: %v", baseErr)
+			}
+			javaKeys, err = envelope.DeriveKeys(psk, siteBaseID)
+			if err != nil {
+				t.Fatalf("DeriveKeys: %v", err)
+			}
+			javaEpID = envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 7})
+			if _, updErr := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &javaSrv.URL}); updErr != nil {
+				t.Fatalf("UpdateSite java endpoint: %v", updErr)
+			}
+			if _, chkErr := svc.CheckConnection(ctx, app.AdminActor(), site.ID); chkErr != nil {
+				t.Fatalf("CheckConnection resident java site: %v", chkErr)
+			}
+		}
+
+		getSiteBody := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_site","arguments":{"site_id":%q}}}`, site.ID)
+		getSiteRaw := mcpJSONRPCPost(t, st.URL, issued.Token, "", getSiteBody)
+		var callResp struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(getSiteRaw, &callResp); err != nil || callResp.Result.IsError || len(callResp.Result.Content) == 0 {
+			t.Fatalf("get_site(%s) decode failed: err=%v raw=%s", rt, err, string(getSiteRaw))
+		}
+		var sitePayload struct {
+			Site struct {
+				SupportedTools []string `json:"supported_tools"`
+			} `json:"site"`
+		}
+		if err := json.Unmarshal([]byte(callResp.Result.Content[0].Text), &sitePayload); err != nil {
+			t.Fatalf("decode get_site(%s) payload: %v", rt, err)
+		}
+		projectedByRT[rt] = sitePayload.Site.SupportedTools
+
+		listRaw := mcpJSONRPCPost(t, st.URL, issued.Token, site.ID, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+		var listResp struct {
+			Result struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(listRaw, &listResp); err != nil {
+			t.Fatalf("decode tools/list(%s): %v", rt, err)
+		}
+		names := make([]string, 0, len(listResp.Result.Tools))
+		for _, tool := range listResp.Result.Tools {
+			names = append(names, tool.Name)
+		}
+		scopedListByRT[rt] = names
+
+		if rt != "java" && (slices.Contains(names, "list_java_components") || slices.Contains(names, "remove_java_component")) {
+			t.Errorf("non-java runtime %q leaked java_container tools in tools/list: %v", rt, names)
+		}
+	}
+
+	for _, v := range validateMCPToolProjectionAndScopeParity(mcpSrv.Tools(), projectedByRT, scopedListByRT) {
+		t.Error(v)
+	}
+}
+
+func extractAllJSXOpeningTags(src string) []string {
+	var tags []string
+	for i := 0; i < len(src); i++ {
+		if src[i] != '<' || i+1 >= len(src) {
+			continue
+		}
+		next := src[i+1]
+		if (next < 'a' || next > 'z') && (next < 'A' || next > 'Z') {
+			continue
+		}
+		j := i + 1
+		braceDepth := 0
+		quote := byte(0)
+		for j < len(src) {
+			ch := src[j]
+			if quote != 0 {
+				if ch == '\\' {
+					j += 2
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				j++
+				continue
+			}
+			if ch == '"' || ch == '\'' || ch == '`' {
+				quote = ch
+				j++
+				continue
+			}
+			if ch == '{' {
+				braceDepth++
+				j++
+				continue
+			}
+			if ch == '}' && braceDepth > 0 {
+				braceDepth--
+				j++
+				continue
+			}
+			if ch == '>' && braceDepth == 0 {
+				tags = append(tags, src[i:j+1])
+				i = j
+				break
+			}
+			j++
+		}
+	}
+	return tags
+}
+
+var (
+	reEmptyStateAnnounceAttr = regexp.MustCompile(`\bannounce(?:\s*=\s*\{\s*true\s*\})?(?:\s|/?>)`)
+	reStaticAriaLive         = regexp.MustCompile(`\baria-live\s*=\s*["'](polite|assertive)["']`)
+	reDynamicAriaLive        = regexp.MustCompile(`\baria-live\s*=\s*\{([^}]*)\}`)
+	reAriaLiveZeroGate       = regexp.MustCompile(`(?:length|count)\s*(?:>|!==)\s*0`)
+	reSrOnlyClass            = regexp.MustCompile(`\bsr-only\b`)
+)
+
+func validateFrontendEmptyStateLiveRegions(files map[string]string) []string {
+	var violations []string
+	for _, rel := range sortedMapKeys(files) {
+		if strings.HasSuffix(rel, "/EmptyState.tsx") || rel == "EmptyState.tsx" {
+			continue
+		}
+		emptyTags := extractJSXOpeningTags(files[rel], "EmptyState")
+		hasAnnouncingEmpty := false
+		for _, tag := range emptyTags {
+			if reEmptyStateAnnounceAttr.MatchString(tag.raw) {
+				hasAnnouncingEmpty = true
+				break
+			}
+		}
+		if !hasAnnouncingEmpty {
+			continue
+		}
+		for _, tag := range extractAllJSXOpeningTags(files[rel]) {
+			if reSrOnlyClass.MatchString(tag) {
+				continue
+			}
+			if m := reStaticAriaLive.FindStringSubmatch(tag); m != nil {
+				violations = append(violations, fmt.Sprintf("%s declares non-sr-only static aria-live=%q alongside <EmptyState announce>", rel, m[1]))
+				continue
+			}
+			if m := reDynamicAriaLive.FindStringSubmatch(tag); m != nil {
+				expr := m[1]
+				if (strings.Contains(expr, "polite") || strings.Contains(expr, "assertive")) && !reAriaLiveZeroGate.MatchString(expr) {
+					violations = append(violations, fmt.Sprintf("%s declares dynamic aria-live={%s} alongside <EmptyState announce> without a > 0 count gate", rel, strings.TrimSpace(expr)))
+				}
+			}
+		}
+	}
+	return violations
+}
+
+func TestFrontendEmptyStateNoDuplicateLiveRegions(t *testing.T) {
+	root := repoRoot(t)
+	files := make(map[string]string)
+	base := filepath.Join(root, "frontend", "src")
+	err := filepath.WalkDir(base, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(path, ".tsx") || strings.HasSuffix(path, ".test.tsx") {
+			return walkErr
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		rel, _ := filepath.Rel(root, path)
+		files[filepath.ToSlash(rel)] = string(raw)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk frontend/src: %v", err)
+	}
+	for _, v := range validateFrontendEmptyStateLiveRegions(files) {
 		t.Error(v)
 	}
 }

@@ -75,7 +75,7 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
           {title && <span className="text-xs font-semibold text-foreground">{title}</span>}
           <span
             className="font-mono text-xs tabular-nums text-muted-foreground"
-            aria-live={trimmedQuery ? 'polite' : 'off'}
+            aria-live={trimmedQuery && filteredEntries.length > 0 ? 'polite' : 'off'}
           >
             {trimmedQuery
               ? t('diag.kv_count_filtered', {

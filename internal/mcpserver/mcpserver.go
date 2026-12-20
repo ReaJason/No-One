@@ -458,6 +458,12 @@ func siteSupportsTransportControl(st store.Site, activeTransport string) bool {
 		len(app.CandidateTransportsForSite(&st)) > 0
 }
 
+// IsWorkspaceControlPlaneToolCategory reports whether a tool category manages workspace
+// configuration rather than a single site's projected runtime capabilities.
+func IsWorkspaceControlPlaneToolCategory(category string) bool {
+	return category == "site_onboarding" || category == "traffic_profile"
+}
+
 func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
 	allSpecs := s.toolsForOpsec(s.opsecEnabled(ctx))
 	allowFiles := false
@@ -505,7 +511,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if spec.Category == "privilege" && !allowPrivilege {
 			continue
 		}
-		if spec.Category == "target_toolkit" && !allowJava {
+		if (spec.Category == "target_toolkit" || spec.Category == "java_container") && !allowJava {
 			continue
 		}
 		filtered = append(filtered, spec)
