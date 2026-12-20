@@ -50,6 +50,9 @@ import type {
   HttpRepeaterSendRequest,
   HttpRepeaterSendResponse,
   IssuedMCPKey,
+  JavaContainerHistoryEntry,
+  JavaContainerSnapshotResponse,
+  RemoveJavaComponentInput,
   JavaGenOptions,
   JavaGenStatus,
   MCPKeyConfig,
@@ -316,6 +319,14 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(trafficProfile),
     }),
+  updateTrafficProfilePassword: (id: string, body: { password?: string; rotate?: boolean }) =>
+    req<{ traffic_profile: TrafficProfile }>(
+      `/api/traffic-profiles/${encodeURIComponent(id)}/password`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
   deleteTrafficProfile: (id: string) =>
     req<{ ok: boolean }>(`/api/traffic-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   previewTrafficProfile: (body: {
@@ -421,11 +432,13 @@ export const api = {
       proxy_url?: string;
       tls_verify?: boolean;
       ca_cert_pem?: string;
+      tls_fingerprint?: string;
+      tls_ja3?: string;
       custom_headers?: Record<string, string>;
       custom_query_params?: Record<string, string>;
       traffic_profile?: TrafficProfile;
       traffic_profile_id?: string;
-      draft_id: string;
+      draft_id?: string;
     },
     signal?: AbortSignal
   ) =>
@@ -467,6 +480,8 @@ export const api = {
     proxy_url?: string;
     tls_verify?: boolean;
     ca_cert_pem?: string;
+    tls_fingerprint?: string;
+    tls_ja3?: string;
     custom_headers?: Record<string, string>;
     custom_query_params?: Record<string, string>;
     traffic_profile?: TrafficProfile;
@@ -484,6 +499,8 @@ export const api = {
       proxy_url?: string;
       tls_verify?: boolean;
       ca_cert_pem?: string;
+      tls_fingerprint?: string;
+      tls_ja3?: string;
       custom_headers?: Record<string, string>;
       custom_query_params?: Record<string, string>;
       traffic_profile?: TrafficProfile;
@@ -921,6 +938,29 @@ export const api = {
     req<{ ok: boolean }>(sitePath(siteId, `/procnet/history/${encodeURIComponent(entryId)}`), {
       method: 'DELETE',
     }),
+
+  inspectJavaContainer: (siteId: string, contextPath?: string, signal?: AbortSignal) =>
+    req<JavaContainerSnapshotResponse>(sitePath(siteId, '/java-container'), {
+      method: 'POST',
+      body: JSON.stringify(contextPath ? { context_path: contextPath } : {}),
+      signal,
+    }),
+  removeJavaComponent: (siteId: string, body: RemoveJavaComponentInput) =>
+    req<JavaContainerSnapshotResponse>(sitePath(siteId, '/java-container/remove'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listJavaContainerHistory: (siteId: string, limit?: number) =>
+    req<{ entries: JavaContainerHistoryEntry[] }>(
+      sitePath(siteId, `/java-container/history${limit ? `?limit=${limit}` : ''}`)
+    ),
+  deleteJavaContainerHistory: (siteId: string, entryId: string) =>
+    req<{ ok: boolean }>(
+      sitePath(siteId, `/java-container/history/${encodeURIComponent(entryId)}`),
+      {
+        method: 'DELETE',
+      }
+    ),
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
     req<HttpRepeaterSendResponse>(sitePath(siteId, '/http-repeater'), {

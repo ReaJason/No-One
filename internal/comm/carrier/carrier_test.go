@@ -1048,3 +1048,55 @@ func TestValidateCustomHeadersRejectsReservedNNEPPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestUnaryHTTPCarrierSendsRandomizedBrowserUA(t *testing.T) {
+	keys, ep := testCarrierKeys(t)
+	var seenUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUA = r.Header.Get("User-Agent")
+		raw, _ := io.ReadAll(r.Body)
+		hdr, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hdr.Flags |= envelope.FlagResponse
+		hdr.Nonce, _ = envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, hdr, plain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	c, err := NewUnaryHTTPCarrier(EndpointConfig{
+		Endpoint:       srv.URL,
+		TLSFingerprint: "firefox",
+		Keys:           keys,
+		EndpointID:     ep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	traceID, _ := envelope.NewTraceID()
+	wire, _ := envelope.PackFrame(keys, envelope.Header{Mode: envelope.ModeUnaryRPC, EndpointID: ep, Nonce: nonce, TraceID: traceID}, []byte("ping"))
+	if _, err := c.Exchange(context.Background(), wire); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(seenUA, "Firefox/") || strings.Contains(strings.ToLower(seenUA), "go-http-client") {
+		t.Fatalf("expected Firefox User-Agent matching TLS preset, got %q", seenUA)
+	}
+
+	// Invalid JA3 fails closed with invalid_tls_fingerprint.
+	_, badErr := NewUnaryHTTPCarrier(EndpointConfig{
+		Endpoint:       srv.URL,
+		TLSFingerprint: "custom",
+		TLSJA3:         "invalid",
+		Keys:           keys,
+		EndpointID:     ep,
+	})
+	var te *TransportError
+	if !errors.As(badErr, &te) || te.Code != ErrCodeInvalidTLSFP {
+		t.Fatalf("expected invalid_tls_fingerprint, got %v", badErr)
+	}
+}

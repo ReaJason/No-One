@@ -614,6 +614,8 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 		"tls_verify":               st.TLSVerify,
 		"has_custom_ca":            st.CACertPEM != "",
 		"ca_cert_pem":              st.CACertPEM,
+		"tls_fingerprint":          st.TLSFingerprint,
+		"tls_ja3":                  st.TLSJA3,
 		"psk_hex":                  st.PSKHex,
 		"custom_headers":           st.CustomHeaders,
 		"custom_header_names":      st.CustomHeaderNames,
@@ -665,6 +667,9 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 	}
 	if st.Runtime != "asp" {
 		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "exec_command")
+	}
+	if st.Runtime == "java" {
+		tools = append(tools, "list_java_components", "remove_java_component")
 	}
 	if st.Runtime == "dotnet" {
 		tools = append(tools, "get_site_privilege_status", "elevate_site", "unelevate_site")

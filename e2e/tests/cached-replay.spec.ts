@@ -12,7 +12,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
   let server: HeadlessServerHandle;
@@ -47,12 +47,10 @@ test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
     );
     fs.writeFileSync(path.join(nodeTmpDir, 'unopened.txt'), 'never-opened-content', 'utf8');
 
-    // 1. Onboard a real Node.js site
+    // 1. Generate a real Node.js middleware in Generator, then pair it via CreateSiteModal
     await page.goto(server.baseURL);
-    await page.getByTestId('open-create-site-btn').click();
+    await openGenerator(page);
     await selectWizardRuntime(page, 'nodejs');
-    await page.getByTestId('create-site-name').fill('Replay Target Node');
-    await wizardNext(page);
 
     const previewPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -84,11 +82,12 @@ http.createServer((req, res) => mw(req, res, () => {
     nodeProc = spawn(process.execPath, [srvPath], { stdio: 'pipe', cwd: nodeTmpDir });
     await waitForHTTPReady(nodeEndpoint);
 
-    await wizardNext(page);
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('Replay Target Node');
     await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
-    await wizardNext(page);
 
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'

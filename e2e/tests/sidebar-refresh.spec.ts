@@ -83,6 +83,11 @@ test.describe('Sidebar Refresh Persistence E2E', () => {
     // 3. Access & Data sidebar tabs persist across reload
     const mainTabs = [
       {
+        navTestId: 'nav-generator',
+        viewTestId: 'generator-view',
+        expectedSearch: '?tab=generator',
+      },
+      {
         navTestId: 'nav-traffic-profiles',
         viewTestId: 'traffic-profiles-view',
         expectedSearch: '?tab=traffic-profiles',

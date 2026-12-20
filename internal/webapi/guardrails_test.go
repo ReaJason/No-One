@@ -254,6 +254,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"DELETE /api/groups/{id}":                                    {http.MethodDelete, "/api/groups/missing-group", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/traffic-profiles":                                 {http.MethodPost, "/api/traffic-profiles", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/traffic-profiles/{id}":                           {http.MethodPatch, "/api/traffic-profiles/missing-tp", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/traffic-profiles/{id}/password":                  {http.MethodPatch, "/api/traffic-profiles/missing-tp/password", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"DELETE /api/traffic-profiles/{id}":                          {http.MethodDelete, "/api/traffic-profiles/missing-tp", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/traffic-profiles/preview":                         {http.MethodPost, "/api/traffic-profiles/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/scripts/preview":                                  {http.MethodPost, "/api/scripts/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -283,6 +284,10 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/procnet":                               {http.MethodPost, "/api/sites/missing-site/procnet", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/procnet/history":                        {http.MethodGet, "/api/sites/missing-site/procnet/history", "", "", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}/procnet/history/{entryId}":           {http.MethodDelete, "/api/sites/missing-site/procnet/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/java-container":                        {http.MethodPost, "/api/sites/missing-site/java-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-container/remove":                 {http.MethodPost, "/api/sites/missing-site/java-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/java-container/history":                 {http.MethodGet, "/api/sites/missing-site/java-container/history", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/java-container/history/{entryId}":    {http.MethodDelete, "/api/sites/missing-site/java-container/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/cache/summary":                          {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/http-repeater":                         {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/http-repeater/preview":                 {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
@@ -514,6 +519,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("PATCH /api/traffic-profiles/{id} status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
+		"PATCH /api/traffic-profiles/{id}/password": func() {
+			rec := send(http.MethodPatch, "/api/traffic-profiles/"+profileID+"/password", []byte(`{"password":"audit-pass-123"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH /api/traffic-profiles/{id}/password status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"DELETE /api/traffic-profiles/{id}": func() {
 			rec := send(http.MethodDelete, "/api/traffic-profiles/"+profileID, nil, "")
 			if rec.Code != http.StatusOK {
@@ -670,6 +681,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/procnet": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/procnet", []byte(`{"mode":"all"}`), "application/json")
 		},
+		"POST /api/sites/{id}/java-container": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-container", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-container/remove": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-container/remove", []byte(`{"type":"filter","context_path":"/","name":"probe"}`), "application/json")
+		},
 		"POST /api/sites/{id}/http-repeater": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-repeater", []byte(`{"method":"GET","url":"http://127.0.0.1:8080/health"}`), "application/json")
 		},
@@ -789,6 +806,8 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"DELETE /api/portscan/presets/{id}",
 		"POST /api/portscan/presets/reset",
 		"POST /api/sites/{id}/procnet",
+		"POST /api/sites/{id}/java-container",
+		"POST /api/sites/{id}/java-container/remove",
 		"POST /api/sites/{id}/http-repeater",
 		"GET /api/sites/{id}/logs/tail",
 		"GET /api/sites/{id}/plugins",

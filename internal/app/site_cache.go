@@ -11,6 +11,7 @@ import (
 
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
+	"noone/internal/javacontainer"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 	"noone/internal/store"
@@ -77,6 +78,20 @@ func (s *Service) DeleteProcNetHistory(ctx context.Context, siteID, entryID stri
 		return err
 	}
 	return s.store.DeleteProcNetHistory(ctx, siteID, entryID)
+}
+
+func (s *Service) ListJavaContainerHistory(ctx context.Context, siteID string, limit int) ([]store.JavaContainerHistoryEntry, error) {
+	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+		return nil, err
+	}
+	return s.store.ListJavaContainerHistory(ctx, siteID, limit)
+}
+
+func (s *Service) DeleteJavaContainerHistory(ctx context.Context, siteID, entryID string) error {
+	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+		return err
+	}
+	return s.store.DeleteJavaContainerHistory(ctx, siteID, entryID)
 }
 
 func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit int) (*SitePluginsCacheResponse, error) {
@@ -280,6 +295,41 @@ func (s *Service) recordProcNetHistory(siteID, mode string, resp *procnet.Snapsh
 	}
 	if _, err := s.store.AppendProcNetHistory(context.Background(), entry, store.DefaultProcNetHistoryLimit); err != nil {
 		log.Printf("recordProcNetHistory: persist history for site %s: %v", siteID, err)
+	}
+}
+
+func (s *Service) recordJavaContainerHistory(siteID, action, targetSummary string, resp *javacontainer.SnapshotResponse, opErr error) {
+	if siteID == "" {
+		return
+	}
+	entry := store.JavaContainerHistoryEntry{
+		ID:            newID("jcnt"),
+		SiteID:        siteID,
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		Action:        action,
+		TargetSummary: targetSummary,
+	}
+	if resp != nil {
+		entry.ContainerType = resp.ContainerType
+		entry.ServerInfo = resp.ServerInfo
+		entry.TotalCount = resp.Summary.TotalCount
+		entry.ServletCount = resp.Summary.ServletCount
+		entry.FilterCount = resp.Summary.FilterCount
+		entry.ListenerCount = resp.Summary.ListenerCount
+		entry.ValveCount = resp.Summary.ValveCount
+		entry.SuspiciousCount = resp.Summary.SuspiciousCount
+		entry.DurationMS = resp.DurationMS
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			log.Printf("recordJavaContainerHistory: marshal response for site %s: %v", siteID, err)
+			return
+		}
+		entry.Response = raw
+	} else if opErr != nil {
+		entry.ErrorMessage = opErr.Error()
+	}
+	if _, err := s.store.AppendJavaContainerHistory(context.Background(), entry, store.DefaultJavaContainerHistoryLimit); err != nil {
+		log.Printf("recordJavaContainerHistory: persist history for site %s: %v", siteID, err)
 	}
 }
 

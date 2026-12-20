@@ -5,6 +5,7 @@ import {
   AlertCircleIcon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Copy01Icon,
   Delete02Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons';
@@ -17,8 +18,24 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
+import { pushToast } from '@/components/ui/toast';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
+import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import {
+  JA3_BROWSER_TEMPLATES,
+  TLS_FINGERPRINT_PRESETS,
+  validateJA3Input,
+  type JA3ValidationCode,
+} from '@/lib/tlsFingerprint';
+import {
+  formatRawHttpRequest,
+  formatRawHttpResponse,
+  parseRawHttpRequestToProfile,
+  parseRawHttpResponseToProfile,
+  type RawHttpRequestError,
+  type RawHttpResponseError,
+} from '@/lib/trafficHttpCodec';
 import {
   MATCH_LOCATIONS,
   MATCH_OPS,
@@ -63,6 +80,8 @@ interface Props {
   onChangeProfile: (next: TrafficProfile) => void;
   onChangeRawJSON: (raw: string) => void;
   onResetToLastValidJSON: () => void;
+  onRequestPreview?: () => void;
+  onRequestClone?: () => void;
 }
 
 function deriveTemplateAnchors(template: string): { left: string; right: string } | null {
@@ -131,16 +150,126 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   onChangeProfile,
   onChangeRawJSON,
   onResetToLastValidJSON,
+  onRequestPreview,
+  onRequestClone,
 }) => {
   const { t } = useI18n();
   const [showFallback, setShowFallback] = useState(false);
+  const [httpTab, setHttpTab] = useState<'edit' | 'preview'>(preview ? 'preview' : 'edit');
+  const [reqHttpText, setReqHttpText] = useState(() =>
+    profile ? formatRawHttpRequest(profile) : ''
+  );
+  const [respHttpText, setRespHttpText] = useState(() =>
+    profile ? formatRawHttpResponse(profile) : ''
+  );
+  const [reqHttpErr, setReqHttpErr] = useState<RawHttpRequestError | null>(null);
+  const [respHttpErr, setRespHttpErr] = useState<RawHttpResponseError | null>(null);
+  const reqFocusedRef = useRef(false);
+  const respFocusedRef = useRef(false);
+  const reqTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const respTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
+  const prevPreviewRef = useRef<TrafficProfilePreview | null>(preview);
 
   useEffect(() => {
-    if (!preview) return;
-    previewBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    previewBoxRef.current?.focus({ preventScroll: true });
+    if (!profile) {
+      setReqHttpText('');
+      setRespHttpText('');
+      setReqHttpErr(null);
+      setRespHttpErr(null);
+      return;
+    }
+    if (!reqFocusedRef.current) {
+      setReqHttpText(formatRawHttpRequest(profile));
+      setReqHttpErr(null);
+    }
+    if (!respFocusedRef.current) {
+      setRespHttpText(formatRawHttpResponse(profile));
+      setRespHttpErr(null);
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    const prev = prevPreviewRef.current;
+    prevPreviewRef.current = preview;
+    if (preview && !prev) {
+      setHttpTab('preview');
+      previewBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      previewBoxRef.current?.focus({ preventScroll: true });
+    } else if (!preview && prev) {
+      setHttpTab('edit');
+    }
   }, [preview]);
+
+  function reqErrorText(code: RawHttpRequestError): string {
+    switch (code) {
+      case 'invalid_request_line':
+        return t('tp.burp_err_invalid_request_line');
+      case 'invalid_method':
+        return t('tp.burp_err_invalid_method');
+      case 'missing_payload':
+        return t('tp.burp_err_missing_payload');
+      case 'multiple_payloads':
+        return t('tp.burp_err_multiple_payloads');
+      case 'get_body_not_allowed':
+        return t('tp.burp_err_get_body');
+    }
+  }
+
+  function respErrorText(code: RawHttpResponseError): string {
+    switch (code) {
+      case 'invalid_status_line':
+        return t('tp.burp_err_invalid_status_line');
+      case 'missing_payload':
+        return t('tp.burp_err_missing_payload');
+      case 'multiple_payloads':
+        return t('tp.burp_err_multiple_payloads');
+    }
+  }
+
+  function handleChangeRawHttpRequest(nextText: string) {
+    setReqHttpText(nextText);
+    if (!profile || readOnly) return;
+    const res = parseRawHttpRequestToProfile(nextText, profile);
+    if (!res.ok) {
+      setReqHttpErr(res.error);
+      return;
+    }
+    setReqHttpErr(null);
+    onChangeProfile(res.profile);
+  }
+
+  function handleChangeRawHttpResponse(nextText: string) {
+    setRespHttpText(nextText);
+    if (!profile || readOnly) return;
+    const res = parseRawHttpResponseToProfile(nextText, profile);
+    if (!res.ok) {
+      setRespHttpErr(res.error);
+      return;
+    }
+    setRespHttpErr(null);
+    onChangeProfile(res.profile);
+  }
+
+  function insertPayloadToken(side: 'request' | 'response') {
+    if (!profile || readOnly) return;
+    const el = side === 'request' ? reqTextareaRef.current : respTextareaRef.current;
+    const current = side === 'request' ? reqHttpText : respHttpText;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? start;
+    const nextText = `${current.slice(0, start)}{{payload}}${current.slice(end)}`;
+    if (side === 'request') {
+      handleChangeRawHttpRequest(nextText);
+    } else {
+      handleChangeRawHttpResponse(nextText);
+    }
+    window.requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const caret = start + '{{payload}}'.length;
+      el.setSelectionRange(caret, caret);
+    });
+  }
 
   const effectiveProtocol: TrafficProfileProtocol =
     protocolMode || effectiveTrafficProtocol(profile);
@@ -200,9 +329,330 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
     ['header', 'query', 'cookie', 'path'].includes(rule.location)
   );
   const showJsonBadge = isJsonProfile(profile);
+  const profileFP = (profile?.tls_fingerprint || '').trim().toLowerCase();
+  const profileJA3Err: JA3ValidationCode =
+    profileFP === 'custom' ? validateJA3Input(profile?.tls_ja3 || '') : null;
+
+  function presetLabel(val: string, fallback: string): string {
+    if (val === '') return t('modal.tls_fp_random');
+    if (val === 'random') return t('modal.tls_fp_random');
+    if (val === 'randomized') return t('modal.tls_fp_randomized');
+    if (val === 'custom') return t('modal.tls_fp_custom');
+    return fallback;
+  }
+
+  function ja3ErrorText(code: JA3ValidationCode): string {
+    switch (code) {
+      case 'empty':
+        return t('modal.tls_ja3_err_empty');
+      case 'md5_only':
+        return t('modal.tls_ja3_err_md5_only');
+      case 'field_count':
+        return t('modal.tls_ja3_err_field_count');
+      case 'invalid_version':
+        return t('modal.tls_ja3_err_invalid_version');
+      case 'empty_ciphers':
+        return t('modal.tls_ja3_err_empty_ciphers');
+      case 'invalid_number':
+        return t('modal.tls_ja3_err_invalid_number');
+      case 'too_many_grease':
+        return t('modal.tls_ja3_err_too_many_grease');
+      default:
+        return '';
+    }
+  }
 
   return (
     <div className="flex flex-col gap-3">
+      {profile && (
+        <section
+          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+          data-testid="tp-burp-workbench"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-foreground">{t('tp.burp_title')}</span>
+              <SegmentedControl
+                size="xs"
+                value={httpTab}
+                onValueChange={(next) => {
+                  const target = next === 'preview' ? 'preview' : 'edit';
+                  setHttpTab(target);
+                  if (target === 'preview' && !preview && onRequestPreview) {
+                    onRequestPreview();
+                  }
+                }}
+              >
+                <SegmentedControlItem value="edit" data-testid="tp-http-tab-edit">
+                  {t('tp.burp_tab_edit')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="preview" data-testid="tp-http-tab-preview">
+                  {t('tp.burp_tab_preview')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+            {readOnly && onRequestClone && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="tp-burp-clone-btn"
+                onClick={onRequestClone}
+              >
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('tp.burp_clone_to_edit')}
+              </Button>
+            )}
+          </div>
+
+          <p className="text-[11px] text-muted-foreground">{t('tp.burp_hint')}</p>
+
+          {httpTab === 'edit' ? (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div
+                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3"
+                data-testid="tp-http-request-pane"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-foreground">
+                      {t('tp.burp_req_pane')}
+                    </span>
+                    <span className="rounded-sm bg-primary/10 px-2 py-0 font-mono text-[10px] font-medium text-primary">
+                      {isWSMode ? 'WS' : reqMethod}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {reqCarrierType}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {!readOnly && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="tp-insert-req-payload-btn"
+                        onClick={() => insertPayloadToken('request')}
+                      >
+                        {t('tp.burp_insert_payload')}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t('common.copy')}
+                      onClick={() => {
+                        void copyText(reqHttpText).then((ok) => {
+                          if (ok) {
+                            pushToast(
+                              t('common.copied_item', { label: t('tp.burp_req_pane') }),
+                              'success'
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+                <Textarea
+                  ref={reqTextareaRef}
+                  data-testid="tp-http-request-editor"
+                  aria-label={t('tp.burp_req_pane')}
+                  aria-invalid={Boolean(reqHttpErr) || undefined}
+                  readOnly={readOnly}
+                  spellCheck={false}
+                  className="min-h-56 bg-background font-mono text-xs leading-relaxed"
+                  value={reqHttpText}
+                  onFocus={() => {
+                    reqFocusedRef.current = true;
+                  }}
+                  onBlur={() => {
+                    reqFocusedRef.current = false;
+                    if (!reqHttpErr && profile) {
+                      setReqHttpText(formatRawHttpRequest(profile));
+                    }
+                  }}
+                  onChange={(e) => handleChangeRawHttpRequest(e.target.value)}
+                />
+                {reqHttpErr && (
+                  <p
+                    role="alert"
+                    data-testid="tp-http-request-error"
+                    className="text-[11px] text-destructive"
+                  >
+                    {reqErrorText(reqHttpErr)}
+                  </p>
+                )}
+              </div>
+
+              <div
+                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3"
+                data-testid="tp-http-response-pane"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-foreground">
+                      {t('tp.burp_resp_pane')}
+                    </span>
+                    <span className="rounded-sm bg-status-ok/15 px-2 py-0 font-mono text-[10px] font-medium text-status-ok">
+                      {isWSMode ? '101' : profile.response.status_code || 200}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {respCarrierType}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {!readOnly && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="tp-insert-resp-payload-btn"
+                        onClick={() => insertPayloadToken('response')}
+                      >
+                        {t('tp.burp_insert_payload')}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t('common.copy')}
+                      onClick={() => {
+                        void copyText(respHttpText).then((ok) => {
+                          if (ok) {
+                            pushToast(
+                              t('common.copied_item', { label: t('tp.burp_resp_pane') }),
+                              'success'
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+                <Textarea
+                  ref={respTextareaRef}
+                  data-testid="tp-http-response-editor"
+                  aria-label={t('tp.burp_resp_pane')}
+                  aria-invalid={Boolean(respHttpErr) || undefined}
+                  readOnly={readOnly}
+                  spellCheck={false}
+                  className="min-h-56 bg-background font-mono text-xs leading-relaxed"
+                  value={respHttpText}
+                  onFocus={() => {
+                    respFocusedRef.current = true;
+                  }}
+                  onBlur={() => {
+                    respFocusedRef.current = false;
+                    if (!respHttpErr && profile) {
+                      setRespHttpText(formatRawHttpResponse(profile));
+                    }
+                  }}
+                  onChange={(e) => handleChangeRawHttpResponse(e.target.value)}
+                />
+                {respHttpErr && (
+                  <p
+                    role="alert"
+                    data-testid="tp-http-response-error"
+                    className="text-[11px] text-destructive"
+                  >
+                    {respErrorText(respHttpErr)}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : preview ? (
+            <div
+              ref={previewBoxRef}
+              tabIndex={-1}
+              className="flex flex-col gap-3 outline-none"
+              data-testid="traffic-profile-preview-box"
+            >
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                <span className="font-semibold text-foreground">{t('tp.preview_run_result')}</span>
+                <span className="text-foreground">
+                  {t('tp.script_hash_label')} {shortContractHash(preview.contract_hash)}
+                </span>
+                <span>
+                  · {t('tp.preview_req_cap')}{' '}
+                  {formatTrafficByteLimit(preview.max_encoded_request_bytes)}
+                </span>
+                <span>
+                  · {t('tp.preview_resp_cap')}{' '}
+                  {formatTrafficByteLimit(preview.max_encoded_response_bytes)}
+                </span>
+                {showJsonBadge && (
+                  <span
+                    className={
+                      preview.json_valid
+                        ? 'rounded-sm bg-status-ok/15 px-2 py-0 text-status-ok'
+                        : 'rounded-sm bg-destructive/15 px-2 py-0 text-destructive'
+                    }
+                    data-testid="traffic-preview-json-badge"
+                  >
+                    {preview.json_valid ? t('tp.preview_json_valid') : t('tp.preview_json_invalid')}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
+                  <div className="text-[11px] font-semibold text-foreground">
+                    {t('tp.burp_req_pane')}
+                  </div>
+                  <ScrollArea
+                    as="pre"
+                    orientation="both"
+                    className="max-h-60 rounded-md bg-background"
+                    viewportClassName="p-3 font-mono text-xs leading-relaxed text-foreground"
+                    viewportProps={{ 'data-testid': 'traffic-preview-request' }}
+                    padContent={false}
+                  >
+                    {preview.request_text}
+                  </ScrollArea>
+                </div>
+                <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
+                  <div className="text-[11px] font-semibold text-foreground">
+                    {t('tp.burp_resp_pane')}
+                  </div>
+                  <ScrollArea
+                    as="pre"
+                    orientation="both"
+                    className="max-h-60 rounded-md bg-background"
+                    viewportClassName="p-3 font-mono text-xs leading-relaxed text-foreground"
+                    viewportProps={{ 'data-testid': 'traffic-preview-response' }}
+                    padContent={false}
+                  >
+                    {preview.response_text}
+                  </ScrollArea>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <EmptyState
+              size="row"
+              title={t('tp.task_trial_run')}
+              actions={
+                onRequestPreview
+                  ? [
+                      {
+                        label: t('tp.task_trial_run'),
+                        onClick: onRequestPreview,
+                        variant: 'secondary',
+                      },
+                    ]
+                  : undefined
+              }
+            />
+          )}
+        </section>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <div className="flex items-center gap-2">
           <span id="tp-edit-mode-label">{t('tp.mode_label')}</span>
@@ -974,7 +1424,95 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Warnings & Wire Preview */}
+      {/* Client TLS / JA3 override (excluded from ContractHash) */}
+      {profile && (
+        <section
+          className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/20 p-3"
+          data-testid="tp-tls-fp-section"
+        >
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold text-foreground">
+              {t('tp.tls_fp_section')}
+            </span>
+            <p className="text-[11px] text-muted-foreground">{t('tp.tls_fp_hint')}</p>
+          </div>
+          <Field>
+            <FieldLabel htmlFor="tp-tls-fp-select">{t('modal.tls_fp_label')}</FieldLabel>
+            <NativeSelect
+              id="tp-tls-fp-select"
+              className="w-full"
+              data-testid="tp-tls-fingerprint"
+              disabled={readOnly}
+              value={profile.tls_fingerprint || ''}
+              onChange={(e) => {
+                const next = e.target.value;
+                updateStructured((cur) => ({
+                  ...cur,
+                  tls_fingerprint: next,
+                  ...(next !== 'custom' ? { tls_ja3: '' } : {}),
+                }));
+              }}
+            >
+              {TLS_FINGERPRINT_PRESETS.filter((p) => p.value !== '').map((preset) => (
+                <NativeSelectOption key={preset.value} value={preset.value}>
+                  {presetLabel(preset.value, preset.label)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+          {profileFP === 'custom' && (
+            <Field>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <FieldLabel htmlFor="tp-tls-ja3-input">{t('modal.tls_ja3_label')}</FieldLabel>
+                {!readOnly && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {JA3_BROWSER_TEMPLATES.map((tpl) => (
+                      <Button
+                        key={tpl.id}
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid={`tp-tls-ja3-tpl-${tpl.id}`}
+                        onClick={() =>
+                          updateStructured((cur) => ({
+                            ...cur,
+                            tls_fingerprint: 'custom',
+                            tls_ja3: tpl.ja3,
+                          }))
+                        }
+                      >
+                        {tpl.label}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <Textarea
+                id="tp-tls-ja3-input"
+                className="min-h-16 font-mono text-[11px]"
+                data-testid="tp-tls-ja3"
+                disabled={readOnly}
+                aria-invalid={Boolean(profileJA3Err) || undefined}
+                value={profile.tls_ja3 || ''}
+                onChange={(e) =>
+                  updateStructured((cur) => ({
+                    ...cur,
+                    tls_ja3: e.target.value,
+                  }))
+                }
+                placeholder={t('modal.tls_ja3_placeholder')}
+              />
+              {profileJA3Err && (
+                <FieldError data-testid="tp-tls-ja3-error">
+                  {ja3ErrorText(profileJA3Err)}
+                </FieldError>
+              )}
+            </Field>
+          )}
+        </section>
+      )}
+
+      {/* Warnings */}
       <div className="flex flex-col gap-1 text-[11px] text-muted-foreground">
         {isNonBodyCarrier(reqCarrierType) && (
           <span className="text-status-warn">{t('tp.non_body_warning')}</span>
@@ -983,54 +1521,6 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           <span className={muteDefaultGateWarning ? 'text-muted-foreground' : 'text-status-warn'}>
             {t('tp.body_gate_warning')}
           </span>
-        )}
-        {preview && (
-          <div
-            ref={previewBoxRef}
-            tabIndex={-1}
-            className="flex flex-col gap-2 pt-1 outline-none"
-            data-testid="traffic-profile-preview-box"
-          >
-            <div className="text-[10px] font-semibold text-foreground">
-              {t('tp.preview_run_result')}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
-              <span className="text-foreground">
-                {t('tp.script_hash_label')} {shortContractHash(preview.contract_hash)}
-              </span>
-              <span>
-                · {t('tp.preview_req_cap')}{' '}
-                {formatTrafficByteLimit(preview.max_encoded_request_bytes)}
-              </span>
-              <span>
-                · {t('tp.preview_resp_cap')}{' '}
-                {formatTrafficByteLimit(preview.max_encoded_response_bytes)}
-              </span>
-              {showJsonBadge && (
-                <span
-                  className={
-                    preview.json_valid
-                      ? 'rounded-sm bg-status-ok/15 px-2 py-1 text-status-ok'
-                      : 'rounded-sm bg-destructive/15 px-2 py-1 text-destructive'
-                  }
-                  data-testid="traffic-preview-json-badge"
-                >
-                  {preview.json_valid ? t('tp.preview_json_valid') : t('tp.preview_json_invalid')}
-                </span>
-              )}
-            </div>
-            <ScrollArea
-              as="pre"
-              orientation="both"
-              className="max-h-32 rounded-md bg-background"
-              viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
-              padContent={false}
-            >
-              {preview.request_text}
-              {'\n\n'}
-              {preview.response_text}
-            </ScrollArea>
-          </div>
         )}
       </div>
     </div>

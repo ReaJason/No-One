@@ -4,6 +4,7 @@ import {
   Activity01Icon,
   ArrowUpRight01Icon,
   Audit02Icon,
+  CodeIcon,
   CommandLineIcon,
   Folder01Icon,
   Home01Icon,
@@ -101,6 +102,7 @@ export const QuickSwitcher: React.FC<Props> = ({
   const navItems = useMemo<Array<{ id: HubTab; label: string; icon: typeof Home01Icon }>>(
     () => [
       { id: 'home', label: t('nav.home'), icon: Home01Icon },
+      { id: 'generator', label: t('nav.generator'), icon: CodeIcon },
       { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: SlidersHorizontalIcon },
       { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
       { id: 'local', label: t('nav.local_data'), icon: Audit02Icon },

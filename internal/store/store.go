@@ -51,6 +51,8 @@ type Site struct {
 	ProxyHasAuth          bool                            `json:"proxy_has_auth"`
 	TLSVerify             bool                            `json:"tls_verify"`
 	CACertPEM             string                          `json:"ca_cert_pem,omitempty"`
+	TLSFingerprint        string                          `json:"tls_fingerprint,omitempty"`
+	TLSJA3                string                          `json:"tls_ja3,omitempty"`
 	CustomHeaders         map[string]string               `json:"custom_headers,omitempty"`
 	CustomHeaderNames     []string                        `json:"custom_header_names,omitempty"`
 	CustomQueryParams     map[string]string               `json:"custom_query_params,omitempty"`
@@ -80,6 +82,8 @@ type TrafficProfileRecord struct {
 	Name         string `json:"name"`
 	Description  string `json:"description"`
 	Builtin      bool   `json:"builtin"`
+	Password     string `json:"password,omitempty"`
+	PSKHex       string `json:"psk_hex,omitempty"`
 	SpecJSON     string `json:"spec_json"`
 	ContractHash string `json:"contract_hash"`
 	CreatedAt    string `json:"created_at"`
@@ -435,6 +439,8 @@ func (s *Store) migrate() error {
 			proxy_has_auth INTEGER NOT NULL DEFAULT 0,
 			tls_verify INTEGER NOT NULL DEFAULT 0,
 			ca_cert_pem TEXT NOT NULL DEFAULT '',
+			tls_fingerprint TEXT NOT NULL DEFAULT '',
+			tls_ja3 TEXT NOT NULL DEFAULT '',
 			custom_header_names TEXT NOT NULL DEFAULT '[]',
 			custom_query_param_names TEXT,
 			custom_headers_json TEXT NOT NULL DEFAULT '{}',
@@ -463,6 +469,8 @@ func (s *Store) migrate() error {
 			name TEXT NOT NULL UNIQUE,
 			description TEXT NOT NULL DEFAULT '',
 			builtin INTEGER NOT NULL DEFAULT 0,
+			password TEXT NOT NULL DEFAULT '',
+			psk_hex TEXT NOT NULL DEFAULT '',
 			spec_json TEXT NOT NULL,
 			contract_hash TEXT NOT NULL,
 			created_at TEXT NOT NULL,
@@ -611,6 +619,12 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("sites", "proxy_url", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("sites", "tls_fingerprint", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("sites", "tls_ja3", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("sites", "proxy_has_auth", `INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
@@ -666,6 +680,15 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.ensureColumn("site_privileges", "chain_id", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("traffic_profiles", "password", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("traffic_profiles", "psk_hex", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.backfillTrafficProfileCredentials(); err != nil {
 		return err
 	}
 	if err := s.migrateSiteCacheTables(); err != nil {
@@ -765,6 +788,8 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			proxy_has_auth INTEGER NOT NULL DEFAULT 0,
 			tls_verify INTEGER NOT NULL DEFAULT 0,
 			ca_cert_pem TEXT NOT NULL DEFAULT '',
+			tls_fingerprint TEXT NOT NULL DEFAULT '',
+			tls_ja3 TEXT NOT NULL DEFAULT '',
 			custom_header_names TEXT NOT NULL DEFAULT '[]',
 			custom_query_param_names TEXT,
 			custom_headers_json TEXT NOT NULL DEFAULT '{}',
@@ -788,8 +813,8 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived'))
 		);`,
-		`INSERT INTO sites_new (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash)
-			 SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash FROM sites;`,
+		`INSERT INTO sites_new (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash)
+			 SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash FROM sites;`,
 		`DROP TABLE sites;`,
 		`ALTER TABLE sites_new RENAME TO sites;`,
 		`CREATE INDEX IF NOT EXISTS idx_sites_group ON sites(group_id, created_at ASC, id ASC);`,
@@ -1152,9 +1177,9 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		site.ID, groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), boolToInt(site.TLSVerify), site.CACertPEM,
+		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		site.ID, groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3,
 		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
 		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), strings.ToLower(strings.TrimSpace(site.PSKHex)),
 		site.CredentialRef, boolToInt(site.CredentialBound), site.LastConnectedAt, site.LastError, site.CreatedAt, site.ArchivedAt, site.TrafficProfileID, profileJSON, site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash,
@@ -1179,10 +1204,10 @@ func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 		site.TrafficProfileID = "nnep-http-raw-v1"
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
+		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
 		 WHERE id = ?`,
 		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth),
-		boolToInt(site.TLSVerify), site.CACertPEM, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
+		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
 	)
 	if err != nil {
 		return err
@@ -1439,13 +1464,13 @@ func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]Collection
 
 func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
+		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
 		 FROM sites WHERE id = ?`, id)
 	return scanSite(row)
 }
 
 func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, error) {
-	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
+	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
 	if !includeArchived {
 		q += ` WHERE archived_at IS NULL`
 	}
@@ -1479,7 +1504,7 @@ func scanSite(sc rowScanner) (*Site, error) {
 	var capabilitiesJSONRaw, envTagsJSONRaw string
 	var lastConn, archived sql.NullString
 	err := sc.Scan(
-		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &tlsV, &st.CACertPEM,
+		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &tlsV, &st.CACertPEM, &st.TLSFingerprint, &st.TLSJA3,
 		&customHeaderNamesJSON, &customQueryParamNamesJSON, &customHeadersMapJSON, &customQueryParamsMapJSON, &st.PSKHex, &st.CredentialRef, &credB, &lastConn, &st.LastError, &st.CreatedAt, &archived, &st.TrafficProfileID, &trafficProfileJSONRaw, &st.TrafficProfileHash, &st.PendingTrafficHash, &st.DeployedTrafficHash,
 		&st.SiteBaseIDHex, &st.MountType, &capabilitiesJSONRaw, &st.PreferredStreamMode, &envTagsJSONRaw, &st.LifecycleStatus,
 	)
@@ -1534,8 +1559,86 @@ func trafficProfileJSON(profile *traffic.TrafficProfile) string {
 	return string(raw)
 }
 
+func (s *Store) backfillTrafficProfileCredentials() error {
+	rows, err := s.db.Query(
+		`SELECT id, password, psk_hex, spec_json FROM traffic_profiles WHERE TRIM(psk_hex) = '' OR TRIM(password) = ''`,
+	)
+	if err != nil {
+		return fmt.Errorf("query traffic profiles missing credentials: %w", err)
+	}
+	type pendingRow struct {
+		id       string
+		password string
+		pskHex   string
+		specJSON string
+	}
+	var pending []pendingRow
+	for rows.Next() {
+		var r pendingRow
+		if scanErr := rows.Scan(&r.id, &r.password, &r.pskHex, &r.specJSON); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		pending = append(pending, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, r := range pending {
+		var spec traffic.TrafficProfile
+		parsed := json.Unmarshal([]byte(r.specJSON), &spec) == nil && strings.TrimSpace(r.specJSON) != ""
+		if strings.TrimSpace(r.password) != "" {
+			spec.Password = strings.TrimSpace(r.password)
+		}
+		if strings.TrimSpace(r.pskHex) != "" {
+			spec.PSKHex = strings.TrimSpace(r.pskHex)
+		}
+		var pw, pskHex string
+		if withCreds, credErr := spec.WithCredentials(""); credErr == nil {
+			pw = withCreds.Password
+			pskHex = withCreds.PSKHex
+			spec.Password = pw
+			spec.PSKHex = pskHex
+		} else {
+			genPW, genErr := traffic.GenerateProfilePassword()
+			if genErr != nil {
+				return genErr
+			}
+			_, genHex, derErr := traffic.DerivePSKFromPassword(genPW)
+			if derErr != nil {
+				return derErr
+			}
+			pw = genPW
+			pskHex = genHex
+			spec.Password = pw
+			spec.PSKHex = pskHex
+		}
+		nextSpec := r.specJSON
+		if parsed {
+			if rawMap := map[string]any{}; json.Unmarshal([]byte(r.specJSON), &rawMap) == nil && len(rawMap) > 0 {
+				rawMap["password"] = pw
+				rawMap["psk_hex"] = pskHex
+				if updated, merr := json.Marshal(rawMap); merr == nil {
+					nextSpec = string(updated)
+				}
+			}
+		}
+		if _, err := s.db.Exec(
+			`UPDATE traffic_profiles SET password = ?, psk_hex = ?, spec_json = ? WHERE id = ?`,
+			pw, pskHex, nextSpec, r.id,
+		); err != nil {
+			return fmt.Errorf("backfill credentials for traffic profile %s: %w", r.id, err)
+		}
+	}
+	return nil
+}
+
 func (s *Store) ListTrafficProfiles(ctx context.Context) ([]TrafficProfileRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, builtin, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles ORDER BY builtin DESC, LOWER(name), id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles ORDER BY builtin DESC, LOWER(name), id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1544,7 +1647,7 @@ func (s *Store) ListTrafficProfiles(ctx context.Context) ([]TrafficProfileRecord
 	for rows.Next() {
 		var profile TrafficProfileRecord
 		var builtin int
-		if err := rows.Scan(&profile.ID, &profile.Name, &profile.Description, &builtin, &profile.SpecJSON, &profile.ContractHash, &profile.CreatedAt, &profile.UpdatedAt); err != nil {
+		if err := rows.Scan(&profile.ID, &profile.Name, &profile.Description, &builtin, &profile.Password, &profile.PSKHex, &profile.SpecJSON, &profile.ContractHash, &profile.CreatedAt, &profile.UpdatedAt); err != nil {
 			return nil, err
 		}
 		profile.Builtin = builtin != 0
@@ -1556,7 +1659,7 @@ func (s *Store) ListTrafficProfiles(ctx context.Context) ([]TrafficProfileRecord
 func (s *Store) GetTrafficProfile(ctx context.Context, id string) (*TrafficProfileRecord, error) {
 	var profile TrafficProfileRecord
 	var builtin int
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, description, builtin, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles WHERE id = ?`, id).Scan(&profile.ID, &profile.Name, &profile.Description, &builtin, &profile.SpecJSON, &profile.ContractHash, &profile.CreatedAt, &profile.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles WHERE id = ?`, id).Scan(&profile.ID, &profile.Name, &profile.Description, &builtin, &profile.Password, &profile.PSKHex, &profile.SpecJSON, &profile.ContractHash, &profile.CreatedAt, &profile.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1568,7 +1671,7 @@ func (s *Store) GetTrafficProfile(ctx context.Context, id string) (*TrafficProfi
 }
 
 func (s *Store) CreateTrafficProfile(ctx context.Context, profile TrafficProfileRecord) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO traffic_profiles (id, name, description, builtin, spec_json, contract_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, profile.ID, profile.Name, profile.Description, boolToInt(profile.Builtin), profile.SpecJSON, profile.ContractHash, profile.CreatedAt, profile.UpdatedAt)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO traffic_profiles (id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, profile.ID, profile.Name, profile.Description, boolToInt(profile.Builtin), profile.Password, strings.ToLower(strings.TrimSpace(profile.PSKHex)), profile.SpecJSON, profile.ContractHash, profile.CreatedAt, profile.UpdatedAt)
 	if err != nil && sqlitedb.IsUniqueConstraint(err) {
 		return fmt.Errorf("%w: %w", ErrConflict, err)
 	}
@@ -1576,24 +1679,40 @@ func (s *Store) CreateTrafficProfile(ctx context.Context, profile TrafficProfile
 }
 
 func (s *Store) UpsertBuiltinTrafficProfile(ctx context.Context, profile TrafficProfileRecord) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE traffic_profiles SET name = ?, description = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 1`,
-		profile.Name, profile.Description, profile.SpecJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
-	if err != nil {
+	var existingPassword, existingPSK string
+	err := s.db.QueryRowContext(ctx, `SELECT password, psk_hex FROM traffic_profiles WHERE id = ? AND builtin = 1`, profile.ID).Scan(&existingPassword, &existingPSK)
+	if err == nil {
+		pw := profile.Password
+		pskHex := strings.ToLower(strings.TrimSpace(profile.PSKHex))
+		specJSON := profile.SpecJSON
+		if strings.TrimSpace(existingPSK) != "" {
+			pw = existingPassword
+			pskHex = strings.ToLower(strings.TrimSpace(existingPSK))
+			var parsed traffic.TrafficProfile
+			if json.Unmarshal([]byte(specJSON), &parsed) == nil {
+				parsed.Password = pw
+				parsed.PSKHex = pskHex
+				if raw, merr := json.Marshal(parsed); merr == nil {
+					specJSON = string(raw)
+				}
+			}
+		}
+		_, updErr := s.db.ExecContext(ctx,
+			`UPDATE traffic_profiles SET name = ?, description = ?, password = ?, psk_hex = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 1`,
+			profile.Name, profile.Description, pw, pskHex, specJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
+		return updErr
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n > 0 {
-		return nil
-	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO traffic_profiles (id, name, description, builtin, spec_json, contract_hash, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
-		profile.ID, profile.Name, profile.Description, profile.SpecJSON, profile.ContractHash, profile.CreatedAt, profile.UpdatedAt)
+		`INSERT INTO traffic_profiles (id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+		profile.ID, profile.Name, profile.Description, profile.Password, strings.ToLower(strings.TrimSpace(profile.PSKHex)), profile.SpecJSON, profile.ContractHash, profile.CreatedAt, profile.UpdatedAt)
 	return err
 }
 
 func (s *Store) UpdateTrafficProfile(ctx context.Context, profile TrafficProfileRecord) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE traffic_profiles SET name = ?, description = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 0`, profile.Name, profile.Description, profile.SpecJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
+	res, err := s.db.ExecContext(ctx, `UPDATE traffic_profiles SET name = ?, description = ?, password = ?, psk_hex = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 0`, profile.Name, profile.Description, profile.Password, strings.ToLower(strings.TrimSpace(profile.PSKHex)), profile.SpecJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
 	if err != nil {
 		if sqlitedb.IsUniqueConstraint(err) {
 			return fmt.Errorf("%w: %w", ErrConflict, err)
@@ -1605,6 +1724,60 @@ func (s *Store) UpdateTrafficProfile(ctx context.Context, profile TrafficProfile
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) UpdateTrafficProfileCredentials(ctx context.Context, id, password, pskHex, specJSON, updatedAt string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE traffic_profiles SET password = ?, psk_hex = ?, spec_json = ?, updated_at = ? WHERE id = ?`,
+		password, strings.ToLower(strings.TrimSpace(pskHex)), specJSON, updatedAt, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) SyncSitesForTrafficProfile(ctx context.Context, profileID, pskHex, profileJSON, contractHash string) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM sites WHERE traffic_profile_id = ?`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	var siteIDs []string
+	for rows.Next() {
+		var sid string
+		if scanErr := rows.Scan(&sid); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		siteIDs = append(siteIDs, sid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(siteIDs) > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sites SET psk_hex = ?, traffic_profile_json = ?, traffic_profile_hash = ? WHERE traffic_profile_id = ?`,
+			strings.ToLower(strings.TrimSpace(pskHex)), profileJSON, contractHash, profileID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return siteIDs, nil
 }
 
 func (s *Store) DeleteTrafficProfile(ctx context.Context, id string) error {

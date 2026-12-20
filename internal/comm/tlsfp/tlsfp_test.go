@@ -1,0 +1,419 @@
+package tlsfp
+
+import (
+	"bufio"
+	"crypto/md5"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// parseClientHelloJA3 parses a raw TLS ClientHello record from conn and returns its JA3 string and MD5 hex.
+func captureWireJA3(t *testing.T, fn func(addr string)) (ja3 string, ja3Hash string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	resCh := make(chan string, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			resCh <- ""
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		hdr := make([]byte, 5)
+		if _, err := io.ReadFull(conn, hdr); err != nil {
+			resCh <- ""
+			return
+		}
+		recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+		rec := make([]byte, recLen)
+		if _, err := io.ReadFull(conn, rec); err != nil {
+			resCh <- ""
+			return
+		}
+		resCh <- extractJA3FromHandshake(rec)
+	}()
+
+	fn(ln.Addr().String())
+	rawJA3 := <-resCh
+	if rawJA3 == "" {
+		t.Fatal("failed to capture ClientHello JA3 from wire")
+	}
+	sum := md5.Sum([]byte(rawJA3))
+	return rawJA3, hex.EncodeToString(sum[:])
+}
+
+func extractJA3FromHandshake(hs []byte) string {
+	// Handshake header: type(1)=0x01, len(3)
+	if len(hs) < 4+2+32+1 || hs[0] != 0x01 {
+		return ""
+	}
+	off := 4
+	clientVer := binary.BigEndian.Uint16(hs[off : off+2])
+	off += 2 + 32 // version + random
+	sessIDLen := int(hs[off])
+	off += 1 + sessIDLen
+	if off+2 > len(hs) {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(hs[off : off+2]))
+	off += 2
+	if off+csLen > len(hs) {
+		return ""
+	}
+	var ciphers []string
+	for i := 0; i+1 < csLen; i += 2 {
+		c := binary.BigEndian.Uint16(hs[off+i : off+i+2])
+		if !IsGREASEUint16(c) {
+			ciphers = append(ciphers, strconv.Itoa(int(c)))
+		}
+	}
+	off += csLen
+	if off+1 > len(hs) {
+		return ""
+	}
+	compLen := int(hs[off])
+	off += 1 + compLen
+	if off+2 > len(hs) {
+		return ""
+	}
+	extTotal := int(binary.BigEndian.Uint16(hs[off : off+2]))
+	off += 2
+	extEnd := off + extTotal
+	if extEnd > len(hs) {
+		extEnd = len(hs)
+	}
+	var exts []string
+	var curves []string
+	var points []string
+	for off+4 <= extEnd {
+		extType := binary.BigEndian.Uint16(hs[off : off+2])
+		extLen := int(binary.BigEndian.Uint16(hs[off+2 : off+4]))
+		off += 4
+		if off+extLen > extEnd {
+			break
+		}
+		extData := hs[off : off+extLen]
+		off += extLen
+		if IsGREASEUint16(extType) {
+			continue
+		}
+		exts = append(exts, strconv.Itoa(int(extType)))
+		switch extType {
+		case 10: // supported_groups
+			if len(extData) >= 2 {
+				gl := int(binary.BigEndian.Uint16(extData[0:2]))
+				for i := 2; i+1 < 2+gl && i+1 < len(extData); i += 2 {
+					g := binary.BigEndian.Uint16(extData[i : i+2])
+					if !IsGREASEUint16(g) {
+						curves = append(curves, strconv.Itoa(int(g)))
+					}
+				}
+			}
+		case 11: // ec_point_formats
+			if len(extData) >= 1 {
+				pl := int(extData[0])
+				for i := 1; i < 1+pl && i < len(extData); i++ {
+					points = append(points, strconv.Itoa(int(extData[i])))
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("%d,%s,%s,%s,%s",
+		clientVer,
+		strings.Join(ciphers, "-"),
+		strings.Join(exts, "-"),
+		strings.Join(curves, "-"),
+		strings.Join(points, "-"),
+	)
+}
+
+func TestDefaultFingerprintDiffersFromGoStdlib(t *testing.T) {
+	goJA3, goHash := captureWireJA3(t, func(addr string) {
+		c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		resp, _ := c.Get("https://" + addr)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+	})
+
+	built, err := NewHTTPClient(ClientOptions{TLSVerify: false, EnableHTTP2: true})
+	if err != nil {
+		t.Fatalf("NewHTTPClient: %v", err)
+	}
+	uJA3, uHash := captureWireJA3(t, func(addr string) {
+		resp, _ := built.Client.Get("https://" + addr)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+	})
+	if uHash == goHash {
+		t.Fatalf("expected uTLS default fingerprint to differ from Go stdlib\n  go: %s (%s)\n  utls: %s (%s)", goJA3, goHash, uJA3, uHash)
+	}
+	t.Logf("Go JA3=%s, uTLS(%s) JA3=%s", goHash, built.EffectivePreset, uHash)
+}
+
+func TestCustomJA3MatchesWireClientHello(t *testing.T) {
+	custom := "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27,29-23-24,0"
+	parsed, err := ParseJA3(custom)
+	if err != nil {
+		t.Fatalf("ParseJA3: %v", err)
+	}
+	built, err := NewHTTPClient(ClientOptions{
+		Fingerprint: PresetCustomJA3,
+		JA3:         custom,
+		TLSVerify:   false,
+		EnableHTTP2: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPClient(custom): %v", err)
+	}
+	if built.JA3Hash != parsed.MD5Hex {
+		t.Fatalf("JA3Hash = %s, want %s", built.JA3Hash, parsed.MD5Hex)
+	}
+
+	wireJA3, wireHash := captureWireJA3(t, func(addr string) {
+		// Connect using a DNS hostname (localhost) so RFC 6066 SNI extension (0) is included on wire.
+		_, port, _ := net.SplitHostPort(addr)
+		resp, _ := built.Client.Get("https://localhost:" + port)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+	})
+	if wireJA3 != parsed.Canonical || wireHash != parsed.MD5Hex {
+		t.Fatalf("wire JA3 mismatch:\n  got:  %s (%s)\n  want: %s (%s)", wireJA3, wireHash, parsed.Canonical, parsed.MD5Hex)
+	}
+}
+
+func TestParseJA3Validation(t *testing.T) {
+	if _, err := ParseJA3("deadbeefdeadbeefdeadbeefdeadbeef"); err == nil {
+		t.Fatal("expected unknown bare MD5 hash to be rejected")
+	}
+	// Known built-in MD5 should expand cleanly.
+	chromeTpl := BuiltinJA3Templates()[0]
+	expanded, err := ParseJA3(chromeTpl.MD5Hash)
+	if err != nil || expanded.MD5Hex != chromeTpl.MD5Hash {
+		t.Fatalf("expected built-in JA3 MD5 to expand, got (%v, %v)", expanded, err)
+	}
+	if _, err := ParseJA3("771,4865,0"); err == nil {
+		t.Fatal("expected 3-field JA3 to be rejected")
+	}
+	if _, err := ParseJA3("771,,0-10-11,29,0"); err == nil {
+		t.Fatal("expected empty ciphers to be rejected")
+	}
+	if _, err := ParseJA3("771,4865,2570-6682-10794-0,29,0"); err == nil {
+		t.Fatal("expected >2 GREASE extensions to be rejected")
+	}
+}
+
+func TestRandomUserAgentAndExplicitOverride(t *testing.T) {
+	seen := make(map[string]bool)
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	built, err := NewHTTPClient(ClientOptions{EnableHTTP2: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		resp, err := built.Client.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if strings.Contains(strings.ToLower(gotUA), "go-http-client") {
+			t.Fatalf("saw Go default User-Agent: %q", gotUA)
+		}
+		if !strings.HasPrefix(gotUA, "Mozilla/5.0 (") {
+			t.Fatalf("expected browser User-Agent, got %q", gotUA)
+		}
+		seen[gotUA] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("expected randomized default User-Agents across requests, got only %d distinct", len(seen))
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req.Header.Set("User-Agent", "MyCustomClient/9.9")
+	resp, err := built.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if gotUA != "MyCustomClient/9.9" {
+		t.Fatalf("explicit User-Agent overridden: got %q", gotUA)
+	}
+}
+
+func TestAllPresetsHandshakeAndHTTP2AndTLS11Force(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "%s|%s", r.Proto, r.Header.Get("User-Agent"))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+
+	presets := []string{
+		PresetRandomBrowser,
+		PresetChrome,
+		PresetChrome120,
+		PresetEdge,
+		PresetFirefox,
+		PresetSafari,
+		PresetIOS,
+		PresetAndroid,
+		PresetRandomizedTLS,
+	}
+	for _, preset := range presets {
+		t.Run(preset, func(t *testing.T) {
+			// Verify strict TLS rejects untrusted self-signed cert.
+			strict, err := NewHTTPClient(ClientOptions{
+				Fingerprint: preset,
+				TLSVerify:   true,
+				EnableHTTP2: true,
+			})
+			if err != nil {
+				t.Fatalf("NewHTTPClient strict: %v", err)
+			}
+			if _, err := strict.Client.Get(srv.URL); err == nil {
+				t.Fatal("expected strict TLS without CA to fail")
+			} else {
+				var uaErr x509.UnknownAuthorityError
+				if !errors.As(err, &uaErr) {
+					t.Logf("strict TLS error type: %T (%v)", err, err)
+				}
+			}
+
+			// Verify custom CA succeeds over H2-enabled server.
+			withCA, err := NewHTTPClient(ClientOptions{
+				Fingerprint: preset,
+				TLSVerify:   true,
+				CACertPEM:   caPEM,
+				EnableHTTP2: true,
+			})
+			if err != nil {
+				t.Fatalf("NewHTTPClient withCA: %v", err)
+			}
+			resp, err := withCA.Client.Get(srv.URL)
+			if err != nil {
+				t.Fatalf("GET (H2 allowed) failed: %v", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || strings.Contains(strings.ToLower(string(body)), "go-http-client") {
+				t.Fatalf("unexpected response for %s: %d %q", preset, resp.StatusCode, string(body))
+			}
+
+			// Verify !EnableHTTP2 forces HTTP/1.1 even when server supports H2.
+			h1Only, err := NewHTTPClient(ClientOptions{
+				Fingerprint: preset,
+				TLSVerify:   true,
+				CACertPEM:   caPEM,
+				EnableHTTP2: false,
+			})
+			if err != nil {
+				t.Fatalf("NewHTTPClient h1Only: %v", err)
+			}
+			resp2, err := h1Only.Client.Get(srv.URL)
+			if err != nil {
+				t.Fatalf("GET (H1 only) failed: %v", err)
+			}
+			body2, _ := io.ReadAll(resp2.Body)
+			_ = resp2.Body.Close()
+			if !strings.HasPrefix(string(body2), "HTTP/1.1|") {
+				t.Fatalf("expected HTTP/1.1 when EnableHTTP2=false for %s, got %q", preset, string(body2))
+			}
+		})
+	}
+}
+
+func TestHTTPConnectProxyTunnel(t *testing.T) {
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxied-ok:" + r.Header.Get("User-Agent")))
+	}))
+	defer target.Close()
+
+	var connectUA string
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			cli, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				connectUA = req.Header.Get("User-Agent")
+				if req.Method != http.MethodConnect {
+					return
+				}
+				up, err := net.DialTimeout("tcp", req.Host, 3*time.Second)
+				if err != nil {
+					_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+					return
+				}
+				defer up.Close()
+				_, _ = c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(up, br); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(c, up); done <- struct{}{} }()
+				<-done
+			}(cli)
+		}
+	}()
+
+	built, err := NewHTTPClient(ClientOptions{
+		ProxyURL:    "http://" + proxyLn.Addr().String(),
+		TLSVerify:   false,
+		Fingerprint: PresetChrome,
+		EnableHTTP2: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := built.Client.Get(target.URL)
+	if err != nil {
+		t.Fatalf("proxied GET failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.HasPrefix(string(body), "proxied-ok:Mozilla/5.0 (") {
+		t.Fatalf("unexpected proxied body: %q", string(body))
+	}
+	if !strings.HasPrefix(connectUA, "Mozilla/5.0 (") {
+		t.Fatalf("expected randomized browser UA on proxy CONNECT, got %q", connectUA)
+	}
+}

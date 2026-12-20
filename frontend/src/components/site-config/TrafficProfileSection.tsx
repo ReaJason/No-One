@@ -484,17 +484,38 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 <div className="text-[10px] font-semibold text-foreground">
                   {t('tp.preview_run_result')}
                 </div>
-                <ScrollArea
-                  as="pre"
-                  orientation="both"
-                  className="max-h-32 rounded-md bg-background"
-                  viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
-                  padContent={false}
-                >
-                  {preview.request_text}
-                  {'\n\n'}
-                  {preview.response_text}
-                </ScrollArea>
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border/80 bg-muted/20 p-3">
+                    <span className="text-[10px] font-semibold text-foreground">
+                      {t('tp.burp_req_pane')}
+                    </span>
+                    <ScrollArea
+                      as="pre"
+                      orientation="both"
+                      className="max-h-40 rounded-md bg-background"
+                      viewportClassName="p-2 font-mono text-[10px] text-foreground"
+                      viewportProps={{ 'data-testid': 'traffic-preview-request' }}
+                      padContent={false}
+                    >
+                      {preview.request_text}
+                    </ScrollArea>
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border/80 bg-muted/20 p-3">
+                    <span className="text-[10px] font-semibold text-foreground">
+                      {t('tp.burp_resp_pane')}
+                    </span>
+                    <ScrollArea
+                      as="pre"
+                      orientation="both"
+                      className="max-h-40 rounded-md bg-background"
+                      viewportClassName="p-2 font-mono text-[10px] text-foreground"
+                      viewportProps={{ 'data-testid': 'traffic-preview-response' }}
+                      padContent={false}
+                    >
+                      {preview.response_text}
+                    </ScrollArea>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -517,6 +538,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                   setPreview(null);
                 }}
                 onResetToLastValidJSON={onResetToLastValidJSON}
+                onRequestPreview={handlePreview}
               />
             )}
 

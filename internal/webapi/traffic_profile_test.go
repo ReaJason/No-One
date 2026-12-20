@@ -464,3 +464,197 @@ func TestASMXSOAPScriptAndSiteFlow(t *testing.T) {
 		t.Fatalf("generate ASMX with raw profile = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestProfileOwnsPasswordAndPairsMultipleSites(t *testing.T) {
+	srv, _, token := newTestServer(t)
+	h := srv.Handler()
+
+	// 1. Builtin profiles receive workspace-unique non-empty password & 64-hex PSK.
+	rec := doAuthedJSON(t, h, token, http.MethodGet, "/api/traffic-profiles", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/traffic-profiles = %d: %s", rec.Code, rec.Body.String())
+	}
+	var listRes struct {
+		TrafficProfiles []traffic.TrafficProfile `json:"traffic_profiles"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listRes); err != nil {
+		t.Fatalf("decode profiles: %v", err)
+	}
+	var builtinRaw, builtinJSON traffic.TrafficProfile
+	for _, p := range listRes.TrafficProfiles {
+		if p.Password == "" || len(p.PSKHex) != 64 {
+			t.Fatalf("profile %s missing generated credentials: pw=%q psk_len=%d", p.ID, p.Password, len(p.PSKHex))
+		}
+		if p.ID == "nnep-http-raw-v1" {
+			builtinRaw = p
+		}
+		if p.ID == "nnep-json-api-v1" {
+			builtinJSON = p
+		}
+	}
+	if builtinRaw.PSKHex == "" || builtinJSON.PSKHex == "" || builtinRaw.PSKHex == builtinJSON.PSKHex {
+		t.Fatalf("expected distinct workspace-generated PSKs for builtin profiles: raw=%q json=%q", builtinRaw.PSKHex, builtinJSON.PSKHex)
+	}
+
+	// 2. Updating a builtin profile's password succeeds without altering its wire contract hash.
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/nnep-json-api-v1/password", map[string]any{
+		"password": "team-shared-password",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH builtin password = %d: %s", rec.Code, rec.Body.String())
+	}
+	var pwRes struct {
+		TrafficProfile traffic.TrafficProfile `json:"traffic_profile"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pwRes); err != nil {
+		t.Fatalf("decode password update: %v", err)
+	}
+	if pwRes.TrafficProfile.Password != "team-shared-password" || pwRes.TrafficProfile.Hash != builtinJSON.Hash {
+		t.Fatalf("unexpected updated builtin profile: %+v (want hash %s)", pwRes.TrafficProfile, builtinJSON.Hash)
+	}
+	_, wantPSKHex, err := traffic.DerivePSKFromPassword("team-shared-password")
+	if err != nil || pwRes.TrafficProfile.PSKHex != wantPSKHex {
+		t.Fatalf("derived PSKHex = %q, want %q (err=%v)", pwRes.TrafficProfile.PSKHex, wantPSKHex, err)
+	}
+
+	// 3. Script preview for that profile embeds the profile's deterministic PSK.
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/scripts/preview", map[string]any{
+		"runtime":            "nodejs",
+		"profile":            "cjs",
+		"traffic_profile_id": "nnep-json-api-v1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/scripts/preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var prevRes struct {
+		Script struct {
+			Content string `json:"content"`
+		} `json:"script"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &prevRes); err != nil {
+		t.Fatalf("decode preview: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(prevRes.Script.Content), wantPSKHex) {
+		t.Fatalf("generated script did not embed profile PSK %s", wantPSKHex)
+	}
+
+	// 4. Two sites paired with the same profile share its PSK, and test-draft works without draft_id.
+	var siteIDs []string
+	var sitePSKs []string
+	for _, ep := range []string{"http://127.0.0.1:18081/a", "http://127.0.0.1:18082/b"} {
+		rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
+			"name":               "Pair " + ep,
+			"runtime":            "nodejs",
+			"endpoint":           ep,
+			"traffic_profile_id": "nnep-json-api-v1",
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST /api/sites = %d: %s", rec.Code, rec.Body.String())
+		}
+		var sRes struct {
+			Site struct {
+				ID     string `json:"id"`
+				PSKHex string `json:"psk_hex"`
+			} `json:"site"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &sRes); err != nil {
+			t.Fatalf("decode site: %v", err)
+		}
+		siteIDs = append(siteIDs, sRes.Site.ID)
+		sitePSKs = append(sitePSKs, sRes.Site.PSKHex)
+	}
+	if sitePSKs[0] != wantPSKHex || sitePSKs[1] != wantPSKHex {
+		t.Fatalf("sites did not inherit profile PSK %s: got %v", wantPSKHex, sitePSKs)
+	}
+
+	// 5. Rotating the profile password syncs both bound sites' PSK.
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/nnep-json-api-v1/password", map[string]any{
+		"rotate": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH rotate password = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pwRes); err != nil {
+		t.Fatalf("decode rotated profile: %v", err)
+	}
+	if pwRes.TrafficProfile.PSKHex == wantPSKHex {
+		t.Fatalf("expected rotate to generate a new PSK")
+	}
+	for _, sid := range siteIDs {
+		rec = doAuthedJSON(t, h, token, http.MethodGet, "/api/sites/"+sid, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/sites/%s = %d: %s", sid, rec.Code, rec.Body.String())
+		}
+		var sRes struct {
+			Site struct {
+				PSKHex string `json:"psk_hex"`
+			} `json:"site"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &sRes); err != nil {
+			t.Fatalf("decode synced site: %v", err)
+		}
+		if sRes.Site.PSKHex != pwRes.TrafficProfile.PSKHex {
+			t.Fatalf("site %s PSKHex = %q, want synced %q", sid, sRes.Site.PSKHex, pwRes.TrafficProfile.PSKHex)
+		}
+	}
+
+	// 6. test-draft succeeds using only traffic_profile_id + endpoint (no draft_id).
+	pskRaw, _ := hex.DecodeString(pwRes.TrafficProfile.PSKHex)
+	baseID, err := envelope.DefaultSiteBaseID(pskRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(pskRaw, baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec := traffic.HTTPFrameCodec{Profile: pwRes.TrafficProfile}
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !codec.MatchRequest(r) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		rawBody, _ := io.ReadAll(r.Body)
+		var env struct {
+			Data string `json:"data"`
+		}
+		if err := json.Unmarshal(rawBody, &env); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reqWire, err := base64.RawURLEncoding.DecodeString(env.Data)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		now := uint32(time.Now().Unix())
+		requestHeader, _, err := envelope.UnpackFrame(keys, reqWire, envelope.UnpackOptions{NowUnix: now})
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		responsePlain, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+			Status: "ok", BootInstanceID: "pair-test",
+			Runtime:      handshake.RuntimeInfo{Language: "nodejs", Version: "22.0.0", WorkerModel: "resident"},
+			Capabilities: handshake.Capabilities{MemoryResident: true, LocalCacheStore: handshake.CacheVMContext},
+		})
+		nonce, _ := envelope.MakeStatelessNonce(now)
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode: requestHeader.Mode, Flags: envelope.FlagResponse,
+			EndpointID: requestHeader.EndpointID, Nonce: nonce, TraceID: requestHeader.TraceID,
+		}, responsePlain)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":"` + base64.RawURLEncoding.EncodeToString(respWire) + `"}`))
+	}))
+	defer targetSrv.Close()
+
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/test-draft", map[string]any{
+		"runtime":            "nodejs",
+		"endpoint":           targetSrv.URL,
+		"traffic_profile_id": "nnep-json-api-v1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sites/test-draft without draft_id = %d: %s", rec.Code, rec.Body.String())
+	}
+}

@@ -75,6 +75,7 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodGet, Path: "/api/traffic-profiles", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListTrafficProfiles},
 		{Method: http.MethodPost, Path: "/api/traffic-profiles", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.create"}, Handler: s.handleCreateTrafficProfile},
 		{Method: http.MethodPatch, Path: "/api/traffic-profiles/{id}", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.update"}, Handler: s.handleUpdateTrafficProfile},
+		{Method: http.MethodPatch, Path: "/api/traffic-profiles/{id}/password", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.update_password"}, Handler: s.handleUpdateTrafficProfilePassword},
 		{Method: http.MethodDelete, Path: "/api/traffic-profiles/{id}", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"traffic_profile.delete"}, Handler: s.handleDeleteTrafficProfile},
 		{Method: http.MethodPost, Path: "/api/traffic-profiles/preview", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewTrafficProfile},
 
@@ -111,6 +112,10 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/sites/{id}/procnet", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"sys.proc_net"}, Handler: s.handleCollectProcNet},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/procnet/history", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListProcNetHistory},
 		{Method: http.MethodDelete, Path: "/api/sites/{id}/procnet/history/{entryId}", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleDeleteProcNetHistory},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/java-container", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"java.container.list"}, Handler: s.handleInspectJavaContainer},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/java-container/remove", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"java.container.remove"}, Handler: s.handleRemoveJavaComponent},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/java-container/history", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListJavaContainerHistory},
+		{Method: http.MethodDelete, Path: "/api/sites/{id}/java-container/history/{entryId}", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleDeleteJavaContainerHistory},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/cache/summary", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetSiteCacheSummary},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/http-repeater", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"net.http_repeater"}, Handler: s.handleHTTPRepeater},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/http-repeater/preview", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewHTTPRepeater},

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import { wizardNext } from './helpers/siteWizard';
+import { openGenerator } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 let baseURL = '';
@@ -131,20 +131,12 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
   await page.keyboard.press('Space');
   await expect(orderTreeItem).toHaveAttribute('aria-selected', 'true');
 
-  // Helper to create a site via UI wizard
+  // Helper to create a site via single-step pairing modal
   async function createSiteViaModal(name: string, expectedGroupId: string) {
     await page.getByTestId('open-create-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await expect(page.getByTestId('create-site-group')).toHaveValue(expectedGroupId);
     await page.getByTestId('create-site-name').fill(name);
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-    await page.getByTestId('builtin-generate-btn').click();
-    await expect(page.getByTestId('create-site-copy-script')).toBeVisible();
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
     const createSitePromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -252,19 +244,19 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
 
 test('Toast renders on the topmost layer above modal dialogs (e.g. New Site)', async ({ page }) => {
   await page.goto(baseURL);
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await page.getByTestId('create-site-name').fill('Toast Probe');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  await openGenerator(page);
 
-  // Trigger a toast inside the open New Site modal via Generate + Download Script
+  // Trigger a toast via Generate + Download Script in Generator
   const previewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
   await page.getByTestId('builtin-generate-btn').click();
   expect((await previewPromise).ok()).toBeTruthy();
+
+  // Also open Create Site modal while toast is visible to verify topmost z-index layering
   await page.getByTestId('create-site-download-script').click();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
 
   const toastContainer = page.getByTestId('toast-container');
   const toastItem = toastContainer.locator('[data-sonner-toast]').first();

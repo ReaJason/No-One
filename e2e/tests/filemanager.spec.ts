@@ -7,7 +7,7 @@ import path from 'node:path';
 import Module from 'node:module';
 
 import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 let baseURL = '';
@@ -132,12 +132,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   await page.goto(baseURL);
 
-  // 1. Create a Node.js site via 4-step wizard, grab generated inline-PSK script, load into local Node target
-  await page.getByTestId('open-create-site-btn').click();
+  // 1. Generate a Node.js middleware in Generator, load into local Node target, then pair via CreateSiteModal
+  await openGenerator(page);
   await selectWizardRuntime(page, 'nodejs');
-  await page.getByTestId('create-site-name').fill('FM Local Node');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
   const previewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
@@ -146,11 +143,10 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   expect(previewResp.ok()).toBeTruthy();
   const scriptContent: string = (await previewResp.json()).script.content;
   activeMiddleware = loadNodeMiddleware(scriptContent);
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('FM Local Node');
   await page.getByTestId('create-site-endpoint').fill(targetUrl);
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
   const createPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
   );

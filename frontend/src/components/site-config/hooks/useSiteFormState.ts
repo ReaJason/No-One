@@ -30,6 +30,7 @@ export interface SiteFormInitParams {
   allSites?: Site[];
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
+  defaultTrafficProfileId?: string;
   onOpenChange: (open: boolean) => void;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site) => Promise<void> | void;
@@ -42,6 +43,7 @@ export function useSiteFormState({
   allSites = [],
   defaultGroupId = null,
   defaultRuntime,
+  defaultTrafficProfileId,
   onOpenChange,
   onCreated,
   onUpdated,
@@ -58,6 +60,8 @@ export function useSiteFormState({
   const [proxyUrl, setProxyUrl] = useState('');
   const [tlsVerify, setTlsVerify] = useState(false);
   const [caCertPem, setCaCertPem] = useState('');
+  const [tlsFingerprint, setTlsFingerprint] = useState('');
+  const [tlsJa3, setTlsJa3] = useState('');
   const [showAdvancedTLS, setShowAdvancedTLS] = useState(false);
 
   const [headerRows, setHeaderRowsRaw] = useState<KeyValueRow[]>([]);
@@ -130,10 +134,12 @@ export function useSiteFormState({
         proxyUrl,
         tlsVerify,
         caCertPem,
+        tlsFingerprint,
+        tlsJa3,
         headerRows.map((r) => [r.name, r.value]),
         queryParamRows.map((r) => [r.name, r.value]),
       ]),
-    [endpoint, proxyUrl, tlsVerify, caCertPem, headerRows, queryParamRows]
+    [endpoint, proxyUrl, tlsVerify, caCertPem, tlsFingerprint, tlsJa3, headerRows, queryParamRows]
   );
 
   const groupOptions = useMemo(() => {
@@ -235,6 +241,8 @@ export function useSiteFormState({
       setProxyUrl('');
       setTlsVerify(false);
       setCaCertPem('');
+      setTlsFingerprint('');
+      setTlsJa3('');
       setShowAdvancedTLS(false);
       setHeaderRowsRaw([]);
       setInitialHeadersJSON('{}');
@@ -277,6 +285,9 @@ export function useSiteFormState({
         setProfilesErrorRaw(null);
         if (!siteRef.current && list.length > 0 && !trafficTouchedRef.current) {
           const defaultProfile =
+            (defaultTrafficProfileId
+              ? list.find((item) => item.id === defaultTrafficProfileId)
+              : undefined) ||
             list.find((item) => item.id === 'nnep-http-raw-v1') ||
             list.find((item) => item.builtin) ||
             list[0];
@@ -301,7 +312,16 @@ export function useSiteFormState({
       setProxyUrl(currentSite.proxy_url || '');
       setTlsVerify(currentSite.tls_verify);
       setCaCertPem(currentSite.ca_cert_pem || '');
-      setShowAdvancedTLS(Boolean(currentSite.tls_verify || currentSite.ca_cert_pem));
+      setTlsFingerprint(currentSite.tls_fingerprint || '');
+      setTlsJa3(currentSite.tls_ja3 || '');
+      setShowAdvancedTLS(
+        Boolean(
+          currentSite.tls_verify ||
+          currentSite.ca_cert_pem ||
+          currentSite.tls_fingerprint ||
+          currentSite.tls_ja3
+        )
+      );
       const initialRec = currentSite.custom_headers || {};
       setHeaderRowsRaw(recordToKeyValueRows(initialRec, nextRowId));
       setInitialHeadersJSON(JSON.stringify(initialRec));
@@ -323,6 +343,11 @@ export function useSiteFormState({
         .then(({ site: detail }) => {
           if (loadSeq !== detailSeqRef.current) return;
           setLocalSite(detail);
+          if (detail.tls_fingerprint !== undefined) setTlsFingerprint(detail.tls_fingerprint || '');
+          if (detail.tls_ja3 !== undefined) setTlsJa3(detail.tls_ja3 || '');
+          if (detail.tls_verify || detail.ca_cert_pem || detail.tls_fingerprint || detail.tls_ja3) {
+            setShowAdvancedTLS(true);
+          }
           const rec = detail.custom_headers || {};
           setInitialHeadersJSON(JSON.stringify(rec));
           if (!headersTouchedRef.current) {
@@ -355,6 +380,8 @@ export function useSiteFormState({
       setProxyUrl('');
       setTlsVerify(false);
       setCaCertPem('');
+      setTlsFingerprint('');
+      setTlsJa3('');
       setShowAdvancedTLS(false);
       setHeaderRowsRaw([]);
       setInitialHeadersJSON('{}');
@@ -366,7 +393,15 @@ export function useSiteFormState({
       setShowTrafficProfile(false);
       setSelectedTrafficProfileIDRaw('');
     }
-  }, [open, site?.id, defaultGroupId, initialRuntime, nextRowId, setValidTrafficProfile]);
+  }, [
+    open,
+    site?.id,
+    defaultGroupId,
+    initialRuntime,
+    defaultTrafficProfileId,
+    nextRowId,
+    setValidTrafficProfile,
+  ]);
 
   const syncTrafficGatePatch = useCallback(
     (patch: ConnectionPatch | undefined) => {
@@ -512,6 +547,8 @@ export function useSiteFormState({
             proxy_url: proxyUrl,
             tls_verify: tlsVerify,
             ca_cert_pem: caCertPem,
+            tls_fingerprint: tlsFingerprint.trim(),
+            tls_ja3: tlsJa3.trim(),
           };
           if (headersDirty) updatePayload.custom_headers = customHeadersRec;
           if (queryDirty) updatePayload.custom_query_params = customQueryRec;
@@ -532,6 +569,8 @@ export function useSiteFormState({
             proxy_url: proxyUrl,
             tls_verify: tlsVerify,
             ca_cert_pem: caCertPem,
+            tls_fingerprint: tlsFingerprint.trim(),
+            tls_ja3: tlsJa3.trim(),
           };
           if (Object.keys(customHeadersRec).length > 0) {
             createPayload.custom_headers = customHeadersRec;
@@ -575,6 +614,8 @@ export function useSiteFormState({
       proxyUrl,
       tlsVerify,
       caCertPem,
+      tlsFingerprint,
+      tlsJa3,
       trafficProfileJSON,
       initialTrafficProfileJSON,
       parsedTrafficProfile,
@@ -598,6 +639,8 @@ export function useSiteFormState({
         proxyUrl !== (localSite.proxy_url || '') ||
         tlsVerify !== localSite.tls_verify ||
         caCertPem !== (localSite.ca_cert_pem || '') ||
+        tlsFingerprint !== (localSite.tls_fingerprint || '') ||
+        tlsJa3 !== (localSite.tls_ja3 || '') ||
         curHeaders !== initialHeadersJSON ||
         curQuery !== initialQueryParamsJSON ||
         trafficProfileJSON !== initialTrafficProfileJSON
@@ -609,6 +652,8 @@ export function useSiteFormState({
       Boolean(proxyUrl.trim()) ||
       tlsVerify ||
       Boolean(caCertPem.trim()) ||
+      Boolean(tlsFingerprint.trim()) ||
+      Boolean(tlsJa3.trim()) ||
       curHeaders !== initialHeadersJSON ||
       curQuery !== initialQueryParamsJSON ||
       trafficProfileJSON !== initialTrafficProfileJSON
@@ -623,6 +668,8 @@ export function useSiteFormState({
     proxyUrl,
     tlsVerify,
     caCertPem,
+    tlsFingerprint,
+    tlsJa3,
     headerRows,
     queryParamRows,
     initialHeadersJSON,
@@ -641,13 +688,13 @@ export function useSiteFormState({
   const advancedConfiguredCount = useMemo(() => {
     let count = 0;
     if (proxyUrl.trim()) count++;
-    if (tlsVerify || caCertPem.trim()) count++;
+    if (tlsVerify || caCertPem.trim() || tlsFingerprint.trim() || tlsJa3.trim()) count++;
     const headerCount = Object.keys(keyValueRowsToRecord(headerRows)).length;
     if (headerCount > 0) count++;
     const queryCount = Object.keys(keyValueRowsToRecord(queryParamRows)).length;
     if (queryCount > 0) count++;
     return count;
-  }, [proxyUrl, tlsVerify, caCertPem, headerRows, queryParamRows]);
+  }, [proxyUrl, tlsVerify, caCertPem, tlsFingerprint, tlsJa3, headerRows, queryParamRows]);
 
   const isBusy = savingMode !== 'none';
 
@@ -702,6 +749,10 @@ export function useSiteFormState({
     setTlsVerify,
     caCertPem,
     setCaCertPem,
+    tlsFingerprint,
+    setTlsFingerprint,
+    tlsJa3,
+    setTlsJa3,
     showAdvancedTLS,
     setShowAdvancedTLS,
     headerRows,

@@ -241,6 +241,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
 		},
+		{
+			PluginID: "java.container", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"}}}`,
+		},
 	}
 	for _, entry := range builtins {
 		if _, err := s.db.Exec(

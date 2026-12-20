@@ -519,6 +519,8 @@ export const PluginsView: React.FC<Props> = ({
         { id: 1, key: 'm', value: 'GET' },
         { id: 2, key: 'u', value: 'http://127.0.0.1:80/' },
       ]);
+    } else if (id === 'java.container') {
+      setInvokeArgs([{ id: 1, key: 'a', value: 'list' }]);
     } else {
       setInvokeArgs([{ id: 1, key: '', value: '' }]);
     }

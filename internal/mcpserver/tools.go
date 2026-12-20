@@ -19,6 +19,7 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
+	"noone/internal/javacontainer"
 	"noone/internal/javagen"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
@@ -74,6 +75,7 @@ func (s *Server) Tools() []ToolSpec {
 	specs = append(specs, s.portScanTools()...)
 	specs = append(specs, s.procNetTools()...)
 	specs = append(specs, s.httpRepeaterTools()...)
+	specs = append(specs, s.javaContainerTools()...)
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
 	specs = append(specs, s.cmdExecTools()...)
@@ -115,6 +117,8 @@ type createSiteArgs struct {
 	ProxyURL          string                  `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080)"`
 	TLSVerify         bool                    `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS/WSS certificate verification (default false)"`
 	CACertPEM         string                  `json:"ca_cert_pem,omitempty" jsonschema:"Optional custom CA certificate PEM for HTTPS/WSS verification"`
+	TLSFingerprint    string                  `json:"tls_fingerprint,omitempty" jsonschema:"Optional uTLS browser fingerprint preset: random (default), chrome, chrome_120, edge, firefox, safari, ios, android, randomized, or custom"`
+	TLSJA3            string                  `json:"tls_ja3,omitempty" jsonschema:"Optional 5-field JA3 full string when tls_fingerprint is custom"`
 	CustomHeaders     map[string]string       `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (e.g. traffic gate headers from download_script connection_patch.suggested_headers)"`
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (e.g. traffic gate params from download_script connection_patch.suggested_query_params)"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional versioned HTTP traffic profile controlling method, carrier, encoding, and response wrapper"`
@@ -130,6 +134,8 @@ type updateSiteArgs struct {
 	ProxyURL          *string                 `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (empty string clears proxy)"`
 	TLSVerify         *bool                   `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS/WSS certificate verification"`
 	CACertPEM         *string                 `json:"ca_cert_pem,omitempty" jsonschema:"Custom CA certificate PEM"`
+	TLSFingerprint    *string                 `json:"tls_fingerprint,omitempty" jsonschema:"Optional uTLS browser fingerprint preset (empty string inherits from traffic profile or random browser)"`
+	TLSJA3            *string                 `json:"tls_ja3,omitempty" jsonschema:"Optional 5-field JA3 full string when tls_fingerprint is custom"`
 	CustomHeaders     map[string]string       `json:"custom_headers,omitempty" jsonschema:"Optional custom HTTP headers sent with every NNEP request (pass {} to clear; omit to preserve existing)"`
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (pass {} to clear; omit to preserve existing)"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Updated versioned HTTP traffic profile"`
@@ -390,7 +396,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 		),
 		newToolSpec(
 			"create_site",
-			"Create a new managed website (java, php, dotnet, nodejs, or asp) with a generated PSK stored in the local workspace database. Supports optional custom_headers and custom_query_params for traffic gates. Next step: call download_script, deploy via another deployment MCP, apply connection_patch / endpoint via update_site if needed, then call connect_site.",
+			"Create a new managed website (java, php, dotnet, nodejs, or asp) paired with a traffic profile (traffic_profile_id, defaulting to nnep-http-raw-v1). The site inherits the profile's connection password/PSK and HTTP contract from the local workspace database. Supports optional custom_headers and custom_query_params for traffic gates.",
 			"site_onboarding",
 			"",
 			[]string{"site.create"},
@@ -404,6 +410,8 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					ProxyURL:          args.ProxyURL,
 					TLSVerify:         args.TLSVerify,
 					CACertPEM:         args.CACertPEM,
+					TLSFingerprint:    args.TLSFingerprint,
+					TLSJA3:            args.TLSJA3,
 					CustomHeaders:     args.CustomHeaders,
 					CustomQueryParams: args.CustomQueryParams,
 					TrafficProfile:    args.TrafficProfile,
@@ -427,13 +435,15 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			func(ctx context.Context, _ *mcp.CallToolRequest, args updateSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
 				actor := actorFromCtx(ctx)
 				in := app.UpdateSiteInput{
-					GroupID:   args.GroupID,
-					Name:      args.Name,
-					Runtime:   args.Runtime,
-					Endpoint:  args.Endpoint,
-					ProxyURL:  args.ProxyURL,
-					TLSVerify: args.TLSVerify,
-					CACertPEM: args.CACertPEM,
+					GroupID:        args.GroupID,
+					Name:           args.Name,
+					Runtime:        args.Runtime,
+					Endpoint:       args.Endpoint,
+					ProxyURL:       args.ProxyURL,
+					TLSVerify:      args.TLSVerify,
+					CACertPEM:      args.CACertPEM,
+					TLSFingerprint: args.TLSFingerprint,
+					TLSJA3:         args.TLSJA3,
 				}
 				if args.CustomHeaders != nil {
 					h := args.CustomHeaders
@@ -891,6 +901,80 @@ func (s *Server) httpRepeaterTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.SendHTTPRequest(ctx, actor, args.SiteID, resolveMCPHTTPRepeaterRequest(args))
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+type listJavaComponentsArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:read authorization)"`
+	ContextPath string `json:"context_path,omitempty" jsonschema:"Optional context path filter (e.g. '/' or '/app'); empty lists all contexts"`
+}
+
+type removeJavaComponentArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:manage authorization)"`
+	Type        string `json:"type" jsonschema:"Component type: servlet, filter, listener, or valve"`
+	ContextPath string `json:"context_path" jsonschema:"Context path (e.g. '/' or '/app') or host/engine name for valves"`
+	Scope       string `json:"scope,omitempty" jsonschema:"Optional valve pipeline scope: context, host, or engine"`
+	Name        string `json:"name,omitempty" jsonschema:"Component name (required for servlet and filter)"`
+	ClassName   string `json:"class_name,omitempty" jsonschema:"Fully qualified component class name (recommended for listener and valve)"`
+}
+
+func (s *Server) javaContainerTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"list_java_components",
+			"List active Servlets, Filters, Listeners, and Valves in a Java web container (java.container plugin; denied by default unless container:read is authorized for this site in NoOne Desktop).",
+			"java_container",
+			app.ScopeJavaContainerRead,
+			[]string{"java.container.list", "mcp.list_java_components"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args listJavaComponentsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "list_java_components", args.SiteID, strings.TrimSpace(args.ContextPath), app.ScopeJavaContainerRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InspectJavaContainer(ctx, actor, args.SiteID, javacontainer.InspectRequest{
+					ContextPath: args.ContextPath,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"remove_java_component",
+			"Unregister and remove a live Servlet, Filter, Listener, or non-basic Valve from a Java web container (java.container plugin; denied by default unless container:manage is authorized for this site in NoOne Desktop).",
+			"java_container",
+			app.ScopeJavaContainerWrite,
+			[]string{"java.container.remove", "mcp.remove_java_component"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args removeJavaComponentArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				target := strings.TrimSpace(args.Type) + ":" + strings.TrimSpace(args.ContextPath) + ":" + strings.TrimSpace(args.Name+args.ClassName)
+				if _, denied := s.authorizePluginTool(ctx, actor, "remove_java_component", args.SiteID, target, app.ScopeJavaContainerWrite); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.RemoveJavaComponent(ctx, actor, args.SiteID, javacontainer.RemoveRequest{
+					Type:        args.Type,
+					ContextPath: args.ContextPath,
+					Scope:       args.Scope,
+					Name:        args.Name,
+					ClassName:   args.ClassName,
+				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil

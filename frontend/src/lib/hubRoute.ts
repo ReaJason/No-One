@@ -1,6 +1,13 @@
 import { isSettingsTab, type SettingsTab } from './settingsTabs.ts';
 
-export type HubTab = 'home' | 'sites' | 'traffic-profiles' | 'mcp' | 'local' | 'settings';
+export type HubTab =
+  | 'home'
+  | 'sites'
+  | 'generator'
+  | 'traffic-profiles'
+  | 'mcp'
+  | 'local'
+  | 'settings';
 
 export interface HubRouteState {
   tab: HubTab;
@@ -21,7 +28,12 @@ export function parseHubRoute(search: string): HubRouteState {
       settingsTab: 'appearance',
     };
   }
-  if (rawTab === 'traffic-profiles' || rawTab === 'mcp' || rawTab === 'local') {
+  if (
+    rawTab === 'generator' ||
+    rawTab === 'traffic-profiles' ||
+    rawTab === 'mcp' ||
+    rawTab === 'local'
+  ) {
     return {
       tab: rawTab,
       groupId: null,
@@ -56,7 +68,12 @@ export function buildHubRouteUrl(
       params.set('tab', 'sites');
       params.set('group', groupId);
     }
-  } else if (route.tab === 'traffic-profiles' || route.tab === 'mcp' || route.tab === 'local') {
+  } else if (
+    route.tab === 'generator' ||
+    route.tab === 'traffic-profiles' ||
+    route.tab === 'mcp' ||
+    route.tab === 'local'
+  ) {
     params.set('tab', route.tab);
   } else if (route.tab === 'settings') {
     params.set('tab', 'settings');

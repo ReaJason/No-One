@@ -656,6 +656,8 @@ export function cloneTrafficProfile(
     id: '',
     name: name.trim(),
     description: description !== undefined ? description.trim() || undefined : profile.description,
+    password: undefined,
+    psk_hex: undefined,
     builtin: false,
     hash: '',
     request: {

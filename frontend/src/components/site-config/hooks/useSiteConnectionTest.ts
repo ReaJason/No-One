@@ -8,13 +8,7 @@ import {
 } from '@/components/site-config/KeyValueListEditor';
 import { useI18n } from '@/lib/i18n';
 import { postSyncMessage } from '@/lib/windowSync';
-import {
-  DEFAULT_GROUP_ID,
-  type GeneratedScript,
-  type RuntimeType,
-  type Site,
-  type TrafficProfile,
-} from '@/types';
+import { DEFAULT_GROUP_ID, type RuntimeType, type Site, type TrafficProfile } from '@/types';
 
 interface UseSiteConnectionTestParams {
   open: boolean;
@@ -28,6 +22,8 @@ interface UseSiteConnectionTestParams {
   proxyUrl: string;
   tlsVerify: boolean;
   caCertPem: string;
+  tlsFingerprint: string;
+  tlsJa3: string;
   headerRows: KeyValueRow[];
   initialHeadersJSON: string;
   setInitialHeadersJSON: (val: string) => void;
@@ -41,9 +37,6 @@ interface UseSiteConnectionTestParams {
   parsedTrafficProfile: TrafficProfile | undefined;
   selectedTrafficProfileID: string;
   draftId: string;
-  setDraftId: (id: string) => void;
-  scriptProfile: string;
-  setScript: (script: GeneratedScript | null) => void;
   setError: (err: string) => void;
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
 }
@@ -60,6 +53,8 @@ export function useSiteConnectionTest({
   proxyUrl,
   tlsVerify,
   caCertPem,
+  tlsFingerprint,
+  tlsJa3,
   headerRows,
   initialHeadersJSON,
   setInitialHeadersJSON,
@@ -73,9 +68,6 @@ export function useSiteConnectionTest({
   parsedTrafficProfile,
   selectedTrafficProfileID,
   draftId,
-  setDraftId,
-  scriptProfile,
-  setScript,
   setError,
   onUpdated,
 }: UseSiteConnectionTestParams) {
@@ -148,6 +140,8 @@ export function useSiteConnectionTest({
           proxyUrl !== (localSite.proxy_url || '') ||
           tlsVerify !== localSite.tls_verify ||
           caCertPem !== (localSite.ca_cert_pem || '') ||
+          tlsFingerprint !== (localSite.tls_fingerprint || '') ||
+          tlsJa3 !== (localSite.tls_ja3 || '') ||
           headersDirty ||
           queryDirty ||
           trafficProfileJSON !== initialTrafficProfileJSON;
@@ -161,6 +155,8 @@ export function useSiteConnectionTest({
             proxy_url: proxyUrl,
             tls_verify: tlsVerify,
             ca_cert_pem: caCertPem,
+            tls_fingerprint: tlsFingerprint.trim(),
+            tls_ja3: tlsJa3.trim(),
           };
           if (headersDirty) updatePayload.custom_headers = customHeadersRec;
           if (queryDirty) updatePayload.custom_query_params = customQueryRec;
@@ -202,30 +198,18 @@ export function useSiteConnectionTest({
           runtimeMatch: runtimesMatch(runtime, res.runtime_reported),
         });
       } else {
-        let activeDraftId = draftId;
-        if (!activeDraftId) {
-          const prev = await api.previewScript(
-            runtime,
-            undefined,
-            ctrl.signal,
-            scriptProfile || undefined,
-            undefined,
-            parsedTrafficProfile,
-            selectedTrafficProfileID || undefined
-          );
-          if (isStale()) return;
-          activeDraftId = prev.draft_id;
-          setDraftId(prev.draft_id);
-          setScript(prev.script);
-        }
         const testPayload: Parameters<typeof api.testDraftConnection>[0] = {
           runtime,
           endpoint,
           proxy_url: proxyUrl,
           tls_verify: tlsVerify,
           ca_cert_pem: caCertPem,
-          draft_id: activeDraftId,
+          tls_fingerprint: tlsFingerprint.trim(),
+          tls_ja3: tlsJa3.trim(),
         };
+        if (draftId) {
+          testPayload.draft_id = draftId;
+        }
         if (Object.keys(customHeadersRec).length > 0) {
           testPayload.custom_headers = customHeadersRec;
         }
@@ -289,6 +273,8 @@ export function useSiteConnectionTest({
     proxyUrl,
     tlsVerify,
     caCertPem,
+    tlsFingerprint,
+    tlsJa3,
     trafficProfileJSON,
     initialTrafficProfileJSON,
     parsedTrafficProfile,
@@ -299,9 +285,6 @@ export function useSiteConnectionTest({
     setInitialTrafficProfileJSON,
     onUpdated,
     draftId,
-    scriptProfile,
-    setDraftId,
-    setScript,
     t,
   ]);
 

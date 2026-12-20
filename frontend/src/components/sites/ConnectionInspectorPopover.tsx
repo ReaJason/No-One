@@ -27,6 +27,7 @@ import {
 import { copyText } from '@/lib/clipboard';
 import type { TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { formatTLSFingerprintLabel } from '@/lib/tlsFingerprint';
 import {
   effectiveTrafficProtocol,
   isNativeWebSocketSite,
@@ -399,6 +400,15 @@ export function ConnectionInspectorPopover({
                 </PropertyItem>
 
                 <PropertyItem label={t('ws.field_tls')}>{renderTLSBadge(site, t)}</PropertyItem>
+
+                <PropertyItem label={t('ws.target_tls_fp')} wide valueClassName="font-mono">
+                  <span data-testid="site-target-tls-fp">
+                    {formatTLSFingerprintLabel(
+                      site.effective_tls_fingerprint || site.tls_fingerprint,
+                      site.effective_tls_ja3_hash
+                    )}
+                  </span>
+                </PropertyItem>
 
                 <PropertyItem label={t('ws.target_endpoint')} wide stacked>
                   <div className="flex items-start gap-1">

@@ -3,11 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import {
-  closeScriptPreviewDrawer,
-  openScriptPreviewDrawer,
-  wizardNext,
-} from './helpers/siteWizard';
+import { openGenerator } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 let workspaceDir = '';
@@ -35,7 +31,7 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('home-view')).toBeVisible();
   await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-  // 1. Open Create Site wizard, verify runtime order & version labels, preview script in drawer across tabs, and close cleanly
+  // 1. Open Create Site modal, verify runtime order & version labels, and close cleanly
   await page.getByTestId('open-create-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
@@ -50,15 +46,16 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
     'Classic ASP (JScript 5+)',
   ]);
   await page.getByTestId('create-site-name').fill('WebKit Probe');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-  await page.getByTestId('builtin-generate-btn').click();
-  await expect(page.getByTestId('create-site-copy-script')).toBeVisible();
-  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
   await page.getByTestId('site-config-discard-btn').click();
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  // Verify standalone Generator view renders copy/download artifact controls cleanly
+  await openGenerator(page);
+  await page.getByTestId('builtin-generate-btn').click();
+  await expect(page.getByTestId('create-site-copy-script')).toBeVisible();
+  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
 
   // 2. Quick Switcher: keyboard navigation (ArrowDown/ArrowUp/Enter), mouse click selection, and Escape close
   await page.getByTestId('quick-switcher-trigger').click();
@@ -66,6 +63,11 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   const quickInput = page.getByTestId('quick-switcher-input');
   await expect(quickInput).toBeVisible();
   await expect(quickInput).toHaveAttribute('aria-activedescendant', 'quick-switcher-option-nav:home');
+  await quickInput.press('ArrowDown');
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-nav:generator'
+  );
   await quickInput.press('ArrowDown');
   await expect(quickInput).toHaveAttribute(
     'aria-activedescendant',

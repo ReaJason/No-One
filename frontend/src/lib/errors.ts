@@ -152,6 +152,7 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   timeout: 'timeout',
   javagen_timeout: 'timeout',
   tls_verify_failed: 'tls_failed',
+  invalid_tls_fingerprint: 'invalid_config',
   invalid_ca_cert: 'tls_failed',
   script_not_deployed: 'script_not_deployed',
   unauthenticated_response: 'auth_failed',

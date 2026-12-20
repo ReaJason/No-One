@@ -24,6 +24,7 @@ import (
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
+	"noone/internal/javacontainer"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -85,6 +86,9 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("net_http_repeater", func(t *testing.T) {
 		assertJavaMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, ctr.contextPath, target.expectedPluginVariants[assets.PluginIDHttpRepeater])
+	})
+	t.Run("java_container", func(t *testing.T) {
+		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
@@ -993,6 +997,46 @@ func assertJavaMatrixHTTPRepeaterAllActions(
 	}
 }
 
+func assertJavaMatrixContainerComponents(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	snap, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer: %v", err)
+	}
+	if snap.ContainerType != "tomcat" {
+		t.Fatalf("ContainerType = %q, want tomcat", snap.ContainerType)
+	}
+	if len(snap.Contexts) == 0 || snap.Summary.ServletCount == 0 || snap.Summary.ValveCount == 0 {
+		t.Fatalf("expected non-empty tomcat contexts/servlets/valves, got summary=%+v contexts=%+v", snap.Summary, snap.Contexts)
+	}
+	var basicValve *javacontainer.ComponentEntry
+	for i := range snap.Components {
+		if snap.Components[i].Type == "valve" && snap.Components[i].IsBasic {
+			basicValve = &snap.Components[i]
+			break
+		}
+	}
+	if basicValve == nil {
+		t.Fatalf("expected at least one protected basic valve in Tomcat pipeline")
+	}
+	_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+		Type:        "valve",
+		ContextPath: basicValve.ContextPath,
+		Scope:       basicValve.Scope,
+		ClassName:   basicValve.ClassName,
+	})
+	var jce *javacontainer.Error
+	if !errors.As(err, &jce) || jce.Code != "cannot_remove_basic_valve" {
+		t.Fatalf("expected cannot_remove_basic_valve removing %s, got %v", basicValve.ClassName, err)
+	}
+}
+
 func assertJavaMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1019,6 +1063,7 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
+		assets.PluginIDJavaContainer,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
@@ -98,22 +98,9 @@ async function createSiteViaWizard(
   await createBtn.first().click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await page.getByTestId('create-site-name').fill(name);
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-
-  const previewPromise = page.waitForResponse(
-    (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
-  );
-  await page.getByTestId('builtin-generate-btn').click();
-  expect((await previewPromise).ok()).toBeTruthy();
-
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
   if (endpoint) {
     await page.getByTestId('create-site-endpoint').fill(endpoint);
   }
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
 
   const createRespPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
@@ -359,14 +346,9 @@ test('Site connection failure from site window and edit modal syncs table status
   const targetPort = await getFreePort();
   const endpoint = `http://127.0.0.1:${targetPort}/noone`;
 
-  // Create a real Node.js site via wizard and extract its generated middleware script.
-  const createBtn = page.getByTestId('open-create-site-btn').or(page.getByTestId('onboarding-create-site-btn'));
-  await createBtn.first().click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await page.getByTestId('wizard-runtime-card-nodejs').click();
-  await page.getByTestId('create-site-name').fill('Sync Target Node');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+  // Create a real Node.js middleware via Generator and pair it in CreateSiteModal.
+  await openGenerator(page);
+  await selectWizardRuntime(page, 'nodejs');
 
   const previewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -415,11 +397,10 @@ test('Site connection failure from site window and edit modal syncs table status
   try {
     await startTarget();
 
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('Sync Target Node');
     await page.getByTestId('create-site-endpoint').fill(endpoint);
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
 
     const createRespPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'

@@ -1,0 +1,154 @@
+package javacontainer
+
+import (
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"testing"
+)
+
+func TestAnalyzeAndSummarizeDetectsAnomalies(t *testing.T) {
+	raw := &SnapshotResponse{
+		ContainerType: "tomcat",
+		ServerInfo:    "Apache Tomcat/10.1.34",
+		Contexts:      []ContextInfo{{Path: "/", State: "STARTED"}},
+		Components: []ComponentEntry{
+			{
+				ID:          "filter:/:WsFilter",
+				Type:        "filter",
+				ContextPath: "/",
+				Scope:       "context",
+				Name:        "WsFilter",
+				ClassName:   "org.apache.tomcat.websocket.server.WsFilter",
+				Order:       0,
+				URLPatterns: []string{"/*"},
+				Declared:    true,
+				ClassLoader: "java.net.URLClassLoader",
+				CodeSource:  "file:/usr/local/tomcat/lib/tomcat-websocket.jar",
+				ClassOnDisk: true,
+			},
+			{
+				ID:            "filter:/:memFilter",
+				Type:          "filter",
+				ContextPath:   "/",
+				Scope:         "context",
+				Name:          "memFilter",
+				ClassName:     "com.probe.MemFilter",
+				InstanceClass: "com.probe.MemFilter",
+				Order:         1,
+				URLPatterns:   []string{"/*"},
+				Declared:      false,
+				ClassLoader:   "com.sun.org.apache.xalan.internal.xsltc.trax.TemplatesImpl$TransletClassLoader",
+				CodeSource:    "",
+				ClassOnDisk:   false,
+			},
+			{
+				ID:          "listener:/:event:0:com.probe.DynListener",
+				Type:        "listener",
+				ContextPath: "/",
+				Scope:       "context",
+				Name:        "DynListener",
+				ClassName:   "com.probe.DynListener",
+				Order:       0,
+				Declared:    false,
+				ClassLoader: "org.apache.catalina.loader.ParallelWebappClassLoader",
+				CodeSource:  "file:/app/WEB-INF/classes/",
+				ClassOnDisk: true,
+			},
+			{
+				ID:          "servlet:/:unloaded",
+				Type:        "servlet",
+				ContextPath: "/",
+				Scope:       "context",
+				Name:        "unloaded",
+				ClassName:   "com.example.UnloadedServlet",
+				Order:       0,
+				Declared:    true,
+				ClassLoader: "",
+				CodeSource:  "",
+				ClassOnDisk: true,
+			},
+		},
+	}
+
+	got := AnalyzeAndSummarize(raw)
+	if got.Summary.TotalCount != 4 || got.Summary.FilterCount != 2 || got.Summary.ListenerCount != 1 || got.Summary.ServletCount != 1 {
+		t.Fatalf("unexpected summary counts: %+v", got.Summary)
+	}
+	if got.Summary.SuspiciousCount != 2 {
+		t.Fatalf("suspicious_count = %d, want 2", got.Summary.SuspiciousCount)
+	}
+
+	byID := map[string]ComponentEntry{}
+	for _, c := range got.Components {
+		byID[c.ID] = c
+	}
+
+	if byID["filter:/:WsFilter"].Suspicious {
+		t.Errorf("standard WsFilter should not be flagged suspicious: %+v", byID["filter:/:WsFilter"].AnomalyReasons)
+	}
+	if byID["servlet:/:unloaded"].Suspicious {
+		t.Errorf("unloaded declarative servlet should not be flagged suspicious: %+v", byID["servlet:/:unloaded"].AnomalyReasons)
+	}
+	memReasons := byID["filter:/:memFilter"].AnomalyReasons
+	if len(memReasons) < 4 {
+		t.Errorf("expected >=4 anomaly reasons on memFilter, got %v", memReasons)
+	}
+	dynReasons := byID["listener:/:event:0:com.probe.DynListener"].AnomalyReasons
+	if len(dynReasons) != 1 || dynReasons[0] != "undeclared_runtime_listener" {
+		t.Errorf("expected undeclared_runtime_listener on DynListener, got %v", dynReasons)
+	}
+}
+
+func TestDecodeResponseDataGzipAndErrors(t *testing.T) {
+	jsonBody := `{"container_type":"tomcat","server_info":"Apache Tomcat/10.1","contexts":[{"path":"/"}],"components":[{"id":"valve:context:/:0:StandardContextValve","type":"valve","context_path":"/","scope":"context","name":"StandardContextValve","class_name":"org.apache.catalina.core.StandardContextValve","is_basic":true,"class_on_disk":true,"code_source":"file:/catalina.jar"}]}`
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write([]byte(jsonBody)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := DecodeResponseData(map[string]any{
+		"ok":      "1",
+		"ct":      "tomcat",
+		"si":      "Apache Tomcat/10.1",
+		"z":       "g",
+		"removed": "1",
+		"d":       buf.Bytes(),
+	}, 42)
+	if err != nil {
+		t.Fatalf("DecodeResponseData gzip: %v", err)
+	}
+	if !resp.Removed || resp.DurationMS != 42 || resp.Summary.ValveCount != 1 || !resp.Components[0].IsBasic {
+		t.Fatalf("unexpected decoded response: %+v", resp)
+	}
+
+	_, err = DecodeResponseData(map[string]any{
+		"ok":            "0",
+		"error_code":    "cannot_remove_basic_valve",
+		"error_message": "protected",
+	}, 1)
+	var jerr *Error
+	if !errors.As(err, &jerr) || jerr.Code != "cannot_remove_basic_valve" {
+		t.Fatalf("expected cannot_remove_basic_valve, got %v", err)
+	}
+}
+
+func TestValidateRemoveRequest(t *testing.T) {
+	if _, err := ValidateRemoveRequest(RemoveRequest{Type: "bean", Name: "x"}); err == nil {
+		t.Fatal("expected invalid_type error")
+	}
+	if _, err := ValidateRemoveRequest(RemoveRequest{Type: "filter", ContextPath: "/"}); err == nil {
+		t.Fatal("expected invalid_input error for missing filter name")
+	}
+	norm, err := ValidateRemoveRequest(RemoveRequest{Type: "valve", ContextPath: "app/", Scope: "HOST", ClassName: "org.example.MyValve"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if norm.ContextPath != "/app" || norm.Scope != "host" {
+		t.Fatalf("unexpected normalized request: %+v", norm)
+	}
+}

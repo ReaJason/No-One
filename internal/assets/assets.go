@@ -120,6 +120,15 @@ func HTTPRepeaterPluginArtifact(runtime string) (payload []byte, entry string, e
 	return res.Payload, res.Spec.Entry, nil
 }
 
+// JavaContainerPluginArtifact returns the baseline universal java.container v1.0.0 plugin bytes and optional entry class.
+func JavaContainerPluginArtifact(runtime string) (payload []byte, entry string, err error) {
+	res, err := ResolveBaselinePluginArtifact(PluginIDJavaContainer, runtime)
+	if err != nil {
+		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
+	}
+	return res.Payload, res.Spec.Entry, nil
+}
+
 type StreamExtensionBundle struct {
 	MuxPayload    []byte
 	MuxClass      string

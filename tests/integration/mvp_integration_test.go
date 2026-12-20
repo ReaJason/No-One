@@ -83,10 +83,24 @@ func deployScriptToLab(t *testing.T, root string, gen *scriptgen.GeneratedScript
 			t.Fatalf("write dotnet middleware cs: %v", err)
 		}
 		tmpOut := t.TempDir()
-		proj := filepath.Join(root, "lab", "hosts", "dotnet-middleware", "NoOneMiddleware.csproj")
-		cmd := exec.Command("dotnet", "build", proj, "-c", "Release",
-			"-p:MiddlewareSource="+csPath,
-			"-o", tmpOut, "--nologo", "-v", "quiet")
+		var cmd *exec.Cmd
+		if _, err := exec.LookPath("dotnet"); err == nil {
+			proj := filepath.Join(root, "lab", "hosts", "dotnet-middleware", "NoOneMiddleware.csproj")
+			cmd = exec.Command("dotnet", "build", proj, "-c", "Release",
+				"-p:MiddlewareSource="+csPath,
+				"-o", tmpOut, "--nologo", "-v", "quiet")
+		} else {
+			cmd = exec.Command("docker", "run", "--rm",
+				"-v", "noone-dotnet-nuget-cache:/root/.nuget/packages",
+				"-v", root+":/repo",
+				"-v", csPath+":/tmp/NoOneMiddleware.cs:ro",
+				"-v", tmpOut+":/out",
+				"-w", "/repo",
+				"mcr.microsoft.com/dotnet/sdk:8.0-alpine",
+				"dotnet", "build", "/repo/lab/hosts/dotnet-middleware/NoOneMiddleware.csproj",
+				"-c", "Release", "-p:MiddlewareSource=/tmp/NoOneMiddleware.cs",
+				"-o", "/out", "--nologo", "-v", "quiet")
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compile generated NoOneMiddleware.cs failed: %v\n%s", err, string(out))
 		}

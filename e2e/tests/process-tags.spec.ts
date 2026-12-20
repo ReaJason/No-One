@@ -11,7 +11,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => {
   let server: HeadlessServerHandle;
@@ -91,14 +91,10 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
       await expect(page.getByTestId('settings-pane-process_tags')).toContainText(label);
     }
 
-    // 2. Spin up a real local Node.js site and inspect ProcNetView end-to-end
+    // 2. Spin up a real local Node.js site via Generator + CreateSiteModal and inspect ProcNetView end-to-end
     await page.goto(server.baseURL);
-    await expect(page.getByTestId('open-create-site-btn')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId('open-create-site-btn').click();
-    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await openGenerator(page);
     await selectWizardRuntime(page, 'nodejs');
-    await page.getByTestId('create-site-name').fill('ProcTags Live Node');
-    await wizardNext(page);
 
     const previewPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -129,12 +125,13 @@ http.createServer((req, res) => mw(req, res, () => {
     await waitForHTTPReady(nodeEndpoint);
     const targetPid = nodeProc.pid!;
 
-    await wizardNext(page);
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('ProcTags Live Node');
     await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 
-    await wizardNext(page);
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );

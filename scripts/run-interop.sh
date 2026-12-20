@@ -71,7 +71,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/FsManagerPlugin.class internal/assets/dist/plugins/CmdExecPlugin.class \
     internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map.bin" \
     internal/assets/dist/plugins/PortScanPlugin.class internal/assets/dist/plugins/ProcNetPlugin.class \
-    internal/assets/dist/plugins/HttpRepeaterPlugin.class
+    internal/assets/dist/plugins/HttpRepeaterPlugin.class \
+    internal/assets/dist/plugins/JavaContainerPlugin.class
   java_os_suffix="unix"
   if [[ "$(uname -s)" == "Linux" ]]; then
     java_os_suffix="linux"
@@ -81,7 +82,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/FsManagerPlugin_j8_unix.class internal/assets/dist/plugins/CmdExecPlugin_j8_unix.class \
     internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j8.bin" \
     internal/assets/dist/plugins/PortScanPlugin.class "internal/assets/dist/plugins/ProcNetPlugin_j8_${java_os_suffix}.class" \
-    internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class
+    internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class \
+    internal/assets/dist/plugins/JavaContainerPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
@@ -95,7 +97,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
       internal/assets/dist/plugins/FsManagerPlugin_j8_unix.class internal/assets/dist/plugins/CmdExecPlugin_j11_unix.class \
       internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j11.bin" \
       internal/assets/dist/plugins/PortScanPlugin.class "internal/assets/dist/plugins/ProcNetPlugin_j11_${java_os_suffix}.class" \
-      internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class
+      internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class \
+    internal/assets/dist/plugins/JavaContainerPlugin.class
   fi
 else
   echo 'JDK 8 unavailable; skipped Java harness execution.' >&2
