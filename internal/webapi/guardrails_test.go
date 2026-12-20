@@ -247,6 +247,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/activity/export":                                   {http.MethodGet, "/api/activity/export?format=xml", "", "", http.StatusBadRequest, "invalid_input"},
 		"POST /api/windows/site/{id}":                                {http.MethodPost, "/api/windows/site/missing-site", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/theme":                                            {http.MethodPost, "/api/theme", `{"mode":"neon"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/opsec":                                             {http.MethodPut, "/api/opsec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/text-size":                                        {http.MethodPost, "/api/text-size", `{"size":999}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/desktop/save-file":                                {http.MethodPost, "/api/desktop/save-file", `{"filename":"../escape.jsp","content":"x"}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/groups":                                           {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -346,6 +347,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 	// Parameterless read-only/idempotent endpoints without error-triggering input parameters.
 	exemptFromErrorProbe := map[string]bool{
 		"GET /api/workspace":               true,
+		"GET /api/opsec":                   true,
 		"GET /api/windows":                 true,
 		"POST /api/windows/main":           true,
 		"GET /api/groups":                  true,

@@ -80,6 +80,7 @@ import { useSitePrivilege } from '@/hooks/useSitePrivilege';
 import { useOnTabActiveChange, useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import { OPSEC_STATUS_CHANGED_EVENT } from '@/lib/opsec';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
 import type {
@@ -379,6 +380,28 @@ export const TerminalView: React.FC<Props> = ({
   const [history, setHistory] = useState<string[]>(() => session?.history || []);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [opsecEnabled, setOpsecEnabled] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getOpsecStatus()
+      .then((status) => {
+        if (active) setOpsecEnabled(status.enabled);
+      })
+      .catch(() => {
+        // Default to enabled when the setting cannot be read.
+      });
+    const onStatusChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') setOpsecEnabled(detail.enabled);
+    };
+    window.addEventListener(OPSEC_STATUS_CHANGED_EVENT, onStatusChanged);
+    return () => {
+      active = false;
+      window.removeEventListener(OPSEC_STATUS_CHANGED_EVENT, onStatusChanged);
+    };
+  }, []);
 
   const entryIdRef = useRef(session?.nextEntryId || 1);
   const execAbortRef = useRef<AbortController | null>(null);
@@ -1601,6 +1624,24 @@ export const TerminalView: React.FC<Props> = ({
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {liveAnnouncement}
       </div>
+
+      {opsecEnabled && !offlineCachedMode && (
+        <div
+          role="alert"
+          data-testid="terminal-opsec-warning"
+          className="flex shrink-0 items-start gap-2 rounded-md border border-status-warn/60 bg-status-warn/10 px-3 py-2 text-xs text-foreground"
+        >
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={2}
+            className="mt-0 size-4 shrink-0 text-status-warn"
+          />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="font-semibold">{t('opsec.terminal_banner_title')}</span>
+            <span className="text-muted-foreground">{t('opsec.terminal_banner_desc')}</span>
+          </div>
+        </div>
+      )}
 
       {/* Distilled Top Control Strip */}
       <div

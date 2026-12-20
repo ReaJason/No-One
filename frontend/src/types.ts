@@ -1270,6 +1270,11 @@ export interface JavaContainerContextInfo {
   doc_base?: string;
   state?: string;
   display_name?: string;
+  init_params?: Record<string, string>;
+  attributes?: Record<string, string>;
+  welcome_files?: string[];
+  effective_major_version?: number;
+  effective_minor_version?: number;
 }
 
 export interface JavaContainerComponent {
@@ -1295,6 +1300,9 @@ export interface JavaContainerComponent {
   code_source?: string;
   class_on_disk: boolean;
   active_endpoint?: boolean;
+  class_sha256?: string;
+  class_size?: number;
+  class_major_version?: number;
   suspicious: boolean;
   anomaly_reasons?: string[];
 }
@@ -1547,4 +1555,17 @@ export interface ImportSiteShareResponse {
   updated: Site[];
   skipped: Site[];
   items: ImportedSiteShareItem[];
+}
+
+export interface OpsecOperation {
+  id: string;
+  title: string;
+  warning: string;
+  no_opsec: boolean;
+}
+
+export interface OpsecStatus {
+  enabled: boolean;
+  policy_version: number;
+  operations: OpsecOperation[];
 }

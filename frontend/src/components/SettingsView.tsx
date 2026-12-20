@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Alert02Icon,
   ArrowDataTransferHorizontalIcon,
   ArrowUpRight01Icon,
   ComputerIcon,
@@ -21,6 +22,7 @@ import {
 import { cn } from 'cn';
 
 import type { SessionSource } from '@/api';
+import { OpsecSettingsPane } from '@/components/settings/OpsecSettingsPane';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
 import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
 import { RiskPortPresetsSettings } from '@/components/settings/RiskPortPresetsSettings';
@@ -653,6 +655,7 @@ export const SettingsView: React.FC<Props> = ({
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof PaintBoardIcon }> = [
     { id: 'appearance', label: t('settings.tab_appearance'), icon: PaintBoardIcon },
+    { id: 'opsec', label: t('settings.tab_opsec'), icon: Alert02Icon },
     {
       id: 'transfers',
       label: t('settings.tab_transfers'),
@@ -1286,6 +1289,8 @@ export const SettingsView: React.FC<Props> = ({
             </div>
           </section>
         )}
+
+        {activeTab === 'opsec' && <OpsecSettingsPane />}
 
         {activeTab === 'proxy_presets' && <ProxyPresetsPane />}
 

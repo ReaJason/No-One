@@ -12,6 +12,7 @@ import {
 } from './lib/errors.ts';
 import { getRemoteBaseName } from './components/file-manager/pathUtils.ts';
 import { getCurrentLocale, type LocaleMode } from './lib/locale.ts';
+import { notifyOpsecResponse } from './lib/opsec.ts';
 import { saveBlobWithPicker, type SaveFileResult } from './lib/saveFile.ts';
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
@@ -65,6 +66,7 @@ import type {
   MCPSitePermission,
   MCPStatus,
   OpenWindowResult,
+  OpsecStatus,
   ParseSiteShareLinksResponse,
   PluginExecResponse,
   PluginLoadResponse,
@@ -239,6 +241,7 @@ async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Hea
   const res = await fetch(url, {
     headers: token ? { 'X-NoOne-Token': token } : undefined,
   });
+  notifyOpsecResponse(res);
   if (!res.ok) {
     let data: any = {};
     try {
@@ -290,6 +293,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers,
   });
+  notifyOpsecResponse(res);
   const text = await res.text();
   let data: any = {};
   let jsonParseFailed = false;
@@ -315,6 +319,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getOpsecStatus: () => req<OpsecStatus>('/api/opsec'),
+  setOpsecEnabled: (enabled: boolean) =>
+    req<OpsecStatus>('/api/opsec', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
   listTrafficProfiles: () => req<{ traffic_profiles: TrafficProfile[] }>('/api/traffic-profiles'),
   createTrafficProfile: (trafficProfile: TrafficProfile) =>
     req<{ traffic_profile: TrafficProfile }>('/api/traffic-profiles', {

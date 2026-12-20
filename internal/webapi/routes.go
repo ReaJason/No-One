@@ -63,6 +63,8 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodGet, Path: "/api/windows", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListWindows},
 		{Method: http.MethodPost, Path: "/api/windows/main", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleFocusMainWindow},
 		{Method: http.MethodPost, Path: "/api/windows/site/{id}", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleOpenSiteWindow},
+		{Method: http.MethodGet, Path: "/api/opsec", Category: "opsec", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetOpsec},
+		{Method: http.MethodPut, Path: "/api/opsec", Category: "opsec", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSetOpsec},
 		{Method: http.MethodPost, Path: "/api/theme", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSetTheme},
 		{Method: http.MethodPost, Path: "/api/text-size", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSetTextSize},
 		{Method: http.MethodPost, Path: "/api/desktop/save-file", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSaveDesktopFile},
