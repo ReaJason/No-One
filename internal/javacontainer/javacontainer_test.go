@@ -151,4 +151,96 @@ func TestValidateRemoveRequest(t *testing.T) {
 	if norm.ContextPath != "/app" || norm.Scope != "host" {
 		t.Fatalf("unexpected normalized request: %+v", norm)
 	}
+	for _, extType := range []string{
+		"customizer", "websocket", "interceptor", "controller",
+		"webflux_filter", "webflux_handler_method", "webflux_handler_function",
+		"netty_handler", "agent",
+	} {
+		if _, err := ValidateRemoveRequest(RemoveRequest{Type: extType, ContextPath: "/", ClassName: "com.probe.TestShell"}); err != nil {
+			t.Fatalf("ValidateRemoveRequest(%s): %v", extType, err)
+		}
+	}
+}
+
+func TestMergeSnapshotsMultiLayerComposition(t *testing.T) {
+	primary := &SnapshotResponse{
+		ContainerType: "tomcat",
+		ServerInfo:    "Apache Tomcat/10.1.34",
+		DurationMS:    12,
+		Contexts:      []ContextInfo{{Path: "/", DocBase: "/app", State: "STARTED", DisplayName: "root"}},
+		Components: []ComponentEntry{
+			{
+				Type:        "servlet",
+				ContextPath: "/",
+				Scope:       "context",
+				Name:        "spring",
+				ClassName:   "org.springframework.web.servlet.DispatcherServlet",
+				ClassOnDisk: true,
+				CodeSource:  "file:/lib/spring-webmvc.jar",
+			},
+		},
+	}
+	springLayer := &SnapshotResponse{
+		ContainerType: "spring_mvc",
+		ServerInfo:    "Spring WebMVC/6.1.14",
+		DurationMS:    5,
+		Contexts:      []ContextInfo{{Path: "/", State: "ACTIVE"}},
+		Components: []ComponentEntry{
+			{
+				Type:           "interceptor",
+				ContextPath:    "/",
+				Scope:          "application",
+				Name:           "requestMappingHandlerMapping#0",
+				ClassName:      "com.probe.MemInterceptor",
+				InstanceClass:  "com.probe.MemInterceptor",
+				URLPatterns:    []string{"/**"},
+				ClassLoader:    "com.noone.AdapterLoader",
+				ClassOnDisk:    false,
+				ActiveEndpoint: true,
+			},
+			{
+				Type:        "controller",
+				ContextPath: "/",
+				Scope:       "application",
+				Name:        "BusinessController#noone",
+				ClassName:   "SpringMvcFixture$BusinessController",
+				URLPatterns: []string{"/noone"},
+				ClassLoader: "jdk.internal.loader.ClassLoaders$AppClassLoader",
+				CodeSource:  "file:/app/",
+				ClassOnDisk: true,
+			},
+		},
+	}
+	agentLayer := &SnapshotResponse{
+		ContainerType: "agent",
+		ServerInfo:    "JVM 17",
+		DurationMS:    3,
+		Components: []ComponentEntry{
+			{
+				Type:        "agent",
+				ContextPath: "/",
+				Scope:       "jvm",
+				Name:        "HookShell",
+				ClassName:   "com.probe.HookShell",
+				InitParams:  map[string]string{"hook_target": "org.apache.catalina.core.ApplicationFilterChain#doFilter"},
+				ClassOnDisk: false,
+			},
+		},
+	}
+
+	merged := MergeSnapshots(primary, springLayer, agentLayer)
+	if merged.ContainerType != "tomcat" || merged.ServerInfo != "Apache Tomcat/10.1.34" {
+		t.Fatalf("merged header = (%q, %q), want tomcat", merged.ContainerType, merged.ServerInfo)
+	}
+	if merged.Summary.ContextCount != 1 || merged.Contexts[0].DocBase != "/app" {
+		t.Fatalf("merged contexts = %+v", merged.Contexts)
+	}
+	if merged.Summary.TotalCount != 4 ||
+		merged.Summary.ServletCount != 1 ||
+		merged.Summary.InterceptorCount != 1 ||
+		merged.Summary.ControllerCount != 1 ||
+		merged.Summary.AgentCount != 1 ||
+		merged.Summary.SuspiciousCount != 2 {
+		t.Fatalf("unexpected merged summary: %+v", merged.Summary)
+	}
 }

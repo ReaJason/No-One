@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ var (
 		assets.PluginIDPortScan:      "java5-universal",
 		assets.PluginIDProcNet:       "java5-universal",
 		assets.PluginIDHttpRepeater:  "java5-universal",
-		assets.PluginIDJavaContainer: "java5-universal",
+		assets.PluginIDJavaContainer: "java5-tomcat",
 	}
 	java8LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:   "java5-universal",
@@ -34,7 +35,7 @@ var (
 		assets.PluginIDPortScan:      "java5-universal",
 		assets.PluginIDProcNet:       "java8-linux",
 		assets.PluginIDHttpRepeater:  "java8-universal",
-		assets.PluginIDJavaContainer: "java5-universal",
+		assets.PluginIDJavaContainer: "java5-tomcat",
 	}
 	java11LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:   "java5-universal",
@@ -43,9 +44,15 @@ var (
 		assets.PluginIDPortScan:      "java5-universal",
 		assets.PluginIDProcNet:       "java11-linux",
 		assets.PluginIDHttpRepeater:  "java8-universal",
-		assets.PluginIDJavaContainer: "java5-universal",
+		assets.PluginIDJavaContainer: "java5-tomcat",
 	}
 )
+
+func withJavaContainerVariant(base map[string]string, containerVariant string) map[string]string {
+	cloned := maps.Clone(base)
+	cloned[assets.PluginIDJavaContainer] = containerVariant
+	return cloned
+}
 
 // reajason/tomcat:5-jdk6 and reajason/tomcat:6-jdk6 are linux/amd64-only images.
 // Representative targets per Java plugin variant tier (5.5/JDK6 -> java5-universal,

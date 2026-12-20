@@ -78,7 +78,28 @@ compile_java_single "$javac8" "1.5" "plugins/cmd_exec/java/CmdExecPlugin.java" "
 compile_java_single "$javac8" "1.5" "plugins/port_scan/java/PortScanPlugin.java" "$dist_dir/plugins/PortScanPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/proc_net/java/ProcNetPlugin.java" "$dist_dir/plugins/ProcNetPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/http_repeater/java/HttpRepeaterPlugin.java" "$dist_dir/plugins/HttpRepeaterPlugin.class"
-compile_java_single "$javac8" "1.5" "plugins/java_container/java/JavaContainerPlugin.java" "$dist_dir/plugins/JavaContainerPlugin.class"
+for jc_cls in \
+  JavaContainerProbePlugin \
+  TomcatContainerPlugin \
+  GlassFishContainerPlugin \
+  InforSuiteContainerPlugin \
+  TongWebContainerPlugin \
+  BesContainerPlugin \
+  JettyContainerPlugin \
+  Jetty5ContainerPlugin \
+  UndertowContainerPlugin \
+  WebLogicContainerPlugin \
+  WebSphereContainerPlugin \
+  ResinContainerPlugin \
+  Resin2ContainerPlugin \
+  ApusicContainerPlugin \
+  SpringMvcContainerPlugin \
+  SpringWebFluxContainerPlugin \
+  NettyContainerPlugin \
+  JavaAgentContainerPlugin
+do
+  compile_java_single "$javac8" "1.5" "plugins/java_container/java/${jc_cls}.java" "$dist_dir/plugins/${jc_cls}.class"
+done
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
@@ -254,6 +275,9 @@ check_asset_size "$dist_dir/priv/PrivCorePlugin_net8_win.dll" 131072
 check_asset_size "$dist_dir/priv/PrivChainEfs.dll" 49152
 check_asset_size "$dist_dir/priv/PrivChainPrint.dll" 49152
 check_asset_size "$dist_dir/priv/PrivChainAppx.dll" 49152
+for jc_bin in "$dist_dir"/plugins/*Container*Plugin.class; do
+  check_asset_size "$jc_bin" 28672
+done
 
 # 3. Stage script connectors & all PHP / Node.js / Classic ASP plugin variants into internal/assets/dist/
 cp connectors/dotnet/NoOneConnector.ashx "$dist_dir/NoOneConnector.ashx"

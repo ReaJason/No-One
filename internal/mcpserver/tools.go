@@ -920,11 +920,11 @@ type listJavaComponentsArgs struct {
 
 type removeJavaComponentArgs struct {
 	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:manage authorization)"`
-	Type        string `json:"type" jsonschema:"Component type: servlet, filter, listener, or valve"`
-	ContextPath string `json:"context_path" jsonschema:"Context path (e.g. '/' or '/app') or host/engine name for valves"`
-	Scope       string `json:"scope,omitempty" jsonschema:"Optional valve pipeline scope: context, host, or engine"`
+	Type        string `json:"type" jsonschema:"Component type: servlet, filter, listener, valve, customizer, websocket, interceptor, controller, webflux_filter, webflux_handler_method, webflux_handler_function, netty_handler, or agent"`
+	ContextPath string `json:"context_path" jsonschema:"Context path (e.g. '/' or '/app')"`
+	Scope       string `json:"scope,omitempty" jsonschema:"Optional pipeline scope: context, host, engine, connector, pipeline, application, or jvm"`
 	Name        string `json:"name,omitempty" jsonschema:"Component name (required for servlet and filter)"`
-	ClassName   string `json:"class_name,omitempty" jsonschema:"Fully qualified component class name (recommended for listener and valve)"`
+	ClassName   string `json:"class_name,omitempty" jsonschema:"Fully qualified component class name"`
 	Force       bool   `json:"force,omitempty" jsonschema:"Force removal even when the component is serving the active NoOne session (warning: disconnects the endpoint)"`
 }
 
@@ -932,7 +932,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
 			"list_java_components",
-			"List active Servlets, Filters, Listeners, and Valves in a Java web container (java.container plugin; denied by default unless container:read is authorized for this site in NoOne Desktop).",
+			"List active Java web container and framework components (Servlets, Filters, Listeners, Valves, Jetty Customizers, WebSockets, Spring MVC Interceptors/Controllers, Spring WebFlux WebFilters/Handlers, Netty Handlers, and JVM Agents) via the split java.container plugin (requires container:read authorization).",
 			"java_container",
 			app.ScopeJavaContainerRead,
 			[]string{"java.container.list", "mcp.list_java_components"},
@@ -957,7 +957,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 		),
 		newToolSpec(
 			"remove_java_component",
-			"Unregister and remove a live Servlet, Filter, Listener, or non-basic Valve from a Java web container (java.container plugin; denied by default unless container:manage is authorized for this site in NoOne Desktop).",
+			"Unregister and remove a live Java container or framework component (Servlet, Filter, Listener, non-basic Valve, Jetty Customizer, WebSocket, Spring MVC Interceptor/Controller, Spring WebFlux WebFilter/Handler, Netty Handler, or Instrumentation Agent) via the split java.container plugin (requires container:manage authorization).",
 			"java_container",
 			app.ScopeJavaContainerWrite,
 			[]string{"java.container.remove", "mcp.remove_java_component"},

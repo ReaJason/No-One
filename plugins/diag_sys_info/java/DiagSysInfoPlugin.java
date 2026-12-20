@@ -105,6 +105,7 @@ public final class DiagSysInfoPlugin {
                 || hasClass("reactor.ipc.netty.http.server.HttpServer");
         boolean hasSpring = hasClass("org.springframework.web.servlet.DispatcherServlet");
         boolean hasDubbo = hasClass("org.apache.dubbo.rpc.Filter") || hasClass("com.alibaba.dubbo.rpc.Filter");
+        boolean hasNetty = hasClass("io.netty.channel.ChannelPipeline");
         boolean hasWs = hasClass("jakarta.websocket.Session") || hasClass("javax.websocket.Session");
         String framework = hasWebFlux ? "spring-webflux" : (hasSpring ? "spring-mvc" : (hasDubbo ? "dubbo" : (hasJakarta || hasJavax ? "servlet" : "standalone")));
         if (hasWebFlux && hasSpring) {
@@ -154,8 +155,11 @@ public final class DiagSysInfoPlugin {
                 }
             }
             kv(sb, "servlet_api", hasJakarta ? "jakarta.servlet" : (hasJavax ? "javax.servlet" : "none"), true);
+            String contVar = detectContainerVariant(hasWebFlux, hasNetty);
+            if (contVar != null) kv(sb, "container_variant", contVar, true);
             sb.append(",\"dubbo_detected\":").append(hasDubbo);
             sb.append(",\"webflux_detected\":").append(hasWebFlux);
+            sb.append(",\"netty_detected\":").append(hasNetty);
             List<String> jargs = rtBean.getInputArguments();
             if (jargs != null && !jargs.isEmpty()) { sb.append(",\"input_args\":"); jarr(sb, jargs); }
             sb.append("}}");
@@ -488,16 +492,68 @@ public final class DiagSysInfoPlugin {
     }
 
     private static String detectContainer() {
-        if (prop("catalina.base", "").length() > 0 || hasClass("org.apache.catalina.startup.Tomcat")) return "Apache Tomcat";
-        if (prop("jetty.home", "").length() > 0 || hasClass("org.eclipse.jetty.server.Server")) return "Eclipse Jetty";
-        if (prop("weblogic.Name", "").length() > 0 || hasClass("weblogic.Server")) return "WebLogic";
+        if (prop("inforsuite.home", "").length() > 0 || prop("com.cvicse.inforsuite.aas.instanceRoot", "").length() > 0
+                || hasClass("com.cvicse.inforsuite.enterprise.web.WebModule") || hasClass("com.cvicse.loong.enterprise.web.WebModule")
+                || hasField("org.apache.catalina.core.StandardContext", "iasFilterMaps")) return "InforSuite";
+        if (prop("com.sun.aas.instanceRoot", "").length() > 0 || hasClass("com.sun.enterprise.web.WebModule")) return "GlassFish";
+        if (prop("tongweb.root", "").length() > 0 || prop("tongweb.base", "").length() > 0 || prop("tongweb.home", "").length() > 0
+                || hasClass("com.tongweb.catalina.core.StandardContext") || hasClass("com.tongweb.web.thor.core.ThorStandardContext")
+                || hasClass("com.tongweb.server.core.StandardContext") || hasClass("com.tongweb.server.Server")) return "TongWeb";
+        if (prop("bes.home", "").length() > 0 || prop("com.bes.instanceRoot", "").length() > 0 || prop("com.bes.installRoot", "").length() > 0
+                || hasClass("com.bes.enterprise.webtier.core.StandardContext")) return "BES";
+        if (prop("apusic.home", "").length() > 0 || prop("com.apusic.domain.home", "").length() > 0
+                || hasClass("com.apusic.web.container.WebContainer")) return "Apusic";
+        if (prop("weblogic.Name", "").length() > 0 || hasClass("weblogic.Server") || hasClass("weblogic.servlet.internal.WebAppServletContext")) return "WebLogic";
         if (prop("wlp.install.dir", "").length() > 0) return "Open Liberty";
-        if (prop("was.install.root", "").length() > 0 || hasClass("com.ibm.ws.runtime.component.ApplicationMgr")) return "WebSphere";
-        if (prop("resin.home", "").length() > 0 || hasClass("com.caucho.server.resin.Resin")) return "Resin";
-        if (hasClass("io.undertow.Undertow")) return "Undertow";
+        if (prop("was.install.root", "").length() > 0 || hasClass("com.ibm.ws.runtime.component.ApplicationMgr") || hasClass("com.ibm.ws.webcontainer.webapp.WebApp")) return "WebSphere";
+        if (prop("resin.home", "").length() > 0 || hasClass("com.caucho.server.resin.Resin") || hasClass("com.caucho.server.webapp.WebApp") || hasClass("com.caucho.server.http.Application")) return "Resin";
+        if (prop("catalina.base", "").length() > 0 || hasClass("org.apache.catalina.startup.Tomcat")) return "Apache Tomcat";
+        if (prop("jetty.home", "").length() > 0 || hasClass("org.eclipse.jetty.server.Server") || hasClass("org.mortbay.jetty.Server") || hasClass("org.mortbay.jetty.servlet.WebApplicationContext")) return "Eclipse Jetty";
+        if (hasClass("io.undertow.Undertow") || hasClass("io.undertow.servlet.handlers.ServletRequestContext")) return "Undertow";
+        if (hasClass("org.apache.catalina.core.StandardContext")) return "Apache Tomcat";
         if (hasClass("reactor.netty.http.server.HttpServer")
                 || hasClass("reactor.ipc.netty.http.server.HttpServer")) return "Reactor Netty";
+        if (hasClass("io.netty.channel.ChannelPipeline")) return "Netty";
         return null;
+    }
+
+    private static String detectContainerVariant(boolean hasWebFlux, boolean hasNetty) {
+        if (prop("inforsuite.home", "").length() > 0 || prop("com.cvicse.inforsuite.aas.instanceRoot", "").length() > 0
+                || hasClass("com.cvicse.inforsuite.enterprise.web.WebModule") || hasClass("com.cvicse.loong.enterprise.web.WebModule")
+                || hasField("org.apache.catalina.core.StandardContext", "iasFilterMaps")) return "inforsuite";
+        if (prop("com.sun.aas.instanceRoot", "").length() > 0 || hasClass("com.sun.enterprise.web.WebModule")) return "glassfish";
+        if (prop("tongweb.root", "").length() > 0 || prop("tongweb.base", "").length() > 0 || prop("tongweb.home", "").length() > 0
+                || hasClass("com.tongweb.catalina.core.StandardContext") || hasClass("com.tongweb.web.thor.core.ThorStandardContext")
+                || hasClass("com.tongweb.server.core.StandardContext") || hasClass("com.tongweb.server.Server")) return "tongweb";
+        if (prop("bes.home", "").length() > 0 || prop("com.bes.instanceRoot", "").length() > 0 || prop("com.bes.installRoot", "").length() > 0
+                || hasClass("com.bes.enterprise.webtier.core.StandardContext")) return "bes";
+        if (prop("apusic.home", "").length() > 0 || prop("com.apusic.domain.home", "").length() > 0
+                || hasClass("com.apusic.web.container.WebContainer")) return "apusic";
+        if (prop("weblogic.Name", "").length() > 0 || hasClass("weblogic.Server") || hasClass("weblogic.servlet.internal.WebAppServletContext")) return "weblogic";
+        if (prop("wlp.install.dir", "").length() > 0 || prop("was.install.root", "").length() > 0 || hasClass("com.ibm.ws.runtime.component.ApplicationMgr") || hasClass("com.ibm.ws.webcontainer.webapp.WebApp")) return "websphere";
+        if (prop("resin.home", "").length() > 0 || hasClass("com.caucho.server.resin.Resin") || hasClass("com.caucho.server.webapp.WebApp") || hasClass("com.caucho.server.http.Application")) {
+            return (!hasClass("com.caucho.server.webapp.WebApp") && hasClass("com.caucho.server.http.Application")) ? "resin2" : "resin";
+        }
+        if (prop("catalina.base", "").length() > 0 || hasClass("org.apache.catalina.startup.Tomcat")) return "tomcat";
+        if (prop("jetty.home", "").length() > 0 || hasClass("org.eclipse.jetty.server.Server") || hasClass("org.mortbay.jetty.Server") || hasClass("org.mortbay.jetty.servlet.WebApplicationContext")) {
+            return (!hasClass("org.eclipse.jetty.server.Server") && !hasClass("org.mortbay.jetty.handler.ContextHandler") && hasClass("org.mortbay.jetty.servlet.WebApplicationContext")) ? "jetty5" : "jetty";
+        }
+        if (hasClass("io.undertow.Undertow") || hasClass("io.undertow.servlet.handlers.ServletRequestContext")) return "undertow";
+        if (hasClass("org.apache.catalina.core.StandardContext")) return "tomcat";
+        if (hasWebFlux) return "spring_webflux";
+        if (hasNetty) return "netty";
+        return null;
+    }
+
+    private static boolean hasField(String clsName, String fldName) {
+        try {
+            Class<?> c = resolveCls(clsName);
+            if (c == null) return false;
+            c.getDeclaredField(fldName);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static String detectHostname(List<String> w) {
@@ -512,8 +568,24 @@ public final class DiagSysInfoPlugin {
     }
 
     private static boolean hasClass(String n) {
-        try { Class.forName(n, false, Thread.currentThread().getContextClassLoader()); return true; }
-        catch (Throwable t) { try { Class.forName(n); return true; } catch (Throwable t2) { return false; } }
+        return resolveCls(n) != null;
+    }
+
+    private static Class<?> resolveCls(String name) {
+        List<ClassLoader> q = new ArrayList<ClassLoader>();
+        ClassLoader tc = Thread.currentThread().getContextClassLoader();
+        if (tc != null) q.add(tc);
+        ClassLoader pl = DiagSysInfoPlugin.class.getClassLoader();
+        if (pl != null && !q.contains(pl)) q.add(pl);
+        for (int i = 0; i < q.size(); i++) {
+            ClassLoader cl = q.get(i);
+            try { return Class.forName(name, false, cl); } catch (Throwable ignored) {}
+            ClassLoader p = cl.getParent();
+            if (p != null && !q.contains(p)) q.add(p);
+            ClassLoader d = cl.getClass().getClassLoader();
+            if (d != null && !q.contains(d)) q.add(d);
+        }
+        try { return Class.forName(name); } catch (Throwable ignored) { return null; }
     }
 
     private static String readSmall(String p, int max) {

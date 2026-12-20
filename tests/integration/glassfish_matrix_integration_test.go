@@ -65,7 +65,7 @@ var glassfishTargets = []javaMatrixTarget{
 	{version: "glassfish-3.1.2.2", image: "reajason/glassfish:3.1.2.2-jdk6", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},
 	{version: "glassfish-4.1.2", image: "reajason/glassfish:4.1.2-quick", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
 	{version: "glassfish-5.0.1", image: "reajason/glassfish:5.0.1", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
-	{version: "glassfish-5.1.0", image: "reajason/glassfish:5.1.0", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
+	{version: "glassfish-5.1.0", image: "reajason/glassfish:5.1.0", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java8LinuxPluginVariants, "java5-glassfish")},
 	{version: "glassfish-6.2.6", image: "reajason/glassfish:6.2.6-jdk11", targetJDK: 11, jakarta: true, javaPrefix: "11.", classMajor: 55, servletAPI: "jakarta.servlet"},
 	{version: "glassfish-7.0.20", image: "reajason/glassfish:7.0.20-jdk17", targetJDK: 17, jakarta: true, javaPrefix: "17.", classMajor: 61, servletAPI: "jakarta.servlet"},
 	{version: "glassfish-7.1.1", image: "reajason/glassfish:7.1.1-jdk21", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},
@@ -74,7 +74,7 @@ var glassfishTargets = []javaMatrixTarget{
 	{version: "payara-5.2022.5", image: "reajason/payara:5.2022.5", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
 	{version: "payara-6.2022.2", image: "reajason/payara:6.2022.2-jdk11", targetJDK: 11, jakarta: true, javaPrefix: "11.", classMajor: 55, servletAPI: "jakarta.servlet"},
 	{version: "payara-6.2023.12", image: "payara/server-web:6.2023.12", platform: "linux/amd64", targetJDK: 11, jakarta: true, javaPrefix: "11.", classMajor: 55, servletAPI: "jakarta.servlet"},
-	{version: "payara-6.2024.12", image: "payara/server-web:6.2024.12-jdk17", targetJDK: 17, jakarta: true, javaPrefix: "17.", classMajor: 61, servletAPI: "jakarta.servlet"},
+	{version: "payara-6.2024.12", image: "payara/server-web:6.2024.12-jdk17", targetJDK: 17, jakarta: true, javaPrefix: "17.", classMajor: 61, servletAPI: "jakarta.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java11LinuxPluginVariants, "java5-glassfish")},
 	{version: "payara-6.2025.11", image: "payara/server-web:6.2025.11-jdk21", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},
 	{version: "payara-7.2026.6", image: "payara/server-web:7.2026.6", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},
 }

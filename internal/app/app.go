@@ -281,9 +281,11 @@ type cachedJavaPluginPayload struct {
 }
 
 type cachedPluginClient struct {
-	keyHash      string
-	ep           string
-	javaPayloads map[string]cachedJavaPluginPayload
+	keyHash             string
+	ep                  string
+	javaPayloads        map[string]cachedJavaPluginPayload
+	probedJavaContainer string
+	probedJavaLayers    []string
 }
 
 func builtinPluginVersion(pluginID string) (string, error) {
@@ -323,24 +325,51 @@ func (s *Service) resolveSiteTargetProfile(ctx context.Context, site *store.Site
 		}
 	}
 
-	var osName, pathSep, version, localCache string
+	var osName, pathSep, version, localCache, javaContainer string
+	var javaLayers []string
 	if caps != nil {
 		osName = caps.Runtime.OS
 		pathSep = caps.Runtime.PathSep
 		version = caps.Runtime.Version
 		localCache = caps.Capabilities.LocalCacheStore
-	}
-
-	// Enrich with latest diagnostic snapshot when handshake OS is generic (e.g. .NET "Unix x.y") or version is missing.
-	if site.ID != "" && ctx.Err() == nil && (needsOSFallback(osName) || version == "") {
-		var err error
-		osName, pathSep, version, err = s.enrichTargetFromLatestSnapshot(ctx, site.ID, osName, pathSep, version)
-		if err != nil {
-			return assets.TargetProfile{}, err
+		if norm := assets.NormalizeJavaContainerID(caps.Runtime.Container); norm != "" && norm != "spring_mvc" {
+			javaContainer = norm
 		}
 	}
 
-	return assets.BuildTargetProfile(site.Runtime, osName, pathSep, version, localCache), nil
+	// Enrich with latest diagnostic snapshot when handshake OS is generic (e.g. .NET "Unix x.y"), version is missing, or runtime is Java (container variant & framework layers).
+	isJava := strings.EqualFold(site.Runtime, "java")
+	if site.ID != "" && ctx.Err() == nil && (isJava || needsOSFallback(osName) || version == "") {
+		enriched, err := s.enrichTargetFromLatestSnapshot(ctx, site.ID, snapshotTargetSeed{
+			osName:        osName,
+			pathSep:       pathSep,
+			version:       version,
+			javaContainer: javaContainer,
+		})
+		if err != nil {
+			return assets.TargetProfile{}, err
+		}
+		osName = enriched.osName
+		pathSep = enriched.pathSep
+		version = enriched.version
+		javaContainer = enriched.javaContainer
+		javaLayers = enriched.javaLayers
+	}
+	if isJava && javaContainer == "" && site.ID != "" {
+		s.mu.Lock()
+		if cur := s.pluginClients[site.ID]; cur != nil && cur.ep == site.Endpoint && cur.probedJavaContainer != "" {
+			javaContainer = cur.probedJavaContainer
+			if len(javaLayers) == 0 && len(cur.probedJavaLayers) > 0 {
+				javaLayers = append([]string(nil), cur.probedJavaLayers...)
+			}
+		}
+		s.mu.Unlock()
+	}
+
+	profile := assets.BuildTargetProfile(site.Runtime, osName, pathSep, version, localCache)
+	profile.JavaContainer = javaContainer
+	profile.JavaLayers = javaLayers
+	return profile, nil
 }
 
 func needsOSFallback(osName string) bool {
@@ -348,37 +377,87 @@ func needsOSFallback(osName string) bool {
 	return trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "unix")
 }
 
-func (s *Service) enrichTargetFromLatestSnapshot(ctx context.Context, siteID, osName, pathSep, version string) (string, string, string, error) {
+type snapshotTargetSeed struct {
+	osName        string
+	pathSep       string
+	version       string
+	javaContainer string
+	javaLayers    []string
+}
+
+func (s *Service) enrichTargetFromLatestSnapshot(ctx context.Context, siteID string, seed snapshotTargetSeed) (snapshotTargetSeed, error) {
 	snapRecord, err := s.store.GetLatestSnapshot(ctx, siteID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return osName, pathSep, version, nil
+			return seed, nil
 		}
-		return osName, pathSep, version, fmt.Errorf("load latest diagnostic snapshot for site %s: %w", siteID, err)
+		return seed, fmt.Errorf("load latest diagnostic snapshot for site %s: %w", siteID, err)
 	}
 	if snapRecord == nil || snapRecord.BodyJSON == "" {
-		return osName, pathSep, version, nil
+		return seed, nil
 	}
 	var snap diag.SysInfoSnapshot
 	if uerr := json.Unmarshal([]byte(snapRecord.BodyJSON), &snap); uerr != nil {
 		// Corrupted snapshot metadata remains observable without blocking site operations or re-collection.
 		log.Printf("resolveSiteTargetProfile: ignore corrupt diagnostic snapshot %s for site %s: %v", snapRecord.RunID, siteID, uerr)
-		return osName, pathSep, version, nil
+		return seed, nil
 	}
-	if needsOSFallback(osName) {
+	if needsOSFallback(seed.osName) {
 		if snap.Host.OSName != nil && strings.TrimSpace(*snap.Host.OSName) != "" {
-			osName = *snap.Host.OSName
+			seed.osName = *snap.Host.OSName
 		} else if strings.TrimSpace(snap.Host.OSFamily) != "" {
-			osName = snap.Host.OSFamily
+			seed.osName = snap.Host.OSFamily
 		}
 	}
-	if pathSep == "" && snap.Filesystem != nil {
-		pathSep = snap.Filesystem.PathSeparator
+	if seed.pathSep == "" && snap.Filesystem != nil {
+		seed.pathSep = snap.Filesystem.PathSeparator
 	}
-	if version == "" && snap.Runtime.LanguageVersion != "" {
-		version = snap.Runtime.LanguageVersion
+	if seed.version == "" && snap.Runtime.LanguageVersion != "" {
+		seed.version = snap.Runtime.LanguageVersion
 	}
-	return osName, pathSep, version, nil
+	addLayer := func(l string) {
+		if !slices.Contains(seed.javaLayers, l) {
+			seed.javaLayers = append(seed.javaLayers, l)
+		}
+	}
+	if strings.EqualFold(snap.Runtime.Language, "java") {
+		if snap.Runtime.Details != nil && snap.Runtime.Details.JVM != nil && snap.Runtime.Details.JVM.ContainerVariant != nil {
+			if cv := assets.NormalizeJavaContainerID(*snap.Runtime.Details.JVM.ContainerVariant); cv != "" {
+				seed.javaContainer = cv
+			}
+		}
+		if seed.javaContainer == "" && snap.Runtime.Container != nil {
+			if cv := assets.NormalizeJavaContainerID(*snap.Runtime.Container); cv != "" {
+				if cv == "netty" && strings.EqualFold(snap.Runtime.Framework, "spring-webflux") {
+					seed.javaContainer = "spring_webflux"
+				} else {
+					seed.javaContainer = cv
+				}
+			}
+		}
+		if seed.javaContainer == "" && strings.EqualFold(snap.Runtime.Framework, "spring-webflux") {
+			seed.javaContainer = "spring_webflux"
+		}
+		if strings.EqualFold(snap.Runtime.Framework, "spring-mvc") && seed.javaContainer != "spring_mvc" {
+			addLayer("spring_mvc")
+		}
+		if snap.Extensions != nil {
+			for _, fw := range snap.Extensions.WebFrameworks {
+				if strings.EqualFold(fw, "spring-mvc") && seed.javaContainer != "spring_mvc" {
+					addLayer("spring_mvc")
+				}
+			}
+		}
+		hasNetty := (snap.Runtime.Details != nil && snap.Runtime.Details.JVM != nil && (snap.Runtime.Details.JVM.NettyDetected || snap.Runtime.Details.JVM.WebFluxDetected)) ||
+			strings.EqualFold(snap.Runtime.Framework, "spring-webflux")
+		if hasNetty && seed.javaContainer != "netty" {
+			addLayer("netty")
+		}
+		if seed.javaContainer != "" || len(seed.javaLayers) > 0 {
+			addLayer("agent")
+		}
+	}
+	return seed, nil
 }
 
 func (s *Service) resolveBuiltinPluginArtifact(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, sess session.EndpointSession, pluginID string) (payload []byte, entry, pluginVer, variantID string, err error) {
@@ -449,6 +528,152 @@ func (s *Service) resolveBuiltinPluginArtifact(ctx context.Context, site *store.
 	}
 	s.mu.Unlock()
 	return renamed, entry, pluginVer, variantID, nil
+}
+
+func (s *Service) resolveJavaContainerVariantPayload(site *store.Site, keys envelope.DerivedKeys, cacheSlotID, variantID string) ([]byte, string, error) {
+	resolved, err := assets.ResolvePluginVariantByID(assets.PluginIDJavaContainer, "java", variantID)
+	if err != nil {
+		return nil, "", err
+	}
+	kh := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	if cur := s.pluginClients[site.ID]; cur != nil && cur.keyHash == kh && cur.ep == site.Endpoint {
+		if cached, ok := cur.javaPayloads[cacheSlotID]; ok && cached.variantID == variantID && len(cached.payload) > 0 {
+			out := append([]byte(nil), cached.payload...)
+			s.mu.Unlock()
+			return out, resolved.Spec.Entry, nil
+		}
+	}
+	s.mu.Unlock()
+
+	renamed, _, err := javaclass.RandomizeClassName(resolved.Payload, "Plugin")
+	if err != nil {
+		return nil, "", fmt.Errorf("randomize java container variant %s: %w", variantID, err)
+	}
+
+	s.mu.Lock()
+	cur := s.pluginClients[site.ID]
+	if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
+		cur = &cachedPluginClient{
+			keyHash:      kh,
+			ep:           site.Endpoint,
+			javaPayloads: make(map[string]cachedJavaPluginPayload),
+		}
+		s.pluginClients[site.ID] = cur
+	}
+	if cur.javaPayloads == nil {
+		cur.javaPayloads = make(map[string]cachedJavaPluginPayload)
+	}
+	if existing, ok := cur.javaPayloads[cacheSlotID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
+		out := append([]byte(nil), existing.payload...)
+		s.mu.Unlock()
+		return out, resolved.Spec.Entry, nil
+	}
+	cur.javaPayloads[cacheSlotID] = cachedJavaPluginPayload{
+		variantID: variantID,
+		payload:   append([]byte(nil), renamed...),
+	}
+	s.mu.Unlock()
+	return renamed, resolved.Spec.Entry, nil
+}
+
+func (s *Service) ensureJavaContainerProfile(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession) (assets.TargetProfile, error) {
+	target, err := s.resolveSiteTargetProfile(ctx, site, pc)
+	if err != nil {
+		return assets.TargetProfile{}, err
+	}
+	if target.JavaContainer != "" {
+		return target, nil
+	}
+	probePayload, probeEntry, err := s.resolveJavaContainerVariantPayload(site, keys, javacontainer.InternalProbePluginID, "java5-universal")
+	if err != nil {
+		return assets.TargetProfile{}, err
+	}
+	probeCli := javacontainer.NewLayerClient(pc, javacontainer.InternalProbePluginID, probePayload, probeEntry, false)
+	probed, err := probeCli.Probe(ctx)
+	if err != nil {
+		return assets.TargetProfile{}, err
+	}
+	normContainer := assets.NormalizeJavaContainerID(probed.ContainerType)
+	var layers []string
+	for _, rawLayer := range probed.Layers {
+		if nl := assets.NormalizeJavaContainerID(rawLayer); nl != "" {
+			layers = append(layers, nl)
+		}
+	}
+	if normContainer == "" && len(layers) > 0 {
+		normContainer = layers[0]
+		layers = layers[1:]
+	}
+	if normContainer == "" {
+		return assets.TargetProfile{}, &javacontainer.Error{
+			Code:    "container_not_detected",
+			Message: "No active Java web container or framework detected in target JVM",
+		}
+	}
+	kh := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	if cur := s.pluginClients[site.ID]; cur != nil && cur.keyHash == kh && cur.ep == site.Endpoint {
+		cur.probedJavaContainer = normContainer
+		cur.probedJavaLayers = append([]string(nil), layers...)
+	}
+	s.mu.Unlock()
+	target.JavaContainer = normContainer
+	target.JavaLayers = layers
+	return target, nil
+}
+
+func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, target assets.TargetProfile, req javacontainer.InspectRequest) (*javacontainer.SnapshotResponse, error) {
+	resolvedPrimary, err := assets.ResolvePluginArtifact(javacontainer.PluginID, target)
+	if err != nil {
+		return nil, err
+	}
+	primaryPayload, primaryEntry, err := s.resolveJavaContainerVariantPayload(site, keys, javacontainer.PluginID, resolvedPrimary.Spec.VariantID)
+	if err != nil {
+		return nil, err
+	}
+	primaryCli := javacontainer.NewClient(pc, primaryPayload, primaryEntry)
+	primarySnap, err := primaryCli.Inspect(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	var extras []*javacontainer.SnapshotResponse
+	ctxFilter := strings.TrimSpace(req.ContextPath)
+	for _, layer := range target.JavaLayers {
+		var variantID, slotID string
+		switch layer {
+		case "spring_mvc":
+			variantID, slotID = "java5-spring-mvc", javacontainer.InternalSpringMVCID
+		case "netty":
+			if ctxFilter != "" {
+				continue
+			}
+			variantID, slotID = "java5-netty", javacontainer.InternalNettyID
+		case "agent":
+			if ctxFilter != "" {
+				continue
+			}
+			variantID, slotID = "java5-agent", javacontainer.InternalAgentID
+		default:
+			continue
+		}
+		if variantID == resolvedPrimary.Spec.VariantID {
+			continue
+		}
+		layerPayload, layerEntry, lerr := s.resolveJavaContainerVariantPayload(site, keys, slotID, variantID)
+		if lerr != nil {
+			continue
+		}
+		layerCli := javacontainer.NewLayerClient(pc, slotID, layerPayload, layerEntry, true)
+		if layerSnap, lerr := layerCli.Inspect(ctx, req); lerr == nil && layerSnap != nil && len(layerSnap.Components) > 0 {
+			extras = append(extras, layerSnap)
+		}
+	}
+	if len(extras) == 0 {
+		return primarySnap, nil
+	}
+	return javacontainer.MergeSnapshots(primarySnap, extras...), nil
 }
 
 func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time.Duration) (session.EndpointSession, error) {
@@ -3717,13 +3942,14 @@ func (s *Service) InspectJavaContainer(ctx context.Context, actor Actor, siteID 
 		return nil, uErr
 	}
 
-	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, javacontainer.PluginID)
+	target, err := s.ensureJavaContainerProfile(reqCtx, site, keys, pc)
 	if err != nil {
 		if errors.Is(err, assets.ErrUnsupportedRuntime) {
 			err = &javacontainer.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.container plugin is not available for runtime %q", site.Runtime)}
 		}
+		s.recordJavaContainerHistory(site.ID, "list", ctxPath, nil, err)
 		s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:   "Java container inspection failed to resolve plugin artifact",
+			Summary:   "Java container inspection failed",
 			Params:    params,
 			AuthScope: authScope,
 			Result:    errorResultDetails(err),
@@ -3731,8 +3957,7 @@ func (s *Service) InspectJavaContainer(ctx context.Context, actor Actor, siteID 
 		return nil, err
 	}
 
-	cli := javacontainer.NewClient(pc, payload, entry)
-	resp, err := cli.Inspect(reqCtx, req)
+	resp, err := s.inspectJavaContainerAllLayers(reqCtx, site, keys, pc, target, req)
 	if err != nil {
 		s.recordJavaContainerHistory(site.ID, "list", ctxPath, nil, err)
 		s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "allow", errorCodeOf(err), &store.ActivityDetails{
@@ -3745,7 +3970,7 @@ func (s *Service) InspectJavaContainer(ctx context.Context, actor Actor, siteID 
 	}
 	s.recordJavaContainerHistory(site.ID, "list", ctxPath, resp, nil)
 	s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "allow", "ok", &store.ActivityDetails{
-		Summary:   fmt.Sprintf("Inspected %s: %d servlets, %d filters, %d listeners, %d valves (%d suspicious)", resp.ContainerType, resp.Summary.ServletCount, resp.Summary.FilterCount, resp.Summary.ListenerCount, resp.Summary.ValveCount, resp.Summary.SuspiciousCount),
+		Summary:   fmt.Sprintf("Inspected %s: %d total components (%d suspicious)", resp.ContainerType, resp.Summary.TotalCount, resp.Summary.SuspiciousCount),
 		Params:    params,
 		AuthScope: authScope,
 		Result: map[string]any{
@@ -3815,11 +4040,23 @@ func (s *Service) RemoveJavaComponent(ctx context.Context, actor Actor, siteID s
 		return nil, uErr
 	}
 
-	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, javacontainer.PluginID)
+	target, err := s.ensureJavaContainerProfile(reqCtx, site, keys, pc)
 	if err != nil {
 		if errors.Is(err, assets.ErrUnsupportedRuntime) {
 			err = &javacontainer.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.container plugin is not available for runtime %q", site.Runtime)}
 		}
+		s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container component removal failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	resolvedPrimary, err := assets.ResolvePluginArtifact(javacontainer.PluginID, target)
+	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Java container component removal failed to resolve plugin artifact",
 			Params:    params,
@@ -3829,7 +4066,27 @@ func (s *Service) RemoveJavaComponent(ctx context.Context, actor Actor, siteID s
 		return nil, err
 	}
 
-	cli := javacontainer.NewClient(pc, payload, entry)
+	targetVariant, targetSlot := javacontainer.OwningVariantForComponentType(norm.Type)
+	isAuxLayer := false
+	if targetVariant == "" || targetVariant == resolvedPrimary.Spec.VariantID {
+		targetVariant = resolvedPrimary.Spec.VariantID
+		targetSlot = javacontainer.PluginID
+	} else {
+		isAuxLayer = true
+	}
+
+	payload, entry, err := s.resolveJavaContainerVariantPayload(site, keys, targetSlot, targetVariant)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container component removal failed to resolve layer artifact",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	cli := javacontainer.NewLayerClient(pc, targetSlot, payload, entry, isAuxLayer)
 	resp, err := cli.Remove(reqCtx, norm)
 	if err != nil {
 		s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
@@ -3840,6 +4097,13 @@ func (s *Service) RemoveJavaComponent(ctx context.Context, actor Actor, siteID s
 			Result:    errorResultDetails(err),
 		})
 		return nil, err
+	}
+	if isAuxLayer || len(target.JavaLayers) > 0 {
+		if merged, merr := s.inspectJavaContainerAllLayers(reqCtx, site, keys, pc, target, javacontainer.InspectRequest{ContextPath: norm.FilterCtx}); merr == nil && merged != nil {
+			merged.Removed = resp.Removed
+			merged.DurationMS += resp.DurationMS
+			resp = merged
+		}
 	}
 	s.recordJavaContainerHistory(site.ID, "remove", targetLabel, resp, nil)
 	s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", "ok", &store.ActivityDetails{
@@ -4082,7 +4346,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{portscan.PluginID, portscan.PluginVer, "High-concurrency TCP risk port detection with compact binary wire encoding across all 5 runtimes"},
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
-		{javacontainer.PluginID, javacontainer.PluginVer, "Java Web Container component inspector & manager (Servlets, Filters, Listeners, Valves) across Tomcat, Jetty, and Undertow"},
+		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 	}
 	for _, sp := range specs {
 		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
@@ -4111,7 +4375,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	var hiddenBytes int64
 	plugins := make([]session.CachedPluginInfo, 0, len(resp.Plugins))
 	for _, plugin := range resp.Plugins {
-		if privilege.IsInternalPluginID(plugin.PluginID) {
+		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) {
 			hiddenCount++
 			hiddenBytes += plugin.SizeBytes
 			continue
@@ -4148,6 +4412,11 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	if privilege.IsInternalPluginID(bid) || privilege.IsInternalPluginID(pid) {
 		err := internalPrivilegePluginError()
 		s.logActivity(ctx, actor, "plugin.load", siteID, privilege.PluginID, "deny", err.Code)
+		return nil, err
+	}
+	if javacontainer.IsInternalPluginID(bid) || javacontainer.IsInternalPluginID(pid) {
+		err := fmt.Errorf("%w: internal java.container layer plugin cannot be loaded directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.load", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
@@ -4244,6 +4513,11 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", err.Code)
 		return nil, err
 	}
+	if javacontainer.IsInternalPluginID(pid) {
+		err := fmt.Errorf("%w: internal java.container layer plugin cannot be unloaded directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -4262,12 +4536,24 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	resp, err := pc.PluginUnload(reqCtx, pid)
 	unloadDurMS := time.Since(unloadStarted).Milliseconds()
 	if err == nil {
+		if pid == javacontainer.PluginID {
+			for _, auxID := range javacontainer.AllInternalPluginIDs {
+				_, _ = pc.PluginUnload(reqCtx, auxID)
+			}
+		}
 		s.mu.Lock()
 		if cached := s.pluginClients[site.ID]; cached != nil {
 			if pid == "*" {
 				clear(cached.javaPayloads)
+				cached.probedJavaContainer = ""
+				cached.probedJavaLayers = nil
 			} else {
 				delete(cached.javaPayloads, pid)
+				if pid == javacontainer.PluginID {
+					for _, auxID := range javacontainer.AllInternalPluginIDs {
+						delete(cached.javaPayloads, auxID)
+					}
+				}
 			}
 		}
 		s.mu.Unlock()
@@ -4304,6 +4590,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if privilege.IsInternalPluginID(pid) {
 		err := internalPrivilegePluginError()
 		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", err.Code)
+		return nil, err
+	}
+	if javacontainer.IsInternalPluginID(pid) {
+		err := fmt.Errorf("%w: internal java.container layer plugin cannot be executed directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
 	var payload []byte

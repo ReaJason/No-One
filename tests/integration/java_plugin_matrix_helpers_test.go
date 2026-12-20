@@ -25,6 +25,7 @@ import (
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
+	"noone/internal/javagen"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -72,6 +73,7 @@ func runJavaMatrixFullPluginsSuite(
 	assertJavaMatrixPluginDiag(t, ctx, env, actor, site.ID, cfg.expectedContainer, target, connRes)
 	assertJavaMatrixPluginDispatch(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
 
+	httpPort := javaMatrixTargetHTTPPort(target)
 	t.Run("fs_manager", func(t *testing.T) {
 		assertJavaMatrixFSManagerAllActions(t, ctx, env, actor, site.ID, target.version)
 	})
@@ -79,19 +81,19 @@ func runJavaMatrixFullPluginsSuite(
 		assertJavaMatrixCmdExecAllActions(t, ctx, env, actor, site.ID)
 	})
 	t.Run("net_port_scan", func(t *testing.T) {
-		assertJavaMatrixPortScanAllActions(t, ctx, env, actor, site.ID)
+		assertJavaMatrixPortScanAllActions(t, ctx, env, actor, site.ID, httpPort)
 	})
 	t.Run("sys_proc_net", func(t *testing.T) {
-		assertJavaMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target.targetJDK >= 7)
+		assertJavaMatrixProcNetAllModes(t, ctx, env, actor, site.ID, httpPort, target.targetJDK >= 7)
 	})
 	t.Run("net_http_repeater", func(t *testing.T) {
-		assertJavaMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, ctr.contextPath, target.expectedPluginVariants[assets.PluginIDHttpRepeater])
+		assertJavaMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, httpPort, ctr.contextPath, target.expectedPluginVariants[assets.PluginIDHttpRepeater])
 	})
 	t.Run("java_container", func(t *testing.T) {
 		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID, cfg, ctr, target)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
-		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
+		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
 	})
 }
 
@@ -731,13 +733,14 @@ func assertJavaMatrixPortScanAllActions(
 	env *testEnv,
 	actor app.Actor,
 	siteID string,
+	httpPort int,
 ) {
 	t.Helper()
 
-	// 1. Explicit Ports + PortsExpr covering an open port (Tomcat 8080) and closed ports
+	// 1. Explicit Ports + PortsExpr covering an open container HTTP port and closed ports
 	scanRes, err := env.svc.ScanPorts(ctx, actor, siteID, portscan.ScanRequest{
 		IP:          "127.0.0.1",
-		Ports:       []int{8080},
+		Ports:       []int{httpPort},
 		PortsExpr:   "1,65534-65535",
 		TimeoutMS:   500,
 		Concurrency: 16,
@@ -751,22 +754,24 @@ func assertJavaMatrixPortScanAllActions(
 	if scanRes.Summary.TotalRequested != 4 || scanRes.Summary.CheckedCount != 4 {
 		t.Fatalf("ScanPorts summary counts unexpected: %+v", scanRes.Summary)
 	}
-	if !slices.Contains(scanRes.OpenPorts, 8080) {
-		t.Fatalf("ScanPorts did not detect open Tomcat port 8080: open=%v", scanRes.OpenPorts)
+	if !slices.Contains(scanRes.OpenPorts, httpPort) {
+		t.Fatalf("ScanPorts did not detect open container port %d: open=%v", httpPort, scanRes.OpenPorts)
 	}
 	for _, closed := range []int{1, 65534, 65535} {
 		if slices.Contains(scanRes.OpenPorts, closed) {
 			t.Fatalf("ScanPorts unexpectedly reported closed port %d as open: %v", closed, scanRes.OpenPorts)
 		}
 	}
-	found8080 := false
-	for _, f := range scanRes.Findings {
-		if f.Port == 8080 && f.CommonRisk && f.Service != "" {
-			found8080 = true
+	if httpPort == 8080 {
+		found8080 := false
+		for _, f := range scanRes.Findings {
+			if f.Port == 8080 && f.CommonRisk && f.Service != "" {
+				found8080 = true
+			}
 		}
-	}
-	if !found8080 {
-		t.Fatalf("ScanPorts findings missing risk catalog entry for 8080: %+v", scanRes.Findings)
+		if !found8080 {
+			t.Fatalf("ScanPorts findings missing risk catalog entry for 8080: %+v", scanRes.Findings)
+		}
 	}
 
 	// 2. IncludeCommonRiskPorts catalog mode
@@ -782,7 +787,7 @@ func assertJavaMatrixPortScanAllActions(
 	if riskRes.Summary.TotalRequested < 20 || riskRes.Summary.CheckedCount != riskRes.Summary.TotalRequested {
 		t.Fatalf("ScanPorts(common risk ports) unexpected summary: %+v", riskRes.Summary)
 	}
-	if !slices.Contains(riskRes.OpenPorts, 8080) {
+	if httpPort == 8080 && !slices.Contains(riskRes.OpenPorts, 8080) {
 		t.Fatalf("ScanPorts(common risk ports) missing 8080: open=%v", riskRes.OpenPorts)
 	}
 }
@@ -793,6 +798,7 @@ func assertJavaMatrixProcNetAllModes(
 	env *testEnv,
 	actor app.Actor,
 	siteID string,
+	httpPort int,
 	expectPIDCorrelation bool,
 ) {
 	t.Helper()
@@ -819,24 +825,24 @@ func assertJavaMatrixProcNetAllModes(
 		}
 	}
 	if !hasJavaProc {
-		t.Fatalf("CollectProcNet(all) did not list Java/Tomcat process: %+v", allRes.Processes)
+		t.Fatalf("CollectProcNet(all) did not list Java process: %+v", allRes.Processes)
 	}
-	has8080Listen := false
-	has8080Correlated := false
+	hasHTTPListen := false
+	hasHTTPCorrelated := false
 	for _, port := range allRes.Ports {
-		if port.LocalPort == 8080 && port.State == "LISTEN" {
-			has8080Listen = true
+		if port.LocalPort == httpPort && port.State == "LISTEN" {
+			hasHTTPListen = true
 			if port.PID > 0 {
-				has8080Correlated = true
+				hasHTTPCorrelated = true
 			}
 		}
 	}
-	if !has8080Listen {
-		t.Fatalf("CollectProcNet(all) did not list listening port 8080: %+v", allRes.Ports)
+	if !hasHTTPListen {
+		t.Fatalf("CollectProcNet(all) did not list listening port %d: %+v", httpPort, allRes.Ports)
 	}
 	if expectPIDCorrelation {
-		if allRes.Summary.CorrelatedPIDCount == 0 || !has8080Correlated {
-			t.Fatalf("CollectProcNet(all) did not correlate listening port 8080 to a PID: summary=%+v ports=%+v", allRes.Summary, allRes.Ports)
+		if allRes.Summary.CorrelatedPIDCount == 0 || !hasHTTPCorrelated {
+			t.Fatalf("CollectProcNet(all) did not correlate listening port %d to a PID: summary=%+v ports=%+v", httpPort, allRes.Summary, allRes.Ports)
 		}
 	}
 
@@ -869,6 +875,7 @@ func assertJavaMatrixHTTPRepeaterAllActions(
 	env *testEnv,
 	actor app.Actor,
 	siteID string,
+	httpPort int,
 	contextPath string,
 	wantVariant string,
 ) {
@@ -877,7 +884,7 @@ func assertJavaMatrixHTTPRepeaterAllActions(
 	if wantVariant == "java8-universal" {
 		wantBackend = "socket_j8"
 	}
-	baseURL := "http://127.0.0.1:8080" + contextPath
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d%s", httpPort, contextPath)
 	businessURL := baseURL + "/" + javaMatrixBusinessName
 
 	// 1. GET with enabled/disabled query params, custom headers, and Bearer auth
@@ -1008,15 +1015,35 @@ func assertJavaMatrixContainerComponents(
 	target javaMatrixTarget,
 ) {
 	t.Helper()
+	effectiveContainer := javaMatrixEffectiveContainer(cfg, target)
+	wantSnapType := expectedJavaContainerSnapshotType(effectiveContainer)
+
+	for _, internalID := range []string{
+		javacontainer.InternalProbePluginID,
+		javacontainer.InternalSpringMVCID,
+		javacontainer.InternalNettyID,
+		javacontainer.InternalAgentID,
+	} {
+		if _, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{PluginID: internalID, PayloadBase64: "AA=="}); err == nil {
+			t.Fatalf("LoadSitePlugin unexpectedly accepted internal plugin ID %q", internalID)
+		}
+		if _, err := env.svc.UnloadSitePlugin(ctx, actor, siteID, internalID); err == nil {
+			t.Fatalf("UnloadSitePlugin unexpectedly accepted internal plugin ID %q", internalID)
+		}
+		if _, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{PluginID: internalID}); err == nil {
+			t.Fatalf("ExecSitePlugin unexpectedly accepted internal plugin ID %q", internalID)
+		}
+	}
+
 	snap, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
 	if err != nil {
 		t.Fatalf("InspectJavaContainer: %v", err)
 	}
-	if snap.ContainerType != cfg.container {
-		t.Fatalf("ContainerType = %q, want %q", snap.ContainerType, cfg.container)
+	if snap.ContainerType != wantSnapType {
+		t.Fatalf("ContainerType = %q, want %q", snap.ContainerType, wantSnapType)
 	}
 	if len(snap.Contexts) == 0 || snap.Summary.FilterCount == 0 {
-		t.Fatalf("expected non-empty contexts and filters on %s, got summary=%+v contexts=%+v", cfg.container, snap.Summary, snap.Contexts)
+		t.Fatalf("expected non-empty contexts and filters on %s, got summary=%+v contexts=%+v", effectiveContainer, snap.Summary, snap.Contexts)
 	}
 
 	targetCtxPath := snap.Contexts[0].Path
@@ -1041,38 +1068,24 @@ func assertJavaMatrixContainerComponents(
 		if comp.Type == "valve" && (comp.Scope == "engine" || comp.Scope == "host") {
 			t.Fatalf("context_path filter %q leaked %s-scoped valve: %+v", targetCtxPath, comp.Scope, comp)
 		}
+		if comp.Type == "customizer" && comp.Scope == "connector" {
+			t.Fatalf("context_path filter %q leaked connector-scoped customizer: %+v", targetCtxPath, comp)
+		}
 	}
 
-	if cfg.container == "undertow" {
+	if effectiveContainer == "undertow" {
 		hasFilterMappings := false
-		hasActiveEndpoint := false
 		for _, comp := range snap.Components {
 			if comp.Type == "filter" && len(comp.URLPatterns) > 0 {
 				hasFilterMappings = true
-			}
-			if comp.ActiveEndpoint {
-				hasActiveEndpoint = true
+				break
 			}
 		}
 		if !hasFilterMappings {
 			t.Fatalf("expected Undertow filter URL pattern mappings to be extracted, got components=%+v", snap.Components)
 		}
-		if !hasActiveEndpoint {
-			t.Fatalf("expected active Undertow endpoint component to be marked active_endpoint=true, got components=%+v", snap.Components)
-		}
-		_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
-			Type:        "filter",
-			ContextPath: targetCtxPath,
-			Name:        "nonexistent-undertow-filter",
-		})
-		var uErr *javacontainer.Error
-		if !errors.As(err, &uErr) || uErr.Code != "unsupported_operation" {
-			t.Fatalf("expected unsupported_operation removing component on Undertow, got %v", err)
-		}
-		return
 	}
 
-	// Tomcat and Jetty both support runtime removal and active-endpoint self-lockout protection.
 	_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
 		Type:        "filter",
 		ContextPath: targetCtxPath,
@@ -1105,9 +1118,9 @@ func assertJavaMatrixContainerComponents(
 		t.Fatalf("expected cannot_remove_active_endpoint removing active %s %s, got %v", activeComp.Type, activeComp.Name, err)
 	}
 
-	if cfg.container == "tomcat" {
-		if snap.Summary.ServletCount == 0 || snap.Summary.ValveCount == 0 {
-			t.Fatalf("expected non-empty tomcat servlets/valves, got summary=%+v", snap.Summary)
+	if effectiveContainer == "tomcat" || effectiveContainer == "glassfish" || effectiveContainer == "bes" || effectiveContainer == "tongweb" || effectiveContainer == "inforsuite" {
+		if snap.Summary.ValveCount == 0 || (effectiveContainer == "tomcat" && snap.Summary.ServletCount == 0) {
+			t.Fatalf("expected non-empty %s pipeline valves, got summary=%+v", effectiveContainer, snap.Summary)
 		}
 		var basicValve *javacontainer.ComponentEntry
 		for i := range snap.Components {
@@ -1117,7 +1130,7 @@ func assertJavaMatrixContainerComponents(
 			}
 		}
 		if basicValve == nil {
-			t.Fatalf("expected at least one protected basic valve in Tomcat pipeline")
+			t.Fatalf("expected at least one protected basic valve in %s pipeline", effectiveContainer)
 		}
 		_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
 			Type:        "valve",
@@ -1127,79 +1140,137 @@ func assertJavaMatrixContainerComponents(
 		})
 		var jce *javacontainer.Error
 		if !errors.As(err, &jce) || jce.Code != "cannot_remove_basic_valve" {
-			t.Fatalf("expected cannot_remove_basic_valve removing %s, got %v", basicValve.ClassName, err)
+			t.Fatalf("expected cannot_remove_basic_valve removing %s on %s, got %v", basicValve.ClassName, effectiveContainer, err)
 		}
 	}
 
-	// Inject a disposable secondary filter, confirm discovery + memory indicator, remove it live, and verify removal.
-	existingFilters := make(map[string]struct{}, len(ctxFiltered.Components))
-	for _, comp := range ctxFiltered.Components {
-		if comp.Type == "filter" {
-			existingFilters[comp.Name+"|"+comp.ClassName] = struct{}{}
-		}
+	type disposableSpec struct {
+		compName   string
+		compType   string
+		standalone bool
+		urlPattern string
+		ctxScoped  bool
 	}
-	disposableCase := javaMatrixCase{
-		target:    target,
-		component: javaMatrixComponent{name: "filter"},
+	disposableSpecs := []disposableSpec{
+		{compName: "filter", compType: "filter", ctxScoped: true},
 	}
-	disposableGate := javaMatrixGateValue(cfg.gateValue, "disposable-jc")
-	disposableSite, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
-		Name:          cfg.sitePrefix + " " + target.version + " disposable-jc",
-		Runtime:       "java",
-		CustomHeaders: map[string]string{javaMatrixGateHeader: disposableGate},
-	})
-	if err != nil {
-		t.Fatalf("CreateSite(disposable-jc): %v", err)
+	if effectiveContainer != "resin2" && effectiveContainer != "jetty5" {
+		disposableSpecs = append(disposableSpecs, disposableSpec{compName: "listener", compType: "listener", ctxScoped: true})
 	}
-	disposableGen := generateJavaMatrixScriptWithGate(t, ctx, env.svc, disposableSite.ID, cfg, disposableCase, nil, disposableGate)
-	ctr.triggerInjectorFile(t, ctx, javaMatrixInjectFilename("disposable-jc"), disposableGen.Content)
-
-	afterInject, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{
-		ContextPath: targetCtxPath,
-	})
-	if err != nil {
-		t.Fatalf("InspectJavaContainer(after disposable inject): %v", err)
+	if effectiveContainer != "glassfish" && effectiveContainer != "bes" && effectiveContainer != "tongweb" && effectiveContainer != "inforsuite" {
+		disposableSpecs = append(disposableSpecs, disposableSpec{
+			compName:   "servlet",
+			compType:   "servlet",
+			standalone: true,
+			urlPattern: "/noone-disposable-svl",
+			ctxScoped:  true,
+		})
 	}
-	var injectedFilter *javacontainer.ComponentEntry
-	for i := range afterInject.Components {
-		comp := &afterInject.Components[i]
-		if comp.Type != "filter" {
-			continue
-		}
-		if _, existed := existingFilters[comp.Name+"|"+comp.ClassName]; !existed {
-			injectedFilter = comp
-			break
-		}
+	if effectiveContainer == "tomcat" || effectiveContainer == "glassfish" || effectiveContainer == "bes" || effectiveContainer == "tongweb" || effectiveContainer == "inforsuite" {
+		disposableSpecs = append(disposableSpecs, disposableSpec{compName: "valve", compType: "valve", ctxScoped: false})
 	}
-	if injectedFilter == nil {
-		t.Fatalf("expected newly injected disposable filter in context %q, got %+v", targetCtxPath, afterInject.Components)
-	}
-	if injectedFilter.ActiveEndpoint {
-		t.Fatalf("disposable filter %s must not be marked active_endpoint on primary site", injectedFilter.Name)
-	}
-	if !injectedFilter.Suspicious {
-		t.Fatalf("expected memory-injected filter %+v to carry suspicious indicators", *injectedFilter)
+	if effectiveContainer == "jetty" && slices.ContainsFunc(target.components, func(c javaMatrixComponent) bool { return c.name == "customizer" }) {
+		disposableSpecs = append(disposableSpecs, disposableSpec{compName: "customizer", compType: "customizer", ctxScoped: false})
 	}
 
-	remRes, err := env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
-		Type:        "filter",
-		ContextPath: injectedFilter.ContextPath,
-		Name:        injectedFilter.Name,
-		ClassName:   injectedFilter.ClassName,
-	})
-	if err != nil || !remRes.Removed {
-		t.Fatalf("RemoveJavaComponent(disposable filter %s): res=%+v err=%v", injectedFilter.Name, remRes, err)
-	}
+	for _, spec := range disposableSpecs {
+		inspectReq := javacontainer.InspectRequest{}
+		if spec.ctxScoped {
+			inspectReq.ContextPath = targetCtxPath
+		}
+		beforeSnap, berr := env.svc.InspectJavaContainer(ctx, actor, siteID, inspectReq)
+		if berr != nil {
+			t.Fatalf("InspectJavaContainer(before disposable %s): %v", spec.compType, berr)
+		}
+		existing := make(map[string]struct{}, len(beforeSnap.Components))
+		for _, comp := range beforeSnap.Components {
+			if comp.Type == spec.compType {
+				existing[comp.Scope+"|"+comp.Name+"|"+comp.ClassName] = struct{}{}
+			}
+		}
 
-	afterRemove, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{
-		ContextPath: targetCtxPath,
-	})
-	if err != nil {
-		t.Fatalf("InspectJavaContainer(after disposable remove): %v", err)
-	}
-	for _, comp := range afterRemove.Components {
-		if comp.Type == "filter" && comp.Name == injectedFilter.Name && comp.ClassName == injectedFilter.ClassName {
-			t.Fatalf("disposable filter %s (%s) still present after runtime removal", comp.Name, comp.ClassName)
+		disposableGate := javaMatrixGateValue(cfg.gateValue, "disposable-"+spec.compName)
+		disposableSite, cerr := env.svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:          cfg.sitePrefix + " " + target.version + " disposable-" + spec.compName,
+			Runtime:       "java",
+			CustomHeaders: map[string]string{javaMatrixGateHeader: disposableGate},
+		})
+		if cerr != nil {
+			t.Fatalf("CreateSite(disposable-%s): %v", spec.compName, cerr)
+		}
+		genComponent := spec.compName
+		if target.jakarta && spec.compName != "customizer" {
+			genComponent = "jakarta_" + spec.compName
+		}
+		opts := javagen.JavaOptions{
+			Container:     effectiveContainer,
+			Component:     genComponent,
+			TargetJDK:     target.targetJDK,
+			Packer:        "jsp",
+			ServerVersion: target.serverVersion,
+			URLPattern:    spec.urlPattern,
+			TrafficMatch:  &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: disposableGate},
+		}
+		gen, gerr := env.svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), disposableSite.ID, "", &opts, nil)
+		if gerr != nil {
+			t.Fatalf("GenerateScript(disposable-%s): %v", spec.compName, gerr)
+		}
+		ctr.triggerInjectorFile(t, ctx, javaMatrixInjectFilename("disposable-"+spec.compName), gen.Content)
+
+		afterInject, ierr := env.svc.InspectJavaContainer(ctx, actor, siteID, inspectReq)
+		if ierr != nil {
+			t.Fatalf("InspectJavaContainer(after disposable %s inject): %v", spec.compType, ierr)
+		}
+		var injected *javacontainer.ComponentEntry
+		for i := range afterInject.Components {
+			comp := &afterInject.Components[i]
+			if comp.Type != spec.compType {
+				continue
+			}
+			if strings.HasPrefix(comp.Name, "/noone-matrix-") {
+				continue
+			}
+			if _, ok := existing[comp.Scope+"|"+comp.Name+"|"+comp.ClassName]; ok {
+				continue
+			}
+			if spec.urlPattern != "" && len(comp.URLPatterns) > 0 && slices.Contains(comp.URLPatterns, spec.urlPattern) {
+				injected = comp
+				break
+			}
+			if injected == nil {
+				injected = comp
+			}
+		}
+		if injected == nil {
+			t.Fatalf("expected newly injected disposable %s on %s %s, got %+v", spec.compType, effectiveContainer, target.version, afterInject.Components)
+		}
+		if injected.ActiveEndpoint {
+			t.Fatalf("disposable %s %s must not be marked active_endpoint on primary site", spec.compType, injected.Name)
+		}
+		if !injected.Suspicious {
+			t.Fatalf("expected memory-injected %s %+v to carry suspicious indicators", spec.compType, *injected)
+		}
+
+		remRes, rerr := env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+			Type:        spec.compType,
+			ContextPath: injected.ContextPath,
+			Scope:       injected.Scope,
+			Name:        injected.Name,
+			ClassName:   injected.ClassName,
+			FilterCtx:   inspectReq.ContextPath,
+		})
+		if rerr != nil || !remRes.Removed {
+			t.Fatalf("RemoveJavaComponent(disposable %s %s): res=%+v err=%v", spec.compType, injected.Name, remRes, rerr)
+		}
+
+		afterRemove, aerr := env.svc.InspectJavaContainer(ctx, actor, siteID, inspectReq)
+		if aerr != nil {
+			t.Fatalf("InspectJavaContainer(after disposable %s remove): %v", spec.compType, aerr)
+		}
+		for _, comp := range afterRemove.Components {
+			if comp.Type == spec.compType && comp.ContextPath == injected.ContextPath && comp.Scope == injected.Scope && comp.Name == injected.Name && comp.ClassName == injected.ClassName {
+				t.Fatalf("disposable %s %s (%s) still present after runtime removal", spec.compType, comp.Name, comp.ClassName)
+			}
 		}
 	}
 }
@@ -1210,6 +1281,7 @@ func assertJavaMatrixPluginLifecycle(
 	env *testEnv,
 	actor app.Actor,
 	siteID string,
+	httpPort int,
 	expectedVariants map[string]string,
 ) {
 	t.Helper()
@@ -1262,9 +1334,9 @@ func assertJavaMatrixPluginLifecycle(
 	assertJavaMatrixPluginDispatch(t, ctx, env, actor, siteID, expectedVariants)
 	res, err := env.svc.ScanPorts(ctx, actor, siteID, portscan.ScanRequest{
 		IP:    "127.0.0.1",
-		Ports: []int{8080},
+		Ports: []int{httpPort},
 	})
-	if err != nil || !slices.Contains(res.OpenPorts, 8080) {
+	if err != nil || !slices.Contains(res.OpenPorts, httpPort) {
 		t.Fatalf("ScanPorts after unload+reload failed: res=%+v err=%v", res, err)
 	}
 }

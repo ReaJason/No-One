@@ -35,6 +35,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"noone/internal/app"
+	"noone/internal/assets"
 	"noone/internal/diag"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
@@ -368,25 +369,197 @@ func runSpringMatrixCase(t *testing.T, ctx context.Context, ctr *springContainer
 		t.Fatalf("ConnectSite %s: %v\n%s", endpoint, err, readContainerLogs(ctr.DockerContainer))
 	}
 	assertSpringConnected(t, ctx, env, site.ID, target, result)
-	assertSpringJavaContainer(t, ctx, env, site.ID, target)
+	assertSpringJavaContainer(t, ctx, env, ctr, site.ID, target, component)
 	assertSpringStream(t, ctx, env, site.ID, target)
 }
 
-func assertSpringJavaContainer(t *testing.T, ctx context.Context, env *testEnv, siteID string, target springMatrixTarget) {
+func expectedSpringComponentType(component string) string {
+	switch component {
+	case "spring_interceptor", "spring_jakarta_interceptor":
+		return "interceptor"
+	case "spring_controller", "spring_jakarta_controller":
+		return "controller"
+	case "spring_webflux_filter":
+		return "webflux_filter"
+	case "spring_webflux_handler_method":
+		return "webflux_handler_method"
+	case "spring_webflux_handler_function":
+		return "webflux_handler_function"
+	case "spring_webflux_netty_handler":
+		return "netty_handler"
+	default:
+		return component
+	}
+}
+
+func assertSpringJavaContainer(t *testing.T, ctx context.Context, env *testEnv, ctr *springContainer, siteID string, target springMatrixTarget, component string) {
 	t.Helper()
-	snap, err := env.svc.InspectJavaContainer(ctx, app.AdminActor(), siteID, javacontainer.InspectRequest{})
+	actor := app.AdminActor()
+	wantPrimaryVariant := "java5-tomcat"
 	if target.container == "spring_webflux" {
-		var jce *javacontainer.Error
-		if !errors.As(err, &jce) || jce.Code != "container_not_detected" {
-			t.Fatalf("expected container_not_detected on Spring WebFlux/Netty, got snap=%+v err=%v", snap, err)
-		}
-		return
+		wantPrimaryVariant = "java5-spring-webflux"
 	}
+	pluginsResp, err := env.svc.ListSitePlugins(ctx, actor, siteID)
 	if err != nil {
-		t.Fatalf("InspectJavaContainer(Spring MVC embedded Tomcat): %v", err)
+		t.Fatalf("ListSitePlugins(Spring %s): %v", target.container, err)
 	}
-	if snap.ContainerType != "tomcat" || len(snap.Contexts) == 0 || snap.Summary.ServletCount == 0 {
-		t.Fatalf("unexpected Spring MVC embedded Tomcat snapshot: type=%q summary=%+v", snap.ContainerType, snap.Summary)
+	for _, b := range pluginsResp.Builtins {
+		if javacontainer.IsInternalPluginID(b.PluginID) {
+			t.Fatalf("ListSitePlugins leaked internal java.container plugin %q", b.PluginID)
+		}
+		if b.PluginID == assets.PluginIDJavaContainer && b.Variant != wantPrimaryVariant {
+			t.Fatalf("Spring %s java.container variant = %q, want %q", target.container, b.Variant, wantPrimaryVariant)
+		}
+	}
+
+	snap, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(Spring %s %s %s): %v", target.container, target.frameworkVersion, component, err)
+	}
+
+	wantActiveType := expectedSpringComponentType(component)
+	wantActiveClass := springMatrixClassName(component)
+
+	if target.container == "spring_webflux" {
+		if snap.ContainerType != "spring_webflux" || len(snap.Contexts) == 0 {
+			t.Fatalf("unexpected Spring WebFlux snapshot: type=%q summary=%+v", snap.ContainerType, snap.Summary)
+		}
+		hasFixtureMethod := false
+		hasFixtureFunction := false
+		for _, comp := range snap.Components {
+			if comp.Type == "webflux_handler_method" && strings.Contains(comp.Name, "businessPost") {
+				hasFixtureMethod = true
+			}
+			if comp.Type == "webflux_handler_function" && slices.Contains(comp.URLPatterns, "/business") {
+				hasFixtureFunction = true
+			}
+		}
+		if !hasFixtureMethod || !hasFixtureFunction {
+			t.Fatalf("Spring WebFlux snapshot missing fixture handler_method/handler_function: %+v", snap.Components)
+		}
+	} else {
+		if snap.ContainerType != "tomcat" || len(snap.Contexts) == 0 || snap.Summary.ServletCount == 0 {
+			t.Fatalf("unexpected Spring MVC embedded Tomcat snapshot: type=%q summary=%+v", snap.ContainerType, snap.Summary)
+		}
+		hasFixtureController := false
+		for _, comp := range snap.Components {
+			if comp.Type == "controller" && strings.Contains(comp.ClassName, "BusinessController") && !comp.Suspicious {
+				hasFixtureController = true
+				break
+			}
+		}
+		if !hasFixtureController {
+			t.Fatalf("Spring MVC multi-layer snapshot missing clean BusinessController#noone: %+v", snap.Components)
+		}
+	}
+
+	var activeComp *javacontainer.ComponentEntry
+	for i := range snap.Components {
+		comp := &snap.Components[i]
+		if comp.Type == wantActiveType && comp.ActiveEndpoint &&
+			(comp.ClassName == wantActiveClass || strings.HasPrefix(comp.ClassName, wantActiveClass) || strings.HasPrefix(comp.InstanceClass, wantActiveClass)) {
+			activeComp = comp
+			break
+		}
+	}
+	if activeComp == nil {
+		t.Fatalf("expected active injected %s (%s) with active_endpoint=true on Spring %s %s, got %+v",
+			wantActiveType, wantActiveClass, target.container, target.frameworkVersion, snap.Components)
+	}
+	if !activeComp.Suspicious {
+		t.Fatalf("expected memory-injected Spring %s %+v to carry suspicious indicators", wantActiveType, *activeComp)
+	}
+
+	_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+		Type:        activeComp.Type,
+		ContextPath: activeComp.ContextPath,
+		Scope:       activeComp.Scope,
+		Name:        activeComp.Name,
+		ClassName:   activeComp.ClassName,
+	})
+	var jce *javacontainer.Error
+	if !errors.As(err, &jce) || jce.Code != "cannot_remove_active_endpoint" {
+		t.Fatalf("expected cannot_remove_active_endpoint removing active Spring %s %s, got %v", activeComp.Type, activeComp.Name, err)
+	}
+
+	// Inject a disposable secondary Spring component, confirm discovery, remove it live, and verify removal.
+	disposableComp := "spring_interceptor"
+	disposableType := "interceptor"
+	if target.container == "spring_webflux" {
+		disposableComp = "spring_webflux_filter"
+		disposableType = "webflux_filter"
+	} else if strings.HasPrefix(target.servletAPI, "jakarta.servlet") {
+		disposableComp = "spring_jakarta_interceptor"
+	}
+	disposableClass := "NoOneDisposableSpring_" + component
+	disposableGate := springMatrixGateValue + "-disposable-" + component
+	disposableSite, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:          "Spring " + target.frameworkVersion + " disposable " + component,
+		Runtime:       "java",
+		CustomHeaders: map[string]string{javaMatrixGateHeader: disposableGate},
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(disposable Spring): %v", err)
+	}
+	dispGen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, disposableSite.ID, "", &javagen.JavaOptions{
+		Container:    target.container,
+		Component:    disposableComp,
+		TargetJDK:    target.jdk,
+		ClassName:    disposableClass,
+		Packer:       "class",
+		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: disposableGate},
+	}, nil)
+	if err != nil {
+		t.Fatalf("GenerateScript(disposable Spring %s): %v", disposableComp, err)
+	}
+	dispBytes, err := base64.StdEncoding.DecodeString(dispGen.Artifacts[0].Content)
+	if err != nil {
+		t.Fatalf("decode disposable Spring injector: %v", err)
+	}
+	if err := ctr.CopyToContainer(ctx, dispBytes, "/tmp/noone-spring-injector.class", 0o600); err != nil {
+		t.Fatalf("copy disposable Spring injector: %v", err)
+	}
+	logOffset := len(readContainerLogs(ctr.DockerContainer))
+	assertSpringInjectorRegistered(t, ctr, disposableComp, logOffset)
+
+	afterInject, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(after disposable Spring inject): %v", err)
+	}
+	var injectedDisp *javacontainer.ComponentEntry
+	for i := range afterInject.Components {
+		comp := &afterInject.Components[i]
+		if comp.Type == disposableType && (comp.ClassName == disposableClass || comp.InstanceClass == disposableClass) {
+			injectedDisp = comp
+			break
+		}
+	}
+	if injectedDisp == nil {
+		t.Fatalf("expected disposable %s (%s) in Spring snapshot, got %+v", disposableType, disposableClass, afterInject.Components)
+	}
+	if injectedDisp.ActiveEndpoint || !injectedDisp.Suspicious {
+		t.Fatalf("unexpected flags on disposable Spring component: %+v", *injectedDisp)
+	}
+
+	remRes, err := env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+		Type:        injectedDisp.Type,
+		ContextPath: injectedDisp.ContextPath,
+		Scope:       injectedDisp.Scope,
+		Name:        injectedDisp.Name,
+		ClassName:   injectedDisp.ClassName,
+	})
+	if err != nil || !remRes.Removed {
+		t.Fatalf("RemoveJavaComponent(disposable Spring %s): res=%+v err=%v", disposableClass, remRes, err)
+	}
+
+	afterRemove, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(after disposable Spring remove): %v", err)
+	}
+	for _, comp := range afterRemove.Components {
+		if comp.Type == disposableType && (comp.ClassName == disposableClass || comp.InstanceClass == disposableClass) {
+			t.Fatalf("disposable Spring %s (%s) still present after live removal", disposableType, disposableClass)
+		}
 	}
 }
 

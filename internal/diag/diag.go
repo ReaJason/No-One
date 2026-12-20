@@ -185,8 +185,10 @@ type JVMDetails struct {
 	ThreadDaemon          *int     `json:"thread_daemon,omitempty"`
 	DeadlockedThreadCount *int     `json:"deadlocked_thread_count,omitempty"`
 	ServletAPI            *string  `json:"servlet_api,omitempty"`
+	ContainerVariant      *string  `json:"container_variant,omitempty"`
 	DubboDetected         bool     `json:"dubbo_detected"`
 	WebFluxDetected       bool     `json:"webflux_detected"`
+	NettyDetected         bool     `json:"netty_detected,omitempty"`
 	InputArgs             []string `json:"input_args,omitempty"`
 }
 
@@ -1292,6 +1294,7 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	sanitizeSlice(snap.Runtime.ConfigPaths)
 
 	if snap.Runtime.Details != nil && snap.Runtime.Details.JVM != nil {
+		sanitizePtr(snap.Runtime.Details.JVM.ContainerVariant)
 		sanitizeSlice(snap.Runtime.Details.JVM.InputArgs)
 	}
 

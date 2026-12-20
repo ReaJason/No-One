@@ -24,10 +24,10 @@ var resinLayouts = map[string]resinLayout{
 }
 
 var resinTargets = []javaMatrixTarget{
-	{version: "2.1.17", image: "reajason/resin:2.1.17-jdk6", platform: "linux/amd64", container: "resin2", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet"},
+	{version: "2.1.17", image: "reajason/resin:2.1.17-jdk6", platform: "linux/amd64", container: "resin2", targetJDK: 6, javaPrefix: "1.6.", classMajor: 50, servletAPI: "javax.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java5PluginVariants, "java5-resin2")},
 	{version: "3.1.8", image: "reajason/resin:3.1.8-jdk7", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.7.", classMajor: 51, servletAPI: "javax.servlet"},
 	{version: "3.1.16", image: "reajason/resin:3.1.16", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
-	{version: "4.0.58", image: "reajason/resin:4.0.58", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
+	{version: "4.0.58", image: "reajason/resin:4.0.58", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java8LinuxPluginVariants, "java5-resin")},
 	{version: "4.0.67", image: "reajason/resin:4.0.67-jdk11", platform: "linux/amd64", targetJDK: 8, javaPrefix: "11.", classMajor: 55, servletAPI: "javax.servlet"},
 }
 

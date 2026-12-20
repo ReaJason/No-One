@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,10 +16,44 @@ import (
 )
 
 const (
-	PluginID         = "java.container"
-	PluginVer        = "1.0.0"
-	DefaultTimeoutMS = 12000
+	PluginID              = "java.container"
+	InternalProbePluginID = "java.container.probe"
+	InternalSpringMVCID   = "java.container.spring_mvc"
+	InternalWebFluxID     = "java.container.spring_webflux"
+	InternalNettyID       = "java.container.netty"
+	InternalAgentID       = "java.container.agent"
+	PluginVer             = "1.0.0"
+	DefaultTimeoutMS      = 12000
 )
+
+var AllInternalPluginIDs = []string{
+	InternalProbePluginID,
+	InternalSpringMVCID,
+	InternalWebFluxID,
+	InternalNettyID,
+	InternalAgentID,
+}
+
+var SupportedComponentTypes = []string{
+	"servlet",
+	"filter",
+	"listener",
+	"valve",
+	"customizer",
+	"websocket",
+	"interceptor",
+	"controller",
+	"webflux_filter",
+	"webflux_handler_method",
+	"webflux_handler_function",
+	"netty_handler",
+	"agent",
+}
+
+func IsInternalPluginID(pluginID string) bool {
+	trimmed := strings.TrimSpace(pluginID)
+	return strings.HasPrefix(trimmed, PluginID+".")
+}
 
 type Error struct {
 	Code    string `json:"error_code"`
@@ -41,9 +76,9 @@ type ContextInfo struct {
 
 type ComponentEntry struct {
 	ID             string            `json:"id"`
-	Type           string            `json:"type"` // servlet | filter | listener | valve
+	Type           string            `json:"type"`
 	ContextPath    string            `json:"context_path"`
-	Scope          string            `json:"scope"` // context | host | engine
+	Scope          string            `json:"scope"`
 	Name           string            `json:"name"`
 	ClassName      string            `json:"class_name"`
 	InstanceClass  string            `json:"instance_class,omitempty"`
@@ -67,13 +102,21 @@ type ComponentEntry struct {
 }
 
 type Summary struct {
-	ContextCount    int `json:"context_count"`
-	TotalCount      int `json:"total_count"`
-	ServletCount    int `json:"servlet_count"`
-	FilterCount     int `json:"filter_count"`
-	ListenerCount   int `json:"listener_count"`
-	ValveCount      int `json:"valve_count"`
-	SuspiciousCount int `json:"suspicious_count"`
+	ContextCount        int `json:"context_count"`
+	TotalCount          int `json:"total_count"`
+	ServletCount        int `json:"servlet_count"`
+	FilterCount         int `json:"filter_count"`
+	ListenerCount       int `json:"listener_count"`
+	ValveCount          int `json:"valve_count"`
+	CustomizerCount     int `json:"customizer_count,omitempty"`
+	WebSocketCount      int `json:"websocket_count,omitempty"`
+	InterceptorCount    int `json:"interceptor_count,omitempty"`
+	ControllerCount     int `json:"controller_count,omitempty"`
+	WebFluxFilterCount  int `json:"webflux_filter_count,omitempty"`
+	WebFluxHandlerCount int `json:"webflux_handler_count,omitempty"`
+	NettyHandlerCount   int `json:"netty_handler_count,omitempty"`
+	AgentCount          int `json:"agent_count,omitempty"`
+	SuspiciousCount     int `json:"suspicious_count"`
 }
 
 type SnapshotResponse struct {
@@ -84,6 +127,11 @@ type SnapshotResponse struct {
 	Contexts      []ContextInfo    `json:"contexts"`
 	Components    []ComponentEntry `json:"components"`
 	Summary       Summary          `json:"summary"`
+}
+
+type ProbeResult struct {
+	ContainerType string   `json:"container_type"`
+	Layers        []string `json:"layers,omitempty"`
 }
 
 type InspectRequest struct {
@@ -102,15 +150,21 @@ type RemoveRequest struct {
 
 func ValidateRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
 	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
-	switch req.Type {
-	case "servlet", "filter", "listener", "valve":
-	default:
-		return req, &Error{Code: "invalid_type", Message: fmt.Sprintf("unsupported component type %q (want servlet, filter, listener, or valve)", req.Type)}
+	if !slices.Contains(SupportedComponentTypes, req.Type) {
+		return req, &Error{
+			Code:    "invalid_type",
+			Message: fmt.Sprintf("unsupported component type %q (want one of %s)", req.Type, strings.Join(SupportedComponentTypes, ", ")),
+		}
 	}
 	req.ContextPath = normalizeContextPath(req.ContextPath)
 	req.Scope = strings.ToLower(strings.TrimSpace(req.Scope))
-	if req.Scope != "" && req.Scope != "context" && req.Scope != "host" && req.Scope != "engine" {
-		return req, &Error{Code: "invalid_input", Message: fmt.Sprintf("unsupported scope %q (want context, host, or engine)", req.Scope)}
+	switch req.Scope {
+	case "", "context", "host", "engine", "connector", "pipeline", "application", "jvm":
+	default:
+		return req, &Error{
+			Code:    "invalid_input",
+			Message: fmt.Sprintf("unsupported scope %q (want context, host, engine, connector, pipeline, application, or jvm)", req.Scope),
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.ClassName = strings.TrimSpace(req.ClassName)
@@ -122,6 +176,21 @@ func ValidateRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
 	}
 	req.FilterCtx = strings.TrimSpace(req.FilterCtx)
 	return req, nil
+}
+
+func OwningVariantForComponentType(compType string) (variantID, internalPluginID string) {
+	switch strings.ToLower(strings.TrimSpace(compType)) {
+	case "interceptor", "controller":
+		return "java5-spring-mvc", InternalSpringMVCID
+	case "webflux_filter", "webflux_handler_method", "webflux_handler_function":
+		return "java5-spring-webflux", InternalWebFluxID
+	case "netty_handler":
+		return "java5-netty", InternalNettyID
+	case "agent":
+		return "java5-agent", InternalAgentID
+	default:
+		return "", PluginID
+	}
 }
 
 func normalizeContextPath(raw string) string {
@@ -141,19 +210,55 @@ func normalizeContextPath(raw string) string {
 type rawPayload struct {
 	ContainerType string           `json:"container_type"`
 	ServerInfo    string           `json:"server_info"`
+	Removed       bool             `json:"removed,omitempty"`
+	Probe         bool             `json:"probe,omitempty"`
+	Layers        []string         `json:"layers,omitempty"`
 	Contexts      []ContextInfo    `json:"contexts"`
 	Components    []ComponentEntry `json:"components"`
 }
 
 func isStandardContainerClass(fqcn string) bool {
-	return strings.HasPrefix(fqcn, "org.apache.catalina.") ||
-		strings.HasPrefix(fqcn, "org.apache.coyote.") ||
-		strings.HasPrefix(fqcn, "org.apache.jasper.") ||
-		strings.HasPrefix(fqcn, "org.apache.tomcat.") ||
-		strings.HasPrefix(fqcn, "org.eclipse.jetty.") ||
-		strings.HasPrefix(fqcn, "io.undertow.") ||
-		strings.HasPrefix(fqcn, "jakarta.servlet.") ||
-		strings.HasPrefix(fqcn, "javax.servlet.")
+	for _, prefix := range []string{
+		"org.apache.catalina.",
+		"org.apache.coyote.",
+		"org.apache.jasper.",
+		"org.apache.tomcat.",
+		"org.eclipse.jetty.",
+		"org.mortbay.jetty.",
+		"org.mortbay.http.",
+		"io.undertow.",
+		"org.wildfly.extension.undertow.",
+		"org.jboss.as.web.",
+		"org.glassfish.",
+		"com.sun.enterprise.web.",
+		"weblogic.servlet.",
+		"weblogic.websocket.",
+		"com.ibm.ws.webcontainer.",
+		"com.ibm.wsspi.webcontainer.",
+		"io.openliberty.",
+		"com.caucho.server.",
+		"com.caucho.jsp.",
+		"com.tongweb.",
+		"com.bes.enterprise.webtier.",
+		"com.cvicse.inforsuite.",
+		"com.apusic.web.",
+		"org.springframework.web.",
+		"org.springframework.boot.",
+		"reactor.netty.",
+		"io.netty.handler.",
+		"io.netty.channel.",
+		"io.netty.bootstrap.",
+		"com.xxl.job.core.server.",
+		"jakarta.servlet.",
+		"javax.servlet.",
+		"jakarta.websocket.",
+		"javax.websocket.",
+	} {
+		if strings.HasPrefix(fqcn, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isAnomalousClassLoader(loader, codeSource string, classOnDisk bool) bool {
@@ -185,7 +290,7 @@ func isAnomalousClassLoader(loader, codeSource string, classOnDisk bool) bool {
 func hasWildcardPattern(patterns []string) bool {
 	for _, p := range patterns {
 		t := strings.TrimSpace(p)
-		if t == "/*" || t == "/" || t == "*" {
+		if t == "/*" || t == "/**" || t == "/" || t == "*" {
 			return true
 		}
 	}
@@ -194,29 +299,55 @@ func hasWildcardPattern(patterns []string) bool {
 
 func scopeSortRank(scope string) int {
 	switch scope {
-	case "engine":
+	case "jvm":
 		return 0
-	case "host":
+	case "engine":
 		return 1
-	case "context":
+	case "connector":
 		return 2
-	default:
+	case "host":
 		return 3
+	case "pipeline":
+		return 4
+	case "context":
+		return 5
+	case "application":
+		return 6
+	default:
+		return 7
 	}
 }
 
 func typeSortRank(t string) int {
 	switch t {
-	case "valve":
+	case "agent":
 		return 0
-	case "filter":
+	case "customizer":
 		return 1
-	case "listener":
+	case "netty_handler":
 		return 2
-	case "servlet":
+	case "valve":
 		return 3
-	default:
+	case "filter":
 		return 4
+	case "webflux_filter":
+		return 5
+	case "listener":
+		return 6
+	case "websocket":
+		return 7
+	case "interceptor":
+		return 8
+	case "servlet":
+		return 9
+	case "controller":
+		return 10
+	case "webflux_handler_method":
+		return 11
+	case "webflux_handler_function":
+		return 12
+	default:
+		return 13
 	}
 }
 
@@ -236,6 +367,15 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 
 	for i := range raw.Components {
 		c := &raw.Components[i]
+		if c.ContextPath == "" {
+			c.ContextPath = "/"
+		}
+		if c.Scope == "" {
+			c.Scope = "context"
+		}
+		if c.ID == "" {
+			c.ID = fmt.Sprintf("%s:%s:%s:%s:%s:%d", c.Type, c.Scope, c.ContextPath, c.Name, c.ClassName, c.Order)
+		}
 		if c.URLPatterns == nil {
 			c.URLPatterns = []string{}
 		}
@@ -263,8 +403,6 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			if !c.ClassOnDisk {
 				reasons = append(reasons, "no_class_on_disk")
 			}
-			// Only flag missing_code_source when the class was actually instantiated/loaded
-			// (unloaded declarative servlet wrappers have empty class_loader too).
 			if c.ClassLoader != "" && c.CodeSource == "" {
 				reasons = append(reasons, "missing_code_source")
 			}
@@ -274,8 +412,11 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			if c.Type == "listener" && !c.Declared {
 				reasons = append(reasons, "undeclared_runtime_listener")
 			}
-			if c.Type == "filter" && !c.Declared {
+			if (c.Type == "filter" || c.Type == "websocket") && !c.Declared {
 				reasons = append(reasons, "undeclared_runtime_filter")
+			}
+			if c.Type == "agent" && c.InitParams["hook_target"] != "" {
+				reasons = append(reasons, "bytecode_hook_agent")
 			}
 			if len(reasons) > 0 && hasWildcardPattern(c.URLPatterns) {
 				reasons = append(reasons, "wildcard_intercept")
@@ -294,6 +435,22 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			sum.ListenerCount++
 		case "valve":
 			sum.ValveCount++
+		case "customizer":
+			sum.CustomizerCount++
+		case "websocket":
+			sum.WebSocketCount++
+		case "interceptor":
+			sum.InterceptorCount++
+		case "controller":
+			sum.ControllerCount++
+		case "webflux_filter":
+			sum.WebFluxFilterCount++
+		case "webflux_handler_method", "webflux_handler_function":
+			sum.WebFluxHandlerCount++
+		case "netty_handler":
+			sum.NettyHandlerCount++
+		case "agent":
+			sum.AgentCount++
 		}
 		if c.Suspicious {
 			sum.SuspiciousCount++
@@ -325,25 +482,105 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 		return a.ClassName < b.ClassName
 	})
 
+	// Deduplicate any identical IDs after multi-layer sort.
+	seenIDs := make(map[string]int, len(raw.Components))
+	for i := range raw.Components {
+		id := raw.Components[i].ID
+		if n := seenIDs[id]; n > 0 {
+			raw.Components[i].ID = fmt.Sprintf("%s#%d", id, n)
+		}
+		seenIDs[id]++
+	}
+
 	raw.Summary = sum
 	return raw
 }
 
-func DecodeResponseData(data map[string]any, fallbackDurMS int64) (*SnapshotResponse, error) {
+func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *SnapshotResponse {
+	out := &SnapshotResponse{
+		Contexts:   []ContextInfo{},
+		Components: []ComponentEntry{},
+	}
+	ctxIndex := make(map[string]int)
+	compSeen := make(map[string]bool)
+
+	appendOne := func(snap *SnapshotResponse, isPrimary bool) {
+		if snap == nil {
+			return
+		}
+		if isPrimary || out.ContainerType == "" {
+			if snap.ContainerType != "" {
+				out.ContainerType = snap.ContainerType
+			}
+		}
+		if isPrimary || out.ServerInfo == "" {
+			if snap.ServerInfo != "" {
+				out.ServerInfo = snap.ServerInfo
+			}
+		}
+		out.DurationMS += snap.DurationMS
+		if snap.Removed {
+			out.Removed = true
+		}
+		for _, c := range snap.Contexts {
+			path := normalizeContextPath(c.Path)
+			c.Path = path
+			if idx, exists := ctxIndex[path]; exists {
+				cur := &out.Contexts[idx]
+				if cur.DocBase == "" && c.DocBase != "" {
+					cur.DocBase = c.DocBase
+				}
+				if cur.DisplayName == "" && c.DisplayName != "" {
+					cur.DisplayName = c.DisplayName
+				}
+				if cur.State == "" && c.State != "" {
+					cur.State = c.State
+				}
+				continue
+			}
+			ctxIndex[path] = len(out.Contexts)
+			out.Contexts = append(out.Contexts, c)
+		}
+		for _, comp := range snap.Components {
+			key := fmt.Sprintf("%s|%s|%s|%s|%s|%d", comp.Type, comp.Scope, comp.ContextPath, comp.Name, comp.ClassName, comp.Order)
+			if compSeen[key] {
+				continue
+			}
+			compSeen[key] = true
+			out.Components = append(out.Components, comp)
+		}
+	}
+
+	appendOne(primary, true)
+	for _, extra := range extras {
+		appendOne(extra, false)
+	}
+	return AnalyzeAndSummarize(out)
+}
+
+func decodeRawPayload(data map[string]any) (*rawPayload, error) {
 	if ntlv.ScalarString(data["ok"]) != "1" {
 		code := strings.TrimSpace(ntlv.ScalarString(data["error_code"]))
 		if code == "" {
 			code = "container_error"
 		}
+		msg := strings.TrimSpace(ntlv.ScalarString(data["error_message"]))
+		if msg == "" {
+			msg = strings.TrimSpace(ntlv.ScalarString(data["error"]))
+		}
 		return nil, &Error{
 			Code:    code,
-			Message: strings.TrimSpace(ntlv.ScalarString(data["error_message"])),
+			Message: msg,
 		}
 	}
 
 	zFlag := strings.TrimSpace(ntlv.ScalarString(data["z"]))
+	rawField := data["d"]
+	if rawField == nil {
+		rawField = data["data"]
+	}
 	var rawBytes []byte
-	switch x := data["d"].(type) {
+	switch x := rawField.(type) {
 	case []byte:
 		rawBytes = x
 	case string:
@@ -373,12 +610,19 @@ func DecodeResponseData(data map[string]any, fallbackDurMS int64) (*SnapshotResp
 	if err := json.Unmarshal(rawBytes, &parsed); err != nil {
 		return nil, &Error{Code: "decode_failed", Message: "invalid container JSON: " + err.Error()}
 	}
+	return &parsed, nil
+}
 
+func DecodeResponseData(data map[string]any, fallbackDurMS int64) (*SnapshotResponse, error) {
+	parsed, err := decodeRawPayload(data)
+	if err != nil {
+		return nil, err
+	}
 	resp := &SnapshotResponse{
 		ContainerType: parsed.ContainerType,
 		ServerInfo:    parsed.ServerInfo,
 		DurationMS:    fallbackDurMS,
-		Removed:       ntlv.ScalarString(data["removed"]) == "1",
+		Removed:       parsed.Removed || ntlv.ScalarString(data["removed"]) == "1",
 		Contexts:      parsed.Contexts,
 		Components:    parsed.Components,
 	}
@@ -392,19 +636,63 @@ func DecodeResponseData(data map[string]any, fallbackDurMS int64) (*SnapshotResp
 }
 
 type Client struct {
-	pc      session.EndpointSession
-	payload []byte
-	sha256  []byte
-	entry   string
+	pc       session.EndpointSession
+	pluginID string
+	payload  []byte
+	sha256   []byte
+	entry    string
+	isLayer  bool
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
-	return &Client{
-		pc:      pc,
-		payload: payload,
-		sha256:  session.ComputePluginSHA256(payload),
-		entry:   entry,
+	return NewLayerClient(pc, PluginID, payload, entry, false)
+}
+
+func NewLayerClient(pc session.EndpointSession, pluginID string, payload []byte, entry string, isLayer bool) *Client {
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		pid = PluginID
 	}
+	return &Client{
+		pc:       pc,
+		pluginID: pid,
+		payload:  payload,
+		sha256:   session.ComputePluginSHA256(payload),
+		entry:    entry,
+		isLayer:  isLayer,
+	}
+}
+
+func (c *Client) Probe(ctx context.Context) (*ProbeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
+		PluginID:  c.pluginID,
+		PluginVer: PluginVer,
+		Payload:   c.payload,
+		SHA256:    c.sha256,
+		Entry:     c.entry,
+		Args: map[string]any{
+			"a":          "probe",
+			"probe_only": "1",
+		},
+		TimeoutMS: DefaultTimeoutMS,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
+	}
+	parsed, err := decodeRawPayload(resp.Data)
+	if err != nil {
+		return nil, err
+	}
+	return &ProbeResult{
+		ContainerType: strings.TrimSpace(parsed.ContainerType),
+		Layers:        parsed.Layers,
+	}, nil
 }
 
 func (c *Client) Inspect(ctx context.Context, req InspectRequest) (*SnapshotResponse, error) {
@@ -417,8 +705,11 @@ func (c *Client) Inspect(ctx context.Context, req InspectRequest) (*SnapshotResp
 	if cp := strings.TrimSpace(req.ContextPath); cp != "" {
 		args["c"] = cp
 	}
+	if c.isLayer {
+		args["layer"] = "1"
+	}
 	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
+		PluginID:  c.pluginID,
 		PluginVer: PluginVer,
 		Payload:   c.payload,
 		SHA256:    c.sha256,
@@ -463,8 +754,11 @@ func (c *Client) Remove(ctx context.Context, req RemoveRequest) (*SnapshotRespon
 	if norm.Force {
 		args["force"] = "1"
 	}
+	if c.isLayer {
+		args["layer"] = "1"
+	}
 	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
+		PluginID:  c.pluginID,
 		PluginVer: PluginVer,
 		Payload:   c.payload,
 		SHA256:    c.sha256,

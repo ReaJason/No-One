@@ -3,6 +3,7 @@ package assets
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -27,27 +28,30 @@ const (
 )
 
 type TargetProfile struct {
-	Runtime      string
-	OSFamily     string
-	LanguageVer  string
-	MajorVersion int
-	MinorVersion int
-	IsDotNetCore bool
+	Runtime       string
+	OSFamily      string
+	LanguageVer   string
+	MajorVersion  int
+	MinorVersion  int
+	IsDotNetCore  bool
+	JavaContainer string
+	JavaLayers    []string
 }
 
 type PluginVariantSpec struct {
-	VariantID     string
-	PluginID      string
-	Runtime       string
-	MinMajor      int
-	MinMinor      int
-	RequireCore   bool
-	OSFamilies    []string
-	DistPath      string
-	SourcePath    string
-	Entry         string
-	BytecodeMajor uint16
-	Baseline      bool
+	VariantID      string
+	PluginID       string
+	Runtime        string
+	MinMajor       int
+	MinMinor       int
+	RequireCore    bool
+	OSFamilies     []string
+	JavaContainers []string
+	DistPath       string
+	SourcePath     string
+	Entry          string
+	BytecodeMajor  uint16
+	Baseline       bool
 }
 
 type ResolvedPluginArtifact struct {
@@ -259,8 +263,25 @@ var builtinPluginVariants = []PluginVariantSpec{
 
 	{VariantID: "asp-universal", PluginID: PluginIDHttpRepeater, Runtime: "asp", DistPath: "dist/plugins/http_repeater.asp.js", SourcePath: "plugins/http_repeater/asp/http_repeater.asp.js", Baseline: true},
 
-	// ==================== java.container ====================
-	{VariantID: "java5-universal", PluginID: PluginIDJavaContainer, Runtime: "java", DistPath: "dist/plugins/JavaContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaContainerPlugin.java", BytecodeMajor: 49, Baseline: true},
+	// ==================== java.container (split per-middleware & per-framework single-class Java 1.5 plugins) ====================
+	{VariantID: "java5-universal", PluginID: PluginIDJavaContainer, Runtime: "java", DistPath: "dist/plugins/JavaContainerProbePlugin.class", SourcePath: "plugins/java_container/java/JavaContainerProbePlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "java5-tomcat", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"tomcat"}, DistPath: "dist/plugins/TomcatContainerPlugin.class", SourcePath: "plugins/java_container/java/TomcatContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-glassfish", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"glassfish"}, DistPath: "dist/plugins/GlassFishContainerPlugin.class", SourcePath: "plugins/java_container/java/GlassFishContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-inforsuite", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"inforsuite"}, DistPath: "dist/plugins/InforSuiteContainerPlugin.class", SourcePath: "plugins/java_container/java/InforSuiteContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-tongweb", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"tongweb"}, DistPath: "dist/plugins/TongWebContainerPlugin.class", SourcePath: "plugins/java_container/java/TongWebContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-bes", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"bes"}, DistPath: "dist/plugins/BesContainerPlugin.class", SourcePath: "plugins/java_container/java/BesContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-jetty", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"jetty"}, DistPath: "dist/plugins/JettyContainerPlugin.class", SourcePath: "plugins/java_container/java/JettyContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-jetty5", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"jetty5"}, DistPath: "dist/plugins/Jetty5ContainerPlugin.class", SourcePath: "plugins/java_container/java/Jetty5ContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-undertow", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"undertow"}, DistPath: "dist/plugins/UndertowContainerPlugin.class", SourcePath: "plugins/java_container/java/UndertowContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-weblogic", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"weblogic"}, DistPath: "dist/plugins/WebLogicContainerPlugin.class", SourcePath: "plugins/java_container/java/WebLogicContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-websphere", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"websphere"}, DistPath: "dist/plugins/WebSphereContainerPlugin.class", SourcePath: "plugins/java_container/java/WebSphereContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-resin", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"resin"}, DistPath: "dist/plugins/ResinContainerPlugin.class", SourcePath: "plugins/java_container/java/ResinContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-resin2", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"resin2"}, DistPath: "dist/plugins/Resin2ContainerPlugin.class", SourcePath: "plugins/java_container/java/Resin2ContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-apusic", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"apusic"}, DistPath: "dist/plugins/ApusicContainerPlugin.class", SourcePath: "plugins/java_container/java/ApusicContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-spring-mvc", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"spring_mvc"}, DistPath: "dist/plugins/SpringMvcContainerPlugin.class", SourcePath: "plugins/java_container/java/SpringMvcContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-spring-webflux", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"spring_webflux"}, DistPath: "dist/plugins/SpringWebFluxContainerPlugin.class", SourcePath: "plugins/java_container/java/SpringWebFluxContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-netty", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"netty"}, DistPath: "dist/plugins/NettyContainerPlugin.class", SourcePath: "plugins/java_container/java/NettyContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-agent", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"agent"}, DistPath: "dist/plugins/JavaAgentContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaAgentContainerPlugin.java", BytecodeMajor: 49},
 }
 
 func AllPluginVariants() []PluginVariantSpec {
@@ -278,6 +299,92 @@ func ListPluginVariants(pluginID, runtime string) []PluginVariantSpec {
 		}
 	}
 	return out
+}
+
+func NormalizeJavaContainerID(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	lower = strings.ReplaceAll(lower, "-", "_")
+	switch lower {
+	case "", "jvm", "servlet", "unknown", "standalone":
+		return ""
+	case "tomcat", "apache tomcat", "jboss", "geronimo":
+		return "tomcat"
+	case "glassfish", "eclipse glassfish", "payara":
+		return "glassfish"
+	case "inforsuite", "inforsuite as":
+		return "inforsuite"
+	case "tongweb":
+		return "tongweb"
+	case "bes", "bes appserver":
+		return "bes"
+	case "jetty", "eclipse jetty":
+		return "jetty"
+	case "jetty5":
+		return "jetty5"
+	case "undertow", "wildfly", "jboss eap":
+		return "undertow"
+	case "weblogic", "oracle weblogic", "oracle weblogic server":
+		return "weblogic"
+	case "websphere", "ibm websphere", "open liberty", "liberty":
+		return "websphere"
+	case "resin", "caucho resin":
+		return "resin"
+	case "resin2":
+		return "resin2"
+	case "apusic":
+		return "apusic"
+	case "spring_mvc", "spring mvc", "spring_webmvc", "spring webmvc":
+		return "spring_mvc"
+	case "spring_webflux", "spring webflux", "webflux":
+		return "spring_webflux"
+	case "netty", "reactor netty", "reactor_netty", "xxljob", "xxl_job":
+		return "netty"
+	case "agent", "java_agent":
+		return "agent"
+	}
+	switch {
+	case strings.Contains(lower, "inforsuite"):
+		return "inforsuite"
+	case strings.Contains(lower, "glassfish") || strings.Contains(lower, "payara"):
+		return "glassfish"
+	case strings.Contains(lower, "tongweb"):
+		return "tongweb"
+	case strings.Contains(lower, "weblogic"):
+		return "weblogic"
+	case strings.Contains(lower, "websphere") || strings.Contains(lower, "liberty"):
+		return "websphere"
+	case strings.Contains(lower, "undertow") || strings.Contains(lower, "wildfly"):
+		return "undertow"
+	case strings.Contains(lower, "tomcat"):
+		return "tomcat"
+	case strings.Contains(lower, "jetty"):
+		return "jetty"
+	case strings.Contains(lower, "resin"):
+		return "resin"
+	case strings.Contains(lower, "apusic"):
+		return "apusic"
+	case strings.Contains(lower, "webflux"):
+		return "spring_webflux"
+	case strings.Contains(lower, "netty") || strings.Contains(lower, "xxl"):
+		return "netty"
+	default:
+		return ""
+	}
+}
+
+func ResolvePluginVariantByID(pluginID, runtime, variantID string) (ResolvedPluginArtifact, error) {
+	rt := strings.ToLower(strings.TrimSpace(runtime))
+	vid := strings.TrimSpace(variantID)
+	for _, spec := range builtinPluginVariants {
+		if spec.PluginID == pluginID && spec.Runtime == rt && spec.VariantID == vid {
+			payload, err := readCached(spec.DistPath)
+			if err != nil {
+				return ResolvedPluginArtifact{}, fmt.Errorf("read embedded plugin artifact %s (%s): %w", spec.DistPath, spec.VariantID, err)
+			}
+			return ResolvedPluginArtifact{Spec: spec, Payload: payload}, nil
+		}
+	}
+	return ResolvedPluginArtifact{}, fmt.Errorf("%w: runtime %s variant %s for plugin %s", ErrUnsupportedRuntime, runtime, variantID, pluginID)
 }
 
 func ResolveBaselinePluginArtifact(pluginID, runtime string) (ResolvedPluginArtifact, error) {
@@ -339,16 +446,26 @@ func matchVariantScore(spec PluginVariantSpec, target TargetProfile) (int, bool)
 			return 0, false
 		}
 	}
+	if len(spec.JavaContainers) > 0 {
+		normContainer := NormalizeJavaContainerID(target.JavaContainer)
+		if normContainer == "" || !slices.Contains(spec.JavaContainers, normContainer) {
+			return 0, false
+		}
+	}
 	osScore, osOK := matchOSScore(spec.OSFamilies, target.OSFamily)
 	if !osOK {
 		return 0, false
 	}
 
 	// Deterministic ranking:
-	// 1. Specialized variants beat baseline universal variants.
-	// 2. Higher language target version wins (enables newer native APIs).
-	// 3. Exact OS match (linux/windows/darwin = 2) beats family match (unix = 1) beats universal (0).
+	// 1. Container-specialized Java variants beat generic variants (+2,000,000).
+	// 2. Specialized variants beat baseline universal variants (+1,000,000).
+	// 3. Higher language target version wins (enables newer native APIs).
+	// 4. Exact OS match (linux/windows/darwin = 2) beats family match (unix = 1) beats universal (0).
 	score := 0
+	if len(spec.JavaContainers) > 0 {
+		score += 2_000_000
+	}
 	if !spec.Baseline {
 		score += 1_000_000
 	}

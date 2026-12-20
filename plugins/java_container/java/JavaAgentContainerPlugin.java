@@ -1,0 +1,564 @@
+import java.io.InputStream;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
+import java.lang.management.ManagementFactory;
+import java.lang.reflect.Array;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.security.CodeSource;
+import java.security.ProtectionDomain;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.jar.Attributes;
+import java.util.jar.Manifest;
+
+public final class JavaAgentContainerPlugin {
+
+    public boolean equals(Object obj) {
+        if (obj == this) return true;
+        if (!(obj instanceof Object[])) return false;
+        Object[] ctx = (Object[]) obj;
+        if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
+        String action = (String) ctx[0];
+        if ("close".equals(action)) { return true; }
+        if (!"exec".equals(action) || ctx.length < 3) return false;
+        if (!(ctx[1] instanceof Map) || !(ctx[2] instanceof Map)) return false;
+        dispatch((Map) ctx[1], (Map) ctx[2]);
+        return true;
+    }
+
+    private static void dispatch(Map args, Map out) {
+        String op = getArg(args, "a", "");
+        if (op.length() == 0) op = getArg(args, "action", "list");
+        boolean isLayer = "1".equals(getArg(args, "layer", "0"));
+        try {
+            Set active = captureActive();
+            List records = discoverAgents(active);
+            if (records.isEmpty() && !isLayer && "list".equals(op)) {
+                putErr(out, "container_not_detected", "No active JVM Agent or bytecode hook detected");
+                return;
+            }
+            if ("list".equals(op)) {
+                out.put("ok", "1");
+                out.put("z", "0");
+                out.put("d", utf8(buildSnapshot(records, false, false, active)));
+            } else if ("remove".equals(op)) {
+                handleRemove(args, out, records, active);
+            } else {
+                putErr(out, "invalid_action", "Unsupported action: " + op);
+            }
+        } catch (Throwable t) {
+            Throwable c = unwrap(t);
+            putErr(out, "container_error", c.getClass().getName() + ": " + c.getMessage());
+        }
+    }
+
+    private static List discoverAgents(Set active) {
+        List out = new ArrayList();
+        Set seen = new HashSet();
+        List loaders = collectLoaders();
+
+        for (int l = 0; l < loaders.size(); l++) {
+            ClassLoader cl = (ClassLoader) loaders.get(l);
+            Enumeration urls;
+            try { urls = cl.getResources("META-INF/MANIFEST.MF"); } catch (Throwable t) { continue; }
+            while (urls != null && urls.hasMoreElements()) {
+                URL u = (URL) urls.nextElement();
+                InputStream in = null;
+                try {
+                    in = u.openStream();
+                    Manifest mf = new Manifest(in);
+                    Attributes attrs = mf.getMainAttributes();
+                    if (attrs == null) continue;
+                    String agentClsName = attrs.getValue("Agent-Class");
+                    String premainClsName = attrs.getValue("Premain-Class");
+                    String entryName = (agentClsName != null && agentClsName.trim().length() > 0)
+                            ? agentClsName.trim()
+                            : ((premainClsName != null && premainClsName.trim().length() > 0) ? premainClsName.trim() : "");
+                    if (entryName.length() == 0) continue;
+                    Class agentCls = loadCls(entryName, cl);
+                    if (agentCls == null) continue;
+                    Object[] rec = inspectAgentClass(agentCls, loaders);
+                    if (rec != null && seen.add(rec[0] + "|" + rec[1])) out.add(rec);
+                } catch (Throwable ignored) {
+                } finally {
+                    if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
+                }
+            }
+        }
+
+        Object[] activeHook = detectActiveHookAdapter(seen);
+        if (activeHook != null) out.add(activeHook);
+        return out;
+    }
+
+    private static Object[] inspectAgentClass(Class agentCls, List loaders) {
+        String agentName = agentCls.getName();
+        Object transformer = staticFld(agentCls, "transformer");
+        Object cfg = staticFld(agentCls, "CONFIG");
+        if (cfg == null && transformer != null) cfg = fld(transformer, "config");
+
+        String shellClsName = "";
+        if (transformer != null) shellClsName = str(fld(transformer, "shellClassName"));
+        if (shellClsName.length() == 0) {
+            try {
+                Method m = agentCls.getDeclaredMethod("getClassName", new Class[0]);
+                m.setAccessible(true);
+                shellClsName = str(m.invoke(null, new Object[0]));
+            } catch (Throwable ignored) {}
+        }
+
+        List targets = new ArrayList();
+        if (cfg != null) {
+            Object dotted = fld(cfg, "dottedTargetClasses");
+            Object methods = fld(cfg, "targetMethods");
+            if (dotted != null && dotted.getClass().isArray()) {
+                int n = Array.getLength(dotted);
+                for (int i = 0; i < n; i++) {
+                    String tc = str(Array.get(dotted, i));
+                    String tm = (methods != null && methods.getClass().isArray() && i < Array.getLength(methods)) ? str(Array.get(methods, i)) : "";
+                    if (tc.length() > 0) targets.add(tm.length() > 0 ? (tc + "#" + tm) : tc);
+                }
+            }
+        }
+
+        boolean isActiveAgent = (transformer != null) || isListedInJvmArgs(agentCls);
+        Class shellCls = null;
+        if (shellClsName.length() > 0 && shellClsName.indexOf("{{") < 0) {
+            for (int i = 0; i < loaders.size() && shellCls == null; i++) {
+                shellCls = findLoaded((ClassLoader) loaders.get(i), shellClsName);
+            }
+            if (shellCls != null) isActiveAgent = true;
+        } else {
+            shellClsName = "";
+        }
+
+        if (!isActiveAgent) return null;
+
+        Class targetCls = shellCls != null ? shellCls : agentCls;
+        String primaryCls = shellClsName.length() > 0 ? shellClsName : agentName;
+        String name = simpleName(primaryCls);
+        Map params = new LinkedHashMap();
+        params.put("agent_class", agentName);
+        if (!targets.isEmpty()) params.put("hook_target", joinCsv(targets));
+        return new Object[]{name, primaryCls, agentName, targets, params, targetCls, agentCls, transformer};
+    }
+
+    private static boolean isListedInJvmArgs(Class agentCls) {
+        try {
+            URL loc = null;
+            ProtectionDomain pd = agentCls.getProtectionDomain();
+            CodeSource cs = pd != null ? pd.getCodeSource() : null;
+            if (cs != null) loc = cs.getLocation();
+            String jarPath = loc != null ? loc.getPath() : "";
+            int slash = jarPath.lastIndexOf('/');
+            String jarBase = slash >= 0 ? jarPath.substring(slash + 1) : jarPath;
+            List args = ManagementFactory.getRuntimeMXBean().getInputArguments();
+            for (int i = 0; i < args.size(); i++) {
+                String a = str(args.get(i));
+                if (a.startsWith("-javaagent:") && jarBase.length() > 0 && a.indexOf(jarBase) >= 0) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static Object[] detectActiveHookAdapter(Set seen) {
+        ClassLoader pluginCl = JavaAgentContainerPlugin.class.getClassLoader();
+        ClassLoader adapterCl = pluginCl != null ? pluginCl.getClass().getClassLoader() : null;
+        if (adapterCl == null) return null;
+        Class adapterCls = adapterCl.getClass();
+        String cn = adapterCls.getName();
+        if (!ClassLoader.class.isAssignableFrom(adapterCls) || adapterCls.getInterfaces().length > 0) return null;
+        Class sup = adapterCls.getSuperclass();
+        if (sup != ClassLoader.class) return null;
+
+        String hookSite = detectStackHookSite(cn);
+        if (hookSite.length() == 0) return null;
+        String name = simpleName(cn);
+        if (!seen.add(name + "|" + cn)) return null;
+        List targets = new ArrayList(1);
+        targets.add(hookSite);
+        Map params = new LinkedHashMap();
+        params.put("hook_target", hookSite);
+        return new Object[]{name, cn, cn, targets, params, adapterCls, null, null};
+    }
+
+    private static String detectStackHookSite(String adapterClsName) {
+        StackTraceElement[] tr = Thread.currentThread().getStackTrace();
+        for (int i = 0; i < tr.length - 1; i++) {
+            if (adapterClsName.equals(tr[i].getClassName())) {
+                for (int j = i + 1; j < tr.length; j++) {
+                    String caller = tr[j].getClassName();
+                    if (!adapterClsName.equals(caller) && !caller.startsWith("java.lang.reflect.") && !caller.startsWith("sun.reflect.")) {
+                        return caller + "#" + tr[j].getMethodName();
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private static void handleRemove(Map args, Map out, List records, Set active) {
+        String type = getArg(args, "t", getArg(args, "type", ""));
+        if (!"agent".equals(type)) {
+            putErr(out, "invalid_type", "Unsupported JVM Agent component type: " + type);
+            return;
+        }
+        String name = getArg(args, "n", getArg(args, "name", ""));
+        String clsName = getArg(args, "cls", getArg(args, "class_name", ""));
+        boolean force = "1".equals(getArg(args, "force", getArg(args, "f", "0")));
+
+        for (int i = 0; i < records.size(); i++) {
+            Object[] rec = (Object[]) records.get(i);
+            String rName = (String) rec[0];
+            String rCls = (String) rec[1];
+            String rInst = (String) rec[2];
+            if (!matches(name, clsName, rName, rCls, rInst)) continue;
+            if (!force && isActive(rCls, rInst, active)) {
+                putErr(out, "cannot_remove_active_endpoint", "Refusing to remove active JVM Agent hook without force=true: " + rCls);
+                return;
+            }
+            Class agentCls = (Class) rec[6];
+            Object transformer = rec[7];
+            Instrumentation inst = findInstrumentation(agentCls);
+            if (inst == null || !(transformer instanceof ClassFileTransformer)) {
+                putErr(out, "unsupported_operation", "JVM Instrumentation reference is not retained by agent " + rInst + "; unhooking transformed bytecode requires JVM restart");
+                return;
+            }
+            inst.removeTransformer((ClassFileTransformer) transformer);
+            if (agentCls != null) setStaticFld(agentCls, "transformer", null);
+            retransformTargets(inst, (List) rec[3]);
+            List refreshed = discoverAgents(active);
+            out.put("ok", "1");
+            out.put("z", "0");
+            out.put("removed", "1");
+            out.put("d", utf8(buildSnapshot(refreshed, true, true, active)));
+            return;
+        }
+        putErr(out, "component_not_found", "Target JVM Agent not found");
+    }
+
+    private static Instrumentation findInstrumentation(Class agentCls) {
+        if (agentCls != null) {
+            Field[] fs = agentCls.getDeclaredFields();
+            for (int i = 0; i < fs.length; i++) {
+                if ((fs[i].getModifiers() & 8) != 0 && Instrumentation.class.isAssignableFrom(fs[i].getType())) {
+                    try { fs[i].setAccessible(true); Object v = fs[i].get(null); if (v != null) return (Instrumentation) v; }
+                    catch (Throwable ignored) {}
+                }
+            }
+        }
+        try {
+            Class bb = Class.forName("net.bytebuddy.agent.Installer", false, ClassLoader.getSystemClassLoader());
+            Object v = bb.getMethod("getInstrumentation", new Class[0]).invoke(null, new Object[0]);
+            if (v instanceof Instrumentation) return (Instrumentation) v;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void retransformTargets(Instrumentation inst, List targets) {
+        if (targets == null || targets.isEmpty()) return;
+        Set names = new HashSet();
+        for (int i = 0; i < targets.size(); i++) {
+            String t = str(targets.get(i));
+            int h = t.indexOf('#');
+            names.add(h > 0 ? t.substring(0, h) : t);
+        }
+        try {
+            Method m = Instrumentation.class.getMethod("retransformClasses", new Class[]{Class[].class});
+            Class[] loaded = inst.getAllLoadedClasses();
+            for (int i = 0; i < loaded.length; i++) {
+                if (loaded[i] != null && names.contains(loaded[i].getName())) {
+                    try { m.invoke(inst, new Object[]{new Class[]{loaded[i]}}); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String buildSnapshot(List records, boolean includeRemoved, boolean removed, Set active) {
+        StringBuilder compJson = new StringBuilder(1024);
+        int[] cnt = new int[]{0};
+        for (int i = 0; i < records.size(); i++) {
+            Object[] rec = (Object[]) records.get(i);
+            String name = (String) rec[0];
+            String clsName = (String) rec[1];
+            String instCls = (String) rec[2];
+            List targets = (List) rec[3];
+            Map params = (Map) rec[4];
+            Class targetCls = (Class) rec[5];
+            appendComp(compJson, cnt, "agent", "/", "jvm", name, clsName, instCls, i, targets, params, targetCls, active);
+        }
+        String jvmVer = System.getProperty("java.vm.name", "JVM") + " " + System.getProperty("java.version", "");
+        StringBuilder sb = new StringBuilder(compJson.length() + 256);
+        sb.append("{\"container_type\":\"agent\",\"server_info\":").append(js(jvmVer.trim()));
+        if (includeRemoved) sb.append(",\"removed\":").append(removed);
+        sb.append(",\"contexts\":[");
+        if (!records.isEmpty()) {
+            sb.append("{\"path\":\"/\",\"doc_base\":\"\",\"state\":\"ACTIVE\",\"display_name\":\"JVM Instrumentation\"}");
+        }
+        sb.append("],\"components\":[").append(compJson).append("]}");
+        return sb.toString();
+    }
+
+    private static List collectLoaders() {
+        List out = new ArrayList();
+        addLoader(ClassLoader.getSystemClassLoader(), out);
+        addLoader(Thread.currentThread().getContextClassLoader(), out);
+        addLoader(JavaAgentContainerPlugin.class.getClassLoader(), out);
+        Thread[] threads = allThreads();
+        for (int i = 0; i < threads.length; i++) {
+            if (threads[i] != null) {
+                try { addLoader(threads[i].getContextClassLoader(), out); } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static void addLoader(ClassLoader start, List out) {
+        if (start == null) return;
+        int idx = out.size();
+        if (!out.contains(start)) out.add(start);
+        else return;
+        while (idx < out.size()) {
+            ClassLoader cl = (ClassLoader) out.get(idx++);
+            ClassLoader p = cl.getParent();
+            if (p != null && !out.contains(p)) out.add(p);
+            ClassLoader d = cl.getClass().getClassLoader();
+            if (d != null && !out.contains(d)) out.add(d);
+        }
+    }
+
+    private static Class findLoaded(ClassLoader cl, String name) {
+        if (cl == null || name == null || name.length() == 0) return null;
+        if (name.equals(cl.getClass().getName())) return cl.getClass();
+        try {
+            Method m = ClassLoader.class.getDeclaredMethod("findLoadedClass", new Class[]{String.class});
+            m.setAccessible(true);
+            Object c = m.invoke(cl, new Object[]{name});
+            if (c instanceof Class) return (Class) c;
+        } catch (Throwable ignored) {}
+        try {
+            return Class.forName(name, false, cl);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void appendComp(
+            StringBuilder sb, int[] cnt, String type, String ctxPath, String scope,
+            String name, String clsName, String instCls, int order,
+            List targets, Map params, Class targetCls, Set active) {
+        if (cnt[0]++ > 0) sb.append(',');
+        String[] origin = inspectOrigin(targetCls, clsName);
+        List ifaces = inspectIfaces(targetCls);
+        boolean isAct = isActive(clsName, instCls, active);
+        sb.append("{\"type\":").append(js(type))
+                .append(",\"context_path\":").append(js(ctxPath))
+                .append(",\"scope\":").append(js(scope))
+                .append(",\"name\":").append(js(name))
+                .append(",\"class_name\":").append(js(clsName));
+        if (instCls.length() > 0) sb.append(",\"instance_class\":").append(js(instCls));
+        sb.append(",\"order\":").append(order);
+        if (targets != null && !targets.isEmpty()) { sb.append(",\"url_patterns\":"); jarr(sb, targets); }
+        if (!ifaces.isEmpty()) { sb.append(",\"interfaces\":"); jarr(sb, ifaces); }
+        if (params != null && !params.isEmpty()) { sb.append(",\"init_params\":"); jmap(sb, params); }
+        sb.append(",\"load_on_startup\":-1,\"async_supported\":false,\"declared\":false,\"is_basic\":false");
+        if (origin[0].length() > 0) sb.append(",\"class_loader\":").append(js(origin[0]));
+        if (origin[1].length() > 0) sb.append(",\"code_source\":").append(js(origin[1]));
+        sb.append(",\"class_on_disk\":").append("1".equals(origin[2]))
+                .append(",\"active_endpoint\":").append(isAct)
+                .append('}');
+    }
+
+    private static String[] inspectOrigin(Class cls, String fallback) {
+        String loader = "";
+        String csStr = "";
+        boolean disk = false;
+        if (cls != null) {
+            ClassLoader cl = cls.getClassLoader();
+            loader = cl != null ? cl.getClass().getName() : "BootstrapClassLoader";
+            try {
+                ProtectionDomain pd = cls.getProtectionDomain();
+                CodeSource cs = pd != null ? pd.getCodeSource() : null;
+                URL loc = cs != null ? cs.getLocation() : null;
+                if (loc != null) csStr = loc.toString();
+            } catch (Throwable ignored) {}
+            String res = cls.getName().replace('.', '/') + ".class";
+            try { disk = (cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res)) != null; } catch (Throwable ignored) {}
+        }
+        return new String[]{loader, csStr, disk ? "1" : "0"};
+    }
+
+    private static List inspectIfaces(Class cls) {
+        List out = new ArrayList();
+        Set seen = new HashSet();
+        Class cur = cls;
+        while (cur != null && cur != Object.class) {
+            Class[] ifs = cur.getInterfaces();
+            for (int i = 0; i < ifs.length; i++) if (seen.add(ifs[i].getName())) out.add(ifs[i].getName());
+            cur = cur.getSuperclass();
+        }
+        return out;
+    }
+
+    private static Set captureActive() {
+        Set s = new HashSet();
+        String selfName = JavaAgentContainerPlugin.class.getName();
+        ClassLoader pl = JavaAgentContainerPlugin.class.getClassLoader();
+        String connName = pl != null ? pl.getClass().getName() : "";
+        ClassLoader al = pl != null ? pl.getClass().getClassLoader() : null;
+        if (al != null) {
+            String an = al.getClass().getName();
+            if (!an.startsWith("java.") && !an.startsWith("javax.") && !an.startsWith("jdk.") && !an.startsWith("sun.")) {
+                s.add(an);
+                int d = an.indexOf('$');
+                if (d > 0) s.add(an.substring(0, d));
+            }
+        }
+        StackTraceElement[] tr = Thread.currentThread().getStackTrace();
+        for (int i = 0; i < tr.length; i++) {
+            String cn = tr[i].getClassName();
+            if (cn == null || cn.length() == 0) continue;
+            if ("java.lang.Thread".equals(cn) || selfName.equals(cn) || cn.startsWith(selfName + "$")) continue;
+            if (connName.length() > 0 && (connName.equals(cn) || cn.startsWith(connName + "$"))) continue;
+            if (cn.startsWith("java.lang.reflect.") || cn.startsWith("sun.reflect.") || cn.startsWith("jdk.internal.reflect.")) continue;
+            if (cn.indexOf("MuxEngine") >= 0) continue;
+            s.add(cn);
+            int d = cn.indexOf('$');
+            if (d > 0) s.add(cn.substring(0, d));
+            break;
+        }
+        return s;
+    }
+
+    private static boolean isActive(String c1, String c2, Set active) {
+        return (c1 != null && c1.length() > 0 && active.contains(c1)) || (c2 != null && c2.length() > 0 && active.contains(c2));
+    }
+
+    private static boolean matches(String reqN, String reqC, String compN, String compC, String instC) {
+        boolean hn = reqN != null && reqN.length() > 0;
+        boolean hc = reqC != null && reqC.length() > 0;
+        if (!hn && !hc) return false;
+        if (hn && !reqN.equals(compN)) return false;
+        if (hc && !reqC.equals(compC) && !reqC.equals(instC)) return false;
+        return true;
+    }
+
+    private static Thread[] allThreads() {
+        ThreadGroup g = Thread.currentThread().getThreadGroup();
+        while (g != null && g.getParent() != null) g = g.getParent();
+        if (g == null) return new Thread[0];
+        Thread[] arr = new Thread[g.activeCount() * 2 + 32];
+        int n = g.enumerate(arr, true);
+        Thread[] res = new Thread[n];
+        System.arraycopy(arr, 0, res, 0, n);
+        return res;
+    }
+
+    private static Class loadCls(String name, ClassLoader cl) {
+        if (name == null || name.length() == 0) return null;
+        if (cl != null) { try { return Class.forName(name, false, cl); } catch (Throwable ignored) {} }
+        try { return Class.forName(name); } catch (Throwable ignored) { return null; }
+    }
+
+    private static Object fld(Object target, String name) {
+        if (target == null) return null;
+        Class cur = target.getClass();
+        while (cur != null) {
+            try { Field f = cur.getDeclaredField(name); f.setAccessible(true); return f.get(target); } catch (Throwable ignored) {}
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static Object staticFld(Class cls, String name) {
+        if (cls == null) return null;
+        try { Field f = cls.getDeclaredField(name); f.setAccessible(true); return f.get(null); }
+        catch (Throwable ignored) { return null; }
+    }
+
+    private static void setStaticFld(Class cls, String name, Object val) {
+        try { Field f = cls.getDeclaredField(name); f.setAccessible(true); f.set(null, val); }
+        catch (Throwable ignored) {}
+    }
+
+    private static String joinCsv(List list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(list.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static String simpleName(String s) { int d = s.lastIndexOf('.'); return d >= 0 ? s.substring(d + 1) : s; }
+    private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    private static Throwable unwrap(Throwable t) {
+        Throwable cur = t;
+        while (cur.getCause() != null && cur.getCause() != cur) cur = cur.getCause();
+        return cur;
+    }
+
+    private static String getArg(Map a, String k, String def) {
+        Object raw = a.get(k);
+        if (raw instanceof byte[]) {
+            byte[] b = (byte[]) raw;
+            if (b.length == 0) return def;
+            try { return new String(b, "UTF-8"); } catch (Throwable t) { return new String(b); }
+        }
+        return raw != null ? String.valueOf(raw) : def;
+    }
+
+    private static void putErr(Map out, String code, String msg) {
+        out.put("ok", "0");
+        out.put("error_code", code);
+        out.put("error_message", msg != null ? msg : code);
+    }
+
+    private static void jarr(StringBuilder sb, List list) {
+        sb.append('[');
+        for (int i = 0; i < list.size(); i++) { if (i > 0) sb.append(','); sb.append(js(String.valueOf(list.get(i)))); }
+        sb.append(']');
+    }
+
+    private static void jmap(StringBuilder sb, Map map) {
+        sb.append('{');
+        boolean first = true;
+        for (Iterator it = map.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(js(String.valueOf(e.getKey()))).append(':').append(js(String.valueOf(e.getValue())));
+        }
+        sb.append('}');
+    }
+
+    private static String js(String s) {
+        if (s == null) return "\"\"";
+        StringBuilder sb = new StringBuilder(s.length() + 4);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') sb.append("\\\"");
+            else if (c == '\\') sb.append("\\\\");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) { String h = Integer.toHexString(c); sb.append("\\u00").append(h.length() < 2 ? "0" : "").append(h); }
+            else sb.append(c);
+        }
+        return sb.append('"').toString();
+    }
+
+    private static byte[] utf8(String s) {
+        try { return s.getBytes("UTF-8"); } catch (Throwable t) { return s.getBytes(); }
+    }
+}

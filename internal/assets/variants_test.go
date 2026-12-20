@@ -330,3 +330,61 @@ func TestResolvePluginArtifactReturnsErrUnsupportedRuntime(t *testing.T) {
 		t.Fatalf("expected ErrUnsupportedRuntime for asp baseline fs.manager, got %v", err)
 	}
 }
+
+func TestJavaContainerSplitVariantSelectionAndSizes(t *testing.T) {
+	unknownTarget := BuildTargetProfile("java", "Linux", "/", "17.0.17", "collectible_loader")
+	baseRes, err := ResolvePluginArtifact(PluginIDJavaContainer, unknownTarget)
+	if err != nil {
+		t.Fatalf("ResolvePluginArtifact(java.container, unknown): %v", err)
+	}
+	if baseRes.Spec.VariantID != "java5-universal" {
+		t.Fatalf("unknown Java container selected %q, want java5-universal", baseRes.Spec.VariantID)
+	}
+
+	matrix := []struct {
+		container   string
+		wantVariant string
+	}{
+		{"Apache Tomcat", "java5-tomcat"},
+		{"tomcat", "java5-tomcat"},
+		{"jboss", "java5-tomcat"},
+		{"geronimo", "java5-tomcat"},
+		{"GlassFish", "java5-glassfish"},
+		{"InforSuite", "java5-inforsuite"},
+		{"TongWeb", "java5-tongweb"},
+		{"BES", "java5-bes"},
+		{"Eclipse Jetty", "java5-jetty"},
+		{"jetty5", "java5-jetty5"},
+		{"Undertow", "java5-undertow"},
+		{"WebLogic", "java5-weblogic"},
+		{"WebSphere", "java5-websphere"},
+		{"Open Liberty", "java5-websphere"},
+		{"Resin", "java5-resin"},
+		{"resin2", "java5-resin2"},
+		{"Apusic", "java5-apusic"},
+		{"spring_mvc", "java5-spring-mvc"},
+		{"Spring WebFlux", "java5-spring-webflux"},
+		{"Reactor Netty", "java5-netty"},
+		{"xxljob", "java5-netty"},
+		{"agent", "java5-agent"},
+	}
+
+	for _, tc := range matrix {
+		target := BuildTargetProfile("java", "Linux", "/", "1.8.0_381", "collectible_loader")
+		target.JavaContainer = tc.container
+		res, err := ResolvePluginArtifact(PluginIDJavaContainer, target)
+		if err != nil {
+			t.Fatalf("ResolvePluginArtifact(java.container, %q): %v", tc.container, err)
+		}
+		if res.Spec.VariantID != tc.wantVariant {
+			t.Errorf("container %q selected %q, want %q", tc.container, res.Spec.VariantID, tc.wantVariant)
+		}
+		if len(res.Payload) == 0 || len(res.Payload) > 28672 {
+			t.Errorf("variant %s payload size = %d bytes, want (0, 28672]", res.Spec.VariantID, len(res.Payload))
+		}
+		byID, err := ResolvePluginVariantByID(PluginIDJavaContainer, "java", tc.wantVariant)
+		if err != nil || byID.Spec.VariantID != tc.wantVariant {
+			t.Errorf("ResolvePluginVariantByID(%q) = %+v, err=%v", tc.wantVariant, byID.Spec, err)
+		}
+	}
+}

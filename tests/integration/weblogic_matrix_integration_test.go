@@ -36,7 +36,7 @@ var weblogicComponents = []javaMatrixComponent{
 
 var weblogicTargets = []javaMatrixTarget{
 	{version: "10.3.6", image: "reajason/weblogic:10.3.6", platform: "linux/amd64", targetJDK: 6, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
-	{version: "12.2.1.4", image: "reajason/weblogic:12.2.1.4", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
+	{version: "12.2.1.4", image: "reajason/weblogic:12.2.1.4", platform: "linux/amd64", port: "7001/tcp", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java8LinuxPluginVariants, "java5-weblogic")},
 	{version: "14.1.1.0", image: "reajason/weblogic:14.1.1.0", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
 	{version: "14.1.2.0", image: "reajason/weblogic:14.1.2.0-jdk17", platform: "linux/amd64", targetJDK: 17, javaPrefix: "17.", classMajor: 61, servletAPI: "javax.servlet"},
 	{version: "15.1.1.0", image: "reajason/weblogic:15.1.1.0-jdk21", platform: "linux/amd64", targetJDK: 21, jakarta: true, javaPrefix: "21.", classMajor: 65, servletAPI: "jakarta.servlet"},

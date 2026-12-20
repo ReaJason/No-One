@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,9 +27,11 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"noone/internal/app"
+	"noone/internal/assets"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/traffic"
 	"noone/internal/diag"
+	"noone/internal/javacontainer"
 	"noone/internal/javagen"
 	"noone/internal/scriptgen"
 )
@@ -147,6 +150,164 @@ func buildJavaMatrixWAR(t *testing.T, entries map[string]string) []byte {
 		t.Fatalf("close WAR: %v", err)
 	}
 	return buf.Bytes()
+}
+
+func javaMatrixEffectiveContainer(cfg javaMatrixSuiteConfig, target javaMatrixTarget) string {
+	if target.container != "" {
+		return target.container
+	}
+	return cfg.container
+}
+
+func javaMatrixTargetHTTPPort(target javaMatrixTarget) int {
+	raw := strings.TrimSpace(target.port)
+	if raw == "" {
+		return 8080
+	}
+	numStr, _, _ := strings.Cut(raw, "/")
+	port, err := strconv.Atoi(strings.TrimSpace(numStr))
+	if err != nil || port <= 0 {
+		return 8080
+	}
+	return port
+}
+
+func expectedJavaContainerVariant(containerName string) string {
+	switch containerName {
+	case "tomcat":
+		return "java5-tomcat"
+	case "glassfish":
+		return "java5-glassfish"
+	case "inforsuite":
+		return "java5-inforsuite"
+	case "tongweb":
+		return "java5-tongweb"
+	case "bes":
+		return "java5-bes"
+	case "jetty":
+		return "java5-jetty"
+	case "jetty5":
+		return "java5-jetty5"
+	case "undertow":
+		return "java5-undertow"
+	case "weblogic":
+		return "java5-weblogic"
+	case "websphere":
+		return "java5-websphere"
+	case "resin":
+		return "java5-resin"
+	case "resin2":
+		return "java5-resin2"
+	case "apusic":
+		return "java5-apusic"
+	case "spring_mvc":
+		return "java5-spring-mvc"
+	case "spring_webflux":
+		return "java5-spring-webflux"
+	case "netty", "xxljob":
+		return "java5-netty"
+	default:
+		return "java5-universal"
+	}
+}
+
+func expectedJavaContainerSnapshotType(containerName string) string {
+	switch containerName {
+	case "jetty5":
+		return "jetty"
+	case "resin2":
+		return "resin"
+	case "xxljob":
+		return "netty"
+	default:
+		return containerName
+	}
+}
+
+func expectedJavaMatrixComponentType(componentName string) string {
+	switch componentName {
+	case "raw_websocket", "jakarta_raw_websocket":
+		return "websocket"
+	default:
+		return strings.TrimPrefix(componentName, "jakarta_")
+	}
+}
+
+func assertJavaMatrixComponentCollected(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	siteID string,
+	cfg javaMatrixSuiteConfig,
+	ctr *javaMatrixContainer,
+	tc javaMatrixCase,
+) {
+	t.Helper()
+	actor := app.AdminActor()
+	effectiveContainer := javaMatrixEffectiveContainer(cfg, tc.target)
+	wantVariant := expectedJavaContainerVariant(effectiveContainer)
+	pluginsResp, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins(%s %s %s): %v", effectiveContainer, tc.target.version, tc.component.name, err)
+	}
+	foundJavaContainer := false
+	for _, b := range pluginsResp.Builtins {
+		if javacontainer.IsInternalPluginID(b.PluginID) {
+			t.Fatalf("ListSitePlugins leaked internal java.container layer ID %q", b.PluginID)
+		}
+		if b.PluginID == assets.PluginIDJavaContainer {
+			foundJavaContainer = true
+			if b.Variant != wantVariant {
+				t.Fatalf("ListSitePlugins java.container variant = %q, want %q (container=%s)", b.Variant, wantVariant, effectiveContainer)
+			}
+		}
+	}
+	if !foundJavaContainer {
+		t.Fatalf("java.container missing from ListSitePlugins on %s %s", effectiveContainer, tc.target.version)
+	}
+
+	snap, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(%s %s %s): %v\n%s", effectiveContainer, tc.target.version, tc.component.name, err, ctr.diagnostics())
+	}
+	wantSnapType := expectedJavaContainerSnapshotType(effectiveContainer)
+	if snap.ContainerType != wantSnapType {
+		t.Fatalf("InspectJavaContainer ContainerType = %q, want %q", snap.ContainerType, wantSnapType)
+	}
+	if len(snap.Contexts) == 0 {
+		t.Fatalf("InspectJavaContainer returned 0 contexts on %s %s: %+v", effectiveContainer, tc.target.version, snap)
+	}
+
+	wantCompType := expectedJavaMatrixComponentType(tc.component.name)
+	var activeMatch *javacontainer.ComponentEntry
+	for i := range snap.Components {
+		comp := &snap.Components[i]
+		if comp.Type == wantCompType && comp.ActiveEndpoint {
+			activeMatch = comp
+			break
+		}
+	}
+	if activeMatch == nil {
+		t.Fatalf("expected active injected %q component (active_endpoint=true) on %s %s, got components=%+v",
+			wantCompType, effectiveContainer, tc.target.version, snap.Components)
+	}
+	if !activeMatch.Suspicious {
+		t.Fatalf("expected memory-injected %q component %+v to carry suspicious indicators on %s %s",
+			wantCompType, *activeMatch, effectiveContainer, tc.target.version)
+	}
+
+	_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+		Type:        activeMatch.Type,
+		ContextPath: activeMatch.ContextPath,
+		Scope:       activeMatch.Scope,
+		Name:        activeMatch.Name,
+		ClassName:   activeMatch.ClassName,
+	})
+	var jce *javacontainer.Error
+	if !errors.As(err, &jce) || jce.Code != "cannot_remove_active_endpoint" {
+		t.Fatalf("expected cannot_remove_active_endpoint removing active %s %s on %s %s, got %v",
+			activeMatch.Type, activeMatch.Name, effectiveContainer, tc.target.version, err)
+	}
 }
 
 func buildJavaMatrixTargetRuns(targets []javaMatrixTarget, defaultComponents []javaMatrixComponent) []javaMatrixTargetRun {
@@ -985,6 +1146,7 @@ func runJavaMatrixComponentCase(
 	if stored.Runtime != "java" || stored.SummaryText == "" {
 		t.Fatalf("persisted snapshot runtime=%q summary=%q", stored.Runtime, stored.SummaryText)
 	}
+	assertJavaMatrixComponentCollected(t, ctx, env, site.ID, cfg, ctr, tc)
 	if tc.component.rawWS {
 		assertJavaMatrixRawWebSocketTransport(
 			t, ctx, env.svc, site.ID, endpoint, wantPrefix,
@@ -1112,7 +1274,7 @@ func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
 			jettyFull[target.version] = target.expectedPluginVariants
 		}
 	}
-	for _, wantVer := range []string{"9.4.57", "12.0-ee10"} {
+	for _, wantVer := range []string{"5.1.10", "9.4.57", "12.0-ee10"} {
 		variants, ok := jettyFull[wantVer]
 		if !ok {
 			t.Fatalf("Jetty %s missing from fullPlugins targets: %v", wantVer, jettyFull)
@@ -1131,6 +1293,42 @@ func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
 	} else {
 		assertFullPluginVariantsCoverRuntime(t, "java", "WildFly", "30.0.1", variants)
 	}
+
+	assertSuiteFullTargets := func(label string, targets []javaMatrixTarget, wantVersions map[string]string) {
+		got := make(map[string]map[string]string)
+		for _, target := range targets {
+			if target.fullPlugins {
+				got[target.version] = target.expectedPluginVariants
+			}
+		}
+		for ver, wantJCVariant := range wantVersions {
+			variants, ok := got[ver]
+			if !ok {
+				t.Fatalf("%s %s missing from fullPlugins targets: %v", label, ver, got)
+			}
+			assertFullPluginVariantsCoverRuntime(t, "java", label, ver, variants)
+			if variants[assets.PluginIDJavaContainer] != wantJCVariant {
+				t.Fatalf("%s %s java.container variant = %q, want %q", label, ver, variants[assets.PluginIDJavaContainer], wantJCVariant)
+			}
+		}
+	}
+	assertSuiteFullTargets("GlassFish", glassfishTargets, map[string]string{
+		"glassfish-5.1.0":  "java5-glassfish",
+		"payara-6.2024.12": "java5-glassfish",
+	})
+	assertSuiteFullTargets("Resin", resinTargets, map[string]string{
+		"2.1.17": "java5-resin2",
+		"4.0.58": "java5-resin",
+	})
+	assertSuiteFullTargets("Open Liberty", libertyTargets, map[string]string{
+		"20.0.0.12": "java5-websphere",
+	})
+	assertSuiteFullTargets("WebSphere", webSphereTargets, map[string]string{
+		"9.0.5.17": "java5-websphere",
+	})
+	assertSuiteFullTargets("WebLogic", weblogicTargets, map[string]string{
+		"12.2.1.4": "java5-weblogic",
+	})
 }
 
 func TestContainerMatrixGateAndTimeoutBudget(t *testing.T) {

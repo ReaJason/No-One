@@ -29,7 +29,7 @@ var webSphereTargets = []javaMatrixTarget{
 	{version: "8.5.5.24", image: "reajason/websphere:8.5.5.24", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
 	{version: "9.0.0.8", image: "reajason/websphere:9.0.0.8", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
 	{version: "9.0.5.1", image: "reajason/websphere:9.0.5.1", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
-	{version: "9.0.5.17", image: "reajason/websphere:9.0.5.17", platform: "linux/amd64", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
+	{version: "9.0.5.17", image: "reajason/websphere:9.0.5.17", platform: "linux/amd64", port: "9080/tcp", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java8LinuxPluginVariants, "java5-websphere")},
 }
 
 var webSphereComponents = []javaMatrixComponent{
@@ -67,11 +67,15 @@ func waitWebSphereDeployMonitor(t *testing.T, ctx context.Context, ctr *javaMatr
 	defer cancel()
 	logMarker := webSphereProfileRoot + "/logs/server1/SystemOut.log"
 	pidMarker := webSphereProfileRoot + "/logs/server1/server1.pid"
-	command := fmt.Sprintf("pid=$(cat %s 2>/dev/null) && test -n \"$pid\" && grep -q \"running with process name .* and process id $pid\" %s && (grep -q CWLDD0002I %s || grep -q \"Server server1 open for e-business\" %s)", pidMarker, logMarker, logMarker, logMarker)
+	sliceCmd := fmt.Sprintf(
+		"pid=$(cat %s 2>/dev/null) && test -n \"$pid\" && kill -0 \"$pid\" 2>/dev/null && ! ps -ef 2>/dev/null | grep -v grep | grep -E -q '/work/configure\\.sh|find /work/config' && awk \"/running with process name .* and process id $pid([^0-9]|$)/{flag=1} flag\" %s 2>/dev/null",
+		pidMarker, logMarker,
+	)
+	command := sliceCmd + " | grep -q \"Server server1 open for e-business\""
 	for {
 		output, err := ctr.execOutput(waitCtx, "sh", "-c", command)
 		if err == nil {
-			_, monitorErr := ctr.execOutput(waitCtx, "sh", "-c", "grep -q CWLDD0002I "+logMarker)
+			_, monitorErr := ctr.execOutput(waitCtx, "sh", "-c", sliceCmd+" | grep -q CWLDD0002I")
 			return monitorErr == nil
 		}
 		select {

@@ -465,6 +465,7 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 		profile string
 	}{
 		{"java", "jsp"},
+		{"java", "jspx"},
 		{"dotnet", "aspnet-core"},
 		{"dotnet", "iis-ashx"},
 		{"dotnet", "iis-aspx"},
@@ -493,7 +494,7 @@ func TestBootstrapStubContainsNoConnectorCoreAndFitsBudget(t *testing.T) {
 		max       int
 		forbidden []string
 	}{
-		{"java", []string{"jsp"}, 24576, []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepEncodeMap", "pluginLoad"}},
+		{"java", []string{"jsp", "jspx"}, 24576, []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepEncodeMap", "pluginLoad"}},
 		{"dotnet", []string{"aspnet-core", "iis-ashx", "iis-aspx"}, 24576, []string{"ConnectorB64", "DecodeNTLV", "ReplayCache"}},
 		{"nodejs", []string{"cjs", "esm"}, 14336, []string{"EmbeddedConnector", "encodeNTLV", "ReplayCache", "pluginLoad"}},
 		{"php", []string{"standalone", "prepend"}, 18432, []string{"class NoOneConnector", "nnepEncodeMap", "ReplayCache"}},

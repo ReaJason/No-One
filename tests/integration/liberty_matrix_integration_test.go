@@ -17,7 +17,7 @@ const (
 
 var libertyTargets = []javaMatrixTarget{
 	{version: "18.0.0.4", image: "open-liberty:18.0.0.4-webProfile8", platform: "linux/amd64", port: "9080/tcp", container: "websphere", serverVersion: "Open Liberty", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
-	{version: "20.0.0.12", image: "open-liberty:20.0.0.12-full-java8-openj9", platform: "linux/amd64", port: "9080/tcp", container: "websphere", serverVersion: "Open Liberty", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet"},
+	{version: "20.0.0.12", image: "open-liberty:20.0.0.12-full-java8-openj9", platform: "linux/amd64", port: "9080/tcp", container: "websphere", serverVersion: "Open Liberty", targetJDK: 8, javaPrefix: "1.8.", classMajor: 52, servletAPI: "javax.servlet", fullPlugins: true, expectedPluginVariants: withJavaContainerVariant(java8LinuxPluginVariants, "java5-websphere")},
 	{version: "22.0.0.12", image: "open-liberty:22.0.0.12-full-java11-openj9", platform: "linux/amd64", port: "9080/tcp", container: "websphere", serverVersion: "Open Liberty", targetJDK: 11, javaPrefix: "11.", classMajor: 55, servletAPI: "javax.servlet"},
 	{version: "25.0.0.12", image: "open-liberty:25.0.0.12-full-java17-openj9", platform: "linux/amd64", port: "9080/tcp", container: "websphere", serverVersion: "Open Liberty", targetJDK: 17, javaPrefix: "17.", classMajor: 61, servletAPI: "javax.servlet"},
 }

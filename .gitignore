@@ -20,6 +20,7 @@ lab/certs/generated/
 lab/hosts/dotnet/publish/
 lab/runtime/
 local_win_env
+tests/integration/*_local_matrix_integration_test.go
 __pycache__/
 *.pyc
 .DS_Store
