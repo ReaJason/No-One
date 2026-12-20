@@ -20,7 +20,7 @@ func compactJavaSource(source string) string {
 	return out.String()
 }
 
-func formatJavaStringArray(items []string, scriptBlock bool) string {
+func formatJavaStringArray(items []string, quote func(string) string) string {
 	if len(items) == 0 {
 		return "new String[0]"
 	}
@@ -30,11 +30,7 @@ func formatJavaStringArray(items []string, scriptBlock bool) string {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		if scriptBlock {
-			b.WriteString(QuoteScriptBlockDoubleString(s))
-		} else {
-			b.WriteString(QuoteDoubleString(s))
-		}
+		b.WriteString(quote(s))
 	}
 	b.WriteByte('}')
 	return b.String()
@@ -339,7 +335,47 @@ return true;
 }
 `
 
+type javaPageFormat struct {
+	profile     string
+	filename    string
+	header      string
+	declSep     string
+	footer      string
+	quoteString func(string) string
+	guides      func() (string, string)
+}
+
+var (
+	javaJSPFormat = javaPageFormat{
+		profile:     "jsp",
+		filename:    "noone.jsp",
+		header:      `<%@ page trimDirectiveWhitespaces="true" import="java.io.*,java.util.*" %><%!`,
+		declSep:     `%><%`,
+		footer:      `%>`,
+		quoteString: QuoteScriptBlockDoubleString,
+		guides:      javaJSPGuides,
+	}
+	javaJSPXFormat = javaPageFormat{
+		profile:     "jspx",
+		filename:    "noone.jspx",
+		header:      `<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.0"><jsp:directive.page contentType="text/html;charset=UTF-8" import="java.io.*,java.util.*" pageEncoding="UTF-8"/><jsp:output omit-xml-declaration="yes"/><jsp:declaration><![CDATA[`,
+		declSep:     `]]></jsp:declaration><jsp:scriptlet><![CDATA[`,
+		footer:      `]]></jsp:scriptlet></jsp:root>`,
+		quoteString: QuoteJSPXDoubleString,
+		guides:      javaJSPXGuides,
+	}
+)
+
 func GenerateJavaJSPWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) (*BuildResult, error) {
+	return generateJavaPageWithTrafficProfile(javaJSPFormat, pskHex, keyTag, siteBaseIDHex, tp)
+}
+
+func GenerateJavaJSPXWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) (*BuildResult, error) {
+	return generateJavaPageWithTrafficProfile(javaJSPXFormat, pskHex, keyTag, siteBaseIDHex, tp)
+}
+
+func generateJavaPageWithTrafficProfile(format javaPageFormat, pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) (*BuildResult, error) {
+	quote := format.quoteString
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
 	reqCT := canonicalMediaType(tp.Request.ContentType)
 	encodingCodes := map[string]int{traffic.EncodingRaw: 0, traffic.EncodingBase64: 1, traffic.EncodingBase64URL: 2, traffic.EncodingHex: 3}
@@ -352,7 +388,7 @@ if (rawBody != null) nnCarrier = rawBody;`
 	switch tp.Request.Carrier.Type {
 	case traffic.CarrierTemplate:
 		requestExtract = fmt.Sprintf(`byte[] rawBody = nnReadBody(request);
-if (rawBody != null) nnCarrier = nnAnchored(rawBody, %s, %s);`, QuoteScriptBlockDoubleString(tp.Request.Carrier.LeftAnchor), QuoteScriptBlockDoubleString(tp.Request.Carrier.RightAnchor))
+if (rawBody != null) nnCarrier = nnAnchored(rawBody, %s, %s);`, quote(tp.Request.Carrier.LeftAnchor), quote(tp.Request.Carrier.RightAnchor))
 	case traffic.CarrierFormField:
 		requestExtract = `byte[] rawBody = nnReadBody(request);
 if (rawBody != null) {
@@ -416,11 +452,11 @@ return r;
 	}
 	respCTLine := ""
 	if tp.Response.ContentType != "" {
-		respCTLine = "response.setContentType(" + QuoteScriptBlockDoubleString(tp.Response.ContentType) + ");"
+		respCTLine = "response.setContentType(" + quote(tp.Response.ContentType) + ");"
 	}
 	fbCTLine := ""
 	if tp.Response.FallbackContentType != "" {
-		fbCTLine = "response.setContentType(" + QuoteScriptBlockDoubleString(tp.Response.FallbackContentType) + ");"
+		fbCTLine = "response.setContentType(" + quote(tp.Response.FallbackContentType) + ");"
 	}
 	needsBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
 	bodyMethod := ""
@@ -448,7 +484,7 @@ return output.toByteArray();
 	}
 	requestContentTypeCheck := ""
 	if reqCT != "" {
-		quotedContentType := QuoteScriptBlockDoubleString(reqCT)
+		quotedContentType := quote(reqCT)
 		requestContentTypeCheck = fmt.Sprintf(`if (nnGateOk && %s.length() > 0) {
 	String nnMedia = nnRawCT == null ? "" : nnRawCT;
 	int nnSemi = nnMedia.indexOf(';');
@@ -462,8 +498,8 @@ return output.toByteArray();
 	if needsPairs {
 		cookieCode, queryCode = "nnCookies(request.getHeader(\"Cookie\"))", "nnQuery(request.getQueryString())"
 	}
-	requestField := "private static final String NN_Q_FIELD = " + QuoteScriptBlockDoubleString(tp.Request.Carrier.FieldName) + ";"
-	matchConstants := "private static final String[] NN_Q_MATCH = " + formatJavaStringArray(flattenMatchRules(tp.Request.Match), true) + ";"
+	requestField := "private static final String NN_Q_FIELD = " + quote(tp.Request.Carrier.FieldName) + ";"
+	matchConstants := "private static final String[] NN_Q_MATCH = " + formatJavaStringArray(flattenMatchRules(tp.Request.Match), quote) + ";"
 	if len(tp.Request.Match) == 0 {
 		matchConstants = ""
 	}
@@ -477,14 +513,15 @@ return output.toByteArray();
 	responseField := ""
 	responseTemplate := ""
 	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
-		responseField = "private static final String NN_S_FIELD = " + QuoteScriptBlockDoubleString(tp.Response.Carrier.FieldName) + ";\n"
+		responseField = "private static final String NN_S_FIELD = " + quote(tp.Response.Carrier.FieldName) + ";\n"
 	} else if tp.Response.Carrier.Type == traffic.CarrierTemplate {
-		responseTemplate = "private static final String NN_S_PREFIX = " + QuoteScriptBlockDoubleString(respPrefix) + ";\nprivate static final String NN_S_SUFFIX = " + QuoteScriptBlockDoubleString(respSuffix) + ";\n"
+		responseTemplate = "private static final String NN_S_PREFIX = " + quote(respPrefix) + ";\nprivate static final String NN_S_SUFFIX = " + quote(respSuffix) + ";\n"
 	}
 
 	formatArguments := []interface{}{
-		QuoteScriptBlockDoubleString(pskHex),
-		QuoteScriptBlockDoubleString(siteBaseIDHex),
+		format.header,
+		quote(pskHex),
+		quote(siteBaseIDHex),
 		keyTag,
 		traffic.MaxWireFrameBytes,
 		requestLimits,
@@ -493,26 +530,27 @@ return output.toByteArray();
 		requestField,
 		encodingCodes[tp.Request.Encoding],
 		tp.Response.StatusCode,
-		formatJavaStringArray(flattenHeaderPairs(tp.Response.Headers), true),
+		formatJavaStringArray(flattenHeaderPairs(tp.Response.Headers), quote),
 		responseField,
 		responseTemplate,
-		QuoteScriptBlockDoubleString(tp.Response.Carrier.Type),
-		QuoteScriptBlockDoubleString(tp.Response.Encoding),
-		QuoteScriptBlockDoubleString(respPrefix),
-		QuoteScriptBlockDoubleString(respSuffix),
+		quote(tp.Response.Carrier.Type),
+		quote(tp.Response.Encoding),
+		quote(respPrefix),
+		quote(respSuffix),
 		tp.Response.StatusCode,
 		tp.Response.FallbackStatus,
-		QuoteScriptBlockDoubleString(tp.Response.FallbackBody),
+		quote(tp.Response.FallbackBody),
 		compactJavaSource(matchMethods),
 		compactJavaSource(javaBootstrapTemplate),
 		compactJavaSource(JavaTrafficHelperMethodsFor(tp)),
 		templateConcatMethod,
 		bodyMethod,
+		format.declSep,
 		cookieCode, queryCode,
-		QuoteScriptBlockDoubleString(tp.Request.Method),
+		quote(tp.Request.Method),
 	}
-	formatArguments = append(formatArguments, requestContentTypeCheck, requestRuleCheck, requestExtract, requestDecodeExpr, responseEncodeExpr, responseSizeCheck, cacheControlLine, responseHeadersLoop, respCTLine, responseOutput, fbCTLine)
-	content := fmt.Sprintf(`<%%@ page trimDirectiveWhitespaces="true" import="java.io.*,java.util.*" %%><%%!
+	formatArguments = append(formatArguments, requestContentTypeCheck, requestRuleCheck, requestExtract, requestDecodeExpr, responseEncodeExpr, responseSizeCheck, cacheControlLine, responseHeadersLoop, respCTLine, responseOutput, fbCTLine, format.footer)
+	content := fmt.Sprintf(`%s
 // NoOne Official Management Script for Java (Tomcat 9 javax.servlet & Tomcat 10 jakarta.servlet) with compiled TrafficProfile.
 private static final String NN_PSK_HEX = %s;
 private static final String NN_SITE_BASE_ID_HEX = %s;
@@ -602,7 +640,7 @@ return hostHook;
 %s
 %s
 %s
-%%><%%
+%s
 byte[] nnBinaryOut = null;
 String nnRawCT = request.getContentType();
 Map<String, List<String>> nnCookies = %s;
@@ -664,15 +702,15 @@ out.clearBuffer();
 response.setStatus(NN_FB_STATUS);
 %s
 out.print(NN_FB_BODY);
-%%>
+%s
 `, formatArguments...)
 
 	content = compactJavaSource(content)
-	deployGuide, rollbackGuide := javaJSPGuides()
+	deployGuide, rollbackGuide := format.guides()
 	return &BuildResult{
 		Runtime:       "java",
-		Profile:       "jsp",
-		Filename:      "noone.jsp",
+		Profile:       format.profile,
+		Filename:      format.filename,
 		ContentType:   "text/plain; charset=utf-8",
 		Content:       content,
 		DeployGuide:   deployGuide,

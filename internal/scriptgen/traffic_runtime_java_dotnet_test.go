@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,19 +54,83 @@ func splitGeneratedJSP(content string) (decls, body string, err error) {
 	return decls, body, nil
 }
 
+func splitGeneratedJSPX(content string) (decls, body string, err error) {
+	type jspxRoot struct {
+		XMLName     xml.Name `xml:"http://java.sun.com/JSP/Page root"`
+		Version     string   `xml:"version,attr"`
+		Declaration string   `xml:"http://java.sun.com/JSP/Page declaration"`
+		Scriptlet   string   `xml:"http://java.sun.com/JSP/Page scriptlet"`
+	}
+	var root jspxRoot
+	dec := xml.NewDecoder(strings.NewReader(content))
+	dec.Strict = true
+	if err := dec.Decode(&root); err != nil {
+		return "", "", fmt.Errorf("parse jspx xml: %w", err)
+	}
+	if root.Version != "2.0" {
+		return "", "", fmt.Errorf("jspx version = %q, want 2.0", root.Version)
+	}
+	if strings.TrimSpace(root.Declaration) == "" || strings.TrimSpace(root.Scriptlet) == "" {
+		return "", "", fmt.Errorf("jspx missing declaration or scriptlet block")
+	}
+	return root.Declaration, root.Scriptlet, nil
+}
+
+func customCDATAEnvelopeProfile(t *testing.T) traffic.TrafficProfile {
+	t.Helper()
+	tp := traffic.TrafficProfile{
+		ID:   "custom-jspx-cdata-v1",
+		Name: "Custom XML CDATA Envelope",
+		Request: traffic.RequestSpec{
+			Method:      http.MethodPost,
+			ContentType: "application/xml",
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "<req><![CDATA[hdr]]>]]>{{payload}}]]><![CDATA[ftr]]></req>"},
+			Encoding:    traffic.EncodingBase64,
+			Headers:     map[string]string{"X-Xml-Tag": "alpha]]>beta"},
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Xml-Tag", Op: "exact", Value: "alpha]]>beta"}},
+		},
+		Response: traffic.ResponseSpec{
+			StatusCode:          http.StatusOK,
+			ContentType:         "application/xml",
+			Carrier:             traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: "<res>]]>{{payload}}]]]></res>"},
+			Encoding:            traffic.EncodingBase64,
+			FallbackStatus:      http.StatusNotFound,
+			FallbackContentType: "application/xml",
+			FallbackBody:        "<err><![CDATA[missing]]>]]>]</err>",
+		},
+	}
+	withHash, err := tp.WithHash()
+	if err != nil {
+		t.Fatalf("customCDATAEnvelopeProfile.WithHash: %v", err)
+	}
+	return withHash
+}
+
 func TestJavaJSPRealRuntimeEndToEnd(t *testing.T) {
-	testJavaJSPRealRuntime(t, false, false)
+	testJavaPageRealRuntime(t, "jsp", splitGeneratedJSP, false, false)
+}
+
+func TestJavaJSPXRealRuntimeEndToEnd(t *testing.T) {
+	testJavaPageRealRuntime(t, "jspx", splitGeneratedJSPX, false, false)
 }
 
 func TestJavaJSPStagedBridgeRealRuntime(t *testing.T) {
 	for _, jakarta := range []bool{false, true} {
 		t.Run(fmt.Sprintf("jakarta_%t", jakarta), func(t *testing.T) {
-			testJavaJSPRealRuntime(t, true, jakarta)
+			testJavaPageRealRuntime(t, "jsp", splitGeneratedJSP, true, jakarta)
 		})
 	}
 }
 
-func testJavaJSPRealRuntime(t *testing.T, staged, jakarta bool) {
+func TestJavaJSPXStagedBridgeRealRuntime(t *testing.T) {
+	for _, jakarta := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jakarta_%t", jakarta), func(t *testing.T) {
+			testJavaPageRealRuntime(t, "jspx", splitGeneratedJSPX, true, jakarta)
+		})
+	}
+}
+
+func testJavaPageRealRuntime(t *testing.T, pageProfile string, splitPage func(string) (string, string, error), staged, jakarta bool) {
 	if testing.Short() {
 		t.Skip("skipping javac/java runtime test in -short mode")
 	}
@@ -82,6 +147,9 @@ func testJavaJSPRealRuntime(t *testing.T, staged, jakarta bool) {
 	_, keys := runtimeTestIdentity(t, pskHex)
 
 	profiles := append(traffic.BuiltinTrafficProfiles(), customHexEnvelopeProfile(t))
+	if pageProfile == "jspx" {
+		profiles = append(profiles, customCDATAEnvelopeProfile(t))
+	}
 	tmpDir := t.TempDir()
 
 	writeFile := func(rel, content string) string {
@@ -155,16 +223,16 @@ public interface JspPage {
 		javaFiles = append(javaFiles, writeFile(rel, code))
 	}
 
-	// Emit real generated noone.jsp scriptlets into isolated JSP page classes p0..pN.
+	// Emit real generated noone.jsp / noone.jspx scriptlets into isolated JSP page classes p0..pN.
 	var pageInitLines strings.Builder
 	for i, tp := range profiles {
-		gen, err := GenerateWithTrafficProfile("java", "jsp", pskHex, &tp)
+		gen, err := GenerateWithTrafficProfile("java", pageProfile, pskHex, &tp)
 		if err != nil {
-			t.Fatalf("GenerateWithTrafficProfile(java/jsp, %s): %v", tp.ID, err)
+			t.Fatalf("GenerateWithTrafficProfile(java/%s, %s): %v", pageProfile, tp.ID, err)
 		}
-		decls, body, err := splitGeneratedJSP(gen.Content)
+		decls, body, err := splitPage(gen.Content)
 		if err != nil {
-			t.Fatalf("splitGeneratedJSP(%s): %v", tp.ID, err)
+			t.Fatalf("splitPage(%s/%s): %v", pageProfile, tp.ID, err)
 		}
 		src := fmt.Sprintf(`package p%d;
 import java.io.*;

@@ -194,6 +194,40 @@ func QuoteScriptBlockDoubleString(s string) string {
 	return b.String()
 }
 
+func QuoteJSPXDoubleString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == ']' && i+1 < len(s) && s[i+1] == '>' {
+			b.WriteString(`]" + ">`)
+			i++
+			continue
+		}
+		switch ch {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if ch < 0x20 || ch == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, ch)
+			} else {
+				b.WriteByte(ch)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func QuotePHPString(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)

@@ -281,3 +281,45 @@ func TestDotNetProfilesAndASMXCompatibility(t *testing.T) {
 		t.Fatalf("unexpected ASMX build output: filename=%q profile=%q", asmx.Filename, asmx.Profile)
 	}
 }
+
+func TestJavaProfilesJSPAndJSPX(t *testing.T) {
+	engine := NewGenerator()
+	profiles := engine.ProfilesForRuntime("java")
+	wantIDs := []string{"jsp", "jspx"}
+	if len(profiles) != len(wantIDs) {
+		t.Fatalf("java profiles = %+v, want %v", profiles, wantIDs)
+	}
+	for i, wantID := range wantIDs {
+		if profiles[i].ID != wantID {
+			t.Fatalf("java profile[%d] = %q, want %q", i, profiles[i].ID, wantID)
+		}
+	}
+
+	pskHex := strings.Repeat("22", 32)
+	defaultRes, err := engine.Build(BuildRequest{Runtime: "java", PSKHex: pskHex})
+	if err != nil {
+		t.Fatalf("build default java: %v", err)
+	}
+	if defaultRes.Profile != "jsp" || defaultRes.Filename != "noone.jsp" {
+		t.Fatalf("default java build = %s/%s, want jsp/noone.jsp", defaultRes.Profile, defaultRes.Filename)
+	}
+
+	jspxRes, err := engine.Build(BuildRequest{Runtime: "java", Profile: "jspx", PSKHex: pskHex})
+	if err != nil {
+		t.Fatalf("build java/jspx: %v", err)
+	}
+	if jspxRes.Profile != "jspx" || jspxRes.Filename != "noone.jspx" {
+		t.Fatalf("java/jspx build = %s/%s, want jspx/noone.jspx", jspxRes.Profile, jspxRes.Filename)
+	}
+	if jspxRes.ConnectorSHA256 == "" || jspxRes.ConnectorSHA256 != defaultRes.ConnectorSHA256 {
+		t.Fatalf("java/jspx ConnectorSHA256 = %q, want %q", jspxRes.ConnectorSHA256, defaultRes.ConnectorSHA256)
+	}
+	if !strings.Contains(jspxRes.Content, `<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.0">`) ||
+		!strings.Contains(jspxRes.Content, pskHex) ||
+		!strings.Contains(jspxRes.Content, jspxRes.SiteBaseIDHex) {
+		t.Fatalf("java/jspx content missing XML root or identity fields")
+	}
+	if !strings.Contains(jspxRes.DeployGuide, "noone.jspx") || !strings.Contains(jspxRes.RollbackGuide, "noone.jspx") {
+		t.Fatalf("java/jspx guides do not reference noone.jspx")
+	}
+}

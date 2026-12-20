@@ -23,7 +23,10 @@ func NewGenerator() Generator {
 func (e *Engine) ProfilesForRuntime(runtime string) []ScriptProfile {
 	switch strings.ToLower(strings.TrimSpace(runtime)) {
 	case "java":
-		return []ScriptProfile{{ID: "jsp", Label: "JSP (noone.jsp)", Filename: "noone.jsp"}}
+		return []ScriptProfile{
+			{ID: "jsp", Label: "JSP (noone.jsp)", Filename: "noone.jsp"},
+			{ID: "jspx", Label: "JSPX (noone.jspx)", Filename: "noone.jspx"},
+		}
 	case "php":
 		return []ScriptProfile{
 			{ID: "standalone", Label: "Single PHP Entry (noone.php)", Filename: "noone.php"},
@@ -93,7 +96,12 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 			return nil, artErr
 		}
 		connectorSHA256 = hooks.SHA256HexString(string(artifact))
-		built, err = hooks.GenerateJavaJSPWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+		switch profile {
+		case "jsp":
+			built, err = hooks.GenerateJavaJSPWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+		case "jspx":
+			built, err = hooks.GenerateJavaJSPXWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+		}
 	case "php":
 		built = hooks.GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex, profile == "prepend", withHash)
 	case "dotnet":

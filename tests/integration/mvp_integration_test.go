@@ -71,7 +71,11 @@ func deployScriptToLab(t *testing.T, root string, gen *scriptgen.GeneratedScript
 	case "php":
 		atomicWriteFile(t, filepath.Join(runtimeDir, "php", "web", "noone.php"), []byte(gen.Content))
 	case "java":
-		atomicWriteFile(t, filepath.Join(runtimeDir, "java", "web", "noone.jsp"), []byte(gen.Content))
+		filename := "noone.jsp"
+		if strings.TrimSpace(gen.Filename) != "" {
+			filename = filepath.Base(gen.Filename)
+		}
+		atomicWriteFile(t, filepath.Join(runtimeDir, "java", "web", filename), []byte(gen.Content))
 	case "nodejs":
 		dst := filepath.Join(runtimeDir, "node", "deploy", "noone-middleware.js")
 		atomicWriteFile(t, dst, []byte(gen.Content))
@@ -379,6 +383,70 @@ func TestFullMVPLifecycle(t *testing.T) {
 		}
 		if got := endpoint.ActiveTransport(); got != handshake.TransportHTTPDuplex {
 			t.Fatalf("buffering proxy active transport = %q, want %q", got, handshake.TransportHTTPDuplex)
+		}
+	})
+
+	t.Run("A03_JavaJSPXEndpoint", func(t *testing.T) {
+		jspxEndpoint := "https://127.0.0.1:28443/noone.jspx"
+		jspxSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:      "Lab-Java-JSPX",
+			Runtime:   "java",
+			Endpoint:  jspxEndpoint,
+			TLSVerify: false,
+		})
+		if err != nil {
+			t.Fatalf("create Java JSPX site: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = svc.DeleteSite(ctx, jspxSite.ID)
+			_ = os.Remove(filepath.Join(root, "lab", "runtime", "java", "web", "noone.jspx"))
+		})
+		genJSPX, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), jspxSite.ID, "jspx")
+		if err != nil {
+			t.Fatalf("generate Java JSPX script: %v", err)
+		}
+		if genJSPX.Filename != "noone.jspx" || genJSPX.Profile != "jspx" {
+			t.Fatalf("generated JSPX metadata = %s/%s, want jspx/noone.jspx", genJSPX.Profile, genJSPX.Filename)
+		}
+		deployScriptToLab(t, root, genJSPX)
+
+		fallbackClient := &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		}
+		fbResp, err := fallbackClient.Get(jspxEndpoint)
+		if err != nil {
+			t.Fatalf("GET deployed noone.jspx fallback: %v", err)
+		}
+		fbBody, err := io.ReadAll(fbResp.Body)
+		_ = fbResp.Body.Close()
+		if err != nil {
+			t.Fatalf("read noone.jspx fallback body: %v", err)
+		}
+		if fbResp.StatusCode != http.StatusOK || string(fbBody) != `{"status":"ok"}` {
+			t.Fatalf("noone.jspx fallback = (%d, %q), want (200, %q)", fbResp.StatusCode, string(fbBody), `{"status":"ok"}`)
+		}
+
+		connRes, err := svc.ConnectSite(ctx, app.AdminActor(), jspxSite.ID)
+		if err != nil {
+			t.Fatalf("connect Java JSPX site: %v", err)
+		}
+		if !connRes.AutoCollected || connRes.InitialSnapshot == nil {
+			t.Fatalf("Java JSPX expected auto-collected snapshot, got collected=%v err=%s", connRes.AutoCollected, connRes.AutoCollectErr)
+		}
+		upgraded, err := svc.UpgradeSiteTransport(ctx, app.AdminActor(), jspxSite.ID, "http_duplex")
+		if err != nil {
+			t.Fatalf("upgrade Java JSPX transport to http_duplex: %v", err)
+		}
+		if upgraded.ActiveTransport != string(handshake.TransportHTTPDuplex) {
+			t.Fatalf("Java JSPX active transport = %q, want %q", upgraded.ActiveTransport, handshake.TransportHTTPDuplex)
+		}
+		downgraded, err := svc.DowngradeSiteTransport(ctx, app.AdminActor(), jspxSite.ID)
+		if err != nil {
+			t.Fatalf("downgrade Java JSPX transport: %v", err)
+		}
+		if downgraded.ActiveTransport != string(handshake.TransportUnaryHTTP) {
+			t.Fatalf("Java JSPX downgraded transport = %q, want %q", downgraded.ActiveTransport, handshake.TransportUnaryHTTP)
 		}
 	})
 

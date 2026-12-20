@@ -1,6 +1,8 @@
 package hooks
 
 import (
+	"encoding/xml"
+	"io"
 	"strings"
 	"testing"
 
@@ -8,60 +10,174 @@ import (
 )
 
 func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
-	generated, err := GenerateJavaJSPWithTrafficProfile(
-		strings.Repeat("01", 32),
-		"0123456789ab",
-		strings.Repeat("02", 12),
-		traffic.DefaultTrafficProfile(),
-	)
+	generators := []struct {
+		name     string
+		filename string
+		generate func(string, string, string, traffic.TrafficProfile) (*BuildResult, error)
+	}{
+		{"jsp", "noone.jsp", GenerateJavaJSPWithTrafficProfile},
+		{"jspx", "noone.jspx", GenerateJavaJSPXWithTrafficProfile},
+	}
+	for _, tc := range generators {
+		t.Run(tc.name, func(t *testing.T) {
+			generated, err := tc.generate(
+				strings.Repeat("01", 32),
+				"0123456789ab",
+				strings.Repeat("02", 12),
+				traffic.DefaultTrafficProfile(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if generated.Profile != tc.name || generated.Filename != tc.filename {
+				t.Fatalf("metadata = %s/%s, want %s/%s", generated.Profile, generated.Filename, tc.name, tc.filename)
+			}
+			for _, removed := range []string{
+				"NNStreamSink",
+				"NNDuplexEndpoint",
+				"nnDuplexEndpoints",
+				"nnValidateUpgrade",
+				"X-NNEP-Upgrade",
+				"X-NNEP-Duplex",
+				"application/grpc+nnep",
+			} {
+				if strings.Contains(generated.Content, removed) {
+					t.Errorf("generated %s contains first-packet stream implementation %q", tc.name, removed)
+				}
+			}
+			for _, required := range []string{
+				"private static final int NN_TRACK_JSP = 64;",
+				"private static final int NN_TRACK_JAKARTA_JSP = 128;",
+				"nnJakartaRequest(request.getClass())",
+				"getConstructor(byte[].class, byte[].class, Integer.TYPE, Object.class)",
+				"\"install_bridge\".equals(args[0])",
+				"\"uninstall_bridge\".equals(args[0])",
+				"bridge.equals(new Object[]{\"init\", args[3]})",
+				"ClassLoader parent = getClass().getClassLoader();",
+				"new NNBridgeLoader(parent).define",
+				"application.setAttribute(NN_STREAM_ATTR, bridge);",
+				"new Object[]{\"is_stream\", request}",
+				"new Object[]{\"handle\", request, response}",
+			} {
+				if !strings.Contains(generated.Content, required) {
+					t.Errorf("generated %s is missing staged bridge contract %q", tc.name, required)
+				}
+			}
+			for _, unresolved := range []string{"%s", "%d", "%t", "%!("} {
+				if index := strings.Index(generated.Content, unresolved); index >= 0 {
+					start := index - 20
+					if start < 0 {
+						start = 0
+					}
+					end := index + 20
+					if end > len(generated.Content) {
+						end = len(generated.Content)
+					}
+					t.Errorf("generated %s contains unresolved format directive %q near %q", tc.name, unresolved, generated.Content[start:end])
+				}
+			}
+			if strings.Index(generated.Content, "new Object[]{\"is_stream\", request}") > strings.Index(generated.Content, ".equalsIgnoreCase(request.getMethod())") {
+				t.Error("unary method matching precedes staged stream detection")
+			}
+		})
+	}
+}
+
+func TestJavaJSPXWellFormedXMLAndCDATAEscaping(t *testing.T) {
+	adversarial := traffic.TrafficProfile{
+		ID:   "custom-jspx-cdata",
+		Name: "JSPX CDATA Boundary",
+		Request: traffic.RequestSpec{
+			Method:      "POST",
+			ContentType: "application/xml",
+			Carrier: traffic.CarrierSpec{
+				Type:     traffic.CarrierTemplate,
+				Template: "<env><![CDATA[pre]]>]]>{{payload}}]]><![CDATA[post]]></env>",
+			},
+			Encoding: traffic.EncodingBase64,
+			Match: []traffic.MatchRule{
+				{Location: "header", Name: "X-Tag", Op: "exact", Value: "a]]>b]]]><%c%>"},
+			},
+		},
+		Response: traffic.ResponseSpec{
+			StatusCode:  200,
+			ContentType: "application/xml",
+			Carrier: traffic.CarrierSpec{
+				Type:     traffic.CarrierTemplate,
+				Template: "<resp>]]>{{payload}}]]]></resp>",
+			},
+			Encoding:            traffic.EncodingBase64,
+			Headers:             map[string]string{"X-Frame-Meta": "v1]]>v2"},
+			FallbackStatus:      404,
+			FallbackContentType: "text/xml; charset=utf-8",
+			FallbackBody:        "<err><![CDATA[not found]]>]]>]</err>",
+		},
+	}
+	withHash, err := adversarial.WithHash()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("adversarial.WithHash: %v", err)
 	}
-	for _, removed := range []string{
-		"NNStreamSink",
-		"NNDuplexEndpoint",
-		"nnDuplexEndpoints",
-		"nnValidateUpgrade",
-		"X-NNEP-Upgrade",
-		"X-NNEP-Duplex",
-		"application/grpc+nnep",
-	} {
-		if strings.Contains(generated.Content, removed) {
-			t.Errorf("generated JSP contains first-packet stream implementation %q", removed)
-		}
-	}
-	for _, required := range []string{
-		"private static final int NN_TRACK_JSP = 64;",
-		"private static final int NN_TRACK_JAKARTA_JSP = 128;",
-		"nnJakartaRequest(request.getClass())",
-		"getConstructor(byte[].class, byte[].class, Integer.TYPE, Object.class)",
-		"\"install_bridge\".equals(args[0])",
-		"\"uninstall_bridge\".equals(args[0])",
-		"bridge.equals(new Object[]{\"init\", args[3]})",
-		"ClassLoader parent = getClass().getClassLoader();",
-		"new NNBridgeLoader(parent).define",
-		"application.setAttribute(NN_STREAM_ATTR, bridge);",
-		"new Object[]{\"is_stream\", request}",
-		"new Object[]{\"handle\", request, response}",
-	} {
-		if !strings.Contains(generated.Content, required) {
-			t.Errorf("generated JSP is missing staged bridge contract %q", required)
-		}
-	}
-	for _, unresolved := range []string{"%s", "%d", "%t", "%!("} {
-		if index := strings.Index(generated.Content, unresolved); index >= 0 {
-			start := index - 20
-			if start < 0 {
-				start = 0
+
+	profiles := append(traffic.BuiltinTrafficProfiles(), withHash)
+	for _, tp := range profiles {
+		t.Run(tp.ID, func(t *testing.T) {
+			generated, err := GenerateJavaJSPXWithTrafficProfile(
+				strings.Repeat("ab", 32),
+				"fedcba987654",
+				strings.Repeat("cd", 12),
+				tp,
+			)
+			if err != nil {
+				t.Fatalf("GenerateJavaJSPXWithTrafficProfile(%s): %v", tp.ID, err)
 			}
-			end := index + 20
-			if end > len(generated.Content) {
-				end = len(generated.Content)
+			if !strings.HasPrefix(generated.Content, `<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.0">`) {
+				t.Fatalf("unexpected jspx root prefix: %.80s", generated.Content)
 			}
-			t.Errorf("generated JSP contains unresolved format directive %q near %q", unresolved, generated.Content[start:end])
-		}
-	}
-	if strings.Index(generated.Content, "new Object[]{\"is_stream\", request}") > strings.Index(generated.Content, ".equalsIgnoreCase(request.getMethod())") {
-		t.Error("unary method matching precedes staged stream detection")
+			if !strings.Contains(generated.Content, `<jsp:output omit-xml-declaration="yes"/>`) {
+				t.Fatalf("jspx missing omit-xml-declaration directive")
+			}
+			if !strings.Contains(generated.Content, `import="java.io.*,java.util.*"`) {
+				t.Fatalf("jspx missing java.io/java.util imports")
+			}
+			if count := strings.Count(generated.Content, "]]>"); count != 2 {
+				t.Fatalf("expected exactly 2 CDATA closing markers in jspx output, got %d", count)
+			}
+
+			dec := xml.NewDecoder(strings.NewReader(generated.Content))
+			dec.Strict = true
+			var sawRoot, sawPage, sawOutput, sawDecl, sawScriptlet bool
+			for {
+				tok, decErr := dec.Token()
+				if decErr == io.EOF {
+					break
+				}
+				if decErr != nil {
+					t.Fatalf("strict XML decode failed for %s: %v", tp.ID, decErr)
+				}
+				start, ok := tok.(xml.StartElement)
+				if !ok {
+					continue
+				}
+				if start.Name.Space != "http://java.sun.com/JSP/Page" {
+					t.Fatalf("unexpected XML namespace %q on <%s>", start.Name.Space, start.Name.Local)
+				}
+				switch start.Name.Local {
+				case "root":
+					sawRoot = true
+				case "directive.page":
+					sawPage = true
+				case "output":
+					sawOutput = true
+				case "declaration":
+					sawDecl = true
+				case "scriptlet":
+					sawScriptlet = true
+				}
+			}
+			if !sawRoot || !sawPage || !sawOutput || !sawDecl || !sawScriptlet {
+				t.Fatalf("missing JSPX XML elements: root=%v page=%v output=%v decl=%v scriptlet=%v",
+					sawRoot, sawPage, sawOutput, sawDecl, sawScriptlet)
+			}
+		})
 	}
 }

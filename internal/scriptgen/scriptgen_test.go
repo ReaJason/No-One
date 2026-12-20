@@ -11,22 +11,26 @@ import (
 )
 
 func TestGenerateJavaJSPOmitsEmbeddedConnector(t *testing.T) {
-	generated, err := GenerateWithProfile("java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	if err != nil {
-		t.Fatalf("GenerateWithProfile: %v", err)
-	}
-	for _, forbidden := range []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepInstalledCollector", "encodeNTLV", "ReplayCache", "pluginLoad"} {
-		if strings.Contains(generated.Content, forbidden) {
-			t.Errorf("generated JSP contains connector core symbol %q", forbidden)
-		}
-	}
-	for _, required := range []string{"nnBootstrapProcess", "nnTransfers", "nnChaCha20", "nnBootID"} {
-		if !strings.Contains(generated.Content, required) {
-			t.Errorf("generated JSP lacks bootstrap symbol %q", required)
-		}
-	}
-	if generated.ConnectorSHA256 == "" {
-		t.Fatal("generated JSP omitted connector artifact digest metadata")
+	for _, profile := range []string{"jsp", "jspx"} {
+		t.Run(profile, func(t *testing.T) {
+			generated, err := GenerateWithProfile("java", profile, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+			if err != nil {
+				t.Fatalf("GenerateWithProfile(%s): %v", profile, err)
+			}
+			for _, forbidden := range []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepInstalledCollector", "encodeNTLV", "ReplayCache", "pluginLoad"} {
+				if strings.Contains(generated.Content, forbidden) {
+					t.Errorf("generated %s contains connector core symbol %q", profile, forbidden)
+				}
+			}
+			for _, required := range []string{"nnBootstrapProcess", "nnTransfers", "nnChaCha20", "nnBootID"} {
+				if !strings.Contains(generated.Content, required) {
+					t.Errorf("generated %s lacks bootstrap symbol %q", profile, required)
+				}
+			}
+			if generated.ConnectorSHA256 == "" {
+				t.Fatalf("generated %s omitted connector artifact digest metadata", profile)
+			}
+		})
 	}
 }
 
@@ -43,6 +47,7 @@ func TestGenerateAllRuntimeProfiles(t *testing.T) {
 		{"php", "prepend", "prepend", "noone-prepend.php", "unmatched prepend request"},
 		{"java", "", "jsp", "noone.jsp", "nnBootstrapProcess"},
 		{"java", "jsp", "jsp", "noone.jsp", "nnBootstrapProcess"},
+		{"java", "jspx", "jspx", "noone.jspx", "<jsp:root"},
 		{"dotnet", "", "iis-aspx", "noone.aspx", "Page_Load"},
 		{"dotnet", "iis-ashx", "iis-ashx", "noone.ashx", "NoOneAspNetHandler"},
 		{"dotnet", "iis-aspx", "iis-aspx", "noone.aspx", "Page_Load"},
@@ -82,10 +87,10 @@ func TestGenerateAllRuntimeProfiles(t *testing.T) {
 		t.Fatalf("expected unsupported profile error")
 	}
 
-	// Java builtin templates must only expose jsp; non-JSP components are handled via advanced javagen options.
+	// Java builtin templates expose jsp and jspx; non-JSP components are handled via advanced javagen options.
 	javaProfiles := ProfilesForRuntime("java")
-	if len(javaProfiles) != 1 || javaProfiles[0].ID != "jsp" {
-		t.Fatalf("ProfilesForRuntime(java) = %+v, want only [jsp]", javaProfiles)
+	if len(javaProfiles) != 2 || javaProfiles[0].ID != "jsp" || javaProfiles[1].ID != "jspx" {
+		t.Fatalf("ProfilesForRuntime(java) = %+v, want [jsp jspx]", javaProfiles)
 	}
 	for _, removed := range []string{"jakarta-filter", "javax-filter"} {
 		if _, err := GenerateWithProfile("java", removed, psk); !errors.Is(err, ErrInvalidInput) {
@@ -102,6 +107,7 @@ func TestGenerateWithProfileCompilesDefaultHTTPTraffic(t *testing.T) {
 		marker  string
 	}{
 		{"java", "jsp", "NN_Q_ENC"},
+		{"java", "jspx", "NN_Q_ENC"},
 		{"php", "standalone", "'method'"},
 		{"php", "prepend", "'method'"},
 		{"dotnet", "aspnet-core", "CfgReqMethod"},
@@ -136,6 +142,7 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 		profile string
 	}{
 		{"java", "jsp"},
+		{"java", "jspx"},
 		{"php", "standalone"},
 		{"php", "prepend"},
 		{"dotnet", "aspnet-core"},
@@ -197,6 +204,7 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 	// Standalone entry profiles allow empty MatchRule.
 	for _, standalone := range []struct{ runtime, profile string }{
 		{"java", "jsp"},
+		{"java", "jspx"},
 		{"php", "standalone"},
 		{"dotnet", "iis-ashx"},
 		{"dotnet", "iis-aspx"},

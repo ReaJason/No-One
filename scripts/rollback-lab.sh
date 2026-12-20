@@ -11,7 +11,7 @@ RUNTIME="$ROOT/lab/runtime"
 
 echo "==> Removing deployed management scripts from all 4 runtimes"
 rm -f "$RUNTIME/php/web/noone.php"
-rm -f "$RUNTIME/java/web/noone.jsp"
+rm -f "$RUNTIME/java/web/noone.jsp" "$RUNTIME/java/web/noone.jspx"
 rm -f "$RUNTIME/node/deploy/noone-middleware.js"
 rm -f "$RUNTIME/dotnet/deploy/NoOneMiddleware.dll" "$RUNTIME/dotnet/deploy/NoOneMiddleware.cs"
 
