@@ -1619,6 +1619,30 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path  string `json:"path"`
+		Mode  *int   `json:"mode"`
+		Mtime *int64 `json:"mtime"`
+		Atime *int64 `json:"atime"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.FileSetAttributes(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.SetAttributesRequest{
+		Path:  body.Path,
+		Mode:  body.Mode,
+		Mtime: body.Mtime,
+		Atime: body.Atime,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 // ==================== Command Terminal & Remote Plugin Manager ====================
 
 func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {

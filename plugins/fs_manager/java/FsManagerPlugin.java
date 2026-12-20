@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Iterator;
 
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.1.0) for Java 5+ (bytecode 49.0).
+ * NoOne Official File Manager Plugin (fs.manager v1.2.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO external dependencies.
  * Uses java.nio.file.* dynamically via reflection on Java 7+ for exact symlink & atomic move semantics,
  * with clean java.io.File fallbacks on Java 5-6.
@@ -31,6 +31,8 @@ public final class FsManagerPlugin {
     private static final int DEFAULT_CHUNK_BYTES = 256 * 1024;
     private static final int MAX_PAGE_SIZE = 500;
     private static final int DEFAULT_PAGE_SIZE = 100;
+    private static final int MODE_MASK = 4095; // octal 07777: rwx + setuid/setgid/sticky
+    private static final long MAX_TIME_SECONDS = 253402300799L; // 9999-12-31T23:59:59Z
 
     // Optional Java 7+ NIO reflection handles (all null on Java 5-6)
     private static final boolean HAS_NIO;
@@ -42,6 +44,7 @@ public final class FsManagerPlugin {
     private static final Method M_FILES_IS_DIR;
     private static final Method M_FILES_IS_READABLE;
     private static final Method M_FILES_IS_WRITABLE;
+    private static final Method M_FILES_IS_EXECUTABLE;
     private static final Method M_FILES_DELETE;
     private static final Method M_FILES_CREATE_DIR;
     private static final Method M_FILES_CREATE_DIRS;
@@ -53,6 +56,15 @@ public final class FsManagerPlugin {
     private static final Object OPT_COPY_NONE;
     private static final Object OPT_COPY_REPLACE;
     private static final Object OPT_COPY_ATOMIC_REPLACE;
+    private static final boolean HAS_NIO_ATTRS;
+    private static final Method M_FILES_GET_ATTRIBUTE;
+    private static final Method M_FILES_SET_ATTRIBUTE;
+    private static final Method M_FILES_GET_VIEW;
+    private static final Method M_BASIC_VIEW_SET_TIMES;
+    private static final Method M_FILE_TIME_TO_MILLIS;
+    private static final Method M_FILE_TIME_FROM;
+    private static final Object UNIT_SECONDS;
+    private static final Class BASIC_VIEW_CLASS;
 
     static {
         boolean ok = false;
@@ -64,6 +76,7 @@ public final class FsManagerPlugin {
         Method isDir = null;
         Method isReadable = null;
         Method isWritable = null;
+        Method isExecutable = null;
         Method del = null;
         Method createDir = null;
         Method createDirs = null;
@@ -95,6 +108,7 @@ public final class FsManagerPlugin {
             isDir = filesCls.getMethod("isDirectory", new Class[]{pathCls, linkOptArrCls});
             isReadable = filesCls.getMethod("isReadable", new Class[]{pathCls});
             isWritable = filesCls.getMethod("isWritable", new Class[]{pathCls});
+            isExecutable = filesCls.getMethod("isExecutable", new Class[]{pathCls});
             del = filesCls.getMethod("delete", new Class[]{pathCls});
             createDir = filesCls.getMethod("createDirectory", new Class[]{pathCls, fileAttrArrCls});
             createDirs = filesCls.getMethod("createDirectories", new Class[]{pathCls, fileAttrArrCls});
@@ -128,6 +142,7 @@ public final class FsManagerPlugin {
         M_FILES_IS_DIR = isDir;
         M_FILES_IS_READABLE = isReadable;
         M_FILES_IS_WRITABLE = isWritable;
+        M_FILES_IS_EXECUTABLE = isExecutable;
         M_FILES_DELETE = del;
         M_FILES_CREATE_DIR = createDir;
         M_FILES_CREATE_DIRS = createDirs;
@@ -139,6 +154,48 @@ public final class FsManagerPlugin {
         OPT_COPY_NONE = copyNone;
         OPT_COPY_REPLACE = copyReplace;
         OPT_COPY_ATOMIC_REPLACE = copyAtomicReplace;
+    }
+
+    static {
+        boolean ok = false;
+        Method getAttribute = null;
+        Method setAttribute = null;
+        Method getView = null;
+        Method setTimes = null;
+        Method fileTimeToMillis = null;
+        Method fileTimeFrom = null;
+        Object unitSeconds = null;
+        Class basicViewCls = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Class fileTimeCls = Class.forName("java.nio.file.attribute.FileTime");
+            Class basicView = Class.forName("java.nio.file.attribute.BasicFileAttributeView");
+            Class timeUnitCls = Class.forName("java.util.concurrent.TimeUnit");
+            Class linkOptArrCls = Array.newInstance(linkOptCls, 0).getClass();
+
+            getAttribute = filesCls.getMethod("getAttribute", new Class[]{pathCls, String.class, linkOptArrCls});
+            setAttribute = filesCls.getMethod("setAttribute", new Class[]{pathCls, String.class, Object.class, linkOptArrCls});
+            getView = filesCls.getMethod("getFileAttributeView", new Class[]{pathCls, Class.class, linkOptArrCls});
+            setTimes = basicView.getMethod("setTimes", new Class[]{fileTimeCls, fileTimeCls, fileTimeCls});
+            fileTimeToMillis = fileTimeCls.getMethod("toMillis", new Class[0]);
+            fileTimeFrom = fileTimeCls.getMethod("from", new Class[]{Long.TYPE, timeUnitCls});
+            unitSeconds = Enum.valueOf(timeUnitCls, "SECONDS");
+            basicViewCls = basicView;
+            ok = true;
+        } catch (Throwable ignored) {
+            ok = false;
+        }
+        HAS_NIO_ATTRS = ok && HAS_NIO;
+        M_FILES_GET_ATTRIBUTE = getAttribute;
+        M_FILES_SET_ATTRIBUTE = setAttribute;
+        M_FILES_GET_VIEW = getView;
+        M_BASIC_VIEW_SET_TIMES = setTimes;
+        M_FILE_TIME_TO_MILLIS = fileTimeToMillis;
+        M_FILE_TIME_FROM = fileTimeFrom;
+        UNIT_SECONDS = unitSeconds;
+        BASIC_VIEW_CLASS = basicViewCls;
     }
 
     public boolean equals(Object obj) {
@@ -320,6 +377,8 @@ public final class FsManagerPlugin {
             handleMkdir(args, allowedRoots, out);
         } else if ("rename".equals(op)) {
             handleRename(args, allowedRoots, out);
+        } else if ("setattr".equals(op)) {
+            handleSetattr(args, allowedRoots, out);
         } else {
             putErr(out, "invalid_argument", "unknown action: " + op);
         }
@@ -359,9 +418,10 @@ public final class FsManagerPlugin {
             return;
         }
 
-        // Store entries in Object[8] to avoid inner classes:
+        // Store entries in Object[11] to avoid inner classes:
         // [0]=name(String), [1]=path(String), [2]=type(String), [3]=size(Long),
-        // [4]=mtime(Long), [5]=readable(Boolean), [6]=writable(Boolean), [7]=symlinkTarget(String)
+        // [4]=mtime(Long), [5]=readable(Boolean), [6]=writable(Boolean), [7]=symlinkTarget(String),
+        // [8]=mode(Integer, -1 unknown), [9]=atime(Long, 0 unknown), [10]=executable(Boolean)
         List<Object[]> entries = new ArrayList<Object[]>(children.length);
         for (int i = 0; i < children.length; i++) {
             File f = children[i];
@@ -383,9 +443,13 @@ public final class FsManagerPlugin {
             long mt = f.lastModified() / 1000L;
             boolean readable = nioIsReadable(f);
             boolean writable = nioIsWritable(f);
+            int modeBits = nioReadMode(f);
+            long at = nioReadAtimeSeconds(f);
+            boolean executable = modeBits >= 0 ? (modeBits & 0111) != 0 : nioIsExecutable(f);
             entries.add(new Object[]{
                 name, full, type, Long.valueOf(sz), Long.valueOf(mt),
-                Boolean.valueOf(readable), Boolean.valueOf(writable), symTarget
+                Boolean.valueOf(readable), Boolean.valueOf(writable), symTarget,
+                Integer.valueOf(modeBits), Long.valueOf(at), Boolean.valueOf(executable)
             });
         }
 
@@ -410,6 +474,9 @@ public final class FsManagerPlugin {
                   .append(",\"readable\":").append(((Boolean) e[5]).booleanValue() ? "true" : "false")
                   .append(",\"writable\":").append(((Boolean) e[6]).booleanValue() ? "true" : "false")
                   .append(",\"symlink_target\":").append(js((String) e[7]))
+                  .append(",\"mode\":").append(((Integer) e[8]).intValue())
+                  .append(",\"atime\":").append(((Long) e[9]).longValue())
+                  .append(",\"executable\":").append(((Boolean) e[10]).booleanValue() ? "true" : "false")
                   .append('}');
             }
         }
@@ -1261,6 +1328,94 @@ public final class FsManagerPlugin {
         }
     }
 
+    private static void handleSetattr(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        boolean hasMode = args.containsKey("mode");
+        boolean hasMtime = args.containsKey("mtime");
+        boolean hasAtime = args.containsKey("atime");
+        if (!hasMode && !hasMtime && !hasAtime) {
+            putErr(out, "invalid_argument", "at least one of mode, mtime, or atime is required");
+            return;
+        }
+        String modeRaw = argStr(args, "mode", "").trim();
+        String mtimeRaw = argStr(args, "mtime", "").trim();
+        String atimeRaw = argStr(args, "atime", "").trim();
+        int modeVal = 0;
+        long mtimeVal = 0L;
+        long atimeVal = 0L;
+        long[] parsed = new long[1];
+        if (hasMode) {
+            if (!parseUnsignedAttr(modeRaw, MODE_MASK, parsed)) {
+                putErr(out, "invalid_argument", "mode must be an integer from 0 to 4095");
+                return;
+            }
+            modeVal = (int) parsed[0];
+        }
+        if (hasMtime) {
+            if (!parseUnsignedAttr(mtimeRaw, MAX_TIME_SECONDS, parsed)) {
+                putErr(out, "invalid_argument", "mtime must be a non-negative integer within range");
+                return;
+            }
+            mtimeVal = parsed[0];
+        }
+        if (hasAtime) {
+            if (!parseUnsignedAttr(atimeRaw, MAX_TIME_SECONDS, parsed)) {
+                putErr(out, "invalid_argument", "atime must be a non-negative integer within range");
+                return;
+            }
+            atimeVal = parsed[0];
+        }
+
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing unresolved symlink");
+            return;
+        }
+        String resolved = resolveRealOrParent(rawPath);
+        if (isRootPath(resolved)) {
+            putErr(out, "permission_denied", "refusing to modify root directory");
+            return;
+        }
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File target = new File(resolved);
+        if (!target.exists()) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        if (hasAtime && !HAS_NIO_ATTRS) {
+            putErr(out, "io_error", "setting atime is not supported on this Java runtime");
+            return;
+        }
+        try {
+            if (hasMode) {
+                nioSetMode(target, modeVal);
+                int actual = nioReadMode(target);
+                if (actual >= 0 && actual != modeVal) {
+                    putErr(out, "io_error", "requested mode was not applied: requested "
+                        + modeVal + ", actual " + actual);
+                    return;
+                }
+            }
+            if (hasMtime || hasAtime) {
+                nioSetTimes(target, hasMtime, mtimeVal, hasAtime, atimeVal);
+            }
+            String real = resolveRealOrParent(target.getPath());
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", real);
+            putStr(out, "mode", Integer.toString(nioReadMode(target)));
+            putStr(out, "mtime", Long.toString(nioReadMtimeSeconds(target)));
+            putStr(out, "atime", Long.toString(nioReadAtimeSeconds(target)));
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
     private static int deleteTree(File f) throws Exception {
         if (nioIsSymbolicLink(f) || !nioIsDirectoryNoFollow(f)) {
             nioDelete(f);
@@ -1360,6 +1515,151 @@ public final class FsManagerPlugin {
             } catch (Throwable ignored) {}
         }
         return f.canWrite();
+    }
+
+    private static boolean nioIsExecutable(File f) {
+        if (HAS_NIO && M_FILES_IS_EXECUTABLE != null) {
+            try {
+                Object p = toNioPath(f);
+                return Boolean.TRUE.equals(M_FILES_IS_EXECUTABLE.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        try {
+            Method m = File.class.getMethod("canExecute", new Class[0]);
+            return Boolean.TRUE.equals(m.invoke(f, new Object[0]));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int nioReadMode(File f) {
+        if (HAS_NIO_ATTRS) {
+            try {
+                Object p = toNioPath(f);
+                Object v = M_FILES_GET_ATTRIBUTE.invoke(null, new Object[]{p, "unix:mode", EMPTY_LINK_OPTS});
+                if (v instanceof Number) return ((Number) v).intValue() & MODE_MASK;
+            } catch (Throwable ignored) {}
+        }
+        return -1;
+    }
+
+    private static long nioReadAtimeSeconds(File f) {
+        if (HAS_NIO_ATTRS) {
+            try {
+                Object p = toNioPath(f);
+                Object v = M_FILES_GET_ATTRIBUTE.invoke(null, new Object[]{p, "basic:lastAccessTime", EMPTY_LINK_OPTS});
+                if (v != null) {
+                    Object millis = M_FILE_TIME_TO_MILLIS.invoke(v, new Object[0]);
+                    if (millis instanceof Number) {
+                        long s = ((Number) millis).longValue() / 1000L;
+                        return s > 0L ? s : 0L;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return 0L;
+    }
+
+    private static long nioReadMtimeSeconds(File f) {
+        long ms = f.lastModified();
+        if (ms <= 0L) return 0L;
+        return ms / 1000L;
+    }
+
+    private static void nioSetMode(File f, int mode) throws Exception {
+        if (HAS_NIO_ATTRS) {
+            try {
+                Object p = toNioPath(f);
+                M_FILES_SET_ATTRIBUTE.invoke(null,
+                    new Object[]{p, "unix:mode", Integer.valueOf(mode), EMPTY_LINK_OPTS});
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (!(cause instanceof UnsupportedOperationException) && !(cause instanceof IllegalArgumentException)) {
+                    if (cause instanceof Exception) throw (Exception) cause;
+                    throw new IOException(String.valueOf(cause));
+                }
+            }
+        }
+        // Java 5/6 (or non-Unix filesystems): best-effort rwx via java.io.File reflection.
+        applyFileModeFallback(f, mode);
+    }
+
+    private static void applyFileModeFallback(File f, int mode) throws Exception {
+        applyFilePermTriad(f, "setReadable",
+            (mode & 0400) != 0, (mode & 0040) != 0, (mode & 0004) != 0);
+        applyFilePermTriad(f, "setWritable",
+            (mode & 0200) != 0, (mode & 0020) != 0, (mode & 0002) != 0);
+        applyFilePermTriad(f, "setExecutable",
+            (mode & 0100) != 0, (mode & 0010) != 0, (mode & 0001) != 0);
+    }
+
+    private static void applyFilePermTriad(File f, String setter, boolean owner, boolean group, boolean other) throws Exception {
+        // java.io.File can only address "owner only" or "everybody", so group/other are applied together.
+        if (group || other) {
+            invokeFilePerm(f, setter, true, false);
+            if (!owner) invokeFilePerm(f, setter, false, true);
+        } else if (owner) {
+            invokeFilePerm(f, setter, false, false);
+            invokeFilePerm(f, setter, true, true);
+        } else {
+            invokeFilePerm(f, setter, false, false);
+        }
+    }
+
+    private static void invokeFilePerm(File f, String setter, boolean value, boolean ownerOnly) throws Exception {
+        Method m;
+        try {
+            m = File.class.getMethod(setter, new Class[]{Boolean.TYPE, Boolean.TYPE});
+        } catch (Throwable t) {
+            throw new IOException("permission changes are not supported on this Java runtime");
+        }
+        Object result;
+        try {
+            result = m.invoke(f, new Object[]{Boolean.valueOf(value), Boolean.valueOf(ownerOnly)});
+        } catch (Throwable t) {
+            Throwable cause = unwrapReflect(t);
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IOException(String.valueOf(cause));
+        }
+        if (!Boolean.TRUE.equals(result)) {
+            throw new IOException("failed to change permissions: " + f.getPath());
+        }
+    }
+
+    private static void nioSetTimes(File f, boolean setMtime, long mtimeSec, boolean setAtime, long atimeSec) throws Exception {
+        if (HAS_NIO_ATTRS) {
+            try {
+                Object p = toNioPath(f);
+                Object mtime = setMtime
+                    ? M_FILE_TIME_FROM.invoke(null, new Object[]{Long.valueOf(mtimeSec), UNIT_SECONDS})
+                    : null;
+                Object atime = setAtime
+                    ? M_FILE_TIME_FROM.invoke(null, new Object[]{Long.valueOf(atimeSec), UNIT_SECONDS})
+                    : null;
+                Object view = M_FILES_GET_VIEW.invoke(null,
+                    new Object[]{p, BASIC_VIEW_CLASS, EMPTY_LINK_OPTS});
+                if (view == null) throw new UnsupportedOperationException("basic file attribute view not available");
+                M_BASIC_VIEW_SET_TIMES.invoke(view, new Object[]{mtime, atime, null});
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapReflect(t);
+                if (cause instanceof UnsupportedOperationException) {
+                    if (setAtime) throw new IOException("setting atime is not supported on this filesystem");
+                    // mtime-only: fall through to File.setLastModified
+                } else {
+                    if (cause instanceof Exception) throw (Exception) cause;
+                    throw new IOException(String.valueOf(cause));
+                }
+            }
+        }
+        if (setAtime) throw new IOException("setting atime is not supported on this filesystem");
+        if (setMtime) {
+            long millis = mtimeSec * 1000L;
+            if (!f.setLastModified(millis)) {
+                throw new IOException("failed to set modification time: " + f.getPath());
+            }
+        }
     }
 
     private static String nioToRealPath(File f) throws Exception {
@@ -1725,6 +2025,19 @@ public final class FsManagerPlugin {
         String s = argStr(a, k, "");
         if (s.length() == 0) return def;
         try { return Long.parseLong(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    private static boolean parseUnsignedAttr(String s, long max, long[] result) {
+        if (s == null || s.length() == 0) return false;
+        long value = 0L;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+            value = value * 10L + (long) (c - '0');
+            if (value > max) return false;
+        }
+        result[0] = value;
+        return true;
     }
 
     private static void putStr(Hashtable out, String k, String v) {

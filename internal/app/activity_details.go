@@ -16,6 +16,7 @@ var highRiskActions = map[string]bool{
 	"file.delete":           true,
 	"file.rename":           true,
 	"file.mkdir":            true,
+	"file.setattr":          true,
 	"mcp.file_write":        true,
 	"mcp.file_upload":       true,
 	"mcp.file_delete":       true,

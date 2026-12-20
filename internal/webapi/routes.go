@@ -143,6 +143,7 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/sites/{id}/files/delete", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.delete"}, Handler: s.handleFileDelete},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/files/mkdir", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.mkdir"}, Handler: s.handleFileMkdir},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/files/rename", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.rename"}, Handler: s.handleFileRename},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/files/attributes", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.setattr"}, Handler: s.handleFileSetAttributes},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/files/transfers", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListFileTransfers},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/files/transfers/{taskId}", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetFileTransfer},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/files/transfers/upload", Category: "files", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"file.upload"}, Handler: s.handleStartFileUploadTransfer},

@@ -31,7 +31,7 @@ import (
 
 const (
 	PluginID                     = "fs.manager"
-	PluginVer                    = "1.1.0"
+	PluginVer                    = "1.2.0"
 	MinChunkSize                 = 1024
 	DefaultChunkSize             = 256 * 1024
 	MaxChunkSize                 = 1024 * 1024
@@ -159,6 +159,9 @@ type Entry struct {
 	Mtime         int64  `json:"mtime"`
 	Readable      bool   `json:"readable"`
 	Writable      bool   `json:"writable"`
+	Executable    *bool  `json:"executable,omitempty"`
+	Mode          *int   `json:"mode,omitempty"`
+	Atime         *int64 `json:"atime,omitempty"`
 	SymlinkTarget string `json:"symlink_target,omitempty"`
 }
 
@@ -289,10 +292,28 @@ type RenameResponse struct {
 	ResolvedPath string `json:"resolved_path"`
 }
 
+// SetAttributesRequest edits permission bits and/or timestamps of a remote path.
+// Nil fields are left untouched.
+type SetAttributesRequest struct {
+	Path         string   `json:"path"`
+	Mode         *int     `json:"mode,omitempty"`
+	Mtime        *int64   `json:"mtime,omitempty"`
+	Atime        *int64   `json:"atime,omitempty"`
+	AllowedRoots []string `json:"-"`
+}
+
+// SetAttributesResponse reports the post-change metadata returned by the plugin.
+type SetAttributesResponse struct {
+	ResolvedPath string `json:"resolved_path"`
+	Mode         int    `json:"mode"`
+	Mtime        int64  `json:"mtime"`
+	Atime        int64  `json:"atime"`
+}
+
 // ArtifactResolver resolves the target-optimal fs.manager plugin artifact lazily once local boundary checks pass.
 type ArtifactResolver func(ctx context.Context) (payload []byte, entry string, err error)
 
-// Client invokes fs.manager v1.1.0 over an NNEP/2.0 endpoint session.
+// Client invokes fs.manager v1.2.0 over an NNEP/2.0 endpoint session.
 type Client struct {
 	pc           session.EndpointSession
 	mu           sync.Mutex
@@ -2927,6 +2948,77 @@ func (c *Client) RenameContext(ctx context.Context, req RenameRequest) (*RenameR
 	}
 	return &RenameResponse{
 		ResolvedPath: resolvedPath,
+	}, nil
+}
+
+// MaxPermissionBits covers Unix rwx bits plus setuid/setgid/sticky.
+const MaxPermissionBits = 0o7777
+
+// MaxUnixTimestampSeconds bounds editable timestamps to 9999-12-31T23:59:59Z so
+// invalid millisecond/microsecond timestamps cannot overflow plugin runtimes.
+const MaxUnixTimestampSeconds int64 = 253402300799
+
+// ValidateSetAttributesRequest checks range and presence constraints before any
+// remote call. Boundary checks for Path remain in SetAttributesContext.
+func ValidateSetAttributesRequest(req SetAttributesRequest) error {
+	if strings.TrimSpace(req.Path) == "" {
+		return &Error{Code: "invalid_argument", Message: "path is required"}
+	}
+	if req.Mode == nil && req.Mtime == nil && req.Atime == nil {
+		return &Error{Code: "invalid_argument", Message: "at least one of mode, mtime, or atime is required"}
+	}
+	if req.Mode != nil && (*req.Mode < 0 || *req.Mode > MaxPermissionBits) {
+		return &Error{Code: "invalid_argument", Message: fmt.Sprintf("mode must be between 0 and %d", MaxPermissionBits)}
+	}
+	if req.Mtime != nil && (*req.Mtime < 0 || *req.Mtime > MaxUnixTimestampSeconds) {
+		return &Error{Code: "invalid_argument", Message: "mtime is out of range"}
+	}
+	if req.Atime != nil && (*req.Atime < 0 || *req.Atime > MaxUnixTimestampSeconds) {
+		return &Error{Code: "invalid_argument", Message: "atime is out of range"}
+	}
+	return nil
+}
+
+func (c *Client) SetAttributes(req SetAttributesRequest) (*SetAttributesResponse, error) {
+	return c.SetAttributesContext(context.Background(), req)
+}
+
+// SetAttributesContext edits permission bits and timestamps through fs.manager
+// action "setattr". Plugins apply exactly the provided values and report the
+// observed post-change metadata; failures are surfaced as errors.
+func (c *Client) SetAttributesContext(ctx context.Context, req SetAttributesRequest) (*SetAttributesResponse, error) {
+	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	if err := ValidateSetAttributesRequest(req); err != nil {
+		return nil, err
+	}
+	args := map[string]any{
+		"action": []byte("setattr"),
+		"path":   []byte(req.Path),
+	}
+	if req.Mode != nil {
+		args["mode"] = []byte(strconv.Itoa(*req.Mode))
+	}
+	if req.Mtime != nil {
+		args["mtime"] = []byte(strconv.FormatInt(*req.Mtime, 10))
+	}
+	if req.Atime != nil {
+		args["atime"] = []byte(strconv.FormatInt(*req.Atime, 10))
+	}
+	res, err := c.execContext(ctx, args, req.AllowedRoots)
+	if err != nil {
+		return nil, err
+	}
+	resolvedPath := stringValue(res, "resolved_path")
+	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	return &SetAttributesResponse{
+		ResolvedPath: resolvedPath,
+		Mode:         int(intValue(res, "mode")),
+		Mtime:        intValue(res, "mtime"),
+		Atime:        intValue(res, "atime"),
 	}, nil
 }
 

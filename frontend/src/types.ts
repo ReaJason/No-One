@@ -435,7 +435,17 @@ export interface FsEntry {
   mtime: number;
   readable: boolean;
   writable: boolean;
+  executable?: boolean;
+  mode?: number;
+  atime?: number;
   symlink_target?: string;
+}
+
+export interface FsSetAttributesResponse {
+  resolved_path: string;
+  mode: number;
+  mtime: number;
+  atime: number;
 }
 
 export interface FsListResponse {

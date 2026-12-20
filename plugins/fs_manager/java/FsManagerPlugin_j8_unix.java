@@ -20,7 +20,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -30,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 @SuppressWarnings({"rawtypes", "unchecked"})
 public final class FsManagerPlugin_j8_unix {
@@ -37,6 +41,8 @@ public final class FsManagerPlugin_j8_unix {
     private static final int MAX_WRITE_BYTES = 512 * 1024;
     private static final int MAX_READ_BYTES = 512 * 1024;
     private static final int MAX_CHUNK_BYTES = 1024 * 1024;
+    private static final int MODE_MASK = 4095; // octal 07777: rwx + setuid/setgid/sticky
+    private static final long MAX_TIME_SECONDS = 253402300799L; // 9999-12-31T23:59:59Z
     private static final FileAttribute ATTR_0600 =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
 
@@ -184,6 +190,7 @@ public final class FsManagerPlugin_j8_unix {
             else if ("delete".equals(op)) handleDelete(args, roots, out);
             else if ("mkdir".equals(op)) handleMkdir(args, roots, out);
             else if ("rename".equals(op)) handleRename(args, roots, out);
+            else if ("setattr".equals(op)) handleSetattr(args, roots, out);
             else putErr(out, "invalid_argument", "unknown action: ".concat(op));
         } catch (AccessDeniedException e) {
             putErr(out, "permission_denied", String.valueOf(e.getMessage()));
@@ -255,6 +262,9 @@ public final class FsManagerPlugin_j8_unix {
               .append(",\"readable\":").append((m[2] & 1L) != 0L)
               .append(",\"writable\":").append((m[2] & 2L) != 0L)
               .append(",\"symlink_target\":").append(js((String) e[4]))
+              .append(",\"mode\":").append(m[3])
+              .append(",\"atime\":").append(m[4])
+              .append(",\"executable\":").append((m[2] & 4L) != 0L)
               .append('}');
         }
         sb.append(']');
@@ -703,6 +713,81 @@ public final class FsManagerPlugin_j8_unix {
         putOk(out, dstTargetStr);
     }
 
+    private static void handleSetattr(Map args, String roots, Map out) {
+        String rawPath = argStr(args, "path", "");
+        if (rawPath.isEmpty()) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        boolean hasMode = args.containsKey("mode");
+        boolean hasMtime = args.containsKey("mtime");
+        boolean hasAtime = args.containsKey("atime");
+        if (!hasMode && !hasMtime && !hasAtime) {
+            putErr(out, "invalid_argument", "at least one of mode, mtime, or atime is required");
+            return;
+        }
+        String modeRaw = argStr(args, "mode", "").trim();
+        String mtimeRaw = argStr(args, "mtime", "").trim();
+        String atimeRaw = argStr(args, "atime", "").trim();
+        int mode = 0;
+        long mtime = 0L;
+        long atime = 0L;
+        long[] parsed = new long[1];
+        if (hasMode) {
+            if (!parseUnsignedAttr(modeRaw, MODE_MASK, parsed)) {
+                putErr(out, "invalid_argument", "mode must be an integer from 0 to 4095");
+                return;
+            }
+            mode = (int) parsed[0];
+        }
+        if (hasMtime) {
+            if (!parseUnsignedAttr(mtimeRaw, MAX_TIME_SECONDS, parsed)) {
+                putErr(out, "invalid_argument", "mtime must be a non-negative integer within range");
+                return;
+            }
+            mtime = parsed[0];
+        }
+        if (hasAtime) {
+            if (!parseUnsignedAttr(atimeRaw, MAX_TIME_SECONDS, parsed)) {
+                putErr(out, "invalid_argument", "atime must be a non-negative integer within range");
+                return;
+            }
+            atime = parsed[0];
+        }
+
+        Path target = checkTargetPath(rawPath, roots, true, out);
+        if (target == null) return;
+        String resolved = target.toString();
+        if ("/".equals(resolved)) {
+            putErr(out, "permission_denied", "refusing to modify root directory");
+            return;
+        }
+        if (!Files.exists(target)) {
+            putErr(out, "path_not_found", "path not found");
+            return;
+        }
+        try {
+            if (hasMode) {
+                applyMode(target, mode);
+                int actual = readMode(target);
+                if (actual >= 0 && actual != mode) {
+                    putErr(out, "io_error", "requested mode was not applied: requested "
+                        + mode + ", actual " + actual);
+                    return;
+                }
+            }
+            if (hasMtime || hasAtime) {
+                applyTimes(target, hasMtime, mtime, hasAtime, atime);
+            }
+            putOk(out, resolveRealOrParent(target.toString()));
+            putStr(out, "mode", String.valueOf(readMode(target)));
+            putStr(out, "mtime", String.valueOf(readMtimeSeconds(target)));
+            putStr(out, "atime", String.valueOf(readAtimeSeconds(target)));
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
     private static Path checkTargetPath(String rawPath, String roots, boolean rejectDangling, Map out) {
         if (rawPath.isEmpty()) {
             putErr(out, "invalid_argument", "path is required");
@@ -810,7 +895,10 @@ public final class FsManagerPlugin_j8_unix {
         try { mt = Files.getLastModifiedTime(child).toMillis() / 1000L; } catch (Throwable ignored) {}
         if (Files.isReadable(child)) flags |= 1L;
         if (Files.isWritable(child)) flags |= 2L;
-        return new Object[]{name, child.toString(), type, new long[]{sz, mt, flags}, symTarget};
+        int mode = readMode(child);
+        long atime = readAtimeSeconds(child);
+        if (isExecutable(child, mode)) flags |= 4L;
+        return new Object[]{name, child.toString(), type, new long[]{sz, mt, flags, mode, atime}, symTarget};
     }
 
     private static List listDir(Path dir, int cap) throws IOException {
@@ -889,6 +977,96 @@ public final class FsManagerPlugin_j8_unix {
     private static void applyPosixMode(Path target, Set perms) {
         if (perms != null) {
             try { Files.setPosixFilePermissions(target, perms); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static int readMode(Path p) {
+        try {
+            Object m = Files.getAttribute(p, "unix:mode");
+            if (m instanceof Number) return ((Number) m).intValue() & MODE_MASK;
+        } catch (Throwable ignored) {}
+        try {
+            return permissionsToMode(Files.getPosixFilePermissions(p));
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static int permissionsToMode(Set perms) {
+        int mode = 0;
+        if (perms.contains(PosixFilePermission.OWNER_READ)) mode |= 0400;
+        if (perms.contains(PosixFilePermission.OWNER_WRITE)) mode |= 0200;
+        if (perms.contains(PosixFilePermission.OWNER_EXECUTE)) mode |= 0100;
+        if (perms.contains(PosixFilePermission.GROUP_READ)) mode |= 0040;
+        if (perms.contains(PosixFilePermission.GROUP_WRITE)) mode |= 0020;
+        if (perms.contains(PosixFilePermission.GROUP_EXECUTE)) mode |= 0010;
+        if (perms.contains(PosixFilePermission.OTHERS_READ)) mode |= 0004;
+        if (perms.contains(PosixFilePermission.OTHERS_WRITE)) mode |= 0002;
+        if (perms.contains(PosixFilePermission.OTHERS_EXECUTE)) mode |= 0001;
+        return mode;
+    }
+
+    private static String modeToPermissionString(int mode) {
+        char[] chars = {'-', '-', '-', '-', '-', '-', '-', '-', '-'};
+        int[] bits = {0400, 0200, 0100, 0040, 0020, 0010, 0004, 0002, 0001};
+        char[] letters = {'r', 'w', 'x', 'r', 'w', 'x', 'r', 'w', 'x'};
+        for (int i = 0; i < bits.length; i++) {
+            if ((mode & bits[i]) != 0) chars[i] = letters[i];
+        }
+        return new String(chars);
+    }
+
+    private static boolean isExecutable(Path p, int mode) {
+        if (mode >= 0) return (mode & 0111) != 0;
+        try { return Files.isExecutable(p); } catch (Throwable ignored) { return false; }
+    }
+
+    private static long readAtimeSeconds(Path p) {
+        try {
+            Object v = Files.getAttribute(p, "basic:lastAccessTime");
+            if (v instanceof FileTime) {
+                long s = ((FileTime) v).toMillis() / 1000L;
+                return s > 0L ? s : 0L;
+            }
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    private static long readMtimeSeconds(Path p) {
+        try {
+            long s = Files.getLastModifiedTime(p).toMillis() / 1000L;
+            return s > 0L ? s : 0L;
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    private static void applyMode(Path target, int mode) throws IOException {
+        try {
+            Files.setAttribute(target, "unix:mode", Integer.valueOf(mode));
+            return;
+        } catch (UnsupportedOperationException ignored) {
+        } catch (IllegalArgumentException ignored) {}
+        if ((mode & 07000) != 0) {
+            throw new IOException("special permission bits are not supported on this filesystem");
+        }
+        Files.setPosixFilePermissions(target, PosixFilePermissions.fromString(modeToPermissionString(mode)));
+    }
+
+    private static void applyTimes(Path target, boolean setMtime, long mtime, boolean setAtime, long atime) throws IOException {
+        BasicFileAttributeView view = Files.getFileAttributeView(target, BasicFileAttributeView.class);
+        if (view != null) {
+            try {
+                FileTime mtimeTime = setMtime ? FileTime.from(mtime, TimeUnit.SECONDS) : null;
+                FileTime atimeTime = setAtime ? FileTime.from(atime, TimeUnit.SECONDS) : null;
+                view.setTimes(mtimeTime, atimeTime, null);
+                return;
+            } catch (UnsupportedOperationException ignored) {}
+        }
+        if (setAtime) throw new IOException("setting atime is not supported on this filesystem");
+        if (setMtime) {
+            long millis = mtime * 1000L;
+            if (!target.toFile().setLastModified(millis)) {
+                throw new IOException("failed to set modification time: " + target);
+            }
         }
     }
 
@@ -1071,6 +1249,19 @@ public final class FsManagerPlugin_j8_unix {
         String s = argStr(a, k, "").trim();
         if (s.isEmpty()) return def;
         try { return Long.parseLong(s); } catch (Throwable t) { return def; }
+    }
+
+    private static boolean parseUnsignedAttr(String s, long max, long[] result) {
+        if (s == null || s.isEmpty()) return false;
+        long value = 0L;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+            value = value * 10L + (long) (c - '0');
+            if (value > max) return false;
+        }
+        result[0] = value;
+        return true;
     }
 
     private static void putOk(Map out, String resolved) {

@@ -1220,7 +1220,7 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.1.0"},
+				"cached_plugins": []any{"fs.manager@1.2.0"},
 				"builtin_apis":   []any{"fs.stat_read", "log.tail"},
 			}
 		case "api.call":
@@ -1552,7 +1552,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 				"runtime":          map[string]any{"language": "java"},
 				"capabilities":     map[string]any{"memory_resident": true},
 				"limits":           map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins":   []any{"fs.manager@1.1.0"},
+				"cached_plugins":   []any{"fs.manager@1.2.0"},
 				"builtin_apis":     []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -1866,7 +1866,7 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.1.0"},
+				"cached_plugins": []any{"fs.manager@1.2.0"},
 				"builtin_apis":   []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -2216,7 +2216,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.1.0"},
+				"cached_plugins": []any{"fs.manager@1.2.0"},
 				"builtin_apis":   []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -2523,5 +2523,67 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	got2, err := os.ReadFile(dest2)
 	if err != nil || !bytes.Equal(got2, payload) {
 		t.Fatalf("throttled fallback payload mismatch: err=%v len=%d", err, len(got2))
+	}
+}
+
+func TestFSClientSetAttributesProtocol(t *testing.T) {
+	var gotAction, gotPath, gotMode, gotMtime, gotAtime string
+	client := newLocalNNEPFSServer(t, func(args map[string][]byte) map[string][]byte {
+		gotAction = string(args["action"])
+		gotPath = string(args["path"])
+		gotMode = string(args["mode"])
+		gotMtime = string(args["mtime"])
+		gotAtime = string(args["atime"])
+		return map[string][]byte{
+			"ok":            []byte("1"),
+			"resolved_path": []byte("/sandbox/run.sh"),
+			"mode":          []byte("493"),
+			"mtime":         []byte("1700000000"),
+			"atime":         []byte("1700001234"),
+		}
+	})
+	mode := 0o755
+	mtime := int64(1700000000)
+	atime := int64(1700001234)
+	resp, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+		Path: "/sandbox/run.sh", Mode: &mode, Mtime: &mtime, Atime: &atime,
+		AllowedRoots: []string{"/sandbox"},
+	})
+	if err != nil {
+		t.Fatalf("SetAttributesContext: %v", err)
+	}
+	if gotAction != "setattr" || gotPath != "/sandbox/run.sh" || gotMode != "493" || gotMtime != "1700000000" || gotAtime != "1700001234" {
+		t.Fatalf("unexpected setattr args: action=%q path=%q mode=%q mtime=%q atime=%q", gotAction, gotPath, gotMode, gotMtime, gotAtime)
+	}
+	if resp.ResolvedPath != "/sandbox/run.sh" || resp.Mode != 0o755 || resp.Mtime != 1700000000 || resp.Atime != 1700001234 {
+		t.Fatalf("unexpected setattr response: %+v", resp)
+	}
+
+	if _, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+		Path: "/sandbox/run.sh", AllowedRoots: []string{"/sandbox"},
+	}); err == nil {
+		t.Fatal("expected invalid_argument when no attribute is provided")
+	}
+	badMode := 0o10000
+	if _, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+		Path: "/sandbox/run.sh", Mode: &badMode, AllowedRoots: []string{"/sandbox"},
+	}); err == nil {
+		t.Fatal("expected invalid_argument for out-of-range mode")
+	}
+	if _, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+		Path: "/etc/passwd", Mode: &mode, AllowedRoots: []string{"/sandbox"},
+	}); err == nil {
+		t.Fatal("expected path boundary rejection")
+	}
+}
+
+func TestFSEntryParsesAttributeFields(t *testing.T) {
+	raw := []byte(`[{"name":"a.sh","path":"/a.sh","type":"file","size":1,"mtime":10,"readable":true,"writable":true,"mode":493,"atime":20,"executable":true}]`)
+	var entries []Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Mode == nil || *entries[0].Mode != 0o755 || entries[0].Atime == nil || *entries[0].Atime != 20 || entries[0].Executable == nil || !*entries[0].Executable {
+		t.Fatalf("attribute fields not parsed: %+v", entries)
 	}
 }

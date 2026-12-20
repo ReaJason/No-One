@@ -19,6 +19,11 @@ import {
   splitBreadcrumbs,
 } from '@/components/file-manager/pathUtils';
 import {
+  formatPermissionOctal,
+  localInputToUnixSeconds,
+  unixSecondsToLocalInput,
+} from '@/components/file-manager/fileAttributes';
+import {
   BYTES_CHUNK_LIMIT_DEFAULT,
   LINES_CHUNK_LIMIT_DEFAULT,
   computeFirstChunkTarget,
@@ -184,6 +189,12 @@ export function useFileManagerController(
   const [renameTarget, setRenameTarget] = useState<FsEntry | null>(null);
   const [renameNewPath, setRenameNewPath] = useState('');
   const [renameOverwrite, setRenameOverwrite] = useState(false);
+
+  const [attrTarget, setAttrTarget] = useState<FsEntry | null>(null);
+  const [attrMode, setAttrMode] = useState('0644');
+  const [attrMtime, setAttrMtime] = useState('');
+  const [attrAtime, setAttrAtime] = useState('');
+  const [attrError, setAttrError] = useState('');
 
   const [overwriteConfirm, setOverwriteConfirm] = useState<OverwriteConfirmState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FsEntry | null>(null);
@@ -1084,6 +1095,57 @@ export function useFileManagerController(
     setRenameError('');
   }
 
+  function openAttrDialog(entry: FsEntry) {
+    setAttrTarget(entry);
+    setAttrMode(formatPermissionOctal(entry.mode ?? 0o644));
+    setAttrMtime(unixSecondsToLocalInput(entry.mtime));
+    setAttrAtime(unixSecondsToLocalInput(entry.atime ?? entry.mtime));
+    setAttrError('');
+  }
+
+  function closeAttrDialog() {
+    setAttrTarget(null);
+    setAttrError('');
+  }
+
+  async function handleAttrSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!attrTarget) return;
+    const modeNum = Number.parseInt(attrMode.trim(), 8);
+    if (!/^[0-7]{1,4}$/.test(attrMode.trim()) || !Number.isFinite(modeNum)) {
+      setAttrError(t('fm.attr_invalid_mode'));
+      return;
+    }
+    const mtimeNum = localInputToUnixSeconds(attrMtime);
+    const atimeNum = localInputToUnixSeconds(attrAtime);
+    if (mtimeNum === null || atimeNum === null) {
+      setAttrError(t('fm.attr_invalid_time'));
+      return;
+    }
+    setBusy(true);
+    setAttrError('');
+    try {
+      const res = await api.fileSetAttributes(site.id, attrTarget.path, {
+        mode: modeNum,
+        mtime: mtimeNum,
+        atime: atimeNum,
+      });
+      setAttrTarget(null);
+      pushToast(
+        t('fm.attr_toast_success', {
+          path: res.resolved_path,
+          mode: formatPermissionOctal(res.mode),
+        }),
+        'success'
+      );
+      await loadDir(listing?.resolved_path || pathInput, page);
+    } catch (err) {
+      setAttrError(formatErrorHint(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRenameSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!renameTarget || !renameNewPath.trim()) return;
@@ -1507,6 +1569,18 @@ export function useFileManagerController(
     setRenameOverwrite,
     openRenameDialog,
     handleRenameSubmit,
+    attrTarget,
+    setAttrTarget,
+    attrMode,
+    setAttrMode,
+    attrMtime,
+    setAttrMtime,
+    attrAtime,
+    setAttrAtime,
+    attrError,
+    openAttrDialog,
+    closeAttrDialog,
+    handleAttrSubmit,
     newFileModal,
     setNewFileModal,
     newFilePath,
