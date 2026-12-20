@@ -135,6 +135,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <Input
                 id={`${idPrefix}-chunk-kib`}
+                size="sm"
                 type="number"
                 min={MIN_CHUNK_SIZE_KIB}
                 max={MAX_CHUNK_SIZE_KIB}
@@ -142,7 +143,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
                 data-testid={`${idPrefix}-chunk-input`}
                 aria-label={t('fm.chunk_size_custom_kib')}
                 aria-describedby={`${idPrefix}-chunk-unit`}
-                className="h-7 w-24 font-mono text-xs tabular-nums"
+                className="w-24 font-mono text-xs tabular-nums"
                 value={chunkDraft}
                 onChange={(e) => {
                   const raw = e.target.value;
@@ -252,6 +253,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <Input
               id={`${idPrefix}-retries-input`}
+              size="sm"
               type="number"
               min={MIN_CHUNK_MAX_RETRIES}
               max={MAX_CHUNK_MAX_RETRIES}
@@ -259,7 +261,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
               data-testid={`${idPrefix}-retries-input`}
               aria-label={t('fm.chunk_max_retries_custom')}
               aria-describedby={`${idPrefix}-retries-unit`}
-              className="h-7 w-20 font-mono text-xs tabular-nums"
+              className="w-20 font-mono text-xs tabular-nums"
               value={retriesDraft}
               onChange={(e) => {
                 const raw = e.target.value;

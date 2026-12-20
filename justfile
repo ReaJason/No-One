@@ -261,3 +261,28 @@ lab-rollback:
 [group('clean')]
 clean:
     rm -rf bin build frontend/dist frontend/tsconfig.tsbuildinfo .interop-work
+
+# 为远程 Windows 实验主机安装 IIS、.NET Framework 3.5 与 ASP.NET Core 8 Hosting Bundle
+[group('lab')]
+windows-lab-provision *args:
+    python3 scripts/windows-lab/lab.py provision "$@"
+
+# 构建 IIS 宿主并在远程 Windows 主机创建 .NET Framework 与 ASP.NET Core 站点
+[group('lab')]
+windows-lab-prepare *args:
+    python3 scripts/windows-lab/lab.py prepare "$@"
+
+# 向指定的 Windows 实验站点部署生成的 ASHX 或 ASP.NET Core 中间件
+[group('lab')]
+windows-lab-deploy *args:
+    python3 scripts/windows-lab/lab.py deploy "$@"
+
+# 控制 Windows 实验站点应用池或 Print Spooler 服务
+[group('lab')]
+windows-lab-control *args:
+    python3 scripts/windows-lab/lab.py control "$@"
+
+# 运行真实 Windows IIS 提权运行时集成测试
+[group('lab')]
+windows-lab-test *args:
+    python3 scripts/windows-lab/lab.py run "$@"

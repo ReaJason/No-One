@@ -15,6 +15,7 @@ func assertFullPluginVariantsCoverRuntime(
 ) {
 	t.Helper()
 	supported := make(map[string]map[string]bool)
+	supportedOnLinux := make(map[string]bool)
 	for _, spec := range assets.AllPluginVariants() {
 		if spec.Runtime != runtime {
 			continue
@@ -23,6 +24,21 @@ func assertFullPluginVariantsCoverRuntime(
 			supported[spec.PluginID] = make(map[string]bool)
 		}
 		supported[spec.PluginID][spec.VariantID] = true
+		if len(spec.OSFamilies) == 0 {
+			supportedOnLinux[spec.PluginID] = true
+			continue
+		}
+		for _, family := range spec.OSFamilies {
+			if family == assets.OSLinux || family == assets.OSUnix {
+				supportedOnLinux[spec.PluginID] = true
+				break
+			}
+		}
+	}
+	for pluginID := range supported {
+		if !supportedOnLinux[pluginID] {
+			delete(supported, pluginID)
+		}
 	}
 	if len(variants) != len(supported) {
 		t.Fatalf("%s %s expected %d builtin plugin variant assertions for runtime %q, got %d: %v",

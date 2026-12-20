@@ -320,14 +320,19 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('preview_traffic_profile');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('send_http_request');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('exec_command');
+  await expect(page.getByTestId('mcp-tools-catalog')).toContainText('get_site_privilege_status');
+  await expect(page.getByTestId('mcp-tools-catalog')).toContainText('elevate_site');
+  await expect(page.getByTestId('mcp-tools-catalog')).toContainText('unelevate_site');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_plugins');
   await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toContainText('exec_command');
+  await expect(page.getByTestId('mcp-tools-group-priv:read')).toContainText('get_site_privilege_status');
+  await expect(page.getByTestId('mcp-tools-group-priv:manage')).toContainText('elevate_site');
   await expect(page.getByTestId('mcp-tools-group-plugin:manage')).toContainText('exec_plugin');
 
   const mcpToggleBtn = page.getByTestId('mcp-toggle-btn');
@@ -345,12 +350,12 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
   await expect(mcpToggleSpinner).toHaveCount(0);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
   await mcpToggleBtn.click();
   await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
   await expect(mcpToggleSpinner).toHaveCount(0);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('29');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
 
   // 5. Audit Log View: verify new audit events logged
   await page.getByTestId('nav-local').click();

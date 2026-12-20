@@ -457,12 +457,14 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	allSpecs := s.Tools()
 	allowFiles := false
 	allowTransport := false
+	allowPrivilege := false
 
 	if siteID != "" {
 		site, err := s.app.GetSite(ctx, siteID)
 		if err == nil && site != nil && site.ArchivedAt == nil {
 			allowFiles = site.Runtime != "asp"
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
+			allowPrivilege = site.Runtime == "dotnet"
 		}
 	} else {
 		sites, err := s.app.ListSites(ctx, false)
@@ -476,6 +478,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			if siteSupportsTransportControl(st, s.app.ActiveTransportForSite(st.ID)) {
 				allowTransport = true
 			}
+			if st.Runtime == "dotnet" {
+				allowPrivilege = true
+			}
 		}
 	}
 
@@ -485,6 +490,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			continue
 		}
 		if (spec.Name == "upgrade_site_transport" || spec.Name == "downgrade_site_transport") && !allowTransport {
+			continue
+		}
+		if spec.Category == "privilege" && !allowPrivilege {
 			continue
 		}
 		filtered = append(filtered, spec)
@@ -657,6 +665,9 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 	}
 	if st.Runtime != "asp" {
 		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "exec_command")
+	}
+	if st.Runtime == "dotnet" {
+		tools = append(tools, "get_site_privilege_status", "elevate_site", "unelevate_site")
 	}
 	if siteSupportsTransportControl(st, activeTransport) {
 		tools = append(tools, "upgrade_site_transport", "downgrade_site_transport")

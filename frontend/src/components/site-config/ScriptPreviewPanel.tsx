@@ -335,9 +335,10 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                   </label>
                   <NativeSelect
                     id="edit-script-profile-select"
+                    size="sm"
                     aria-label={t('modal.script_profile_aria')}
                     data-testid="script-profile-select"
-                    className="h-7 text-[11px]"
+                    className="text-[11px]"
                     value={scriptProfile || script.profile || script.available_profiles[0].id}
                     onChange={(e) => onChangeScriptProfile(e.target.value)}
                   >

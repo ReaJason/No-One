@@ -95,6 +95,10 @@ http.createServer((req, res) => mw(req, res, () => {
     );
     await page.getByTestId('create-site-submit').click();
     const siteId = ((await (await createPromise).json()) as { site: { id: string } }).site.id;
+    const pendingRuntimeCell = page.getByTestId(`site-runtime-${siteId}`);
+    await expect(pendingRuntimeCell).toHaveText('Node.js');
+    await expect(pendingRuntimeCell.locator('[data-runtime="nodejs"]')).toBeVisible();
+    await expect(page.getByTestId(`site-os-${siteId}`)).toHaveText(/Pending probe|待探测/);
 
     // 2. Enter live site workspace and perform real actions across all 7 tabs
     await page.goto(`${server.baseURL}/sites/${siteId}`);
@@ -184,6 +188,31 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('cached-plugin-row-diag.sys_info')).toBeVisible({
       timeout: 15_000,
     });
+    const readBuiltinCornerLayout = async (pluginId: string) => {
+      const card = page.getByTestId(`builtin-plugin-${pluginId}`);
+      const [cardBox, statusBox, actionBox] = await Promise.all([
+        card.boundingBox(),
+        card.getByText(/^(Staged|Not Loaded)$/).boundingBox(),
+        card.getByRole('button', { name: /^(Stage|Unload)$/ }).boundingBox(),
+      ]);
+      if (!cardBox || !statusBox || !actionBox) {
+        throw new Error(`Built-in plugin ${pluginId} status or action is missing`);
+      }
+      return {
+        statusRight: cardBox.x + cardBox.width - statusBox.x - statusBox.width,
+        actionRight: cardBox.x + cardBox.width - actionBox.x - actionBox.width,
+        statusAboveAction: statusBox.y < actionBox.y,
+      };
+    };
+    const [diagLayout, portScanLayout] = await Promise.all([
+      readBuiltinCornerLayout('diag.sys_info'),
+      readBuiltinCornerLayout('net.port_scan'),
+    ]);
+    for (const layout of [diagLayout, portScanLayout]) {
+      expect(layout.statusAboveAction).toBe(true);
+      expect(Math.abs(layout.statusRight - layout.actionRight)).toBeLessThanOrEqual(1);
+    }
+    expect(Math.abs(diagLayout.statusRight - portScanLayout.statusRight)).toBeLessThanOrEqual(1);
     await page.getByTestId('invoke-plugin-diag.sys_info').click();
     await expect(page.getByTestId('invoke-plugin-modal')).toBeVisible();
     const pluginExecPromise = page.waitForResponse(
@@ -196,6 +225,15 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('plugins-action-history')).toContainText('diag.sys_info', {
       timeout: 15_000,
     });
+    const onlinePluginHistory = page.getByTestId('plugins-action-history');
+    await expect(onlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
+    await onlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
+    const onlineHistoryDetails = onlinePluginHistory.getByTestId('plugins-history-details');
+    await expect(onlineHistoryDetails).toBeVisible();
+    await expect(onlineHistoryDetails).toContainText('"scope": "handshake"');
+    await expect(onlineHistoryDetails).toContainText('"result"');
+    await onlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
+    await expect(onlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
 
     // 3. Shut down the target server so the site is completely unreachable!
     await stopChildProcess(nodeProc);
@@ -204,6 +242,21 @@ http.createServer((req, res) => mw(req, res, () => {
     // 4. Open a fresh browser page with cleared localStorage to prove SQLite-backed replay
     const offlinePage = await context.newPage();
     await offlinePage.goto(server.baseURL);
+    const detectedRuntimeCell = offlinePage.getByTestId(`site-runtime-${siteId}`);
+    await expect(detectedRuntimeCell).toBeVisible();
+    await expect(detectedRuntimeCell.locator('[data-runtime="nodejs"]')).toBeVisible();
+    await expect(detectedRuntimeCell).toHaveText(/^Node\.js \d+\.\d+/);
+    const detectedOsCell = offlinePage.getByTestId(`site-os-${siteId}`);
+    await expect(detectedOsCell).toBeVisible();
+    await expect(detectedOsCell).not.toHaveText(/Pending probe|待探测/);
+    await expect(detectedOsCell.locator('[data-os-family]')).toBeVisible();
+    await expect(detectedOsCell).toContainText(
+      process.platform === 'darwin'
+        ? /Darwin|macOS/
+        : process.platform === 'win32'
+          ? /Windows/
+          : /Linux/
+    );
     await offlinePage.evaluate(() => localStorage.clear());
 
     // Navigate to the dead site -> Connection Gate fails -> click Enter Cached Mode
@@ -278,6 +331,13 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(offlinePage.getByTestId('plugins-cached-notice')).toBeVisible({ timeout: 15_000 });
     await expect(offlinePage.getByTestId('cached-plugin-row-diag.sys_info')).toBeVisible();
     await expect(offlinePage.getByTestId('plugins-action-history')).toContainText('diag.sys_info');
+    const offlinePluginHistory = offlinePage.getByTestId('plugins-action-history');
+    await expect(offlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
+    await offlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
+    const offlineHistoryDetails = offlinePluginHistory.getByTestId('plugins-history-details');
+    await expect(offlineHistoryDetails).toBeVisible();
+    await expect(offlineHistoryDetails).toContainText('"scope": "handshake"');
+    await expect(offlineHistoryDetails).toContainText('"result"');
     await expect(offlinePage.getByTestId('invoke-plugin-diag.sys_info')).toBeDisabled();
     await offlinePage.close();
 

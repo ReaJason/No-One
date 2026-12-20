@@ -61,6 +61,7 @@ func TestExecIntegrationSuccessNonZeroAndPassthrough(t *testing.T) {
 				"stdout":      []byte("partial"),
 				"stderr":      []byte("boom"),
 				"cwd":         args["cwd"],
+				"shell":       []byte("sh"),
 				"backend":     []byte("sh"),
 				"duration_ms": []byte("45"),
 				"truncated":   []byte("0"),
@@ -72,6 +73,7 @@ func TestExecIntegrationSuccessNonZeroAndPassthrough(t *testing.T) {
 			"stdout":      []byte("hello-world\n"),
 			"stderr":      []byte(""),
 			"cwd":         args["cwd"],
+			"shell":       args["shell"],
 			"backend":     args["shell"],
 			"duration_ms": []byte("18"),
 			"truncated":   []byte("0"),
@@ -87,7 +89,7 @@ func TestExecIntegrationSuccessNonZeroAndPassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exec success: %v", err)
 	}
-	if resp.ExitCode != 0 || resp.Stdout != "hello-world\n" || resp.Cwd != "/srv/app" || resp.Backend != "bash" || resp.DurationMS != 18 || resp.Truncated || resp.TimedOut {
+	if resp.ExitCode != 0 || resp.Stdout != "hello-world\n" || resp.Cwd != "/srv/app" || resp.Shell != "bash" || resp.Backend != "bash" || resp.DurationMS != 18 || resp.Truncated || resp.TimedOut {
 		t.Fatalf("unexpected ExecResponse: %+v", resp)
 	}
 	if len(*calls) != 1 || string((*calls)[0].args["cmd"]) != "echo hello-world" || string((*calls)[0].args["cwd"]) != "/srv/app" || string((*calls)[0].args["shell"]) != "bash" || string((*calls)[0].args["timeout_ms"]) != "5000" {
@@ -98,7 +100,7 @@ func TestExecIntegrationSuccessNonZeroAndPassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exec non-zero exit: %v", err)
 	}
-	if failResp.ExitCode != 2 || failResp.Stderr != "boom" || failResp.Stdout != "partial" {
+	if failResp.ExitCode != 2 || failResp.Stderr != "boom" || failResp.Stdout != "partial" || failResp.Shell != "sh" {
 		t.Fatalf("unexpected non-zero response: %+v", failResp)
 	}
 }
@@ -144,6 +146,7 @@ func TestExecTimeoutAndPluginErrorMapping(t *testing.T) {
 				"stdout":        []byte("partial-stdout"),
 				"stderr":        []byte("partial-stderr"),
 				"cwd":           []byte("/work"),
+				"shell":         []byte("sh"),
 				"backend":       []byte("sh"),
 				"duration_ms":   []byte("5000"),
 				"truncated":     []byte("1"),
@@ -171,7 +174,7 @@ func TestExecTimeoutAndPluginErrorMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exec_timeout should return ExecResponse with TimedOut=true, got err=%v", err)
 	}
-	if !timedOut.TimedOut || timedOut.ExitCode != 124 || !timedOut.Truncated || timedOut.Stdout != "partial-stdout" || timedOut.Stderr != "partial-stderr" || timedOut.Cwd != "/work" {
+	if !timedOut.TimedOut || timedOut.ExitCode != 124 || !timedOut.Truncated || timedOut.Stdout != "partial-stdout" || timedOut.Stderr != "partial-stderr" || timedOut.Cwd != "/work" || timedOut.Shell != "sh" {
 		t.Fatalf("unexpected timeout ExecResponse: %+v", timedOut)
 	}
 

@@ -4,9 +4,12 @@ import test from 'node:test';
 import {
   formatBackendLabel,
   formatEncodingLabel,
+  formatTerminalPromptContext,
   formatTranscriptExport,
   isCursorOnFirstLine,
   isCursorOnLastLine,
+  resolveCommandIdentity,
+  resolveHistoryPromptUsername,
   stepHistoryDown,
   stepHistoryUp,
 } from './terminalHelpers.ts';
@@ -41,6 +44,108 @@ test('multiline cursor boundary helpers detect first and last line accurately', 
   assert.equal(isCursorOnFirstLine(text, 6), false);
   assert.equal(isCursorOnLastLine(text, 14), true);
   assert.equal(isCursorOnLastLine(text, 8), false);
+});
+
+test('formatTerminalPromptContext joins the remote user and working directory', () => {
+  assert.equal(
+    formatTerminalPromptContext('IIS APPPOOL\\DefaultAppPool', 'C:\\Windows\\System32\\inetsrv'),
+    'IIS APPPOOL\\DefaultAppPool@C:\\Windows\\System32\\inetsrv'
+  );
+  assert.equal(formatTerminalPromptContext('www-data', '/var/www/html'), 'www-data@/var/www/html');
+  assert.equal(formatTerminalPromptContext('', '/var/www/html'), '/var/www/html');
+  assert.equal(formatTerminalPromptContext('www-data', ''), 'www-data@~');
+  assert.equal(formatTerminalPromptContext(' ', ' '), '~');
+});
+
+test('resolveCommandIdentity restores elevated identity only while the capability is active', () => {
+  assert.equal(
+    resolveCommandIdentity(true, { status: 'elevated' }, { command_identity: 'elevated' }),
+    'elevated'
+  );
+  assert.equal(
+    resolveCommandIdentity(true, { status: 'elevated' }, { command_identity: 'original' }),
+    'original'
+  );
+  assert.equal(
+    resolveCommandIdentity(true, { status: 'expired' }, { command_identity: 'elevated' }),
+    'original'
+  );
+  assert.equal(
+    resolveCommandIdentity(false, { status: 'elevated' }, { command_identity: 'elevated' }),
+    'original'
+  );
+});
+
+test('resolveHistoryPromptUsername prefers persisted identity labels and elevated identities', () => {
+  assert.equal(resolveHistoryPromptUsername(undefined, 'www-data', ''), 'www-data');
+  assert.equal(
+    resolveHistoryPromptUsername(
+      {
+        identity_label: 'IIS APPPOOL\\DefaultAppPool',
+        elevated: false,
+        executor_kind: 'native',
+      },
+      'fallback-user',
+      ''
+    ),
+    'IIS APPPOOL\\DefaultAppPool'
+  );
+  assert.equal(
+    resolveHistoryPromptUsername(
+      {
+        identity_label: 'NT AUTHORITY\\SYSTEM',
+        elevated: true,
+        executor_kind: 'windows_token',
+      },
+      'www-data',
+      'root'
+    ),
+    'NT AUTHORITY\\SYSTEM'
+  );
+  assert.equal(
+    resolveHistoryPromptUsername(
+      {
+        elevated: true,
+        executor_kind: 'existing_root',
+      },
+      'www-data',
+      'root'
+    ),
+    'root'
+  );
+  assert.equal(
+    resolveHistoryPromptUsername(
+      {
+        elevated: true,
+        executor_kind: 'windows_token',
+      },
+      'www-data',
+      ''
+    ),
+    'NT AUTHORITY\\SYSTEM'
+  );
+  assert.equal(
+    resolveHistoryPromptUsername(
+      {
+        elevated: true,
+        executor_kind: 'existing_root',
+      },
+      'www-data',
+      ''
+    ),
+    'www-data'
+  );
+  assert.equal(
+    resolveHistoryPromptUsername(
+      {
+        elevated: true,
+        executor_kind: 'existing_root',
+      },
+      ' ',
+      ''
+    ),
+    ''
+  );
 });
 
 test('formatTranscriptExport includes exit metadata, cwd transition, stderr, and abort states', () => {

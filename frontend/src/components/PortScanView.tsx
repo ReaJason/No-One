@@ -58,6 +58,7 @@ import {
   parsePortsExprPreview,
   validateScanTarget,
 } from '@/lib/portScanPresets';
+import { hasPersistedPortScanPreferences } from '@/lib/sitePreferences';
 import { formatLocalDateTime } from '@/lib/time';
 import { subscribeSyncMessages } from '@/lib/windowSync';
 import type {
@@ -66,11 +67,14 @@ import type {
   RiskPortPreset,
   RiskPortSpec,
   Site,
+  SitePortScanPreferences,
 } from '@/types';
 
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  preferences?: SitePortScanPreferences;
+  onUpdatePreferences?: (patch: SitePortScanPreferences) => void;
   suggestedTargets?: string[];
   onOpenSettings?: () => void;
   onOpenPresetSettings?: () => void;
@@ -110,6 +114,8 @@ function formatHistoryOptionLabel(
 export const PortScanView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  preferences,
+  onUpdatePreferences,
   suggestedTargets = [],
   onOpenSettings,
   onOpenPresetSettings,
@@ -128,13 +134,73 @@ export const PortScanView: React.FC<Props> = ({
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
 
-  const [targetIp, setTargetIp] = useState('127.0.0.1');
+  const [targetIp, setTargetIp] = useState(() => preferences?.target_ip ?? '127.0.0.1');
   const [targetTouched, setTargetTouched] = useState(false);
-  const [includeCommon, setIncludeCommon] = useState(true);
-  const [portsExpr, setPortsExpr] = useState('');
+  const [includeCommon, setIncludeCommon] = useState(() => preferences?.include_common ?? true);
+  const [portsExpr, setPortsExpr] = useState(() => preferences?.ports_expr ?? '');
   const [portsTouched, setPortsTouched] = useState(false);
-  const [timeoutMs, setTimeoutMs] = useState('800');
-  const [concurrency, setConcurrency] = useState(defaultConcurrency);
+  const [timeoutMs, setTimeoutMs] = useState(() =>
+    preferences?.timeout_ms !== undefined ? String(preferences.timeout_ms) : '800'
+  );
+  const [concurrency, setConcurrency] = useState(() =>
+    preferences?.concurrency !== undefined ? String(preferences.concurrency) : defaultConcurrency
+  );
+
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const onUpdatePreferencesRef = useRef(onUpdatePreferences);
+  onUpdatePreferencesRef.current = onUpdatePreferences;
+  const pendingPatchRef = useRef<SitePortScanPreferences>({});
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingPreferences = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const patch = pendingPatchRef.current;
+    pendingPatchRef.current = {};
+    if (Object.keys(patch).length > 0) {
+      onUpdatePreferencesRef.current?.(patch);
+    }
+  }, []);
+
+  const queuePreferencesPatch = useCallback(
+    (patch: SitePortScanPreferences, immediate = false) => {
+      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      if (immediate) {
+        flushPendingPreferences();
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(flushPendingPreferences, 300);
+    },
+    [flushPendingPreferences]
+  );
+
+  useEffect(() => {
+    return () => {
+      flushPendingPreferences();
+    };
+  }, [flushPendingPreferences]);
+
+  useEffect(() => {
+    if (preferences?.target_ip !== undefined) setTargetIp(preferences.target_ip);
+  }, [preferences?.target_ip]);
+  useEffect(() => {
+    if (preferences?.include_common !== undefined) setIncludeCommon(preferences.include_common);
+  }, [preferences?.include_common]);
+  useEffect(() => {
+    if (preferences?.ports_expr !== undefined) setPortsExpr(preferences.ports_expr);
+  }, [preferences?.ports_expr]);
+  useEffect(() => {
+    if (preferences?.timeout_ms !== undefined) setTimeoutMs(String(preferences.timeout_ms));
+  }, [preferences?.timeout_ms]);
+  useEffect(() => {
+    if (preferences?.concurrency !== undefined) setConcurrency(String(preferences.concurrency));
+  }, [preferences?.concurrency]);
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
@@ -160,23 +226,52 @@ export const PortScanView: React.FC<Props> = ({
     [errorRaw, locale]
   );
 
-  const applyHistoryEntry = useCallback((entry: PortScanHistoryEntry) => {
-    setSelectedHistoryId(entry.id);
-    setTargetIp(entry.target_ip || '127.0.0.1');
-    setPortsExpr(entry.ports_expr || '');
-    setIncludeCommon(entry.include_common);
-    setTargetTouched(false);
-    setPortsTouched(false);
-    if (entry.timeout_ms) setTimeoutMs(String(entry.timeout_ms));
-    if (entry.concurrency) setConcurrency(String(entry.concurrency));
-    if (entry.response) {
-      setResult(entry.response);
-      setErrorRaw(null);
-    } else {
-      setResult(null);
-      setErrorRaw(entry.error_message || 'port_scan_failed');
-    }
-  }, []);
+  const applyHistoryEntry = useCallback(
+    (
+      entry: PortScanHistoryEntry,
+      options: { applyFormParams?: boolean; persist?: boolean } = {}
+    ) => {
+      const { applyFormParams = true, persist = false } = options;
+      setSelectedHistoryId(entry.id);
+      if (applyFormParams) {
+        const nextIp = entry.target_ip || '127.0.0.1';
+        const nextExpr = entry.ports_expr || '';
+        setTargetIp(nextIp);
+        setPortsExpr(nextExpr);
+        setIncludeCommon(entry.include_common);
+        setTargetTouched(false);
+        setPortsTouched(false);
+        const patch: SitePortScanPreferences = {
+          target_ip: nextIp,
+          ports_expr: nextExpr,
+          include_common: entry.include_common,
+        };
+        if (entry.timeout_ms) {
+          setTimeoutMs(String(entry.timeout_ms));
+          if (entry.timeout_ms >= 100 && entry.timeout_ms <= 5000) {
+            patch.timeout_ms = entry.timeout_ms;
+          }
+        }
+        if (entry.concurrency) {
+          setConcurrency(String(entry.concurrency));
+          if (entry.concurrency >= 1 && entry.concurrency <= 128) {
+            patch.concurrency = entry.concurrency;
+          }
+        }
+        if (persist) {
+          queuePreferencesPatch(patch, true);
+        }
+      }
+      if (entry.response) {
+        setResult(entry.response);
+        setErrorRaw(null);
+      } else {
+        setResult(null);
+        setErrorRaw(entry.error_message || 'port_scan_failed');
+      }
+    },
+    [queuePreferencesPatch]
+  );
 
   const loadHistory = useCallback(
     async (autoSelectLatest = false) => {
@@ -185,7 +280,10 @@ export const PortScanView: React.FC<Props> = ({
         const list = res.entries ?? [];
         setHistory(list);
         if (autoSelectLatest && list.length > 0) {
-          applyHistoryEntry(list[0]);
+          applyHistoryEntry(list[0], {
+            applyFormParams: !hasPersistedPortScanPreferences(preferencesRef.current),
+            persist: false,
+          });
         }
       } catch {
         // non-blocking history fetch
@@ -382,16 +480,44 @@ export const PortScanView: React.FC<Props> = ({
     targetError,
   ]);
 
-  const applyPreset = useCallback((ports: number[] | null) => {
-    setPortsTouched(true);
-    if (ports === null) {
-      setIncludeCommon(true);
-      setPortsExpr('');
-      return;
-    }
-    setIncludeCommon(false);
-    setPortsExpr(ports.join(', '));
-  }, []);
+  const applyPreset = useCallback(
+    (ports: number[] | null) => {
+      setPortsTouched(true);
+      if (ports === null) {
+        setIncludeCommon(true);
+        setPortsExpr('');
+        queuePreferencesPatch({ include_common: true, ports_expr: '' }, true);
+        return;
+      }
+      const expr = ports.join(', ');
+      setIncludeCommon(false);
+      setPortsExpr(expr);
+      queuePreferencesPatch({ include_common: false, ports_expr: expr }, true);
+    },
+    [queuePreferencesPatch]
+  );
+
+  const handleTimeoutChange = useCallback(
+    (value: string) => {
+      setTimeoutMs(value);
+      const parsed = Number.parseInt(value, 10);
+      if (Number.isFinite(parsed) && parsed >= 100 && parsed <= 5000) {
+        queuePreferencesPatch({ timeout_ms: parsed });
+      }
+    },
+    [queuePreferencesPatch]
+  );
+
+  const handleConcurrencyChange = useCallback(
+    (value: string) => {
+      setConcurrency(value);
+      const parsed = Number.parseInt(value, 10);
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 128) {
+        queuePreferencesPatch({ concurrency: parsed });
+      }
+    },
+    [queuePreferencesPatch]
+  );
 
   const handleScan = useCallback(
     async (e?: React.FormEvent) => {
@@ -404,6 +530,22 @@ export const PortScanView: React.FC<Props> = ({
 
       const trimmedIp = targetIp.trim();
       const trimmedExpr = portsExpr.trim();
+      const scanPrefsPatch: SitePortScanPreferences = {
+        target_ip: trimmedIp,
+        ports_expr: trimmedExpr,
+        include_common: includeCommon,
+      };
+      if (
+        Number.isFinite(parsedTimeoutNum) &&
+        parsedTimeoutNum >= 100 &&
+        parsedTimeoutNum <= 5000
+      ) {
+        scanPrefsPatch.timeout_ms = parsedTimeoutNum;
+      }
+      if (Number.isFinite(parsedConcNum) && parsedConcNum >= 1 && parsedConcNum <= 128) {
+        scanPrefsPatch.concurrency = parsedConcNum;
+      }
+      queuePreferencesPatch(scanPrefsPatch, true);
 
       abortRef.current?.abort();
       const ctrl = new AbortController();
@@ -471,6 +613,7 @@ export const PortScanView: React.FC<Props> = ({
       parsedConcNum,
       parsedTimeoutNum,
       portsExpr,
+      queuePreferencesPatch,
       scanBlockReason,
       scanning,
       site.id,
@@ -611,7 +754,7 @@ export const PortScanView: React.FC<Props> = ({
                   value={selectedHistoryId}
                   onChange={(e) => {
                     const found = history.find((item) => item.id === e.target.value);
-                    if (found) applyHistoryEntry(found);
+                    if (found) applyHistoryEntry(found, { applyFormParams: true, persist: true });
                   }}
                 >
                   {history.map((item) => (
@@ -649,12 +792,17 @@ export const PortScanView: React.FC<Props> = ({
               <FieldLabel htmlFor="portscan-ip">{t('portscan.target_ip')}</FieldLabel>
               <Input
                 id="portscan-ip"
+                size="sm"
                 value={targetIp}
                 onChange={(e) => {
                   setTargetIp(e.target.value);
                   setTargetTouched(true);
+                  queuePreferencesPatch({ target_ip: e.target.value });
                 }}
-                onBlur={() => setTargetTouched(true)}
+                onBlur={() => {
+                  setTargetTouched(true);
+                  flushPendingPreferences();
+                }}
                 placeholder={t('portscan.target_ip_placeholder')}
                 disabled={inputsDisabled}
                 aria-invalid={Boolean(targetErrorMessage) || undefined}
@@ -680,6 +828,7 @@ export const PortScanView: React.FC<Props> = ({
                     onClick={() => {
                       setTargetIp(ip);
                       setTargetTouched(true);
+                      queuePreferencesPatch({ target_ip: ip }, true);
                     }}
                     className={cn(
                       'h-6 px-2 font-mono text-[11px]',
@@ -714,12 +863,17 @@ export const PortScanView: React.FC<Props> = ({
               </div>
               <Input
                 id="portscan-ports"
+                size="sm"
                 value={portsExpr}
                 onChange={(e) => {
                   setPortsExpr(e.target.value);
                   setPortsTouched(true);
+                  queuePreferencesPatch({ ports_expr: e.target.value });
                 }}
-                onBlur={() => setPortsTouched(true)}
+                onBlur={() => {
+                  setPortsTouched(true);
+                  flushPendingPreferences();
+                }}
                 placeholder={t('portscan.custom_ports_placeholder')}
                 disabled={inputsDisabled}
                 aria-invalid={Boolean(portsErrorMessage) || undefined}
@@ -736,6 +890,7 @@ export const PortScanView: React.FC<Props> = ({
                   onCheckedChange={(checked) => {
                     setIncludeCommon(checked);
                     setPortsTouched(true);
+                    queuePreferencesPatch({ include_common: checked }, true);
                   }}
                   disabled={inputsDisabled}
                   data-testid="portscan-include-common"
@@ -768,6 +923,7 @@ export const PortScanView: React.FC<Props> = ({
                 <Button
                   type="button"
                   variant="outline"
+                  size="sm"
                   disabled={inputsDisabled}
                   onClick={() => setOptionsOpen(true)}
                   data-testid="portscan-options-btn"
@@ -788,6 +944,7 @@ export const PortScanView: React.FC<Props> = ({
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     onClick={handleCancel}
                     data-testid="portscan-cancel-btn"
                   >
@@ -803,7 +960,7 @@ export const PortScanView: React.FC<Props> = ({
                   >
                     <Button
                       type="submit"
-                      className="h-8"
+                      size="sm"
                       disabled={submitDisabled}
                       data-testid="portscan-start-btn"
                     >
@@ -1069,13 +1226,18 @@ export const PortScanView: React.FC<Props> = ({
 
       <PortScanOptionsDialog
         open={optionsOpen}
-        onOpenChange={setOptionsOpen}
+        onOpenChange={(nextOpen) => {
+          setOptionsOpen(nextOpen);
+          if (!nextOpen) {
+            flushPendingPreferences();
+          }
+        }}
         timeoutMs={timeoutMs}
         concurrency={concurrency}
         defaultConcurrency={defaultConcurrency}
         disabled={inputsDisabled}
-        onTimeoutChange={setTimeoutMs}
-        onConcurrencyChange={setConcurrency}
+        onTimeoutChange={handleTimeoutChange}
+        onConcurrencyChange={handleConcurrencyChange}
         t={t}
       />
 

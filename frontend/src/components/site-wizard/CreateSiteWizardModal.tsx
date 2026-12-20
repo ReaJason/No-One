@@ -353,6 +353,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     data-testid="wizard-prev-btn"
                     onClick={handlePrev}
                     disabled={c.isBusy}
@@ -368,6 +369,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     onClick={() => c.requestClose()}
                     disabled={c.isBusy}
                   >
@@ -380,6 +382,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                     <Button
                       type="button"
                       variant="outline"
+                      size="sm"
                       data-testid="create-site-test-cancel-btn"
                       onClick={() => c.testAbortRef.current?.abort()}
                     >
@@ -390,6 +393,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                     <Button
                       type="button"
                       variant="secondary"
+                      size="sm"
                       data-testid="create-site-test-btn"
                       disabled={step3TestDisabled}
                       onClick={c.handleTestConnection}
@@ -414,6 +418,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
                     data-testid="wizard-back-to-review-btn"
                     disabled={c.isBusy}
                     onClick={() => setStep(4)}
@@ -426,6 +431,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                   <DisabledTooltipWrapper reason={nextDisabledReason}>
                     <Button
                       type="button"
+                      size="sm"
                       data-testid="wizard-next-btn"
                       aria-describedby={visibleBlockedReason ? 'wizard-blocked-reason' : undefined}
                       disabled={nextDisabled}
@@ -444,6 +450,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                     <DisabledTooltipWrapper reason={submitDisabledReason}>
                       <Button
                         type="submit"
+                        size="sm"
                         variant={preferEnterAfterSave ? 'outline' : 'default'}
                         data-testid="create-site-submit"
                         aria-describedby={
@@ -458,6 +465,7 @@ export const CreateSiteWizardModal: React.FC<SiteConfigModalProps> = (props) => 
                     <DisabledTooltipWrapper reason={submitDisabledReason}>
                       <Button
                         type="button"
+                        size="sm"
                         variant={preferEnterAfterSave ? 'default' : 'outline'}
                         data-testid="create-site-submit-enter"
                         aria-describedby={

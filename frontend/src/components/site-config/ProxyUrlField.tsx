@@ -53,6 +53,7 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
 
       <Input
         id={inputId}
+        size="sm"
         type="text"
         className="font-mono"
         data-testid="create-site-proxy"

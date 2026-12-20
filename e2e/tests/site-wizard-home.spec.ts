@@ -505,6 +505,8 @@ test('Site wizard accepts ws:// and wss:// endpoints with TLS hint and protocol 
   await expect(page.getByTestId('wizard-https-unverified-hint')).toHaveCount(0);
   await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
   await wizardNext(page);
+  await expect(page.getByTestId('wizard-panel-review')).toContainText('Java');
+  await expect(page.getByTestId('wizard-panel-review')).not.toContainText('Tomcat');
   const wsCreatePromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
   );
@@ -517,7 +519,25 @@ test('Site wizard accepts ws:// and wss:// endpoints with TLS hint and protocol 
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
   await expect(page.getByTestId(`site-row-${wsSite.id}`)).toBeVisible();
+  await expect(page.getByTestId(`site-runtime-${wsSite.id}`)).toHaveText('Java');
+  await expect(page.getByTestId(`site-runtime-${wsSite.id}`).locator('[data-runtime="java"]')).toBeVisible();
+  await expect(page.getByTestId(`site-os-${wsSite.id}`)).toHaveText(/Pending probe|待探测/);
   await expect(page.getByTestId(`site-tls-${wsSite.id}`)).toHaveText('WS');
+
+  await page.getByTestId(`site-row-${wsSite.id}`).click();
+  await expect(page.getByTestId('site-inspector-sheet')).toBeVisible();
+  await expect(page.getByTestId('site-inspector-sheet')).toContainText('Java');
+  await expect(page.getByTestId('site-inspector-sheet')).not.toContainText('Tomcat');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('site-inspector-sheet')).toHaveCount(0);
+
+  const sitePage = await page.context().newPage();
+  await sitePage.goto(`${baseURL}/sites/${wsSite.id}?mode=cached`);
+  await expect(sitePage.getByTestId('site-workspace-window')).toBeVisible();
+  await expect(sitePage.getByTestId('site-window-runtime')).toHaveText('Java');
+  await sitePage.getByTestId('site-connection-trigger').click();
+  await expect(sitePage.getByTestId('site-target-runtime')).toHaveText('Java');
+  await sitePage.close();
 
   // 2. Create a wss:// site, verify unverified TLS hint appears and disappears after enabling strict TLS.
   await page.getByTestId('open-create-site-btn').click();
@@ -549,6 +569,48 @@ test('Site wizard accepts ws:// and wss:// endpoints with TLS hint and protocol 
   await expect(page.getByTestId(`site-tls-${wssSite.id}`)).toContainText(
     /WSS \(Strict TLS Verify|WSS \(严格TLS校验/
   );
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Home omits standalone attention card while preserving KPI attention filter', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (e) => consoleErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('502')) {
+      consoleErrors.push(m.text());
+    }
+  });
+
+  await page.goto(baseURL);
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('Offline Attention Site');
+  await wizardNext(page);
+  await page.getByTestId('builtin-generate-btn').click();
+  await expect(page.getByTestId('create-site-download-script')).toBeVisible();
+  await wizardNext(page);
+
+  await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/offline.jsp');
+  await wizardNext(page);
+  const createRespPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const createResp = await createRespPromise;
+  expect(createResp.status()).toBe(201);
+  const offlineSiteId = (await createResp.json()).site.id as string;
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  await page.getByTestId('check-all-sites-btn').click();
+  await expect(page.getByTestId('sites-filter-attention')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('home-attention-section')).toHaveCount(0);
+
+  await page.getByTestId('home-kpi-attention').click();
+  await expect(page.getByTestId('sites-filter-attention')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId(`site-row-${offlineSiteId}`)).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
 });

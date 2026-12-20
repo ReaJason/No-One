@@ -11,6 +11,7 @@ import type {
 } from '@/types';
 
 export const DEFAULT_HTTP_TRAFFIC_PROFILE_ID = 'nnep-http-raw-v1';
+export const DEFAULT_SOAP_TRAFFIC_PROFILE_ID = 'nnep-soap-v1';
 export const DEFAULT_WS_TRAFFIC_PROFILE_ID = 'nnep-ws-channel-v1';
 
 export const REQUEST_METHODS: Array<TrafficRequestSpec['method']> = ['POST', 'PUT', 'PATCH', 'GET'];
@@ -72,6 +73,272 @@ export function isTrafficProfileCompatibleWithProtocol(
   protocol: TrafficProfileProtocol
 ): boolean {
   return effectiveTrafficProtocol(profile) === protocol;
+}
+
+const SOAP_ENVELOPE_NAMESPACES = new Set([
+  'http://schemas.xmlsoap.org/soap/envelope/',
+  'http://www.w3.org/2003/05/soap-envelope',
+]);
+
+const SOAP_GATE_LOCATIONS = new Set(['header', 'query', 'cookie', 'path']);
+
+const XML_PREDEFINED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+function isXmlName(value: string): boolean {
+  return /^[A-Za-z_:][A-Za-z0-9_.:-]*$/.test(value);
+}
+
+function isXmlCodePoint(value: number): boolean {
+  return (
+    value === 0x9 ||
+    value === 0xa ||
+    value === 0xd ||
+    (value >= 0x20 && value <= 0xd7ff) ||
+    (value >= 0xe000 && value <= 0xfffd) ||
+    (value >= 0x10000 && value <= 0x10ffff)
+  );
+}
+
+function hasInvalidXmlCharacter(value: string): boolean {
+  for (const character of value) {
+    const codePoint = character.codePointAt(0);
+    if (codePoint === undefined || !isXmlCodePoint(codePoint)) return true;
+  }
+  return false;
+}
+
+function decodeXmlEntities(value: string): string | null {
+  let output = '';
+  let offset = 0;
+  while (offset < value.length) {
+    const start = value.indexOf('&', offset);
+    if (start < 0) {
+      output += value.slice(offset);
+      break;
+    }
+    output += value.slice(offset, start);
+    const end = value.indexOf(';', start + 1);
+    if (end < 0) return null;
+    const reference = value.slice(start + 1, end);
+    if (reference.startsWith('#x')) {
+      const digits = reference.slice(2);
+      if (!/^[0-9A-Fa-f]+$/.test(digits)) return null;
+      const codePoint = Number.parseInt(digits, 16);
+      if (!isXmlCodePoint(codePoint)) return null;
+      output += String.fromCodePoint(codePoint);
+    } else if (reference.startsWith('#')) {
+      const digits = reference.slice(1);
+      if (!/^[0-9]+$/.test(digits)) return null;
+      const codePoint = Number.parseInt(digits, 10);
+      if (!isXmlCodePoint(codePoint)) return null;
+      output += String.fromCodePoint(codePoint);
+    } else if (Object.hasOwn(XML_PREDEFINED_ENTITIES, reference)) {
+      output += XML_PREDEFINED_ENTITIES[reference];
+    } else {
+      return null;
+    }
+    offset = end + 1;
+  }
+  return output;
+}
+
+function replaceSoapPlaceholders(template: string): string | null {
+  let output = '';
+  let offset = 0;
+  while (offset < template.length) {
+    const start = template.indexOf('{{', offset);
+    if (start < 0) {
+      output += template.slice(offset);
+      break;
+    }
+    output += template.slice(offset, start);
+    const end = template.indexOf('}}', start + 2);
+    if (end < 0) return null;
+    output += 'payload';
+    offset = end + 2;
+  }
+  return output;
+}
+
+function isXmlContentType(contentType?: string): boolean {
+  const mediaType = (contentType || '').split(';', 1)[0].trim().toLowerCase();
+  return (
+    mediaType === 'text/xml' ||
+    mediaType === 'application/xml' ||
+    mediaType === 'application/soap+xml' ||
+    (mediaType.length > 4 && mediaType.endsWith('+xml'))
+  );
+}
+
+function isSoapEnvelopeTemplate(template: string): boolean {
+  const xml = replaceSoapPlaceholders(template);
+  if (xml === null || hasInvalidXmlCharacter(xml)) return false;
+  const stack: Array<{ rawName: string; namespaces: Map<string, string> }> = [];
+  let rootSeen = false;
+  let bodySeen = false;
+  let rootNamespace = '';
+  let cursor = 0;
+  while (cursor < xml.length) {
+    if (xml[cursor] !== '<') {
+      const next = xml.indexOf('<', cursor);
+      const end = next < 0 ? xml.length : next;
+      const text = xml.slice(cursor, end);
+      if (stack.length === 0 && text.trim() !== '') return false;
+      if (text.includes(']]>') || decodeXmlEntities(text) === null) return false;
+      cursor = end;
+      continue;
+    }
+    if (xml.startsWith('<!--', cursor)) {
+      const end = xml.indexOf('-->', cursor + 4);
+      if (end < 0) return false;
+      const body = xml.slice(cursor + 4, end);
+      if (body.includes('--') || body.endsWith('-')) return false;
+      cursor = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', cursor)) {
+      if (stack.length === 0) return false;
+      const end = xml.indexOf(']]>', cursor + 9);
+      if (end < 0) return false;
+      cursor = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', cursor)) {
+      const end = xml.indexOf('?>', cursor + 2);
+      if (end < 0) return false;
+      const target = xml.slice(cursor + 2, end).split(/\s/, 1)[0];
+      if (!isXmlName(target)) return false;
+      cursor = end + 2;
+      continue;
+    }
+    if (xml.startsWith('<!', cursor)) return false;
+    if (xml[cursor + 1] === '/') {
+      let nameCursor = cursor + 2;
+      const nameStart = nameCursor;
+      while (nameCursor < xml.length && !/\s/.test(xml[nameCursor]) && xml[nameCursor] !== '>') {
+        nameCursor++;
+      }
+      const rawName = xml.slice(nameStart, nameCursor);
+      while (nameCursor < xml.length && /\s/.test(xml[nameCursor])) nameCursor++;
+      if (!rawName || xml[nameCursor] !== '>') return false;
+      const open = stack.pop();
+      if (!open || open.rawName !== rawName) return false;
+      cursor = nameCursor + 1;
+      continue;
+    }
+
+    let tagCursor = cursor + 1;
+    const nameStart = tagCursor;
+    while (
+      tagCursor < xml.length &&
+      !/\s/.test(xml[tagCursor]) &&
+      xml[tagCursor] !== '/' &&
+      xml[tagCursor] !== '>'
+    ) {
+      tagCursor++;
+    }
+    const rawName = xml.slice(nameStart, tagCursor);
+    if (!isXmlName(rawName)) return false;
+    const attributes = new Map<string, string>();
+    let selfClosing = false;
+    while (true) {
+      while (tagCursor < xml.length && /\s/.test(xml[tagCursor])) tagCursor++;
+      if (tagCursor >= xml.length) return false;
+      if (xml[tagCursor] === '>') {
+        tagCursor++;
+        break;
+      }
+      if (xml[tagCursor] === '/') {
+        if (xml[tagCursor + 1] !== '>') return false;
+        selfClosing = true;
+        tagCursor += 2;
+        break;
+      }
+      const attributeStart = tagCursor;
+      while (
+        tagCursor < xml.length &&
+        !/\s/.test(xml[tagCursor]) &&
+        xml[tagCursor] !== '=' &&
+        xml[tagCursor] !== '/' &&
+        xml[tagCursor] !== '>'
+      ) {
+        tagCursor++;
+      }
+      const attributeName = xml.slice(attributeStart, tagCursor);
+      if (!isXmlName(attributeName)) return false;
+      while (tagCursor < xml.length && /\s/.test(xml[tagCursor])) tagCursor++;
+      if (xml[tagCursor] !== '=') return false;
+      tagCursor++;
+      while (tagCursor < xml.length && /\s/.test(xml[tagCursor])) tagCursor++;
+      const quote = xml[tagCursor];
+      if (quote !== '"' && quote !== "'") return false;
+      const valueStart = tagCursor + 1;
+      const valueEnd = xml.indexOf(quote, valueStart);
+      if (valueEnd < 0) return false;
+      const value = xml.slice(valueStart, valueEnd);
+      const decoded = decodeXmlEntities(value);
+      if (decoded === null || value.includes('<') || attributes.has(attributeName)) return false;
+      attributes.set(attributeName, decoded);
+      tagCursor = valueEnd + 1;
+    }
+
+    const parent = stack[stack.length - 1];
+    const namespaces = new Map<string, string>(parent?.namespaces);
+    for (const [name, value] of attributes) {
+      if (name === 'xmlns') {
+        namespaces.set('', value);
+      } else if (name.startsWith('xmlns:')) {
+        const prefix = name.slice(6);
+        if (!prefix) return false;
+        namespaces.set(prefix, value);
+      }
+    }
+    const separator = rawName.indexOf(':');
+    const prefix = separator >= 0 ? rawName.slice(0, separator) : '';
+    const localName = separator >= 0 ? rawName.slice(separator + 1) : rawName;
+    if (!localName || localName.includes(':')) return false;
+    const namespaceUri = prefix ? namespaces.get(prefix) || '' : namespaces.get('') || '';
+    if (stack.length === 0) {
+      if (rootSeen || localName !== 'Envelope' || !SOAP_ENVELOPE_NAMESPACES.has(namespaceUri)) {
+        return false;
+      }
+      rootSeen = true;
+      rootNamespace = namespaceUri;
+    } else if (stack.length === 1 && localName === 'Body' && namespaceUri === rootNamespace) {
+      bodySeen = true;
+    }
+    if (!selfClosing) stack.push({ rawName, namespaces });
+    cursor = tagCursor;
+  }
+  return rootSeen && bodySeen && stack.length === 0;
+}
+
+export function isSoapTrafficProfileCompatible(
+  profile?: Pick<TrafficProfile, 'protocol' | 'request' | 'response'> | null
+): boolean {
+  if (!profile || effectiveTrafficProtocol(profile) !== 'http') return false;
+  const { request, response } = profile;
+  if (request.method.toUpperCase() !== 'POST' || !isXmlContentType(request.content_type)) {
+    return false;
+  }
+  if (request.carrier.type !== 'template' || response.carrier.type !== 'template') return false;
+  if (
+    !(request.match || []).some((rule) =>
+      SOAP_GATE_LOCATIONS.has((rule.location || '').trim().toLowerCase())
+    )
+  ) {
+    return false;
+  }
+  const requestTemplate = request.carrier.template;
+  const responseTemplate = response.carrier.template;
+  if (typeof requestTemplate !== 'string' || typeof responseTemplate !== 'string') return false;
+  return isSoapEnvelopeTemplate(requestTemplate) && isSoapEnvelopeTemplate(responseTemplate);
 }
 
 export const MATCH_OPS: TrafficMatchOp[] = ['exact', 'prefix', 'contains', 'exists'];

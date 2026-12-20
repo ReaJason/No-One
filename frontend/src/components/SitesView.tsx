@@ -49,6 +49,8 @@ import {
   MAX_GROUP_DEPTH,
 } from '@/lib/siteGroups';
 import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
+import { resolveSiteOsDisplay } from '@/lib/siteOs';
+import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
 import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
@@ -262,7 +264,13 @@ export const SitesView: React.FC<Props> = ({
       }
       if (q) {
         const gPath = groupPathById.get(st.group_id) || st.group_name || '';
-        const hay = `${st.name} ${st.id} ${st.endpoint || ''} ${st.runtime} ${gPath}`.toLowerCase();
+        const osDisplay = resolveSiteOsDisplay(st);
+        const containerTag = osDisplay.isContainer
+          ? `${osDisplay.containerLabel || ''} ${osDisplay.containerKind === 'kubernetes' ? 'k8s' : ''} container`
+          : '';
+        const rtVersion = resolveSiteRuntimeDisplay(st, st.runtime).label;
+        const hay =
+          `${st.name} ${st.id} ${st.endpoint || ''} ${st.runtime} ${rtVersion} ${osDisplay.label} ${containerTag} ${gPath}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;

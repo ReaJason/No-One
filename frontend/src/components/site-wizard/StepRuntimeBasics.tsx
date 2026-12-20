@@ -82,6 +82,7 @@ export const StepRuntimeBasics: React.FC<Props> = ({
           <Input
             ref={nameInputRef}
             id="create-site-name-input"
+            size="sm"
             data-testid="create-site-name"
             autoFocus
             aria-invalid={nameInvalid || undefined}
@@ -102,6 +103,7 @@ export const StepRuntimeBasics: React.FC<Props> = ({
           <FieldLabel htmlFor="create-site-group-select">{t('modal.group')}</FieldLabel>
           <NativeSelect
             id="create-site-group-select"
+            size="sm"
             className="w-full"
             data-testid="create-site-group"
             value={c.groupId}

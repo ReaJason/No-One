@@ -4,9 +4,7 @@ import type { RuntimeType, ScriptProfile } from '@/types';
 export interface RuntimeMeta {
   id: RuntimeType;
   label: string;
-  fullLabel: string;
   optionLabel: string;
-  sidebarLabel: string;
   scriptFilename: string;
   namePlaceholder: string;
   endpointPlaceholder: string;
@@ -15,9 +13,7 @@ export interface RuntimeMeta {
 interface RuntimeStaticMeta {
   id: RuntimeType;
   labelKey: I18nKey;
-  fullLabelKey: I18nKey;
   optionLabelKey: I18nKey;
-  sidebarLabelKey: I18nKey;
   namePlaceholderKey: I18nKey;
   scriptFilename: string;
   endpointPlaceholder: string;
@@ -27,9 +23,7 @@ const RUNTIME_STATIC_META: Record<RuntimeType, RuntimeStaticMeta> = {
   java: {
     id: 'java',
     labelKey: 'runtime.java.label',
-    fullLabelKey: 'runtime.java.full_label',
     optionLabelKey: 'runtime.java.option_label',
-    sidebarLabelKey: 'runtime.java.sidebar_label',
     namePlaceholderKey: 'runtime.java.name_placeholder',
     scriptFilename: 'noone.jsp',
     endpointPlaceholder: 'http://127.0.0.1:8080/noone.jsp',
@@ -37,9 +31,7 @@ const RUNTIME_STATIC_META: Record<RuntimeType, RuntimeStaticMeta> = {
   dotnet: {
     id: 'dotnet',
     labelKey: 'runtime.dotnet.label',
-    fullLabelKey: 'runtime.dotnet.full_label',
     optionLabelKey: 'runtime.dotnet.option_label',
-    sidebarLabelKey: 'runtime.dotnet.sidebar_label',
     namePlaceholderKey: 'runtime.dotnet.name_placeholder',
     scriptFilename: 'NoOneMiddleware.cs',
     endpointPlaceholder: 'https://127.0.0.1:5001/',
@@ -47,9 +39,7 @@ const RUNTIME_STATIC_META: Record<RuntimeType, RuntimeStaticMeta> = {
   nodejs: {
     id: 'nodejs',
     labelKey: 'runtime.nodejs.label',
-    fullLabelKey: 'runtime.nodejs.full_label',
     optionLabelKey: 'runtime.nodejs.option_label',
-    sidebarLabelKey: 'runtime.nodejs.sidebar_label',
     namePlaceholderKey: 'runtime.nodejs.name_placeholder',
     scriptFilename: 'noone-middleware.js',
     endpointPlaceholder: 'http://127.0.0.1:3000/',
@@ -57,9 +47,7 @@ const RUNTIME_STATIC_META: Record<RuntimeType, RuntimeStaticMeta> = {
   php: {
     id: 'php',
     labelKey: 'runtime.php.label',
-    fullLabelKey: 'runtime.php.full_label',
     optionLabelKey: 'runtime.php.option_label',
-    sidebarLabelKey: 'runtime.php.sidebar_label',
     namePlaceholderKey: 'runtime.php.name_placeholder',
     scriptFilename: 'noone.php',
     endpointPlaceholder: 'http://127.0.0.1:28081/noone.php',
@@ -67,9 +55,7 @@ const RUNTIME_STATIC_META: Record<RuntimeType, RuntimeStaticMeta> = {
   asp: {
     id: 'asp',
     labelKey: 'runtime.asp.label',
-    fullLabelKey: 'runtime.asp.full_label',
     optionLabelKey: 'runtime.asp.option_label',
-    sidebarLabelKey: 'runtime.asp.sidebar_label',
     namePlaceholderKey: 'runtime.asp.name_placeholder',
     scriptFilename: 'noone.asp',
     endpointPlaceholder: 'http://127.0.0.1/noone.asp',
@@ -81,9 +67,7 @@ export function getRuntimeMeta(runtime: RuntimeType, t: TranslateFn): RuntimeMet
   return {
     id: meta.id,
     label: t(meta.labelKey),
-    fullLabel: t(meta.fullLabelKey),
     optionLabel: t(meta.optionLabelKey),
-    sidebarLabel: t(meta.sidebarLabelKey),
     namePlaceholder: t(meta.namePlaceholderKey),
     scriptFilename: meta.scriptFilename,
     endpointPlaceholder: meta.endpointPlaceholder,
@@ -106,11 +90,21 @@ export const BUILTIN_PROFILES_BY_RUNTIME: Record<RuntimeType, ScriptProfile[]> =
   ],
   dotnet: [
     {
+      id: 'iis-aspx',
+      label: 'IIS ASP.NET Web Forms Page (noone.aspx)',
+      filename: 'noone.aspx',
+    },
+    {
       id: 'aspnet-core',
       label: 'ASP.NET Core 8+ Middleware (NoOneMiddleware.cs)',
       filename: 'NoOneMiddleware.cs',
     },
     { id: 'iis-ashx', label: 'IIS ASP.NET Handler (noone.ashx)', filename: 'noone.ashx' },
+    {
+      id: 'iis-asmx',
+      label: 'IIS ASP.NET SOAP Service (noone.asmx)',
+      filename: 'noone.asmx',
+    },
   ],
   nodejs: [
     {

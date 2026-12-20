@@ -394,7 +394,7 @@ export function ConnectionInspectorPopover({
               <PropertyList className="grid-cols-2 gap-x-4">
                 <PropertyItem label={t('ws.target_runtime')} valueClassName="font-mono">
                   <span data-testid="site-target-runtime">
-                    {getRuntimeMeta(site.runtime, t).fullLabel}
+                    {getRuntimeMeta(site.runtime, t).label}
                   </span>
                 </PropertyItem>
 

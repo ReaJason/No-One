@@ -85,6 +85,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
           <ComboboxInput
             anchorRef={categoryAnchor}
             id="javagen-packer-category"
+            size="sm"
             data-testid="javagen-packer-category"
             className="w-full"
             placeholder={t('modal.javagen_packer_search')}
@@ -157,6 +158,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
             <ComboboxInput
               anchorRef={variantAnchor}
               id="javagen-packer-variant"
+              size="sm"
               data-testid="javagen-packer-variant"
               disabled={variantItems.length <= 1}
               className="w-full"

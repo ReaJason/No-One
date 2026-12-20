@@ -4,6 +4,8 @@ import {
   Add01Icon,
   Alert02Icon,
   AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
   Delete02Icon,
   PlayIcon,
   PuzzleIcon,
@@ -39,9 +41,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
@@ -100,6 +101,167 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
+const PLUGIN_HISTORY_PREVIEW_COUNT = 5;
+
+const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({ item }) => {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = React.useId();
+  const request = item.request && Object.keys(item.request).length > 0 ? item.request : null;
+  const response = item.response && Object.keys(item.response).length > 0 ? item.response : null;
+  const hasDetails = Boolean(request || response || item.error_message);
+
+  let actionLabel = t('plugins.history_action_exec');
+  if (item.action === 'load') actionLabel = t('plugins.history_action_load');
+  if (item.action === 'unload') actionLabel = t('plugins.history_action_unload');
+
+  let summary = t('plugins.history_success');
+  if (item.action === 'load') summary = t('plugins.history_loaded');
+  if (item.action === 'load' && item.response?.AlreadyLoaded === true) {
+    summary = t('plugins.history_already_loaded');
+  }
+  if (item.action === 'unload' && typeof item.response?.Unloaded === 'number') {
+    summary = t('plugins.history_unloaded', { count: item.response.Unloaded });
+  }
+  const result = item.response?.result;
+  if (item.action === 'exec' && result && typeof result === 'object' && !Array.isArray(result)) {
+    summary = t('plugins.history_result_keys', { count: Object.keys(result).length });
+  }
+  if (item.error_message) summary = item.error_message;
+
+  return (
+    <article
+      data-testid="plugins-history-entry"
+      className="border-b border-border/70 last:border-b-0"
+    >
+      <button
+        type="button"
+        data-testid="plugins-history-toggle"
+        aria-expanded={expanded}
+        aria-controls={detailsId}
+        disabled={!hasDetails}
+        onClick={() => setExpanded((value) => !value)}
+        className="group flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted/40 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent"
+      >
+        <span
+          className={cn(
+            'w-12 shrink-0 rounded-sm px-2 py-1 text-center font-mono text-[10px] font-medium',
+            item.error_message
+              ? 'bg-destructive/15 text-destructive'
+              : item.action === 'exec'
+                ? 'bg-primary/15 text-primary'
+                : item.action === 'load'
+                  ? 'bg-status-ok/15 text-status-ok'
+                  : 'bg-status-warn/15 text-status-warn'
+          )}
+        >
+          {actionLabel}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-baseline gap-2">
+            <code className="min-w-0 truncate font-mono text-xs font-semibold text-foreground select-text">
+              {item.plugin_id === '*' ? t('plugins.history_all_plugins') : item.plugin_id}
+            </code>
+            {item.plugin_ver && (
+              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                v{item.plugin_ver}
+              </span>
+            )}
+            <span
+              className={cn(
+                'hidden min-w-0 flex-1 truncate text-right text-[11px] sm:block',
+                item.error_message ? 'text-destructive' : 'text-muted-foreground'
+              )}
+            >
+              {summary}
+            </span>
+          </span>
+          <span
+            className={cn(
+              'mt-1 block truncate text-[11px] sm:hidden',
+              item.error_message ? 'text-destructive' : 'text-muted-foreground'
+            )}
+          >
+            {summary}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-muted-foreground">
+          <span className="tabular-nums">{item.duration_ms} ms</span>
+          <time className="hidden tabular-nums lg:inline" dateTime={item.created_at}>
+            {formatLocalDateTime(item.created_at)}
+          </time>
+        </span>
+        {hasDetails && (
+          <HugeiconsIcon
+            icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+          />
+        )}
+      </button>
+
+      {expanded && hasDetails && (
+        <div
+          id={detailsId}
+          data-testid="plugins-history-details"
+          className="grid gap-3 border-t border-border/70 bg-background/40 p-3 xl:grid-cols-2"
+        >
+          {request && (
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t('plugins.history_request')}
+              </span>
+              <ScrollArea
+                as="pre"
+                orientation="both"
+                className="max-h-56 rounded-md bg-muted/30"
+                viewportClassName="noone-log-text p-3 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
+                padContent={false}
+              >
+                {JSON.stringify(request, null, 2)}
+              </ScrollArea>
+            </div>
+          )}
+
+          {item.error_message ? (
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="text-[11px] font-medium text-destructive">
+                {t('plugins.history_error')}
+              </span>
+              <ScrollArea
+                as="pre"
+                orientation="both"
+                className="max-h-56 rounded-md bg-destructive/10"
+                viewportClassName="noone-log-text p-3 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-destructive"
+                padContent={false}
+              >
+                {item.error_message}
+              </ScrollArea>
+            </div>
+          ) : (
+            response && (
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {t('plugins.history_response')}
+                </span>
+                <ScrollArea
+                  as="pre"
+                  orientation="both"
+                  className="max-h-64 rounded-md bg-muted/30"
+                  viewportClassName="noone-log-text p-3 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
+                  padContent={false}
+                >
+                  {JSON.stringify(response, null, 2)}
+                </ScrollArea>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </article>
+  );
+};
+
 export const PluginsView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
@@ -112,6 +274,7 @@ export const PluginsView: React.FC<Props> = ({
   const [data, setData] = useState<SitePluginsResponse | null>(null);
   const [cachedSnapshotAt, setCachedSnapshotAt] = useState<string>('');
   const [actionHistory, setActionHistory] = useState<PluginActionHistoryEntry[]>([]);
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState('');
   const showRefreshSpin = useDelayedLoading(loading);
@@ -192,6 +355,7 @@ export const PluginsView: React.FC<Props> = ({
     setData(null);
     setCachedSnapshotAt('');
     setActionHistory([]);
+    setShowAllHistory(false);
     setErrorRaw(null);
     void loadPlugins(true);
   }, [loadPlugins]);
@@ -247,10 +411,6 @@ export const PluginsView: React.FC<Props> = ({
   const isEphemeral = data?.cache_mode === 'ephemeral';
   const nonBodyCarrier = isSiteNonBodyCarrier(site);
   const requestCarrierType = site.traffic_profile?.request.carrier.type || '';
-  const memPct =
-    data && data.cache_max_bytes > 0
-      ? Math.min(100, Math.round((data.cache_bytes / data.cache_max_bytes) * 100))
-      : 0;
 
   async function handleStageBuiltin(builtinId: string) {
     setBusyKey(`stage:${builtinId}`);
@@ -395,16 +555,11 @@ export const PluginsView: React.FC<Props> = ({
     try {
       await api.clearSitePluginsCache(site.id);
       setActionHistory([]);
+      setShowAllHistory(false);
       setCachedSnapshotAt('');
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     }
-  }
-
-  function actionLabel(action: string): string {
-    if (action === 'load') return t('plugins.history_action_load');
-    if (action === 'unload') return t('plugins.history_action_unload');
-    return t('plugins.history_action_exec');
   }
 
   return (
@@ -435,110 +590,6 @@ export const PluginsView: React.FC<Props> = ({
         </Alert>
       )}
 
-      {/* Top Capacity Strip & Actions */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="grid grid-cols-2 gap-x-8 gap-y-2 sm:grid-cols-4">
-          <div>
-            <div className="text-[11px] text-muted-foreground">{t('plugins.cache_mode')}</div>
-            <div
-              className="font-mono text-sm font-semibold text-foreground"
-              data-testid="plugins-cache-mode"
-            >
-              {loading && !data ? <Skeleton className="h-5 w-16" /> : data?.cache_mode || '-'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[11px] text-muted-foreground">{t('plugins.slots')}</div>
-            <div
-              className="font-mono text-sm font-semibold tabular-nums text-foreground"
-              data-testid="plugins-slot-usage"
-            >
-              {loading && !data ? (
-                <Skeleton className="h-5 w-16" />
-              ) : data ? (
-                `${data.cache_count} / ${data.cache_cap}`
-              ) : (
-                '-'
-              )}
-            </div>
-          </div>
-          <div className="min-w-36">
-            <div className="flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-              <span>{t('plugins.memory')}</span>
-              {data && data.cache_max_bytes > 0 && (
-                <span className="font-mono tabular-nums">{memPct}%</span>
-              )}
-            </div>
-            <div className="font-mono text-xs font-medium tabular-nums text-foreground">
-              {loading && !data ? (
-                <Skeleton className="h-5 w-16" />
-              ) : data ? (
-                `${formatBytes(data.cache_bytes)} / ${formatBytes(data.cache_max_bytes)}`
-              ) : (
-                '-'
-              )}
-            </div>
-            {data && data.cache_max_bytes > 0 && (
-              <Progress value={memPct} aria-label={t('plugins.memory')} className="mt-1 h-1" />
-            )}
-          </div>
-          <div>
-            <div className="text-[11px] text-muted-foreground">{t('plugins.max_payload')}</div>
-            <div className="font-mono text-sm font-medium tabular-nums text-foreground">
-              {loading && !data ? (
-                <Skeleton className="h-5 w-16" />
-              ) : data ? (
-                formatBytes(data.max_payload_bytes)
-              ) : (
-                '-'
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            data-testid="plugins-refresh-btn"
-            disabled={offlineCachedMode || loading || Boolean(busyKey)}
-            onClick={() => loadPlugins(true)}
-          >
-            <HugeiconsIcon
-              icon={RefreshIcon}
-              strokeWidth={2}
-              data-icon="inline-start"
-              className={cn(showRefreshSpin && 'animate-spin')}
-            />
-            {t('plugins.refresh')}
-          </Button>
-          {!offlineCachedMode && !isEphemeral && (
-            <Button
-              size="sm"
-              variant="default"
-              data-testid="plugins-load-custom-btn"
-              disabled={loading || Boolean(busyKey)}
-              onClick={() => setLoadOpen(true)}
-            >
-              <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
-              {t('plugins.load_custom')}
-            </Button>
-          )}
-          {!offlineCachedMode && !isEphemeral && (data?.cache_count ?? 0) > 0 && (
-            <Button
-              size="sm"
-              variant="destructive-ghost"
-              data-testid="plugins-unload-all-btn"
-              disabled={Boolean(busyKey)}
-              onClick={() => setUnloadAllConfirm(true)}
-            >
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
-              {t('plugins.unload_all')}
-            </Button>
-          )}
-        </div>
-      </div>
-
       {isEphemeral && (
         <Alert className="border-primary/30">
           <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-primary" />
@@ -546,13 +597,55 @@ export const PluginsView: React.FC<Props> = ({
         </Alert>
       )}
 
-      {/* Built-in Official Plugins */}
-      {data && data.builtins.length > 0 && (
-        <section className="flex flex-col gap-3">
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-heading text-sm font-semibold text-foreground">
             <ZhHeadingText>{t('plugins.builtins')}</ZhHeadingText>
           </h2>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              data-testid="plugins-refresh-btn"
+              disabled={offlineCachedMode || loading || Boolean(busyKey)}
+              onClick={() => loadPlugins(true)}
+            >
+              <HugeiconsIcon
+                icon={RefreshIcon}
+                strokeWidth={2}
+                data-icon="inline-start"
+                className={cn(showRefreshSpin && 'animate-spin')}
+              />
+              {t('plugins.refresh')}
+            </Button>
+            {!offlineCachedMode && !isEphemeral && (
+              <Button
+                size="sm"
+                variant="default"
+                data-testid="plugins-load-custom-btn"
+                disabled={loading || Boolean(busyKey)}
+                onClick={() => setLoadOpen(true)}
+              >
+                <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('plugins.load_custom')}
+              </Button>
+            )}
+            {!offlineCachedMode && !isEphemeral && (data?.cache_count ?? 0) > 0 && (
+              <Button
+                size="sm"
+                variant="destructive-ghost"
+                data-testid="plugins-unload-all-btn"
+                disabled={Boolean(busyKey)}
+                onClick={() => setUnloadAllConfirm(true)}
+              >
+                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('plugins.unload_all')}
+              </Button>
+            )}
+          </div>
+        </div>
+        {data && data.builtins.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
             {data.builtins.map((b) => {
               const showStageSpinner = spinnerBusyKey === `stage:${b.plugin_id}`;
               const showUnloadSpinner = spinnerBusyKey === `unload:${b.plugin_id}`;
@@ -560,16 +653,16 @@ export const PluginsView: React.FC<Props> = ({
                 <div
                   key={b.plugin_id}
                   data-testid={`builtin-plugin-${b.plugin_id}`}
-                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4 md:row-span-2 md:grid md:grid-rows-subgrid"
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4 md:row-span-2 md:grid md:grid-cols-1 md:grid-rows-subgrid"
                 >
                   <div className="flex flex-col gap-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <code className="font-mono text-xs font-semibold text-foreground">
+                    <div className="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                      <code className="min-w-0 truncate font-mono text-xs font-semibold text-foreground">
                         {b.plugin_id}
                       </code>
                       <span
                         className={cn(
-                          'rounded-sm px-2 py-1 font-mono text-[10px]',
+                          'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
                           !b.supported
                             ? 'bg-muted text-muted-foreground'
                             : b.loaded
@@ -588,8 +681,8 @@ export const PluginsView: React.FC<Props> = ({
                       {b.description}
                     </p>
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                  <div className="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pt-1">
+                    <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                       v{b.plugin_ver}
                       {b.supported && b.variant ? ` · ${b.variant}` : ''}
                       {b.supported && b.size_bytes > 0 ? ` · ${formatBytes(b.size_bytes)}` : ''}
@@ -603,7 +696,15 @@ export const PluginsView: React.FC<Props> = ({
                           disabled={Boolean(busyKey)}
                           onClick={() => handleStageBuiltin(b.plugin_id)}
                         >
-                          {showStageSpinner && <Spinner data-icon="inline-start" />}
+                          {showStageSpinner ? (
+                            <Spinner data-icon="inline-start" />
+                          ) : (
+                            <HugeiconsIcon
+                              icon={Upload01Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                          )}
                           {t('plugins.stage')}
                         </Button>
                       )}
@@ -615,7 +716,15 @@ export const PluginsView: React.FC<Props> = ({
                           disabled={Boolean(busyKey)}
                           onClick={() => setUnloadTarget(b.plugin_id)}
                         >
-                          {showUnloadSpinner && <Spinner data-icon="inline-start" />}
+                          {showUnloadSpinner ? (
+                            <Spinner data-icon="inline-start" />
+                          ) : (
+                            <HugeiconsIcon
+                              icon={Delete02Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                          )}
                           {t('plugins.unload')}
                         </Button>
                       )}
@@ -625,14 +734,20 @@ export const PluginsView: React.FC<Props> = ({
               );
             })}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
-      {/* Remote Cached Plugins Table */}
       <section className="flex flex-col gap-3">
-        <h2 className="font-heading text-sm font-semibold text-foreground">
-          <ZhHeadingText>{t('plugins.cached')}</ZhHeadingText>
-        </h2>
+        <div className="flex items-baseline gap-2">
+          <h2 className="font-heading text-sm font-semibold text-foreground">
+            <ZhHeadingText>{t('plugins.cached')}</ZhHeadingText>
+          </h2>
+          {data && (
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {t('plugins.cached_count', { loaded: data.cache_count, cap: data.cache_cap })}
+            </span>
+          )}
+        </div>
         {loading && !data && !error ? (
           <div className="flex flex-col gap-2 py-4" data-testid="plugins-loading">
             <Skeleton className="h-9 w-full rounded-md" />
@@ -738,7 +853,6 @@ export const PluginsView: React.FC<Props> = ({
         )}
       </section>
 
-      {/* Plugin Action & Invocation History */}
       <section className="flex flex-col gap-3" data-testid="plugins-action-history">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -770,98 +884,30 @@ export const PluginsView: React.FC<Props> = ({
             {t('plugins.history_empty')}
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
-            {actionHistory.map((item) => (
-              <div
-                key={item.id}
-                data-testid="plugins-history-entry"
-                className="flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/20 p-4"
+          <>
+            <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/10">
+              {(showAllHistory
+                ? actionHistory
+                : actionHistory.slice(0, PLUGIN_HISTORY_PREVIEW_COUNT)
+              ).map((item) => (
+                <PluginActionHistoryItem key={item.id} item={item} />
+              ))}
+            </div>
+            {actionHistory.length > PLUGIN_HISTORY_PREVIEW_COUNT && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="self-center"
+                data-testid="plugins-history-show-all"
+                onClick={() => setShowAllHistory((value) => !value)}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={cn(
-                        'rounded-sm px-2 py-1 font-mono text-[10px] font-medium',
-                        item.error_message
-                          ? 'bg-destructive/15 text-destructive'
-                          : item.action === 'exec'
-                            ? 'bg-primary/15 text-primary'
-                            : item.action === 'load'
-                              ? 'bg-status-ok/15 text-status-ok'
-                              : 'bg-status-warn/15 text-status-warn'
-                      )}
-                    >
-                      {actionLabel(item.action)}
-                    </span>
-                    <code className="font-mono text-xs font-semibold text-foreground select-text">
-                      {item.plugin_id}
-                    </code>
-                    {item.plugin_ver && (
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        v{item.plugin_ver}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
-                    <span className="tabular-nums">{item.duration_ms} ms</span>
-                    <span>{formatLocalDateTime(item.created_at)}</span>
-                  </div>
-                </div>
-
-                {item.request && Object.keys(item.request).length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {t('plugins.history_request')}
-                    </span>
-                    <ScrollArea
-                      as="pre"
-                      orientation="both"
-                      className="max-h-40 rounded-md bg-background/80"
-                      viewportClassName="noone-log-text p-2 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
-                      padContent={false}
-                    >
-                      {JSON.stringify(item.request, null, 2)}
-                    </ScrollArea>
-                  </div>
-                )}
-
-                {item.error_message ? (
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-destructive">
-                      {t('plugins.history_error')}
-                    </span>
-                    <ScrollArea
-                      as="pre"
-                      orientation="both"
-                      className="max-h-40 rounded-md bg-destructive/10"
-                      viewportClassName="noone-log-text p-2 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-destructive"
-                      padContent={false}
-                    >
-                      {item.error_message}
-                    </ScrollArea>
-                  </div>
-                ) : (
-                  item.response &&
-                  Object.keys(item.response).length > 0 && (
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11px] font-medium text-muted-foreground">
-                        {t('plugins.history_response')}
-                      </span>
-                      <ScrollArea
-                        as="pre"
-                        orientation="both"
-                        className="max-h-60 rounded-md bg-background/80"
-                        viewportClassName="noone-log-text p-2 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
-                        padContent={false}
-                      >
-                        {JSON.stringify(item.response, null, 2)}
-                      </ScrollArea>
-                    </div>
-                  )
-                )}
-              </div>
-            ))}
-          </div>
+                {showAllHistory
+                  ? t('plugins.history_show_recent', { count: PLUGIN_HISTORY_PREVIEW_COUNT })
+                  : t('plugins.history_show_all', { count: actionHistory.length })}
+              </Button>
+            )}
+          </>
         )}
       </section>
 
@@ -897,6 +943,7 @@ export const PluginsView: React.FC<Props> = ({
                 <FieldLabel htmlFor="custom-plugin-file">{t('plugins.artifact_file')}</FieldLabel>
                 <Input
                   id="custom-plugin-file"
+                  size="sm"
                   type="file"
                   accept={
                     site.runtime === 'java'
@@ -909,6 +956,13 @@ export const PluginsView: React.FC<Props> = ({
                   }
                   onChange={handleFileSelect}
                 />
+                {data && data.max_payload_bytes > 0 && (
+                  <FieldDescription>
+                    {t('plugins.max_payload_limit', {
+                      size: formatBytes(data.max_payload_bytes),
+                    })}
+                  </FieldDescription>
+                )}
                 {customFileName && (
                   <span className="font-mono text-[11px] text-muted-foreground">
                     {customFileName} · {formatBytes(customPayloadBytes)}
@@ -920,6 +974,7 @@ export const PluginsView: React.FC<Props> = ({
                   <FieldLabel htmlFor="custom-plugin-id">{t('plugins.col_id')}</FieldLabel>
                   <Input
                     id="custom-plugin-id"
+                    size="sm"
                     className="font-mono"
                     value={customPluginId}
                     onChange={(e) => setCustomPluginId(e.target.value)}
@@ -931,6 +986,7 @@ export const PluginsView: React.FC<Props> = ({
                   <FieldLabel htmlFor="custom-plugin-ver">{t('plugins.col_version')}</FieldLabel>
                   <Input
                     id="custom-plugin-ver"
+                    size="sm"
                     className="font-mono"
                     value={customPluginVer}
                     onChange={(e) => setCustomPluginVer(e.target.value)}
@@ -944,6 +1000,7 @@ export const PluginsView: React.FC<Props> = ({
                   <FieldLabel htmlFor="custom-plugin-entry">{t('plugins.entry_class')}</FieldLabel>
                   <Input
                     id="custom-plugin-entry"
+                    size="sm"
                     className="font-mono"
                     value={customEntry}
                     onChange={(e) => setCustomEntry(e.target.value)}
@@ -957,11 +1014,12 @@ export const PluginsView: React.FC<Props> = ({
               )}
             </FieldGroup>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setLoadOpen(false)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setLoadOpen(false)}>
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
+                size="sm"
                 disabled={busyKey === 'load:custom' || !customPayloadB64 || !customPluginId.trim()}
               >
                 {spinnerBusyKey === 'load:custom' && <Spinner data-icon="inline-start" />}
@@ -1006,7 +1064,8 @@ export const PluginsView: React.FC<Props> = ({
                 invokeArgs.map((row) => (
                   <div key={row.id} className="flex items-center gap-2">
                     <Input
-                      className="h-7 w-36 font-mono text-xs"
+                      size="sm"
+                      className="w-36 font-mono text-xs"
                       placeholder={t('plugins.arg_key_placeholder')}
                       value={row.key}
                       onChange={(e) =>
@@ -1016,7 +1075,8 @@ export const PluginsView: React.FC<Props> = ({
                       }
                     />
                     <Input
-                      className="h-7 min-w-0 flex-1 font-mono text-xs"
+                      size="sm"
+                      className="min-w-0 flex-1 font-mono text-xs"
                       placeholder={t('plugins.arg_value_placeholder')}
                       value={row.value}
                       onChange={(e) =>
@@ -1068,10 +1128,20 @@ export const PluginsView: React.FC<Props> = ({
             )}
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setInvokeTarget(null)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setInvokeTarget(null)}
+              >
                 {t('common.close')}
               </Button>
-              <Button type="submit" disabled={invoking} data-testid="invoke-plugin-submit">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={invoking}
+                data-testid="invoke-plugin-submit"
+              >
                 {showInvokeSpinner && <Spinner data-icon="inline-start" />}
                 {t('plugins.execute')}
               </Button>

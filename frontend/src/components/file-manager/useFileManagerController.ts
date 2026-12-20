@@ -35,7 +35,14 @@ import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTr
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { getDirCache, listCachedDirs, saveDirCache, type CachedDirListing } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
-import type { CachedFSFileEntry, FsEntry, FsListResponse, FsReadResponse, Site } from '@/types';
+import type {
+  CachedFSFileEntry,
+  FsEntry,
+  FsListResponse,
+  FsReadResponse,
+  Site,
+  SiteFilesPreferences,
+} from '@/types';
 
 const DEFAULT_TREE_WIDTH = 216;
 const MIN_TREE_WIDTH = 160;
@@ -59,6 +66,8 @@ export function useFileManagerController(
   offlineCachedMode: boolean,
   initialPathTarget?: { path: string; nonce: number } | null,
   options?: {
+    preferences?: SiteFilesPreferences;
+    onUpdatePreferences?: (patch: SiteFilesPreferences) => void;
     defaultPath?: string;
     initialPath?: string;
     onPathChange?: (resolvedPath: string) => void;
@@ -79,13 +88,19 @@ export function useFileManagerController(
   const [activeFileCachedAt, setActiveFileCachedAt] = useState<string | null>(null);
   const [resolvedPathAliases, setResolvedPathAliases] = useState<Record<string, string>>({});
   const [autoInitResolvedPath, setAutoInitResolvedPath] = useState('');
+  const prefs = options?.preferences;
+  const onUpdatePreferencesRef = useRef(options?.onUpdatePreferences);
+  onUpdatePreferencesRef.current = options?.onUpdatePreferences;
+
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
-  const [sortBy, setSortBy] = useState<'name' | 'size' | 'mtime'>('name');
-  const [order, setOrder] = useState<'asc' | 'desc'>('asc');
+  const [pageSize, setPageSizeState] = useState(() => prefs?.page_size ?? 50);
+  const [sortBy, setSortByState] = useState<'name' | 'size' | 'mtime'>(
+    () => prefs?.sort_by ?? 'name'
+  );
+  const [order, setOrderState] = useState<'asc' | 'desc'>(() => prefs?.order ?? 'asc');
   const [entryFilter, setEntryFilter] = useState('');
 
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeOpen, setTreeOpenState] = useState(() => prefs?.tree_open ?? true);
   const [treeWidth, setTreeWidth] = useState<number>(loadInitialTreeWidth);
   const [resizingTree, setResizingTree] = useState(false);
   const [viewerMaximized, setViewerMaximized] = useState(false);
@@ -94,9 +109,63 @@ export function useFileManagerController(
   const [batchDeleteModal, setBatchDeleteModal] = useState(false);
   const [batchDeleteRecursive, setBatchDeleteRecursive] = useState(false);
 
-  const [readMode, setReadMode] = useState<FileReadMode>('bytes');
-  const [bytesChunkLimit, setBytesChunkLimit] = useState<number>(BYTES_CHUNK_LIMIT_DEFAULT);
-  const [linesChunkLimit, setLinesChunkLimit] = useState<number>(LINES_CHUNK_LIMIT_DEFAULT);
+  const [readMode, setReadMode] = useState<FileReadMode>(() => prefs?.read_mode ?? 'bytes');
+  const [bytesChunkLimit, setBytesChunkLimit] = useState<number>(
+    () => prefs?.bytes_chunk_limit ?? BYTES_CHUNK_LIMIT_DEFAULT
+  );
+  const [linesChunkLimit, setLinesChunkLimit] = useState<number>(
+    () => prefs?.lines_chunk_limit ?? LINES_CHUNK_LIMIT_DEFAULT
+  );
+
+  useEffect(() => {
+    if (prefs?.tree_open !== undefined) setTreeOpenState(prefs.tree_open);
+  }, [prefs?.tree_open]);
+  useEffect(() => {
+    if (prefs?.sort_by !== undefined) setSortByState(prefs.sort_by);
+  }, [prefs?.sort_by]);
+  useEffect(() => {
+    if (prefs?.order !== undefined) setOrderState(prefs.order);
+  }, [prefs?.order]);
+  useEffect(() => {
+    if (prefs?.page_size !== undefined) setPageSizeState(prefs.page_size);
+  }, [prefs?.page_size]);
+  useEffect(() => {
+    if (prefs?.read_mode !== undefined) setReadMode(prefs.read_mode);
+  }, [prefs?.read_mode]);
+  useEffect(() => {
+    if (prefs?.bytes_chunk_limit !== undefined) setBytesChunkLimit(prefs.bytes_chunk_limit);
+  }, [prefs?.bytes_chunk_limit]);
+  useEffect(() => {
+    if (prefs?.lines_chunk_limit !== undefined) setLinesChunkLimit(prefs.lines_chunk_limit);
+  }, [prefs?.lines_chunk_limit]);
+
+  function setTreeOpen(next: boolean | ((prev: boolean) => boolean)) {
+    setTreeOpenState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      onUpdatePreferencesRef.current?.({ tree_open: resolved });
+      return resolved;
+    });
+  }
+
+  function setSortBy(next: 'name' | 'size' | 'mtime') {
+    setSortByState(next);
+    onUpdatePreferencesRef.current?.({ sort_by: next });
+  }
+
+  function setOrder(next: 'asc' | 'desc') {
+    setOrderState(next);
+    onUpdatePreferencesRef.current?.({ order: next });
+  }
+
+  function setPageSize(next: number) {
+    setPageSizeState(next);
+    onUpdatePreferencesRef.current?.({ page_size: next });
+  }
+
+  function setReadModePreference(next: FileReadMode) {
+    setReadMode(next);
+    onUpdatePreferencesRef.current?.({ read_mode: next });
+  }
   const [prevChunkAnchors, setPrevChunkAnchors] = useState<number[]>([]);
   const [activeFile, setActiveFile] = useState<FsReadResponse | null>(null);
   const [editorText, setEditorText] = useState('');
@@ -449,8 +518,9 @@ export function useFileManagerController(
   function toggleHeaderSort(field: 'name' | 'size' | 'mtime') {
     if (busy) return;
     const nextOrder: 'asc' | 'desc' = sortBy === field ? (order === 'asc' ? 'desc' : 'asc') : 'asc';
-    setSortBy(field);
-    setOrder(nextOrder);
+    setSortByState(field);
+    setOrderState(nextOrder);
+    onUpdatePreferencesRef.current?.({ sort_by: field, order: nextOrder });
     void loadDir(listing?.resolved_path || pathInput, 1, pageSize, field, nextOrder);
   }
 
@@ -804,6 +874,8 @@ export function useFileManagerController(
     const effectiveMode = resolveEffectiveReadMode(readMode, activeFile.is_binary);
     guardUnsavedChanges(() => {
       if (effectiveMode === 'lines') {
+        setLinesChunkLimit(nextLimit);
+        onUpdatePreferencesRef.current?.({ lines_chunk_limit: nextLimit });
         void readFileChunk(
           activeFile.resolved_path,
           { mode: 'lines', offset: 0, startLine: Math.max(1, activeFile.offset), limit: nextLimit },
@@ -811,6 +883,8 @@ export function useFileManagerController(
         );
         return;
       }
+      setBytesChunkLimit(nextLimit);
+      onUpdatePreferencesRef.current?.({ bytes_chunk_limit: nextLimit });
       void readFileChunk(
         activeFile.resolved_path,
         { mode: 'bytes', offset: Math.max(0, activeFile.offset), startLine: 1, limit: nextLimit },
@@ -1375,6 +1449,7 @@ export function useFileManagerController(
     setActiveFile,
     closeViewer,
     readMode,
+    setReadModePreference,
     bytesChunkLimit,
     linesChunkLimit,
     editing,

@@ -21,6 +21,7 @@ import (
 	"noone/internal/httprepeater"
 	"noone/internal/javagen"
 	"noone/internal/portscan"
+	"noone/internal/privilege"
 	"noone/internal/procnet"
 	"noone/internal/store"
 )
@@ -76,6 +77,7 @@ func (s *Server) Tools() []ToolSpec {
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
 	specs = append(specs, s.cmdExecTools()...)
+	specs = append(specs, s.privilegeTools()...)
 	specs = append(specs, s.pluginManageTools()...)
 	return specs
 }
@@ -307,7 +309,14 @@ type execCommandArgs struct {
 	Cwd       string `json:"cwd,omitempty" jsonschema:"Optional working directory path"`
 	Shell     string `json:"shell,omitempty" jsonschema:"Optional shell mode: auto (default), sh, bash, cmd, or powershell"`
 	Encoding  string `json:"encoding,omitempty" jsonschema:"Optional output character encoding: auto (default, auto-detects UTF-8/GBK/GB18030/Big5/Shift_JIS/EUC-KR/UTF-16/Windows-1252), utf-8, gbk, gb18030, big5, shift_jis, euc-kr, utf-16le, utf-16be, or windows-1252"`
+	Identity  string `json:"identity,omitempty" jsonschema:"Optional execution identity: original (default) or elevated"`
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Optional command timeout in milliseconds (default 10000, max 25000)"`
+}
+
+type elevateSiteArgs struct {
+	SiteID        string   `json:"site_id" jsonschema:"Target site ID (requires per-site priv:manage authorization)"`
+	AllowFileDrop bool     `json:"allow_file_drop,omitempty" jsonschema:"Allow privilege chains that create temporary files on the target"`
+	Chains        []string `json:"chains,omitempty" jsonschema:"Optional explicit privilege chain IDs to attempt in order"`
 }
 
 type listPluginsArgs struct {
@@ -1167,8 +1176,77 @@ func (s *Server) cmdExecTools() []ToolSpec {
 					Cwd:       args.Cwd,
 					Shell:     args.Shell,
 					Encoding:  args.Encoding,
+					Identity:  args.Identity,
 					TimeoutMS: args.TimeoutMS,
 				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+func (s *Server) privilegeTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"get_site_privilege_status",
+			"Query site privilege status, current identity, candidate chains, and elevated capability metadata (requires per-site priv:read authorization; projected to dotnet sites).",
+			"privilege",
+			app.ScopePrivRead,
+			[]string{"privilege.status", "mcp.get_site_privilege_status"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "get_site_privilege_status", args.SiteID, "", app.ScopePrivRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.GetSitePrivilege(ctx, actor, args.SiteID)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"elevate_site",
+			"Attempt privilege elevation on a dotnet site using eligible chains and return per-chain attempts (requires per-site priv:manage authorization).",
+			"privilege",
+			app.ScopePrivManage,
+			[]string{"privilege.elevate", "mcp.elevate_site"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args elevateSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "elevate_site", args.SiteID, "", app.ScopePrivManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ElevateSite(ctx, actor, args.SiteID, privilege.ElevateRequest{
+					AllowFileDrop: args.AllowFileDrop,
+					Chains:        args.Chains,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"unelevate_site",
+			"Release the active elevated capability on a dotnet site and clean target-side handles (requires per-site priv:manage authorization).",
+			"privilege",
+			app.ScopePrivManage,
+			[]string{"privilege.unelevate", "mcp.unelevate_site"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "unelevate_site", args.SiteID, "", app.ScopePrivManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.UnelevateSite(ctx, actor, args.SiteID)
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}

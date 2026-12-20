@@ -16,6 +16,8 @@ import { cn } from 'cn';
 
 import { classifyError } from '@/api';
 import { SITE_DRAG_MIME } from '@/components/SiteGroupTree';
+import { ContainerBadgeIcon, OsIcon } from '@/components/sites/OsIcon';
+import { RuntimeIcon } from '@/components/sites/RuntimeIcon';
 import { renderProxyBadge, renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -44,6 +46,8 @@ import {
 import { formatErrorMessage } from '@/lib/errors';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { resolveSiteOsDisplay } from '@/lib/siteOs';
+import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
 import { DEFAULT_GROUP_ID, type Site } from '@/types';
@@ -149,6 +153,7 @@ export const SitesTable: React.FC<Props> = ({
             </TableHead>
             <TableHead>{t('sites.col_site')}</TableHead>
             <TableHead>{t('sites.col_runtime')}</TableHead>
+            <TableHead>{t('sites.col_os')}</TableHead>
             <TableHead>{t('sites.col_transport')}</TableHead>
             <TableHead>{t('sites.col_status')}</TableHead>
             <TableHead align="end">{t('sites.col_activity')}</TableHead>
@@ -168,6 +173,8 @@ export const SitesTable: React.FC<Props> = ({
             const isRowBusy = busySiteId === st.id || deleting;
             const canPing = !st.archived_at && Boolean(st.endpoint) && st.credential_bound;
             const rtt = siteRttMs[st.id];
+            const runtimeInfo = resolveSiteRuntimeDisplay(st, getRuntimeMeta(st.runtime, t).label);
+            const osInfo = resolveSiteOsDisplay(st);
 
             const groupId = st.group_id || DEFAULT_GROUP_ID;
             const groupPath =
@@ -278,9 +285,73 @@ export const SitesTable: React.FC<Props> = ({
                   )}
                 </TableCell>
                 <TableCell>
-                  <span className="text-xs text-foreground" data-testid={`site-runtime-${st.id}`}>
-                    {getRuntimeMeta(st.runtime, t).fullLabel}
-                  </span>
+                  {runtimeInfo.tooltip ? (
+                    <TooltipLabel content={runtimeInfo.tooltip} touchBehavior="tap">
+                      <span
+                        tabIndex={0}
+                        className="inline-flex max-w-44 items-center gap-2 rounded-sm text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                        data-testid={`site-runtime-${st.id}`}
+                      >
+                        <RuntimeIcon runtime={runtimeInfo.runtime} />
+                        <span className="truncate">{runtimeInfo.label}</span>
+                      </span>
+                    </TooltipLabel>
+                  ) : (
+                    <span
+                      className="inline-flex max-w-44 items-center gap-2 text-xs text-foreground"
+                      data-testid={`site-runtime-${st.id}`}
+                    >
+                      <RuntimeIcon runtime={runtimeInfo.runtime} />
+                      <TruncatedTooltip className="max-w-36" content={runtimeInfo.label}>
+                        {runtimeInfo.label}
+                      </TruncatedTooltip>
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {osInfo.detected ? (
+                    <div className="flex flex-col gap-1">
+                      {osInfo.tooltip ? (
+                        <TooltipLabel content={osInfo.tooltip} touchBehavior="tap">
+                          <span
+                            tabIndex={0}
+                            className="inline-flex max-w-44 items-center gap-2 rounded-sm text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            data-testid={`site-os-${st.id}`}
+                          >
+                            <OsIcon family={osInfo.family} />
+                            <span className="truncate">{osInfo.label}</span>
+                          </span>
+                        </TooltipLabel>
+                      ) : (
+                        <span
+                          className="inline-flex max-w-44 items-center gap-2 text-xs text-foreground"
+                          data-testid={`site-os-${st.id}`}
+                        >
+                          <OsIcon family={osInfo.family} />
+                          <TruncatedTooltip className="max-w-36" content={osInfo.label}>
+                            {osInfo.label}
+                          </TruncatedTooltip>
+                        </span>
+                      )}
+                      {osInfo.isContainer && (
+                        <span
+                          className="inline-flex w-fit items-center gap-1 rounded-sm bg-sky-500/12 px-2 py-0 text-[10px] leading-4 font-medium text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
+                          data-testid={`site-container-${st.id}`}
+                          data-container-kind={osInfo.containerKind}
+                        >
+                          <ContainerBadgeIcon kind={osInfo.containerKind} />
+                          <span>{osInfo.containerLabel || t('diag.container_fallback')}</span>
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <span
+                      className="text-xs text-muted-foreground"
+                      data-testid={`site-os-${st.id}`}
+                    >
+                      {t('sites.os_pending')}
+                    </span>
+                  )}
                 </TableCell>
                 <TableCell>
                   <div className="flex flex-col gap-1">

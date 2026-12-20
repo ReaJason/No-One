@@ -59,6 +59,7 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
             <FieldLabel htmlFor="portscan-timeout">{t('portscan.timeout_ms')}</FieldLabel>
             <Input
               id="portscan-timeout"
+              size="sm"
               type="number"
               min={100}
               max={5000}
@@ -74,6 +75,7 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
             <FieldLabel htmlFor="portscan-conc">{t('portscan.concurrency')}</FieldLabel>
             <Input
               id="portscan-conc"
+              size="sm"
               type="number"
               min={1}
               max={128}

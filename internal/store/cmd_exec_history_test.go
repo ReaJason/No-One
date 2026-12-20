@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,10 @@ func TestCmdExecHistoryCRUDTrimAndCascadeDelete(t *testing.T) {
 	for i := range 4 {
 		code := i
 		dur := int64(10 + i)
+		var privilege json.RawMessage
+		if i == 2 {
+			privilege = json.RawMessage(`{"requested_identity":"elevated","effective_identity":"elevated","identity_label":"NT AUTHORITY\\SYSTEM","elevated":true}`)
+		}
 		_, err := st.AppendCmdExecHistory(ctx, CmdExecHistoryEntry{
 			ID:         fmt.Sprintf("cmdh-%d", i),
 			SiteID:     site.ID,
@@ -44,6 +49,7 @@ func TestCmdExecHistoryCRUDTrimAndCascadeDelete(t *testing.T) {
 			Stdout:     fmt.Sprintf("%d\n", i),
 			Backend:    "ProcessBuilder",
 			DurationMS: &dur,
+			Privilege:  privilege,
 		}, 3)
 		if err != nil {
 			t.Fatalf("AppendCmdExecHistory(%d): %v", i, err)
@@ -66,6 +72,23 @@ func TestCmdExecHistoryCRUDTrimAndCascadeDelete(t *testing.T) {
 		if entries[i].ExitCode == nil || *entries[i].ExitCode != i+1 {
 			t.Fatalf("entries[%d].ExitCode = %v, want %d", i, entries[i].ExitCode, i+1)
 		}
+	}
+	var persistedPrivilege map[string]any
+	if err := json.Unmarshal(entries[1].Privilege, &persistedPrivilege); err != nil {
+		t.Fatalf("Unmarshal persisted privilege: %v", err)
+	}
+	if persistedPrivilege["identity_label"] != `NT AUTHORITY\SYSTEM` {
+		t.Fatalf("persisted identity_label = %v", persistedPrivilege["identity_label"])
+	}
+
+	if _, err := st.AppendCmdExecHistory(ctx, CmdExecHistoryEntry{
+		ID:        "cmdh-invalid-json",
+		SiteID:    site.ID,
+		Cmd:       "whoami",
+		CwdBefore: "/tmp",
+		Privilege: json.RawMessage(`{invalid`),
+	}, 10); err == nil {
+		t.Fatalf("expected AppendCmdExecHistory to reject invalid privilege_json")
 	}
 
 	if _, err := st.AppendCmdExecHistory(ctx, CmdExecHistoryEntry{

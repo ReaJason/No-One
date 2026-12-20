@@ -10,7 +10,8 @@
 | HTTP 流量模板 | `TrafficProfile` 数据模型、载体与编码矩阵、门控规则、Fallback 与响应头语义、三态 Hash 生命周期与凭据边界 | [HTTP 流量模板](traffic-profile.md) |
 | 连接器与内置插件 | 5 语言单文件连接器与内置插件矩阵、Java 1.5 单类约束、`fs.manager`/`cmd.exec` 边界与 `build-assets.sh` | [连接器与内置插件](connectors-plugins.md) |
 | 脚本生成与 JavaGen CLI | 5 语言内置单文件生成、短生命周期 `javagen-cli.jar`、容器/组件/Packer 能力矩阵、完整性校验与生成事务 | [脚本生成与 JavaGen CLI](scriptgen-javagen.md) |
-| 本地存储与工作区状态 | `internal/sqlitedb` 唯一入口、SQLite Schema 9 统一存储与备份迁移、工作区文件锁与数据库导出 | [本地存储与工作区状态](storage-secrets.md) |
+| 权限运行时 | Windows .NET `priv.core` 内部插件、EFS/Print/AppX 三条 Windows 令牌返回链、AppX 运行时 RPC 元数据发现、Windows 主令牌子进程执行、候选链过滤、权限状态机、WebAPI/MCP/前端入口与内部插件隔离 | [权限运行时](privilege-runtime.md) |
+| 本地存储与工作区状态 | `internal/sqlitedb` 唯一入口、SQLite Schema 10 统一存储与备份迁移、工作区文件锁与数据库导出 | [本地存储与工作区状态](storage-secrets.md) |
 | WebAPI 与 MCP 服务端 | 标准库 WebAPI 路由与会话鉴权、回环 Streamable HTTP MCP 工具集、站点作用域授权与活动审计 | [WebAPI 与 MCP 服务端](webapi-mcp.md) |
 | 桌面运行时与前端应用 | `mygo` 原生桌面壳、`nogui`/无头模式、前端 `api.ts` 收口、错误分类与双语 i18n | [桌面运行时与前端应用](desktop-frontend.md) |
 | 打包分发与验证靶场 | 嵌入式产物构建、JavaGen 与离线 `jlink` JRE、macOS 与五平台发包、四语言 Docker 靶场与 E2E 闭环 | [打包分发与验证靶场](packaging-lab.md) |

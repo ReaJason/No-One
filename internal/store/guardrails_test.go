@@ -82,7 +82,7 @@ func TestSchemaMigrationCreatesReadableBackup(t *testing.T) {
 	if version, err := reopened.UserVersion(); err != nil || version != SchemaVersion {
 		t.Fatalf("schema version = %d err=%v", version, err)
 	}
-	backups, err := filepath.Glob(path + ".schema9.*.bak")
+	backups, err := filepath.Glob(path + ".schema10.*.bak")
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("migration backups = %v err=%v", backups, err)
 	}
@@ -318,7 +318,7 @@ func TestMigrationFailureRestoresOriginalDatabaseAndRetainsBackup(t *testing.T) 
 		t.Fatalf("Open error = %v, want simulated migration failure", err)
 	}
 
-	backups, err := filepath.Glob(path + ".schema9.*.bak")
+	backups, err := filepath.Glob(path + ".schema10.*.bak")
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected backup retained after failed migration, got %v err=%v", backups, err)
 	}
@@ -382,7 +382,7 @@ func TestMigrationFailureRestoresOriginalDatabaseAndRetainsBackup(t *testing.T) 
 	}
 
 	// Retained backup must remain readable in read-only mode.
-	retainedBackups, err := filepath.Glob(path + ".schema9.*.bak")
+	retainedBackups, err := filepath.Glob(path + ".schema10.*.bak")
 	if err != nil || len(retainedBackups) == 0 {
 		t.Fatalf("expected retained backup after recovery, got %v err=%v", retainedBackups, err)
 	}

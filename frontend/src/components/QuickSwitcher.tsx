@@ -169,7 +169,7 @@ export const QuickSwitcher: React.FC<Props> = ({
           <DialogTitle>{t('quick.title')}</DialogTitle>
         </DialogHeader>
 
-        <InputGroup>
+        <InputGroup size="sm">
           <InputGroupAddon align="inline-start">
             <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
           </InputGroupAddon>

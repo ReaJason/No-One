@@ -655,7 +655,7 @@ export const FileViewerPanel: React.FC<Props> = ({
           </div>
         ) : (
           <>
-            <InputGroup className="w-full shrink-0">
+            <InputGroup size="sm" className="w-full shrink-0">
               <InputGroupAddon align="inline-start">
                 <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
               </InputGroupAddon>

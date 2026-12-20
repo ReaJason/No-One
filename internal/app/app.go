@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ import (
 	"noone/internal/javaclass"
 	"noone/internal/javagen"
 	"noone/internal/portscan"
+	"noone/internal/privilege"
 	"noone/internal/procnet"
 	"noone/internal/scriptgen"
 	"noone/internal/store"
@@ -52,6 +54,8 @@ const (
 	ScopeFileWrite    = "file:write"
 	ScopeCmdExec      = "cmd:exec"
 	ScopePluginManage = "plugin:manage"
+	ScopePrivRead     = "priv:read"
+	ScopePrivManage   = "priv:manage"
 )
 
 func AllMCPPluginScopes() []string {
@@ -64,12 +68,14 @@ func AllMCPPluginScopes() []string {
 		ScopeFileWrite,
 		ScopeCmdExec,
 		ScopePluginManage,
+		ScopePrivRead,
+		ScopePrivManage,
 	}
 }
 
 func IsHighRiskMCPScope(scope string) bool {
 	switch scope {
-	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopePluginManage:
+	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopePluginManage, ScopePrivManage:
 		return true
 	default:
 		return false
@@ -151,6 +157,7 @@ type Service struct {
 	draftPSKSeq   uint64
 	transfers     *transferManager
 	onSiteChange  func(siteID string)
+	privileges    *privilege.Manager
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {
@@ -282,6 +289,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return procnet.PluginVer, nil
 	case httprepeater.PluginID:
 		return httprepeater.PluginVer, nil
+	case privilege.PluginID:
+		return privilege.PluginVer, nil
 	default:
 		return "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
 	}
@@ -516,6 +525,7 @@ func Open(opts Options) (*Service, error) {
 		sessions:       session.NewManager(),
 		draftPSKs:      make(map[string]draftPSKEntry),
 	}
+	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
@@ -561,6 +571,9 @@ func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*traffi
 }
 
 func (s *Service) Close() error {
+	if s.privileges != nil {
+		s.privileges.CleanupAll(context.Background())
+	}
 	if s.transfers != nil {
 		s.transfers.close()
 	}
@@ -823,6 +836,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if err != nil {
 		return nil, err
 	}
+	originalSite := *site
 	if actor.Type == "mcp" && site.ArchivedAt != nil {
 		s.logActivity(ctx, actor, "site.update", site.ID, "", "deny", "site_archived")
 		return nil, ErrSiteArchived
@@ -911,6 +925,9 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.TrafficProfileID = profile.ID
 		site.TrafficProfileHash = profile.Hash
 	}
+	if sitePrivilegeConfigChanged(originalSite, *site) {
+		s.cleanupSitePrivilege(ctx, site.ID, "site_config_changed")
+	}
 	if err := s.store.UpdateSiteConfig(ctx, *site); err != nil {
 		return nil, err
 	}
@@ -942,6 +959,7 @@ func (s *Service) DeleteSiteCredential(ctx context.Context, siteID string) error
 	if err != nil {
 		return err
 	}
+	s.cleanupSitePrivilege(ctx, site.ID, "site_credential_deleted")
 	if err := s.store.UpdateSitePSKHex(ctx, site.ID, ""); err != nil {
 		return err
 	}
@@ -950,13 +968,15 @@ func (s *Service) DeleteSiteCredential(ctx context.Context, siteID string) error
 }
 
 func (s *Service) SetSitePSKHex(ctx context.Context, siteID, pskHex string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
 		return err
 	}
 	psk, err := hex.DecodeString(strings.TrimSpace(pskHex))
 	if err != nil || len(psk) != 32 {
 		return fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
 	}
+	s.cleanupSitePrivilege(ctx, site.ID, "site_key_changed")
 	if err := s.store.UpdateSitePSKHex(ctx, siteID, hex.EncodeToString(psk)); err != nil {
 		return err
 	}
@@ -972,6 +992,7 @@ func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, 
 	if err != nil {
 		return nil, err
 	}
+	s.cleanupSitePrivilege(ctx, site.ID, "site_archived")
 	now := nowRFC3339()
 	if err := s.store.SetSiteArchivedAt(ctx, site.ID, &now); err != nil {
 		return nil, err
@@ -1005,6 +1026,7 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	if err != nil {
 		return err
 	}
+	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
 	if err := s.store.DeleteSite(ctx, site.ID); err != nil {
 		return err
 	}
@@ -1787,6 +1809,7 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 	if err != nil {
 		return nil, wrapScriptGenError(err)
 	}
+	s.cleanupSitePrivilege(ctx, site.ID, "site_key_rotated")
 	if err := s.store.UpdateSitePSKHex(ctx, site.ID, newPSKHex); err != nil {
 		return nil, err
 	}
@@ -3000,6 +3023,11 @@ func (s *Service) newRemotePluginClient(ctx context.Context, siteID string, time
 }
 
 func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, req cmdexec.ExecRequest) (*cmdexec.ExecResponse, error) {
+	identity, identityErr := privilege.NormalizeIdentity(strings.TrimSpace(req.Identity))
+	if identityErr != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, identityErr.Error())
+	}
+	req.Identity = identity
 	reqCwd := sanitizePath(req.Cwd)
 	reqScope := "admin:cmd_exec"
 	if actor.Type == "mcp" {
@@ -3009,6 +3037,7 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 	params := map[string]any{
 		"cmd_summary": summarizeText(req.Cmd, 200),
 		"shell":       strings.TrimSpace(req.Shell),
+		"identity":    req.Identity,
 		"timeout_ms":  req.TimeoutMS,
 	}
 	if enc := strings.TrimSpace(req.Encoding); enc != "" {
@@ -3091,6 +3120,26 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 	if req.Encoding == cmdexec.EncodingAuto && req.HintCharset == "" {
 		req.HintCharset = s.latestSiteCharset(reqCtx, site.ID)
 	}
+	cmdSession, cmdMeta, bindErr := s.privileges.BindCommandSession(reqCtx, site.ID, req.Identity, pc)
+	if bindErr != nil {
+		failedMeta := &privilege.CommandMeta{RequestedIdentity: req.Identity}
+		s.recordCmdExecHistory(site.ID, req, reqCwd, nil, failedMeta, bindErr)
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "allow", errorCodeOf(bindErr), &store.ActivityDetails{
+			Summary:    "Command execution privilege binding failed",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result: map[string]any{
+				"requested_identity": req.Identity,
+				"effective_identity": "",
+				"elevated":           false,
+				"error_code":         errorCodeOf(bindErr),
+				"error_message":      bindErr.Error(),
+			},
+			HighRisk: true,
+		})
+		return nil, bindErr
+	}
 	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, cmdexec.PluginID)
 	if err != nil {
 		if errors.Is(err, assets.ErrUnsupportedRuntime) {
@@ -3115,21 +3164,30 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 		})
 		return nil, err
 	}
-	cli := cmdexec.NewClient(pc, payload, entry)
+	cli := cmdexec.NewClient(cmdSession, payload, entry)
 	resp, err := cli.ExecContext(reqCtx, req)
 	if err != nil {
-		s.recordCmdExecHistory(site.ID, req, reqCwd, nil, err)
+		s.recordCmdExecHistory(site.ID, req, reqCwd, nil, cmdMeta, err)
 		s.logActivityWithDetails(ctx, actor, "cmd.exec", site.ID, reqCwd, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Command execution failed",
 			Params:     params,
 			TargetPath: reqCwd,
 			AuthScope:  authScope,
-			Result:     errorResultDetails(err),
-			HighRisk:   true,
+			Result: map[string]any{
+				"requested_identity": cmdMeta.RequestedIdentity,
+				"effective_identity": cmdMeta.EffectiveIdentity,
+				"elevated":           cmdMeta.Elevated,
+				"scope":              cmdMeta.Scope,
+				"executor_kind":      cmdMeta.ExecutorKind,
+				"error_code":         errorCodeOf(err),
+				"error_message":      err.Error(),
+			},
+			HighRisk: true,
 		})
 		return nil, err
 	}
-	s.recordCmdExecHistory(site.ID, req, reqCwd, resp, nil)
+	resp.Privilege = commandPrivilegeInfo(cmdMeta)
+	s.recordCmdExecHistory(site.ID, req, reqCwd, resp, cmdMeta, nil)
 	resCode := "ok"
 	if resp.TimedOut {
 		resCode = "exec_timeout"
@@ -3143,22 +3201,27 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 		TargetPath: resolvedCwd,
 		AuthScope:  authScope,
 		Result: map[string]any{
-			"exit_code":    resp.ExitCode,
-			"duration_ms":  resp.DurationMS,
-			"backend":      resp.Backend,
-			"encoding":     resp.Encoding,
-			"cwd":          resolvedCwd,
-			"timed_out":    resp.TimedOut,
-			"truncated":    resp.Truncated,
-			"stdout_bytes": len(resp.Stdout),
-			"stderr_bytes": len(resp.Stderr),
+			"exit_code":          resp.ExitCode,
+			"duration_ms":        resp.DurationMS,
+			"backend":            resp.Backend,
+			"encoding":           resp.Encoding,
+			"cwd":                resolvedCwd,
+			"timed_out":          resp.TimedOut,
+			"truncated":          resp.Truncated,
+			"stdout_bytes":       len(resp.Stdout),
+			"stderr_bytes":       len(resp.Stderr),
+			"requested_identity": cmdMeta.RequestedIdentity,
+			"effective_identity": cmdMeta.EffectiveIdentity,
+			"elevated":           cmdMeta.Elevated,
+			"scope":              cmdMeta.Scope,
+			"executor_kind":      cmdMeta.ExecutorKind,
 		},
 		HighRisk: true,
 	})
 	return resp, nil
 }
 
-func (s *Service) recordCmdExecHistory(siteID string, req cmdexec.ExecRequest, reqCwd string, resp *cmdexec.ExecResponse, execErr error) {
+func (s *Service) recordCmdExecHistory(siteID string, req cmdexec.ExecRequest, reqCwd string, resp *cmdexec.ExecResponse, meta *privilege.CommandMeta, execErr error) {
 	if siteID == "" || strings.TrimSpace(req.Cmd) == "" {
 		return
 	}
@@ -3174,6 +3237,7 @@ func (s *Service) recordCmdExecHistory(siteID string, req cmdexec.ExecRequest, r
 		CwdBefore: reqCwd,
 		Shell:     shell,
 		Encoding:  req.Encoding,
+		Privilege: commandPrivilegeJSON(meta),
 	}
 	if resp != nil {
 		exitCode := resp.ExitCode
@@ -3197,6 +3261,36 @@ func (s *Service) recordCmdExecHistory(siteID string, req cmdexec.ExecRequest, r
 	if _, err := s.store.AppendCmdExecHistory(context.Background(), entry, store.DefaultCmdExecHistoryLimit); err != nil {
 		log.Printf("recordCmdExecHistory: persist history for site %s: %v", siteID, err)
 	}
+}
+
+func commandPrivilegeInfo(meta *privilege.CommandMeta) *cmdexec.PrivilegeInfo {
+	if meta == nil {
+		return nil
+	}
+	return meta.AsResponse()
+}
+
+func commandPrivilegeJSON(meta *privilege.CommandMeta) json.RawMessage {
+	if meta == nil {
+		return nil
+	}
+	raw, err := json.Marshal(meta.AsResponse())
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func sitePrivilegeConfigChanged(before, after store.Site) bool {
+	return !strings.EqualFold(before.Runtime, after.Runtime) ||
+		before.Endpoint != after.Endpoint ||
+		before.ProxyURL != after.ProxyURL ||
+		before.TLSVerify != after.TLSVerify ||
+		before.CACertPEM != after.CACertPEM ||
+		!maps.Equal(before.CustomHeaders, after.CustomHeaders) ||
+		!maps.Equal(before.CustomQueryParams, after.CustomQueryParams) ||
+		before.TrafficProfileID != after.TrafficProfileID ||
+		before.TrafficProfileHash != after.TrafficProfileHash
 }
 
 func (s *Service) ListCmdExecHistory(ctx context.Context, siteID string, limit int) ([]store.CmdExecHistoryEntry, error) {
@@ -3684,17 +3778,32 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		})
 	}
 
-	plugins := resp.Plugins
-	if plugins == nil {
-		plugins = []session.CachedPluginInfo{}
+	hiddenCount := 0
+	var hiddenBytes int64
+	plugins := make([]session.CachedPluginInfo, 0, len(resp.Plugins))
+	for _, plugin := range resp.Plugins {
+		if privilege.IsInternalPluginID(plugin.PluginID) {
+			hiddenCount++
+			hiddenBytes += plugin.SizeBytes
+			continue
+		}
+		plugins = append(plugins, plugin)
+	}
+	cacheCount := resp.CacheCount
+	if hiddenCount > 0 {
+		cacheCount = max(0, cacheCount-hiddenCount)
+	}
+	cacheBytes := resp.CacheBytes
+	if hiddenBytes > 0 {
+		cacheBytes = max(0, cacheBytes-hiddenBytes)
 	}
 	s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", "ok")
 	out := &SitePluginsResponse{
 		Runtime:         resp.Runtime,
 		CacheMode:       resp.CacheMode,
-		CacheCount:      resp.CacheCount,
+		CacheCount:      cacheCount,
 		CacheCap:        resp.CacheCap,
-		CacheBytes:      resp.CacheBytes,
+		CacheBytes:      cacheBytes,
 		CacheMaxBytes:   resp.CacheMaxBytes,
 		MaxPayloadBytes: resp.MaxPayloadBytes,
 		Plugins:         plugins,
@@ -3705,6 +3814,13 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 }
 
 func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string, in LoadSitePluginInput) (*session.PluginLoadResponse, error) {
+	bid := strings.TrimSpace(in.BuiltinID)
+	pid := strings.TrimSpace(in.PluginID)
+	if privilege.IsInternalPluginID(bid) || privilege.IsInternalPluginID(pid) {
+		err := internalPrivilegePluginError()
+		s.logActivity(ctx, actor, "plugin.load", siteID, privilege.PluginID, "deny", err.Code)
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.load", siteID, "", "deny", errorCodeOf(err))
@@ -3716,7 +3832,7 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	var pluginID, pluginVer, entry, variantID string
 	var payload []byte
 
-	if bid := strings.TrimSpace(in.BuiltinID); bid != "" {
+	if bid != "" {
 		pluginID = bid
 		payload, entry, pluginVer, variantID, err = s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, bid)
 		if err != nil {
@@ -3729,7 +3845,7 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 			return nil, err
 		}
 	} else {
-		pluginID = strings.TrimSpace(in.PluginID)
+		pluginID = pid
 		pluginVer = strings.TrimSpace(in.PluginVer)
 		entry = strings.TrimSpace(in.Entry)
 		if pluginID == "" || pluginVer == "" {
@@ -3794,6 +3910,11 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	if pid == "" {
 		return nil, fmt.Errorf("%w: plugin_id is required (or '*' to unload all)", ErrInvalidInput)
 	}
+	if privilege.IsInternalPluginID(pid) {
+		err := internalPrivilegePluginError()
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", err.Code)
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -3850,6 +3971,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	pid := strings.TrimSpace(in.PluginID)
 	if pid == "" {
 		return nil, fmt.Errorf("%w: plugin_id is required", ErrInvalidInput)
+	}
+	if privilege.IsInternalPluginID(pid) {
+		err := internalPrivilegePluginError()
+		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", err.Code)
+		return nil, err
 	}
 	var payload []byte
 	if rawB64 := strings.TrimSpace(in.PayloadBase64); rawB64 != "" {
@@ -4315,8 +4441,8 @@ func (s *Service) CountActivityFiltered(ctx context.Context, f store.ActivityFil
 	return s.store.CountActivityFiltered(ctx, f)
 }
 
-func (s *Service) GetSiteSnapshotStats(ctx context.Context, siteID string) (int, string, error) {
-	return s.store.GetSiteSnapshotStats(ctx, siteID)
+func (s *Service) GetSiteSnapshotStat(ctx context.Context, siteID string) (store.SiteSnapshotStat, error) {
+	return s.store.GetSiteSnapshotStat(ctx, siteID)
 }
 
 func (s *Service) LogMCPDenied(ctx context.Context, clientID, reqID, action, siteID, path, code string) {
@@ -4437,6 +4563,12 @@ func errorCodeOf(err error) string {
 		return "error"
 	}
 	if pe, ok := errors.AsType[*session.PluginError](err); ok {
+		if code := strings.TrimSpace(pe.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if pe, ok := errors.AsType[*privilege.Error](err); ok {
 		if code := strings.TrimSpace(pe.Code); code != "" {
 			return code
 		}

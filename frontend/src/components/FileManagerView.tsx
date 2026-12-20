@@ -22,11 +22,13 @@ import { Button } from '@/components/ui/button';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
-import type { FileManagerSubView, Site } from '@/types';
+import type { FileManagerSubView, Site, SiteFilesPreferences } from '@/types';
 
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  preferences?: SiteFilesPreferences;
+  onUpdatePreferences?: (patch: SiteFilesPreferences) => void;
   initialPathTarget?: { path: string; nonce: number } | null;
   defaultPath?: string;
   lastPath?: string;
@@ -58,6 +60,8 @@ function packActions(
 export const FileManagerView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  preferences,
+  onUpdatePreferences,
   initialPathTarget = null,
   defaultPath,
   lastPath,
@@ -77,6 +81,8 @@ export const FileManagerView: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
+    preferences,
+    onUpdatePreferences,
     defaultPath,
     initialPath: lastPath,
     onPathChange,
@@ -474,7 +480,7 @@ export const FileManagerView: React.FC<Props> = ({
                   onToggleSelectEntry={c.toggleSelectEntry}
                   onToggleHeaderSort={c.toggleHeaderSort}
                   onOpenDir={(path) => c.navigateDirGuarded(path, 1)}
-                  onOpenFile={(path) => c.openFileGuarded(path, 'bytes', 0, 1)}
+                  onOpenFile={(path) => c.openFileGuarded(path, c.readMode, 0, 1)}
                   onSaveToWorkspace={c.handleSaveDownloadToWorkspace}
                   onBrowserDownload={c.handleBrowserDownload}
                   onRename={c.openRenameDialog}
@@ -509,9 +515,12 @@ export const FileManagerView: React.FC<Props> = ({
                   onDismissViewerError={() => c.setViewerError('')}
                   onToggleMaximize={() => c.setViewerMaximized((v) => !v)}
                   onClose={() => c.guardUnsavedChanges(c.closeViewer)}
-                  onSwitchReadMode={(mode) =>
-                    c.activeFile && c.openFileGuarded(c.activeFile.resolved_path, mode, 0, 1)
-                  }
+                  onSwitchReadMode={(mode) => {
+                    c.setReadModePreference(mode);
+                    if (c.activeFile) {
+                      c.openFileGuarded(c.activeFile.resolved_path, mode, 0, 1);
+                    }
+                  }}
                   onTailFile={c.handleTailFile}
                   onStartEdit={c.handleStartEdit}
                   onEditorTextChange={c.setEditorText}

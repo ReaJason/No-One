@@ -1,6 +1,6 @@
 # 连接器与内置插件
 
-NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个内置插件（`diag.sys_info`、`fs.manager`、`cmd.exec`、`net.port_scan`、`sys.proc_net`、`net.http_repeater`）适配五种目标运行时（Java、PHP、.NET、Node.js、Classic ASP），由构建脚本编译并嵌入 Go 二进制的 `internal/assets/dist/`。连接器协议、密钥和 NTLV 契约见 [NNEP/2.0 协议与传输](nnep-protocol.md)。
+NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个业务内置插件（`diag.sys_info`、`fs.manager`、`cmd.exec`、`net.port_scan`、`sys.proc_net`、`net.http_repeater`）适配五种目标运行时（Java、PHP、.NET、Node.js、Classic ASP）；`.NET` 运行时另包含内部权限插件 `priv.core` 与三条 Windows 令牌返回链。上述产物均由构建脚本编译并嵌入 Go 二进制的 `internal/assets/dist/`。连接器协议、密钥和 NTLV 契约见 [NNEP/2.0 协议与传输](nnep-protocol.md)。
 
 ## 职责与事实源
 
@@ -8,11 +8,12 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个�
 | --- | --- | --- |
 | 连接器源码 | 五语言轻量 NNEP/2.0 帧处理、NTLV、能力协商、声明式 API 与插件生命周期；默认仅提供 Unary HTTP | [`NoOneConnector.java`](../../connectors/java/NoOneConnector.java)、[`NoOneConnector.php`](../../connectors/php/NoOneConnector.php)、[`NoOneConnector.cs`](../../connectors/dotnet/NoOneConnector.cs)、[`NoOneConnector.ashx`](../../connectors/dotnet/NoOneConnector.ashx)、[`NoOneConnector.js`](../../connectors/node/NoOneConnector.js)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp) |
 | 按需流扩展 | Java、.NET 与 Node.js 的 EnvelopeMux 状态机和宿主流桥接；经 `transport_stage` 动态装载，卸载后释放全部流状态 | [`NoOneMuxEngine.java`](../../connectors/java/mux/NoOneMuxEngine.java)、[`node_mux_ext.js`](../../connectors/node/mux/node_mux_ext.js)、[`connectors/dotnet/mux`](../../connectors/dotnet/mux)、[`connectors/dotnet/bridge`](../../connectors/dotnet/bridge)、[`javagen-cli/bridge`](../../javagen-cli/src/main/java/com/noone/javagen/bridge) |
-| 内置插件源码 | `diag.sys_info`（5 语言固定最低版本跨平台基线）与 `fs.manager`（4 语言）、`cmd.exec`（4 语言）、`net.port_scan`（5 语言）、`sys.proc_net`（5 语言）、`net.http_repeater`（5 语言）的跨版本基线及按操作系统/语言版本特化实现（共 66 个产物变体） | [`plugins/diag_sys_info`](../../plugins/diag_sys_info)、[`plugins/fs_manager`](../../plugins/fs_manager)、[`plugins/cmd_exec`](../../plugins/cmd_exec)、[`plugins/port_scan`](../../plugins/port_scan)、[`plugins/proc_net`](../../plugins/proc_net)、[`plugins/http_repeater`](../../plugins/http_repeater) |
-| 嵌入式产物与变体选择层 | `//go:embed dist/* dist/plugins/* dist/mux/*` 只读缓存访问，提供连接器、基于 `TargetProfile`（操作系统族 + 运行时版本 + Core 标记）的确定性插件变体选择（`ResolvePluginArtifact` / `ResolveBaselinePluginArtifact`）、`StreamExtensionForTrack` 动态扩展查询与无状态源码裁剪 | [`assets.go`](../../internal/assets/assets.go)、[`variants.go`](../../internal/assets/variants.go)、[`prune.go`](../../internal/assets/prune.go) |
+| 内置插件源码 | `diag.sys_info`（5 语言固定最低版本跨平台基线）与 `fs.manager`（4 语言）、`cmd.exec`（4 语言）、`net.port_scan`（5 语言）、`sys.proc_net`（5 语言）、`net.http_repeater`（5 语言）的跨版本基线及按操作系统/语言版本特化实现（共 66 个业务产物变体） | [`plugins/diag_sys_info`](../../plugins/diag_sys_info)、[`plugins/fs_manager`](../../plugins/fs_manager)、[`plugins/cmd_exec`](../../plugins/cmd_exec)、[`plugins/port_scan`](../../plugins/port_scan)、[`plugins/proc_net`](../../plugins/proc_net)、[`plugins/http_repeater`](../../plugins/http_repeater) |
+| 内部权限插件与链源码 | 目标端四动作 `priv.core` 与固定 `NoOnePrivChain` ABI 的 EFS、Print、AppX 三条 Windows 令牌返回链；仅以 `.NET` 单文件 DLL 分发，不注册为业务插件 | [`plugins/priv_core`](../../plugins/priv_core)、[`plugins/priv_chains`](../../plugins/priv_chains)、[`PrivCorePlugin.cs`](../../plugins/priv_core/dotnet/PrivCorePlugin.cs)、[`EfsChain.cs`](../../plugins/priv_chains/windows/EfsChain.cs)、[`PrintChain.cs`](../../plugins/priv_chains/windows/PrintChain.cs)、[`AppxChain.cs`](../../plugins/priv_chains/windows/AppxChain.cs)、[`AppxCatalog.cs`](../../plugins/priv_chains/windows/common/AppxCatalog.cs)、[`AppxRpc.cs`](../../plugins/priv_chains/windows/common/AppxRpc.cs) |
+| 嵌入式产物与变体选择层 | `//go:embed dist/* dist/plugins/* dist/priv/* dist/mux/*` 只读缓存访问，提供连接器、基于 `TargetProfile`（操作系统族 + 运行时版本 + Core 标记）的确定性插件变体选择（`ResolvePluginArtifact` / `ResolveBaselinePluginArtifact`）、内部权限资产与链元数据查询、`StreamExtensionForTrack` 动态扩展查询与无状态源码裁剪；共登记 68 个变体（66 个业务变体 + `priv.core` 两个 Windows 变体） | [`assets.go`](../../internal/assets/assets.go)、[`variants.go`](../../internal/assets/variants.go)、[`privassets.go`](../../internal/assets/privassets.go)、[`prune.go`](../../internal/assets/prune.go) |
 | Java 类名随机化与字节码重写 | 与上游 Java `NameSampler` 同源词表采样（`SampledName`、`Sample`、`SampleClassName`）与 Java ClassFile（major `49`–`65`）常量池类名重写（`ReadClassName`、`RenameClass`、`RandomizeClassName`） | [`sampler.go`](../../internal/javaclass/sampler.go)、[`rename.go`](../../internal/javaclass/rename.go) |
 | 控制面插件客户端 | 封装目标端画像融合（握手 `EndpointCapabilities` 与最新 `diag.SysInfoSnapshot`）、`fs.manager` 分块读写/目录分页/路径边界校验、`cmd.exec` 命令超时控制、`net.port_scan` 高危端口目录及紧凑二进制编解码、`sys.proc_net` 进程/端口采集解析与 PID 关联、`net.http_repeater` 请求构建/认证/Multipart 序列化与响应解码 | [`app.go`](../../internal/app/app.go)、[`fsmanager.go`](../../internal/fsmanager/fsmanager.go)、[`cmdexec.go`](../../internal/cmdexec/cmdexec.go)、[`portscan.go`](../../internal/portscan/portscan.go)、[`catalog.go`](../../internal/portscan/catalog.go)、[`procnet.go`](../../internal/procnet/procnet.go)、[`parse.go`](../../internal/procnet/parse.go)、[`httprepeater.go`](../../internal/httprepeater/httprepeater.go) |
-| 产物构建与清单同步 | 编译 Java 1.5 基线与 JDK 8 / JDK 11 单类插件、编译 .NET 3.5 基线与 .NET 8 条件编译插件 `.dll`、同步全变体脚本文本、生成 `internal/assets/dist/sources.sha256` | [`build-assets.sh`](../../scripts/build-assets.sh) |
+| 产物构建与清单同步 | 编译 Java 1.5 基线与 JDK 8 / JDK 11 单类插件、编译 .NET 3.5 基线与 .NET 8 条件编译插件 `.dll`、编译 `priv.core` 两个 Windows 变体与三条 Windows 链并校验 128 KiB / 48 KiB 上限、同步全变体脚本文本、生成覆盖 `.py`/`.sh` 与 `dist/priv` 的 `internal/assets/dist/sources.sha256` | [`build-assets.sh`](../../scripts/build-assets.sh) |
 
 ## 主运行路径与状态流转
 
@@ -28,6 +29,8 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个�
 
 `diag.sys_info` 作为采集目标环境画像的前置探针，始终固定下发各语言最低版本跨平台通用基线（`java5-universal`、`net35-universal`、`php53-universal`、`node16-universal`、`asp-universal`），不依赖预先已知的系统或语言版本。对其余五个业务插件，控制面 `app.Service.resolveSiteTargetProfile` 按「活跃 NNEP/2.0 握手 `EndpointCapabilities` -> SQLite 持久化 `site.Capabilities` -> 最新 `diag.SysInfoSnapshot`（补齐 `.NET` `"Unix x.y"` 等泛化系统名）」融合出 `assets.TargetProfile`，再由 `assets.ResolvePluginArtifact` 按「特化变体优于通用基线 -> 精确系统匹配（`linux`/`windows`）优于操作系统族匹配（`unix`）优于跨平台通用 -> 更高语言主次版本优先」确定性选出最小最优产物；当目标站点未完成握手、系统信息未知或运行在旧版运行时（如 Java 5–7、.NET Framework 3.5/4.x、PHP 5.x/7.x、Node 16/18、旧版 JScript）时，自动回退至各语言 `*-universal` 基线变体。
 
+`priv.core` 不计入六个业务内置插件。`builtinPluginVariants` 共登记 68 个变体，由 66 个业务插件变体与 `priv.core` 的 `net35-universal`、`net8-windows` 两个 Windows 变体组成。`priv.core` 不进入 `ListSitePlugins` 的业务内置或缓存列表，通用加载、执行与具名卸载入口返回 `internal_plugin`，通配符卸载跳过其缓存；控制面经内部路径调用。当前阶段一未提供 `net8-linux` 变体、Linux 链或 helper 脚本。
+
 按需流扩展位于 `internal/assets/dist/mux/`，与业务插件缓存分离：
 
 | `host_track` | 动态产物 |
@@ -39,17 +42,21 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个�
 | `java_raw_ws` | `NoOneMuxEngine.class` |
 | `dotnet_aspnetcore` | `NoOneMuxEngine.dll` + `DotNetCoreStreamBridge.dll` |
 | `dotnet_ashx` | `NoOneMuxEngine.dll` |
+| `dotnet_webforms`、`dotnet_asmx` | 无；仅支持 Unary HTTP |
 | `nodejs_http` | `node_mux_ext.js` |
 | PHP、Classic ASP | 无；仅支持 Unary HTTP |
+
+`.NET` 生成入口通过连接器构造函数传入 `RuntimeFlags` 声明宿主能力：`aspnet-core` 为 `7`（Reactive、WebSocket、HTTPDuplex），`iis-ashx` 为 `4`（HTTPDuplex），`iis-aspx` 为 `8`（WebForms），`iis-asmx` 为 `16`（ASMX）；对应的握手 `host_track` 分别为 `dotnet_aspnetcore`、`dotnet_ashx`、`dotnet_webforms`、`dotnet_asmx`。`dotnet_webforms` 与 `dotnet_asmx` 在 `transport_stage` 中返回 `capability_unsupported`，不提供动态流扩展。
 
 ### 2. 产物构建与嵌入流程
 
 1. 修改 `connectors/` 或 `plugins/` 下的任意源码后，必须执行 `./scripts/build-assets.sh`（`just build-assets`）。
-2. 脚本使用 JDK 8 `javac -g:none -source 1.5 -target 1.5` 编译 Java 核心、`NoOneMuxEngine` 与 6 个 Java 1.5 基线插件，使用现代 JDK（11+）`javac -g:none --release 8` 与 `--release 11` 编译 13 个 JDK 8 / JDK 11 业务插件特化变体，并断言每个源文件仅产出单个无 `$` 内部类的顶层 `.class`；调用 JavaGen `exportStreamBridges` 导出 Servlet、Jakarta Servlet、WebFlux、Netty 四个独立桥接类；使用 .NET SDK 编译核心、流引擎、ASP.NET Core 桥接程序集、6 个 `net35` 基线插件与 9 个 `net8.0`（`-p:VariantOS=linux|unix|windows|universal` 条件编译裁剪）业务插件特化变体；同步全部 PHP（5.3 基线 + 8.0 OS 特化）、Node.js（16 基线 + 20 OS 特化）、Classic ASP（通用基线 + JScript 5.8 特化）、`.ashx` 与 Node 流扩展文本。
-3. 脚本对 `connectors/`、`plugins/` 全部源码和 `internal/assets/dist/mux/` 全部产物计算 SHA-256，写入 `internal/assets/dist/sources.sha256`。
+2. 脚本使用 JDK 8 `javac -g:none -source 1.5 -target 1.5` 编译 Java 核心、`NoOneMuxEngine` 与 6 个 Java 1.5 基线插件，使用现代 JDK（11+）`javac -g:none --release 8` 与 `--release 11` 编译 13 个 JDK 8 / JDK 11 业务插件特化变体，并断言每个源文件仅产出单个无 `$` 内部类的顶层 `.class`；调用 JavaGen `exportStreamBridges` 导出 Servlet、Jakarta Servlet、WebFlux、Netty 四个独立桥接类；使用 .NET SDK 编译核心、流引擎、ASP.NET Core 桥接程序集、6 个 `net35` 基线插件、9 个 `net8.0`（`-p:VariantOS=linux|unix|windows|universal` 条件编译裁剪）业务插件特化变体、`priv.core` 两个 Windows 变体与三条 Windows 链 DLL；同步全部 PHP（5.3 基线 + 8.0 OS 特化）、Node.js（16 基线 + 20 OS 特化）、Classic ASP（通用基线 + JScript 5.8 特化）、`.ashx` 与 Node 流扩展文本。
+3. 脚本对 `connectors/`、`plugins/` 全部源码（含 `.java`/`.cs`/`.csproj`/`.ashx`/`.php`/`.js`/`.asp`/`.py`/`.sh`）、`internal/assets/dist/mux/` 与 `internal/assets/dist/priv/` 全部产物计算 SHA-256，写入 `internal/assets/dist/sources.sha256`。
 4. 控制面通过 `internal/assets` 的 `embed.FS` 读取并缓存只读字节切片，运行期无需外部文件目录。
 5. 五语言连接器产物保留为控制面按需下发的事实源，生成脚本不再内嵌连接器核心。`bootstrap.PrepareConnectorBundle` 读取这些产物，Java 在每次下发时使用 `javaclass.SampleClassName` 与 `javaclass.RenameClass` 生成随机 FQCN 并重写 ClassFile；PHP 和 Classic ASP 在下发前裁剪流扩展及 HTTP Adapter。核心经过可选 Gzip 和完整 SHA-256 校验后由引导加载器装载，协议路径见 [NNEP/2.0 协议与传输](nnep-protocol.md)。
 6. 向站点下发内置 Java 插件时，通过 `internal/javaclass` 的 `RandomizeClassName`（调用 `SampleClassName` 采样随机 FQCN，后缀 `"Plugin"`）重写字节码类名。`StreamExtensionForTrack` 在每次手动升级前对 Mux 与 Bridge 使用 `"Engine"` / `"Bridge"` 后缀重新随机化，避免固定类名与重复定义。内置 Java 插件的随机化字节码按站点会话与 `(pluginID, variantID)` 缓存在控制面 `app.Service` 中，目标画像升级切换变体、卸载插件或切换密钥/端点后自动重新采样；流扩展由目标端独立加载器持有，不经业务插件 LRU 淘汰。
+7. `priv.core` 与三条 Windows 链由 `internal/assets/privassets.go` 读取并校验元数据与字节上限，不进入业务插件路由、MCP 通用插件工具或通配符卸载路径；其能力登记、MCP 专用工具和内部调用路径见 [权限运行时](privilege-runtime.md)。
 
 ### 3. 插件控制面客户端边界
 
@@ -62,6 +69,8 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个�
 - **`net.http_repeater`（`internal/httprepeater`）**：面向全部 5 种目标运行时的 HTTP/HTTPS 接口调试与重放插件。`internal/httprepeater` 要求内部调用方在 `SendRequest` 中显式提供 `Method`（白名单 `GET`/`POST`/`PUT`/`DELETE`/`PATCH`/`HEAD`/`OPTIONS`）、带 `http://` 或 `https://` 协议的 `URL`、`TimeoutMS`（范围 `[500, 25000]` ms）、`MaxBodyBytes`（范围 `[1024, 4 MiB]`）与 `InsecureTLS`（禁止缺省，缺项直接返回结构化校验错误）；面向用户的兼容默认值（默认 `GET`、无协议自动补 `http://`、默认超时与响应体上限、缺省 `insecure_tls=true`）收口于 WebAPI 边界（`handleHTTPRepeater` / `resolveHTTPRepeaterRequest`）。Go 控制面完成上述参数校验、URL 与 Query 参数拼装、Header CRLF 防护、Basic/Bearer/API Key 认证注入以及 JSON / `multipart/form-data`（含文件上传）/ `x-www-form-urlencoded` / Raw / XML 请求体序列化，并生成完整请求原文；经 NTLV 下发至目标端后，Java（单类直接实现 `X509TrustManager` 与 `HostnameVerifier`，基于 `Socket`/`SSLSocket` 精确发送 HTTP/1.1 报文并支持 `PATCH`、自定义 `Host` 与 JDK 8+ SNI）、.NET（`net35` `HttpWebRequest` 与 `net8` `SocketsHttpHandler` + `HttpClient`）、PHP（优先 `curl_exec` 并自动回退 `stream_socket_client`）、Node.js（内置 `http`/`https` + `zlib`，保留 `rawHeaders` 重复头）、Classic ASP（严格 ES3 `WinHttp.WinHttpRequest.5.1` / `MSXML2.ServerXMLHTTP`）各自发起请求并回传状态行、重复响应头、受 `mx` 上限保护的响应体（超 512 字节启用 `z="g"` Gzip 压缩）与耗时。请求头设置失败返回 `invalid_header`，非法状态码、畸形响应头、未截断响应的非法 Gzip 负载或 Chunked/定长正文异常 EOF 均返回 `decode_failed`，不静默降级为成功或部分正文。活动审计直接记录原始请求 URL 与摘要信息。
 
 ### 4. 新增内置插件规范
+
+本节针对六个业务内置插件；`priv.core` 属于内部插件，按 [权限运行时](privilege-runtime.md) 的专用注册、MCP 映射与隔离规则维护。
 
 每次新增内置插件时，必须在同一变更内完整闭环以下链路（其中全量插件集成测试矩阵覆盖由 [`plugin_matrix_guardrails_test.go`](../../internal/guardrails/plugin_matrix_guardrails_test.go) 的 `TestBuiltinPluginsCoveredByFullPluginIntegrationSuites` 强制校验，MCP 工具与能力表闭环由 [`mcpserver/guardrails_test.go`](../../internal/mcpserver/guardrails_test.go) 的 `TestBuiltinPluginsCoveredByMCPTools` 在 `just check` 中强制校验）：
 
@@ -78,14 +87,16 @@ NoOne 通过零外部依赖的单文件连接器（`NoOneConnector`）与六个�
 ## 约束与失败行为
 
 1. **Java 单类与分档字节码硬约束**：Java 连接器、`NoOneMuxEngine` 与全部 19 个 Java 插件产物必须编译为恰好 1 个顶层类，严禁内部类、匿名类、合成枚举跳转表类（`$1`）及 Lambda 表达式（`->`）。连接器、`NoOneMuxEngine`、`DiagSysInfoPlugin` 与其余 `java5-universal` 基线插件字节码主版本固定为 `49`（Java 1.5）且禁用 `java.nio.file.*`、`java.util.Base64`、`java.time.*`、`StandardCharsets`、`java.util.stream.*`；`java8-*` 特化插件字节码主版本固定为 `52`（原生使用 `java.nio.file.*`、`PosixFilePermissions`、`Process.waitFor(timeout, TimeUnit)`、`destroyForcibly`、`SNIHostName`）；`java11-*` 特化插件字节码主版本固定为 `55`（原生使用 `ProcessHandle.descendants()` 进程树终止与 `ProcessHandle.allProcesses()` 零子进程枚举）。上述约束由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestJavaSingleClassAndBytecodeVersions` 逐变体强制检验。
-2. **运行时兼容与特化边界**：Node.js 连接器与基线插件支持 Node.js 16+，`node20-*` 特化变体面向 Node.js 20+，所有 Node 产物仅允许 `require` 连接器沙箱允许的内置顶层核心模块白名单（`async_hooks`、`crypto`、`vm`、`os`、`v8`、`path`、`util`、`zlib`、`perf_hooks`、`url`、`querystring`、`fs`、`net`、`http`、`https`、`child_process`）；PHP 连接器、生成脚本与 `php53-universal` 基线兼容 PHP 5.3–8.x（禁用短数组与高版本专属语法），`php80-*` 特化变体面向 PHP 8.0+（使用数组参数 `proc_open` 免 Shell 注入与单平台裁剪）并全部经 `php -l` 校验；.NET 核心与 `net35-universal` 基线遵循 `net35` 与 C# 3.0，`net8-*` 特化变体面向 `net8.0`（使用 `RandomAccess`、`File.SetUnixFileMode`、`ProcessStartInfo.ArgumentList`、`Process.Kill(entireProcessTree: true)`、`Socket.ConnectAsync`、`Utf8JsonWriter` 及平台条件编译裁剪）；Classic ASP 全部产物（含 `jscript58-windows` 特化变体）严格遵循 IIS JScript ES3 语法。对应语法、体积缩减与依赖约束由 `internal/guardrails` 与 `internal/assets/variants_test.go` 静态检查。
-3. **源码与产物强一致**：`TestDistSourceParityAndZeroExternalNodeDeps`、`TestCompiledAndScriptAssetsMatchSourceManifest` 与 `TestGitignoreDoesNotIgnoreEmbeddedDist` 保证任何源码变更未同步重新构建时测试立即失败，且 `.gitignore` 不得使用裸 `dist/` 规则屏蔽 `internal/assets/dist/`。
+2. **运行时兼容与特化边界**：Node.js 连接器与基线插件支持 Node.js 16+，`node20-*` 特化变体面向 Node.js 20+，所有 Node 产物仅允许 `require` 连接器沙箱允许的内置顶层核心模块白名单（`async_hooks`、`crypto`、`vm`、`os`、`v8`、`path`、`util`、`zlib`、`perf_hooks`、`url`、`querystring`、`fs`、`net`、`http`、`https`、`child_process`）；PHP 连接器、生成脚本与 `php53-universal` 基线兼容 PHP 5.3–8.x（禁用短数组与高版本专属语法），`php80-*` 特化变体面向 PHP 8.0+（使用数组参数 `proc_open` 免 Shell 注入与单平台裁剪）并全部经 `php -l` 校验；.NET 核心、`net35-universal` 基线、`priv.core` 的 `net35-universal` 变体与三条 Windows 链遵循 `net35` 与 C# 3.0，`net8-*` 特化变体面向 `net8.0`（使用 `RandomAccess`、`File.SetUnixFileMode`、`ProcessStartInfo.ArgumentList`、`Process.Kill(entireProcessTree: true)`、`Socket.ConnectAsync`、`Utf8JsonWriter` 及平台条件编译裁剪）；Classic ASP 全部产物（含 `jscript58-windows` 特化变体）严格遵循 IIS JScript ES3 语法。对应语法、体积缩减与依赖约束由 `internal/guardrails` 与 `internal/assets/variants_test.go` 静态检查。
+3. **源码与产物强一致**：`TestDistSourceParityAndZeroExternalNodeDeps`、`TestCompiledAndScriptAssetsMatchSourceManifest`、`TestPrivChainsCoveredByBuild` 与 `TestGitignoreDoesNotIgnoreEmbeddedDist` 保证任何源码变更未同步重新构建时测试立即失败，`.py` 与 `.sh` 源码及 `dist/priv` 产物均进入 `sources.sha256`，且 `.gitignore` 不得使用裸 `dist/` 规则屏蔽 `internal/assets/dist/`。
 4. **JavaGen 同源联动**：修改 `connectors/java/NoOneConnector.java` 并重建 `internal/assets/dist/NoOneConnector.class` 后，需同步重建 `javagen-cli` 分发产物（`just build-javagen build/javagen`）以保持 `connector_sha256` 一致（见 [脚本生成与 JavaGen CLI](scriptgen-javagen.md)）。
 5. **路径白名单参数**：声明式文件 API 未提供 `allowed_roots` 或传入空字符串时继承连接器实例白名单；空数组显式取消本次调用的白名单限制。启用白名单时，规范化后的目标路径必须等于允许根目录或位于其路径分隔符边界内。
 6. **流与插件结束语义**：流式上传在 `OPEN` 阶段校验路径白名单、覆盖标志和父目录，零字节 `OPEN -> CLOSE` 与数据上传使用相同的提交约束。流式下载先消费窗口限制产生的残留分片，再读取下一文件块；空文件直接以 `StreamClose` 结束。插件流 `fin` 的非零 `exit_code` 映射为带 `FlagError` 的 `StreamReset`，零退出码正常关闭。插件缓存命中、插入、替换和淘汰统一维护最近使用顺序。
 7. **环境探测结构**：`sys.env_probe` 通过 `data` 返回运行时信息；内存、临时目录、磁盘与挂载字段按运行时能力提供（Java 与 .NET 均枚举全部就绪盘符/根挂载点）。`env` 和 `environment` 均为环境变量 Map。
-8. **轻量首包边界**：连接器事实源 Java 核心不超过 28,672 字节，.NET 核心不超过 36,864 字节，Node.js 核心不超过 32,768 字节。生成脚本与 JavaGen 扁平化适配器不得嵌入这些核心。Java 扁平化 `.class` 不超过 20,480 字节，Java JSP、.NET 与 Classic ASP 各不超过 24,576 字节，Node.js 不超过 14,336 字节，PHP 不超过 18,432 字节。所有源码和模板保持语义化命名，禁止单行压缩产物。Java 核心与 `NoOneMuxEngine` 保持 major 49；Servlet 与 Jakarta Servlet 桥接类保持 major 50，WebFlux 与 Netty 桥接类保持 major 52。所有动态 Java 扩展均为单类文件，Servlet 桥接类不得引用 WebFlux 或 Netty。默认生成脚本不得包含 `X-NNEP-Upgrade`、`X-NNEP-Duplex` 或 `application/grpc+nnep`。
+8. **轻量首包边界**：连接器事实源 Java 核心不超过 28,672 字节，.NET 核心不超过 36,864 字节，Node.js 核心不超过 32,768 字节。生成脚本与 JavaGen 扁平化适配器不得嵌入这些核心。Java 扁平化 `.class` 不超过 20,480 字节，Java JSP、四个 .NET 生成 profile（ASP.NET Core、IIS ASHX、ASPX、ASMX）与 Classic ASP 各不超过 24,576 字节，Node.js 不超过 14,336 字节，PHP 不超过 18,432 字节。所有源码和模板保持语义化命名，禁止单行压缩产物。Java 核心与 `NoOneMuxEngine` 保持 major 49；Servlet 与 Jakarta Servlet 桥接类保持 major 50，WebFlux 与 Netty 桥接类保持 major 52。所有动态 Java 扩展均为单类文件，Servlet 桥接类不得引用 WebFlux 或 Netty。默认生成脚本不得包含 `X-NNEP-Upgrade`、`X-NNEP-Duplex` 或 `application/grpc+nnep`。
 9. **ASHX 双工生命周期**：双工建连与上行请求先经宿主 `TrafficProfile` 解码，未 Stage 或认证失败的带内 `FlagDuplex` 请求按宿主拒绝路径处理；Stage 后由动态 Bridge 校验控制帧中的 Channel ID、NTLV `frames` 列表与内层帧。Unstage 关闭活动 Downlink 并卸载 Bridge，重复 Unstage 不重复调用宿主卸载钩子；Downlink 退出时使用自身固定的连接器引用关闭通道。
+10. **ASPX/ASMX 能力边界**：`iis-aspx` 与 `iis-asmx` 仅支持 Unary HTTP，握手报告 `host_track=dotnet_webforms` 或 `dotnet_asmx`；`transport_stage` 返回 `capability_unsupported`，显式传输升级返回 `stream_unsupported`。`iis-asmx` 还要求 SOAP 兼容流量模板，不兼容模板在生成前返回 `invalid_input`。
+11. **内部权限插件边界**：`priv.core` 单产物不超过 128 KiB，每条 Windows 链 DLL 不超过 48 KiB；通用插件入口对 `priv.core` 返回 `internal_plugin`，`UnloadPlugins("*")` 跳过 `priv.core`，避免业务插件通配符卸载销毁目标端活动提权能力。
 
 ## 验证命令
 
@@ -99,4 +110,7 @@ CGO_ENABLED=0 go test -v ./internal/guardrails/... ./internal/fsmanager/... ./in
 
 # 五语言协议与插件互通测试
 just test-interop
+
+# 权限运行时、资产与护栏测试
+CGO_ENABLED=0 go test -v ./internal/privilege/... ./internal/assets/... ./internal/guardrails/...
 ```

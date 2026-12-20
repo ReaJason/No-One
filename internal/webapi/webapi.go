@@ -24,6 +24,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/carrier"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
@@ -31,6 +32,7 @@ import (
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
 	"noone/internal/portscan"
+	"noone/internal/privilege"
 	"noone/internal/procnet"
 	"noone/internal/store"
 )
@@ -652,17 +654,97 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 
 type siteView struct {
 	store.Site
-	GroupName           string   `json:"group_name"`
-	Protocol            string   `json:"protocol"` // none | http | https | ws | wss
-	TLSMode             string   `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
-	ProxyDisplay        string   `json:"proxy_display,omitempty"`
-	Status              string   `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
-	LatestSnapshotAt    string   `json:"latest_snapshot_at,omitempty"`
-	LatestRunStatus     string   `json:"latest_run_status,omitempty"`
-	LatestRunError      string   `json:"latest_run_error,omitempty"`
-	SnapshotCount       int      `json:"snapshot_count"`
-	ActiveTransport     string   `json:"active_transport,omitempty"`
-	CandidateTransports []string `json:"candidate_transports"`
+	GroupName           string                 `json:"group_name"`
+	Protocol            string                 `json:"protocol"` // none | http | https | ws | wss
+	TLSMode             string                 `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
+	ProxyDisplay        string                 `json:"proxy_display,omitempty"`
+	Status              string                 `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
+	LatestSnapshotAt    string                 `json:"latest_snapshot_at,omitempty"`
+	LatestRunStatus     string                 `json:"latest_run_status,omitempty"`
+	LatestRunError      string                 `json:"latest_run_error,omitempty"`
+	SnapshotCount       int                    `json:"snapshot_count"`
+	HostOS              *store.SiteHostOS      `json:"host_os,omitempty"`
+	RuntimeInfo         *store.SiteRuntimeInfo `json:"runtime_info,omitempty"`
+	ActiveTransport     string                 `json:"active_transport,omitempty"`
+	CandidateTransports []string               `json:"candidate_transports"`
+}
+
+func normalizeCapabilityOSFamily(osName, pathSep string) string {
+	lower := strings.ToLower(strings.TrimSpace(osName))
+	switch {
+	case strings.Contains(lower, "darwin") || strings.Contains(lower, "mac") || strings.Contains(lower, "osx"):
+		return "darwin"
+	case strings.Contains(lower, "win"):
+		return "windows"
+	case strings.Contains(lower, "linux"):
+		return "linux"
+	case strings.Contains(lower, "bsd"):
+		return "bsd"
+	case strings.Contains(lower, "unix") || strings.Contains(lower, "sunos") || strings.Contains(lower, "solaris") || strings.Contains(lower, "aix"):
+		return "unix"
+	}
+	switch strings.TrimSpace(pathSep) {
+	case `\`:
+		return "windows"
+	case "/":
+		return "unix"
+	default:
+		return "unknown"
+	}
+}
+
+func hostOSFromCapabilities(caps *handshake.EndpointCapabilities) *store.SiteHostOS {
+	if caps == nil {
+		return nil
+	}
+	rawOS := strings.TrimSpace(caps.Runtime.OS)
+	if rawOS == "" || strings.EqualFold(rawOS, "unknown") {
+		return nil
+	}
+	return &store.SiteHostOS{
+		OSFamily: normalizeCapabilityOSFamily(rawOS, caps.Runtime.PathSep),
+		OSName:   rawOS,
+		Arch:     strings.TrimSpace(caps.Runtime.Arch),
+	}
+}
+
+func runtimeInfoFromCapabilities(caps *handshake.EndpointCapabilities) *store.SiteRuntimeInfo {
+	if caps == nil {
+		return nil
+	}
+	ver := strings.TrimSpace(caps.Runtime.Version)
+	if strings.EqualFold(ver, "unknown") {
+		ver = ""
+	}
+	container := strings.TrimSpace(caps.Runtime.Container)
+	if strings.EqualFold(container, "unknown") {
+		container = ""
+	}
+	if ver == "" && container == "" {
+		return nil
+	}
+	return &store.SiteRuntimeInfo{
+		Version:   ver,
+		Container: container,
+	}
+}
+
+func mergeRuntimeInfo(snap *store.SiteRuntimeInfo, caps *handshake.EndpointCapabilities) *store.SiteRuntimeInfo {
+	capRT := runtimeInfoFromCapabilities(caps)
+	if snap == nil {
+		return capRT
+	}
+	merged := *snap
+	if merged.Version == "" && capRT != nil {
+		merged.Version = capRT.Version
+	}
+	if merged.Container == "" && capRT != nil {
+		merged.Container = capRT.Container
+	}
+	if merged.Version == "" && merged.Container == "" && merged.SAPIOrHost == "" {
+		return nil
+	}
+	return &merged
 }
 
 func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteSnapshotStat, latestRun *store.CollectionRun) siteView {
@@ -673,12 +755,18 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 		profile := traffic.DefaultTrafficProfile()
 		st.TrafficProfile = &profile
 	}
+	hostOS := stat.HostOS
+	if hostOS == nil {
+		hostOS = hostOSFromCapabilities(st.Capabilities)
+	}
 	v := siteView{
 		Site:                st,
 		GroupName:           groupName,
 		ProxyDisplay:        st.ProxyURL,
 		SnapshotCount:       stat.Count,
 		LatestSnapshotAt:    stat.LatestAt,
+		HostOS:              hostOS,
+		RuntimeInfo:         mergeRuntimeInfo(stat.RuntimeInfo, st.Capabilities),
 		ActiveTransport:     s.app.ActiveTransportForSite(st.ID),
 		CandidateTransports: app.CandidateTransportsForSite(&st),
 	}
@@ -741,8 +829,8 @@ func (s *Server) enrichSite(ctx context.Context, st store.Site) siteView {
 		groupName = g.Name
 	}
 	var stat store.SiteSnapshotStat
-	if cnt, latest, err := s.app.GetSiteSnapshotStats(ctx, st.ID); err == nil {
-		stat = store.SiteSnapshotStat{Count: cnt, LatestAt: latest}
+	if loaded, err := s.app.GetSiteSnapshotStat(ctx, st.ID); err == nil {
+		stat = loaded
 	}
 	var latestRun *store.CollectionRun
 	if runs, err := s.app.ListRuns(ctx, st.ID, 1); err == nil && len(runs) > 0 {
@@ -1530,6 +1618,52 @@ func (s *Server) handleListCmdExecHistory(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
+func (s *Server) handleGetSitePrivilege(w http.ResponseWriter, r *http.Request) {
+	view, err := s.app.GetSitePrivilege(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleElevateSite(w http.ResponseWriter, r *http.Request) {
+	var in privilege.ElevateRequest
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ElevateSite(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUnelevateSite(w http.ResponseWriter, r *http.Request) {
+	view, err := s.app.UnelevateSite(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleUpdateSitePrivilegePreferences(w http.ResponseWriter, r *http.Request) {
+	var in privilege.PrivilegePreferencesUpdate
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	preferences, err := s.app.UpdateSitePrivilegePreferences(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preferences)
+}
+
 func (s *Server) handlePortScanCatalog(w http.ResponseWriter, r *http.Request) {
 	ports, presets, err := s.app.EffectiveRiskPortCatalog(r.Context())
 	if err != nil {
@@ -2093,6 +2227,32 @@ func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
 
 func writeErr(w http.ResponseWriter, err error) {
 	if err == nil {
+		return
+	}
+	if pe, ok := errors.AsType[*privilege.Error](err); ok {
+		status := http.StatusUnprocessableEntity
+		switch pe.Code {
+		case "invalid_input":
+			status = http.StatusBadRequest
+		case privilege.CodeElevationUnsupported, privilege.CodeInternalPlugin:
+			status = http.StatusForbidden
+		case privilege.CodeWorkerBusy, privilege.CodeElevationRequired, privilege.CodeCapabilityExpired,
+			privilege.CodeTokenStale, privilege.CodeAlreadyElevated, privilege.CodeCannotUnelevateExistingRoot:
+			status = http.StatusConflict
+		case privilege.CodeExecutorLost, privilege.CodeAllChainsFailed, "plugin_exec_failed":
+			status = http.StatusBadGateway
+		case privilege.CodeElevationTimeout, "timeout":
+			status = http.StatusGatewayTimeout
+		}
+		body := map[string]any{
+			"error_code":    pe.Code,
+			"error_message": pe.Message,
+			"retryable":     pe.Retryable,
+		}
+		if pe.Details != nil {
+			body["details"] = pe.Details
+		}
+		writeJSON(w, status, body)
 		return
 	}
 	if te, ok := errors.AsType[*carrier.TransportError](err); ok {

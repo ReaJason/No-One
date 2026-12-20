@@ -11,6 +11,7 @@ import {
   isNativeWebSocketSite,
   isRawWebSocketComponent,
   isRequestCarrierAllowed,
+  isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   isWebSocketEndpointUrl,
   parseTrafficProfileJSON,
@@ -154,4 +155,152 @@ test('ws traffic profile helpers enforce ws-only carriers, method, and match loc
     sanitized.request.match?.map((r) => r.location),
     ['header']
   );
+});
+
+const SOAP_REQUEST_TEMPLATE =
+  '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Execute xmlns="urn:test"><payload>{{payload}}</payload></Execute></soap:Body></soap:Envelope>';
+const SOAP_RESPONSE_TEMPLATE =
+  '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ExecuteResponse xmlns="urn:test"><payload>{{payload}}</payload></ExecuteResponse></soap:Body></soap:Envelope>';
+
+function soapProfile() {
+  const profile = createBlankTrafficProfile('SOAP Test');
+  profile.request.method = 'POST';
+  profile.request.content_type = 'text/xml; charset=utf-8';
+  profile.request.match = [
+    {
+      location: 'header',
+      name: 'SOAPAction',
+      op: 'exact',
+      value: '"urn:test:Execute"',
+    },
+  ];
+  profile.request.carrier = { type: 'template', template: SOAP_REQUEST_TEMPLATE };
+  profile.request.encoding = 'base64url';
+  profile.response.content_type = 'text/xml; charset=utf-8';
+  profile.response.carrier = { type: 'template', template: SOAP_RESPONSE_TEMPLATE };
+  profile.response.encoding = 'base64url';
+  return profile;
+}
+
+test('soap traffic profile compatibility covers SOAP envelopes, gates, and content types', () => {
+  const base = soapProfile();
+  assert.equal(isSoapTrafficProfileCompatible(base), true);
+
+  for (const contentType of [
+    'text/xml',
+    'application/xml; charset=utf-8',
+    'application/soap+xml',
+    'application/vnd.example+xml',
+  ]) {
+    const profile = soapProfile();
+    profile.request.content_type = contentType;
+    assert.equal(isSoapTrafficProfileCompatible(profile), true, contentType);
+  }
+
+  for (const location of ['header', 'query', 'cookie', 'path'] as const) {
+    const profile = soapProfile();
+    profile.request.match = [{ location, name: 'channel', op: 'exact', value: 'soap' }];
+    assert.equal(isSoapTrafficProfileCompatible(profile), true, location);
+  }
+
+  for (const namespace of [
+    'http://schemas.xmlsoap.org/soap/envelope/',
+    'http://www.w3.org/2003/05/soap-envelope',
+  ]) {
+    const profile = soapProfile();
+    profile.request.carrier.template = SOAP_REQUEST_TEMPLATE.replace(
+      'http://schemas.xmlsoap.org/soap/envelope/',
+      namespace
+    );
+    profile.response.carrier.template = SOAP_RESPONSE_TEMPLATE.replace(
+      'http://schemas.xmlsoap.org/soap/envelope/',
+      namespace
+    );
+    assert.equal(isSoapTrafficProfileCompatible(profile), true, namespace);
+  }
+
+  const placeholderProfile = soapProfile();
+  placeholderProfile.request.carrier.template =
+    '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Header><trace>{{timestamp}}</trace><id>{{uuid}}</id></soap:Header><soap:Body><payload>{{payload}}</payload></soap:Body></soap:Envelope>';
+  assert.equal(isSoapTrafficProfileCompatible(placeholderProfile), true);
+
+  const escapedProfile = soapProfile();
+  escapedProfile.request.carrier.template =
+    '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><note title="a &amp; b &#x1F600;">x &lt; y &gt; z &apos;q&apos; &quot;r&quot;</note>{{payload}}</soap:Body></soap:Envelope>';
+  assert.equal(isSoapTrafficProfileCompatible(escapedProfile), true);
+});
+
+test('soap traffic profile compatibility rejects non-SOAP structures and invalid XML', () => {
+  const cases: Array<[string, (profile: ReturnType<typeof soapProfile>) => void]> = [
+    [
+      'content_type gate only',
+      (p) =>
+        (p.request.match = [{ location: 'content_type', name: '', op: 'contains', value: 'xml' }]),
+    ],
+    ['missing gates', (p) => (p.request.match = [])],
+    ['non-POST method', (p) => (p.request.method = 'PUT')],
+    ['JSON content type', (p) => (p.request.content_type = 'application/json')],
+    ['ws protocol', (p) => (p.protocol = 'ws')],
+    ['raw request carrier', (p) => (p.request.carrier = { type: 'raw_body' })],
+    ['raw response carrier', (p) => (p.response.carrier = { type: 'raw_body' })],
+    [
+      'wrong root namespace',
+      (p) =>
+        (p.request.carrier.template =
+          '<Envelope xmlns="urn:not-soap"><Body>{{payload}}</Body></Envelope>'),
+    ],
+    [
+      'malformed XML',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>{{payload}}</soap:Body>'),
+    ],
+    [
+      'missing body',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Header>{{payload}}</soap:Header></soap:Envelope>'),
+    ],
+    [
+      'body nested in header',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Header><soap:Body>{{payload}}</soap:Body></soap:Header></soap:Envelope>'),
+    ],
+    ['top-level text', (p) => (p.request.carrier.template = `text${SOAP_REQUEST_TEMPLATE}`)],
+    [
+      'unknown text entity',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><x>&bogus;</x>{{payload}}</soap:Body></soap:Envelope>'),
+    ],
+    [
+      'raw ampersand in text',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><x>a & b</x>{{payload}}</soap:Body></soap:Envelope>'),
+    ],
+    [
+      'invalid numeric reference',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><x>&#x110000;</x>{{payload}}</soap:Body></soap:Envelope>'),
+    ],
+    [
+      'unknown attribute entity',
+      (p) =>
+        (p.request.carrier.template =
+          '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><x a="&bogus;">{{payload}}</x></soap:Body></soap:Envelope>'),
+    ],
+    [
+      'unclosed placeholder',
+      (p) => (p.request.carrier.template = `${SOAP_REQUEST_TEMPLATE}{{payload`),
+    ],
+  ];
+
+  for (const [name, mutate] of cases) {
+    const profile = soapProfile();
+    mutate(profile);
+    assert.equal(isSoapTrafficProfileCompatible(profile), false, name);
+  }
 });

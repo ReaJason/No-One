@@ -3,16 +3,14 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AppWindowIcon,
-  ArrowRight01Icon,
   Globe02Icon,
   McpServerIcon,
-  PencilEdit01Icon,
   PlusSignIcon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, formatErrorMessage } from '@/api';
+import { api, formatErrorHint } from '@/api';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { SitesView } from '@/components/SitesView';
 import { SitesOnboardingView } from '@/components/sites/SitesOnboardingView';
@@ -21,12 +19,11 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { dismissToast, pushProgressToast, pushToast, resolveToast } from '@/components/ui/toast';
 import { pushNotification } from '@/components/ui/notifications';
-import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { TruncatedTooltip } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
-import { computeHomeSiteMetrics, getHomeAttentionReasons } from '@/lib/homeMetrics';
-import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { computeHomeSiteMetrics } from '@/lib/homeMetrics';
 import {
   DEFAULT_GROUP_ID,
   type MCPStatus,
@@ -55,12 +52,6 @@ interface Props {
   onOpenMcpAccess: () => void;
 }
 
-const ATTENTION_REASON_LABEL_KEYS = {
-  offline: 'home.reason_offline',
-  drift: 'home.reason_drift',
-  rebind: 'home.reason_rebind',
-} as const;
-
 export const HomeView: React.FC<Props> = ({
   sites,
   groups,
@@ -79,24 +70,21 @@ export const HomeView: React.FC<Props> = ({
   onOpenProxyPresetsSettings,
   onOpenMcpAccess,
 }) => {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const fleetSectionRef = useRef<HTMLElement | null>(null);
 
   const [configModalOpen, setConfigModalOpen] = useState(false);
-  const [editingSite, setEditingSite] = useState<Site | null>(null);
   const [createDefaultRuntime, setCreateDefaultRuntime] = useState<RuntimeType | undefined>(
     undefined
   );
   const [fleetFilter, setFleetFilter] = useState<SitesStatusFilter>('all');
   const [filterSyncNonce, setFilterSyncNonce] = useState(0);
   const [checkingAll, setCheckingAll] = useState(false);
-  const [pingingIds, setPingingIds] = useState<Set<string>>(() => new Set());
 
   const showCheckingAllSpinner = useDelayedLoading(checkingAll);
 
   useEffect(() => {
     if (!autoOpenCreateSite) return;
-    setEditingSite(null);
     setCreateDefaultRuntime(undefined);
     setConfigModalOpen(true);
     onConsumeAutoOpenCreateSite?.();
@@ -121,14 +109,7 @@ export const HomeView: React.FC<Props> = ({
   );
 
   function openCreateModal(initialRuntime?: RuntimeType) {
-    setEditingSite(null);
     setCreateDefaultRuntime(initialRuntime);
-    setConfigModalOpen(true);
-  }
-
-  function openEditModal(site: Site) {
-    setEditingSite(site);
-    setCreateDefaultRuntime(undefined);
     setConfigModalOpen(true);
   }
 
@@ -136,31 +117,6 @@ export const HomeView: React.FC<Props> = ({
     setFleetFilter(filter);
     setFilterSyncNonce((n) => n + 1);
     fleetSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
-  async function handlePingSite(site: Site) {
-    if (!site.endpoint || site.archived_at || !site.credential_bound) return;
-    setPingingIds((prev) => new Set(prev).add(site.id));
-    try {
-      const res = await api.checkConnection(site.id);
-      pushToast(
-        t('sites.toast_reachable', {
-          name: site.name,
-          rtt: res.rtt_ms ?? 0,
-          runtime: res.runtime_reported,
-        }),
-        'success'
-      );
-      await onRefresh(site.id);
-    } catch {
-      await onRefresh(site.id);
-    } finally {
-      setPingingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(site.id);
-        return next;
-      });
-    }
   }
 
   async function handleCheckAll() {
@@ -172,7 +128,6 @@ export const HomeView: React.FC<Props> = ({
       return;
     }
     setCheckingAll(true);
-    setPingingIds(new Set(targets.map((target) => target.id)));
     const progressToastId = pushProgressToast(
       t('sites.toast_checking_progress', { count: targets.length })
     );
@@ -181,16 +136,8 @@ export const HomeView: React.FC<Props> = ({
       let reachable = 0;
       await Promise.allSettled(
         targets.map(async (site) => {
-          try {
-            await api.checkConnection(site.id);
-            reachable++;
-          } finally {
-            setPingingIds((prev) => {
-              const next = new Set(prev);
-              next.delete(site.id);
-              return next;
-            });
-          }
+          await api.checkConnection(site.id);
+          reachable++;
         })
       );
 
@@ -231,7 +178,6 @@ export const HomeView: React.FC<Props> = ({
       pushToast(formatErrorHint(err), 'error');
     } finally {
       setCheckingAll(false);
-      setPingingIds(new Set());
     }
   }
 
@@ -435,108 +381,6 @@ export const HomeView: React.FC<Props> = ({
             </button>
           </div>
 
-          {/* Attention Section (shown only when sites need action) */}
-          {metrics.attentionSites.length > 0 && (
-            <section
-              className="flex flex-col gap-3 rounded-2xl border border-status-warn/35 bg-card p-4"
-              data-testid="home-attention-section"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
-                  <HugeiconsIcon
-                    icon={Alert02Icon}
-                    strokeWidth={2}
-                    className="size-3.5 shrink-0 text-status-warn"
-                  />
-                  <ZhHeadingText>{t('home.section_attention')}</ZhHeadingText>
-                </h2>
-                <Button size="xs" variant="ghost" onClick={() => jumpToFleet('attention')}>
-                  {t('home.view_all_sites', { count: metrics.attentionSites.length })}
-                  <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
-                </Button>
-              </div>
-
-              <div className="flex flex-col divide-y divide-border/70">
-                {metrics.attentionSites.slice(0, 4).map((st) => {
-                  const reasons = getHomeAttentionReasons(st);
-                  const canPing = !st.archived_at && Boolean(st.endpoint) && st.credential_bound;
-                  const isPinging = pingingIds.has(st.id);
-                  return (
-                    <div
-                      key={st.id}
-                      className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-1 last:pb-0"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <TruncatedTooltip className="max-w-72 text-xs font-medium text-foreground">
-                            {st.name}
-                          </TruncatedTooltip>
-                          {reasons.map((r) => (
-                            <span
-                              key={r}
-                              className="shrink-0 whitespace-nowrap rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn"
-                            >
-                              {t(ATTENTION_REASON_LABEL_KEYS[r])}
-                            </span>
-                          ))}
-                        </div>
-                        <TruncatedTooltip className="font-mono text-[11px] text-muted-foreground">
-                          {st.endpoint || getRuntimeMeta(st.runtime, t).fullLabel}
-                        </TruncatedTooltip>
-                        {st.last_error &&
-                          (() => {
-                            const errInfo = classifyError(st.last_error, locale);
-                            return (
-                              <TooltipLabel
-                                content={formatErrorMessage(errInfo, locale)}
-                                touchBehavior="tap"
-                              >
-                                <span
-                                  tabIndex={0}
-                                  className="max-w-96 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                                >
-                                  {errInfo.title}
-                                </span>
-                              </TooltipLabel>
-                            );
-                          })()}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {canPing && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={isPinging}
-                            onClick={() => void handlePingSite(st)}
-                          >
-                            {isPinging ? (
-                              <Spinner data-icon="inline-start" />
-                            ) : (
-                              <HugeiconsIcon
-                                icon={Wifi01Icon}
-                                strokeWidth={2}
-                                data-icon="inline-start"
-                              />
-                            )}
-                            {t('sites.ping')}
-                          </Button>
-                        )}
-                        <Button size="xs" variant="ghost" onClick={() => openEditModal(st)}>
-                          <HugeiconsIcon
-                            icon={PencilEdit01Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('sites.settings')}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
           {/* Global Fleet Directory */}
           <section
             ref={fleetSectionRef}
@@ -575,7 +419,7 @@ export const HomeView: React.FC<Props> = ({
             setCreateDefaultRuntime(undefined);
           }
         }}
-        site={editingSite}
+        site={null}
         groups={groups}
         allSites={sites}
         defaultGroupId={DEFAULT_GROUP_ID}
@@ -593,9 +437,6 @@ export const HomeView: React.FC<Props> = ({
               onClick: () => void onEnterSite(created),
             });
           }
-        }}
-        onUpdated={async (updated) => {
-          await onRefresh(updated.id);
         }}
       />
     </div>

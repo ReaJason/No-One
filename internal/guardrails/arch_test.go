@@ -467,6 +467,7 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 		{"java", "jsp"},
 		{"dotnet", "aspnet-core"},
 		{"dotnet", "iis-ashx"},
+		{"dotnet", "iis-aspx"},
 		{"nodejs", "cjs"},
 	} {
 		result, err := generator.Build(builder.BuildRequest{
@@ -493,7 +494,7 @@ func TestBootstrapStubContainsNoConnectorCoreAndFitsBudget(t *testing.T) {
 		forbidden []string
 	}{
 		{"java", []string{"jsp"}, 24576, []string{"NN_CONNECTOR_B64", "NN_CONNECTOR_CLASS", "nnepEncodeMap", "pluginLoad"}},
-		{"dotnet", []string{"aspnet-core", "iis-ashx"}, 24576, []string{"ConnectorB64", "DecodeNTLV", "ReplayCache"}},
+		{"dotnet", []string{"aspnet-core", "iis-ashx", "iis-aspx"}, 24576, []string{"ConnectorB64", "DecodeNTLV", "ReplayCache"}},
 		{"nodejs", []string{"cjs", "esm"}, 14336, []string{"EmbeddedConnector", "encodeNTLV", "ReplayCache", "pluginLoad"}},
 		{"php", []string{"standalone", "prepend"}, 18432, []string{"class NoOneConnector", "nnepEncodeMap", "ReplayCache"}},
 		{"asp", []string{"standalone"}, 24576, []string{"NoOneConnector.prototype._dispatch", "nnepEncodeMap", "ReplayCache"}},
@@ -515,6 +516,37 @@ func TestBootstrapStubContainsNoConnectorCoreAndFitsBudget(t *testing.T) {
 			})
 		}
 	}
+	t.Run("dotnet/iis-asmx", func(t *testing.T) {
+		var soapProfile traffic.TrafficProfile
+		for _, profile := range traffic.BuiltinTrafficProfiles() {
+			if profile.ID == "nnep-soap-v1" {
+				soapProfile = profile
+				break
+			}
+		}
+		if soapProfile.ID == "" {
+			t.Fatal("nnep-soap-v1 not found")
+		}
+		result, err := generator.Build(builder.BuildRequest{
+			Runtime: "dotnet", Profile: "iis-asmx", PSKHex: strings.Repeat("01", 32), TrafficProfile: &soapProfile,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Content) > 24576 {
+			t.Errorf("ASMX bootstrap stub size = %d, limit = 24576", len(result.Content))
+		}
+		for _, symbol := range []string{"ConnectorB64", "DecodeNTLV", "ReplayCache"} {
+			if strings.Contains(result.Content, symbol) {
+				t.Errorf("ASMX bootstrap stub contains connector core symbol %q", symbol)
+			}
+		}
+		for _, feature := range []string{"X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep", "HostHook", "HandleDuplex"} {
+			if strings.Contains(result.Content, feature) {
+				t.Errorf("ASMX stub contains stream feature %q", feature)
+			}
+		}
+	})
 	for _, name := range []string{"NoOneAdapterBase", "NoOneWebFluxAdapterBase", "NoOneNettyAdapterBase"} {
 		for _, extension := range []string{".java", ".class"} {
 			path := filepath.Join(repoRoot(t), "javagen-cli")
@@ -802,7 +834,7 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 
 	exts := map[string]bool{
 		".java": true, ".cs": true, ".csproj": true, ".ashx": true,
-		".php": true, ".js": true, ".asp": true,
+		".php": true, ".js": true, ".asp": true, ".py": true, ".sh": true,
 	}
 	var current []string
 	for _, sub := range []string{"connectors", "plugins", filepath.Join("javagen-cli", "src", "main", "java", "com", "noone", "javagen", "bridge")} {
@@ -846,6 +878,22 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("walk dist/mux: %v", err)
 	}
+	if err := filepath.WalkDir(filepath.Join(root, "internal", "assets", "dist", "priv"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		current = append(current, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		t.Fatalf("walk dist/priv: %v", err)
+	}
 	sort.Strings(current)
 
 	if len(current) != len(recorded) {
@@ -866,6 +914,48 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 		if got != want {
 			t.Errorf("source %s changed since last asset build (got %s, manifest %s); run ./scripts/build-assets.sh", rel, got[:12], want[:12])
 		}
+	}
+}
+
+func TestPrivChainsCoveredByBuild(t *testing.T) {
+	manifestPath := filepath.Join(repoRoot(t), "internal", "assets", "dist", "sources.sha256")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", manifestPath, err)
+	}
+	recorded := make(map[string]bool)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			recorded[fields[1]] = true
+		}
+	}
+	chains := assets.ListWindowsPrivChains()
+	if len(chains) == 0 {
+		t.Fatal("no Windows privilege chains registered")
+	}
+	for _, descriptor := range chains {
+		t.Run(descriptor.ID, func(t *testing.T) {
+			artifact, err := assets.ResolveWindowsPrivChain(descriptor.ID)
+			if err != nil {
+				t.Fatalf("ResolveWindowsPrivChain: %v", err)
+			}
+			if len(artifact.Payload) == 0 || len(artifact.Payload) > descriptor.MaxBytes {
+				t.Fatalf("chain payload size = %d, limit = %d", len(artifact.Payload), descriptor.MaxBytes)
+			}
+			if artifact.SHA256Hex == "" {
+				t.Fatal("chain artifact is missing SHA-256")
+			}
+			embeddedPath := filepath.ToSlash(filepath.Join("internal", "assets", filepath.FromSlash(descriptor.DistPath)))
+			if !recorded[embeddedPath] {
+				t.Errorf("embedded chain %s missing from sources.sha256", descriptor.DistPath)
+			}
+			for _, sourcePath := range descriptor.SourcePaths {
+				if !recorded[sourcePath] {
+					t.Errorf("chain source %s missing from sources.sha256", sourcePath)
+				}
+			}
+		})
 	}
 }
 

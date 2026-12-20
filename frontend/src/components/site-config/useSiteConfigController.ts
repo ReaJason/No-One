@@ -5,12 +5,22 @@ import { useSiteFormState } from '@/components/site-config/hooks/useSiteFormStat
 import { useSiteScriptPreview } from '@/components/site-config/hooks/useSiteScriptPreview';
 import {
   DEFAULT_HTTP_TRAFFIC_PROFILE_ID,
+  DEFAULT_SOAP_TRAFFIC_PROFILE_ID,
   DEFAULT_WS_TRAFFIC_PROFILE_ID,
   effectiveTrafficProtocol,
   isRawWebSocketComponent,
+  isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
+  serializeTrafficProfile,
 } from '@/lib/trafficProfile';
 import type { RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
+
+interface AsmxTrafficRestoreSnapshot {
+  beforeRawJSON: string;
+  beforeSelectedTrafficProfileID: string;
+  appliedRawJSON: string;
+  appliedSelectedTrafficProfileID: string;
+}
 
 export interface SiteConfigModalProps {
   open: boolean;
@@ -98,6 +108,10 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     setValidTrafficProfile,
     setSelectedTrafficProfileID,
     setShowTrafficProfile,
+    applyAutomaticTrafficSnapshot,
+    applyAutomaticTrafficProfile,
+    parsedTrafficProfile,
+    trafficProfiles,
     syncTrafficGatePatch,
     handleSubmit: submitForm,
   } = form;
@@ -154,6 +168,65 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     form.parsedTrafficProfile,
     setValidTrafficProfile,
     setSelectedTrafficProfileID,
+  ]);
+
+  const isAsmxCreate =
+    open && !form.isEdit && form.runtime === 'dotnet' && preview.scriptProfile === 'iis-asmx';
+  const asmxTrafficHandledRef = useRef(false);
+  const asmxTrafficRestoreRef = useRef<AsmxTrafficRestoreSnapshot | null>(null);
+  useEffect(() => {
+    if (!open || form.isEdit) {
+      asmxTrafficHandledRef.current = false;
+      asmxTrafficRestoreRef.current = null;
+      return;
+    }
+
+    if (!isAsmxCreate) {
+      const snapshot = asmxTrafficRestoreRef.current;
+      asmxTrafficHandledRef.current = false;
+      asmxTrafficRestoreRef.current = null;
+      if (!snapshot) return;
+      if (
+        form.trafficProfileJSON !== snapshot.appliedRawJSON ||
+        form.selectedTrafficProfileID !== snapshot.appliedSelectedTrafficProfileID
+      ) {
+        return;
+      }
+      applyAutomaticTrafficSnapshot(
+        snapshot.beforeRawJSON,
+        snapshot.beforeSelectedTrafficProfileID
+      );
+      return;
+    }
+
+    if (asmxTrafficHandledRef.current || trafficProfiles.length === 0) return;
+    if (parsedTrafficProfile && isSoapTrafficProfileCompatible(parsedTrafficProfile)) {
+      asmxTrafficHandledRef.current = true;
+      return;
+    }
+    const replacement =
+      trafficProfiles.find((item) => item.id === DEFAULT_SOAP_TRAFFIC_PROFILE_ID) ||
+      trafficProfiles.find((item) => isSoapTrafficProfileCompatible(item));
+    if (!replacement) return;
+
+    asmxTrafficHandledRef.current = true;
+    asmxTrafficRestoreRef.current = {
+      beforeRawJSON: form.trafficProfileJSON,
+      beforeSelectedTrafficProfileID: form.selectedTrafficProfileID,
+      appliedRawJSON: serializeTrafficProfile(replacement),
+      appliedSelectedTrafficProfileID: replacement.id,
+    };
+    applyAutomaticTrafficProfile(replacement);
+  }, [
+    open,
+    form.isEdit,
+    form.trafficProfileJSON,
+    form.selectedTrafficProfileID,
+    isAsmxCreate,
+    trafficProfiles,
+    parsedTrafficProfile,
+    applyAutomaticTrafficSnapshot,
+    applyAutomaticTrafficProfile,
   ]);
 
   const handleSelectTrafficProfile = useCallback(

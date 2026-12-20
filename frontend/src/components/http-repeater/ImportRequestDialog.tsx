@@ -159,11 +159,12 @@ export const ImportRequestDialog: React.FC<ImportRequestDialogProps> = ({
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             {t('common.cancel')}
           </Button>
           <Button
             type="button"
+            size="sm"
             onClick={handleImport}
             disabled={!rawInput.trim()}
             data-testid="http-repeater-import-confirm-btn"

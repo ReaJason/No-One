@@ -252,7 +252,7 @@ func TestGenerateScriptSupportsRuntimeSwitching(t *testing.T) {
 		{runtime: "java", filename: "noone.jsp", marker: "NN_PSK_HEX"},
 		{runtime: "php", filename: "noone.php", marker: "<?php"},
 		{runtime: "nodejs", filename: "noone-middleware.js", marker: "NOONE_PSK_HEX"},
-		{runtime: "dotnet", filename: "NoOneMiddleware.cs", marker: "UseNoOneManagement"},
+		{runtime: "dotnet", filename: "noone.aspx", marker: "Page_Load"},
 	}
 
 	for _, tc := range cases {

@@ -26,19 +26,31 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, formatErrorHint } from '@/api';
+import { api, ApiError, formatErrorHint } from '@/api';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { TerminalWireframe } from '@/components/empty/EmptyWireframes';
+import { PrivilegeBar } from '@/components/PrivilegeBar';
+import { TerminalIdentitySelector } from '@/components/TerminalIdentitySelector';
 import {
   formatBackendLabel,
   formatEncodingLabel,
+  formatTerminalPromptContext,
   formatTranscriptExport,
   isCursorOnFirstLine,
   isCursorOnLastLine,
+  resolveCommandIdentity,
+  resolveHistoryPromptUsername,
   stepHistoryDown,
   stepHistoryUp,
 } from '@/components/terminal/terminalHelpers';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   InputGroup,
   InputGroupAddon,
@@ -62,19 +74,23 @@ import {
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
-import { TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import { TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useSitePrivilege } from '@/hooks/useSitePrivilege';
 import { useOnTabActiveChange, useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
 import type {
+  CommandIdentity,
+  CommandPrivilege,
   CmdExecEncoding,
   CmdExecHistoryEntry,
   CmdExecResponse,
   RuntimeType,
   Site,
+  SiteTerminalPreferences,
 } from '@/types';
 
 export type TerminalShell = 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
@@ -88,6 +104,8 @@ export interface TerminalTranscriptEntry {
   timestamp: string;
   response?: CmdExecResponse;
   error?: string;
+  errorCode?: string;
+  privilege?: CommandPrivilege;
   aborted?: boolean;
 }
 
@@ -95,6 +113,7 @@ interface ActiveExecutionState {
   id: number;
   cmd: string;
   cwdBefore: string;
+  promptUser: string;
   startedAt: number;
   timeoutMs: number;
   shell: TerminalShell;
@@ -112,6 +131,12 @@ function formatHistoryTimestamp(iso: string): string {
   const mm = String(parsed.getMonth() + 1).padStart(2, '0');
   const dd = String(parsed.getDate()).padStart(2, '0');
   return `${mm}/${dd} ${parsed.toLocaleTimeString()}`;
+}
+
+function extractErrorCode(message?: string): string | undefined {
+  if (!message) return undefined;
+  const match = message.match(/^([a-z][a-z0-9_]*):\s/);
+  return match?.[1];
 }
 
 function mapHistoryEntries(
@@ -146,8 +171,12 @@ function mapHistoryEntries(
       cwdAfter,
       timestamp: formatHistoryTimestamp(item.created_at),
     };
+    if (item.privilege) {
+      base.privilege = item.privilege;
+    }
     if (item.error_message) {
       base.error = item.error_message;
+      base.errorCode = extractErrorCode(item.error_message);
     } else {
       base.response = {
         exit_code: item.exit_code ?? 0,
@@ -200,8 +229,11 @@ export function createInitialTerminalSession(defaultCwd = ''): TerminalSessionSt
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  preferences?: SiteTerminalPreferences;
+  onUpdatePreferences?: (patch: SiteTerminalPreferences) => void;
   defaultCwd?: string;
   osFamily?: string;
+  username?: string;
   onOpenPathInFiles?: (path: string) => void;
   session?: TerminalSessionState;
   onSessionChange?: (next: TerminalSessionState) => void;
@@ -222,6 +254,16 @@ function buildEmptyActions(
 }
 
 const ORPHAN_UP_DEDUPE_MS = 120;
+const PRIVILEGE_RECOVERY_CODES = new Set([
+  'capability_expired',
+  'token_stale',
+  'executor_lost',
+  'elevation_required',
+]);
+
+function isPrivilegeRecoveryCode(code?: string): boolean {
+  return Boolean(code && PRIVILEGE_RECOVERY_CODES.has(code));
+}
 
 interface CommandPreset {
   label?: string;
@@ -282,8 +324,11 @@ const SHELL_DISPLAY: Record<TerminalShell, string> = {
 export const TerminalView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  preferences,
+  onUpdatePreferences,
   defaultCwd = '',
   osFamily = '',
+  username = '',
   onOpenPathInFiles,
   session,
   onSessionChange,
@@ -294,18 +339,27 @@ export const TerminalView: React.FC<Props> = ({
 }) => {
   const isActiveRef = useTabActiveRef('terminal');
   const { t } = useI18n();
-  const [cwd, setCwd] = useState(() => session?.cwd || defaultCwd);
+  const privilegeEnabled = !offlineCachedMode && !site.archived_at && site.runtime === 'dotnet';
+  const privilegeController = useSitePrivilege(site.id, privilegeEnabled);
+  const [cwd, setCwd] = useState(() => session?.cwd || preferences?.cwd || defaultCwd);
   const [editingCwd, setEditingCwd] = useState(false);
   const [cwdDraft, setCwdDraft] = useState('');
   const [cmdInput, setCmdInput] = useState('');
   const [outputFilter, setOutputFilter] = useState('');
-  const [shell, setShell] = useState<TerminalShell>(() => session?.shell || 'auto');
-  const [encoding, setEncoding] = useState<TerminalEncoding>(() => session?.encoding || 'auto');
-  const [timeoutMs, setTimeoutMs] = useState(() => session?.timeoutMs || 10000);
-  const [wrapLines, setWrapLines] = useState(false);
+  const [shell, setShell] = useState<TerminalShell>(
+    () => preferences?.shell ?? session?.shell ?? 'auto'
+  );
+  const [encoding, setEncoding] = useState<TerminalEncoding>(
+    () => preferences?.encoding ?? session?.encoding ?? 'auto'
+  );
+  const [timeoutMs, setTimeoutMs] = useState(
+    () => preferences?.timeout_ms ?? session?.timeoutMs ?? 10000
+  );
+  const [wrapLines, setWrapLines] = useState(() => preferences?.wrap_lines ?? false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [running, setRunning] = useState(false);
+  const [privilegeRetryEntryId, setPrivilegeRetryEntryId] = useState<number | null>(null);
   const [activeExecution, setActiveExecution] = useState<ActiveExecutionState | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const showRunSpinner = useDelayedLoading(running);
@@ -330,6 +384,10 @@ export const TerminalView: React.FC<Props> = ({
   const execAbortRef = useRef<AbortController | null>(null);
   const draftBeforeHistoryRef = useRef('');
   const prevSiteIdRef = useRef(site.id);
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const onUpdatePreferencesRef = useRef(onUpdatePreferences);
+  onUpdatePreferencesRef.current = onUpdatePreferences;
   const onSessionChangeRef = useRef(onSessionChange);
   onSessionChangeRef.current = onSessionChange;
   const runningRef = useRef(false);
@@ -342,10 +400,16 @@ export const TerminalView: React.FC<Props> = ({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
   const lastClearNonceRef = useRef(0);
+  const identity = resolveCommandIdentity(
+    privilegeEnabled,
+    privilegeController.view,
+    privilegeController.preferences
+  );
 
   useEffect(() => {
     if (prevSiteIdRef.current === site.id) return;
     prevSiteIdRef.current = site.id;
+    const nextPrefs = preferencesRef.current;
     setEntries([]);
     setClearAnchorIndex(0);
     setClearNonce(0);
@@ -354,15 +418,47 @@ export const TerminalView: React.FC<Props> = ({
     setHistoryIdx(-1);
     draftBeforeHistoryRef.current = '';
     setCmdInput('');
-    setCwd(defaultCwd);
+    setCwd(nextPrefs?.cwd || defaultCwd);
     setEditingCwd(false);
-    setShell('auto');
-    setEncoding('auto');
-    setTimeoutMs(10000);
+    setShell(nextPrefs?.shell ?? 'auto');
+    setEncoding(nextPrefs?.encoding ?? 'auto');
+    setTimeoutMs(nextPrefs?.timeout_ms ?? 10000);
+    setWrapLines(nextPrefs?.wrap_lines ?? false);
     setActiveExecution(null);
     setElapsedMs(0);
+    setPrivilegeRetryEntryId(null);
     entryIdRef.current = 1;
   }, [site.id, defaultCwd]);
+
+  useEffect(() => {
+    if (preferences?.shell !== undefined) {
+      setShell(preferences.shell);
+    }
+  }, [preferences?.shell]);
+
+  useEffect(() => {
+    if (preferences?.encoding !== undefined) {
+      setEncoding(preferences.encoding);
+    }
+  }, [preferences?.encoding]);
+
+  useEffect(() => {
+    if (preferences?.timeout_ms !== undefined) {
+      setTimeoutMs(preferences.timeout_ms);
+    }
+  }, [preferences?.timeout_ms]);
+
+  useEffect(() => {
+    if (preferences?.wrap_lines !== undefined) {
+      setWrapLines(preferences.wrap_lines);
+    }
+  }, [preferences?.wrap_lines]);
+
+  useEffect(() => {
+    if (preferences?.cwd !== undefined) {
+      setCwd(preferences.cwd || defaultCwd);
+    }
+  }, [preferences?.cwd, defaultCwd]);
 
   useEffect(() => {
     if ((site.archived_at && !offlineCachedMode) || site.runtime === 'asp') {
@@ -397,7 +493,7 @@ export const TerminalView: React.FC<Props> = ({
           }
           return merged.slice(-100);
         });
-        if (mapped.lastCwd) {
+        if (mapped.lastCwd && preferencesRef.current?.cwd === undefined) {
           setCwd((prev) => (!prev || prev === defaultCwd ? mapped.lastCwd : prev));
         }
         setLoadedSiteId(site.id);
@@ -587,6 +683,10 @@ export const TerminalView: React.FC<Props> = ({
         entry.error || '',
         entry.response?.stdout || '',
         entry.response?.stderr || '',
+        entry.errorCode || '',
+        entry.privilege?.requested_identity || '',
+        entry.privilege?.effective_identity || '',
+        entry.privilege?.scope || '',
       ]
         .join('\n')
         .toLowerCase();
@@ -803,18 +903,21 @@ export const TerminalView: React.FC<Props> = ({
     setEditingCwd(false);
     if (!trimmed) {
       setCwd(defaultCwd);
+      onUpdatePreferencesRef.current?.({ cwd: '' });
       return;
     }
     if (trimmed !== cwd) {
       setCwd(trimmed);
+      onUpdatePreferencesRef.current?.({ cwd: trimmed });
       pushToast(t('term.toast_updated_cwd', { cwd: trimmed }), 'success');
     }
   }
 
-  async function runCommand(rawCmd?: string) {
+  async function runCommand(rawCmd?: string, identityOverride?: CommandIdentity) {
     if (offlineCachedMode) return;
     const cmd = (rawCmd !== undefined ? rawCmd : cmdInput).trim();
     if (!cmd || runningRef.current) return;
+    const requestIdentity = identityOverride ?? identity;
 
     if (cmd === 'clear' || cmd === 'cls') {
       setCmdInput('');
@@ -839,6 +942,7 @@ export const TerminalView: React.FC<Props> = ({
       id,
       cmd,
       cwdBefore,
+      promptUser: promptUserForIdentity(requestIdentity),
       startedAt: Date.now(),
       timeoutMs,
       shell,
@@ -852,12 +956,14 @@ export const TerminalView: React.FC<Props> = ({
           cwd: cwdBefore || undefined,
           shell,
           encoding,
+          identity: requestIdentity,
           timeout_ms: timeoutMs,
         },
         ctrl.signal
       );
       if (resp.cwd) {
         setCwd(resp.cwd);
+        onUpdatePreferencesRef.current?.({ cwd: resp.cwd });
       }
       setEntries((prev) => [
         ...prev,
@@ -868,6 +974,7 @@ export const TerminalView: React.FC<Props> = ({
           cwdAfter: resp.cwd || undefined,
           timestamp: ts,
           response: resp,
+          privilege: resp.privilege,
         },
       ]);
       setLiveAnnouncement(
@@ -877,6 +984,7 @@ export const TerminalView: React.FC<Props> = ({
       );
     } catch (err) {
       const wasAborted = ctrl.signal.aborted;
+      const errorCode = err instanceof ApiError ? err.code : undefined;
       setEntries((prev) => [
         ...prev,
         {
@@ -886,8 +994,18 @@ export const TerminalView: React.FC<Props> = ({
           timestamp: ts,
           aborted: wasAborted,
           error: wasAborted ? t('term.aborted_notice') : formatErrorHint(err),
+          errorCode,
+          privilege: {
+            requested_identity: requestIdentity,
+            effective_identity: '',
+            elevated: false,
+            executor_kind: '',
+          },
         },
       ]);
+      if (isPrivilegeRecoveryCode(errorCode)) {
+        void privilegeController.refresh();
+      }
       setLiveAnnouncement(wasAborted ? t('term.announce_aborted') : t('term.announce_error'));
     } finally {
       if (execAbortRef.current === ctrl) execAbortRef.current = null;
@@ -895,6 +1013,93 @@ export const TerminalView: React.FC<Props> = ({
       setRunning(false);
       setActiveExecution(null);
     }
+  }
+
+  async function handleElevateAndRetry(entry: TerminalTranscriptEntry) {
+    if (runningRef.current || privilegeController.busy !== 'idle') return;
+    setPrivilegeRetryEntryId(entry.id);
+    try {
+      const result = await privilegeController.elevate({
+        allow_file_drop: privilegeController.preferences.allow_file_drop,
+        chains: privilegeController.preferences.selected_chains,
+      });
+      if (!result || result.error_code || result.status !== 'elevated') {
+        pushToast(t('term.privilege_elevation_failed'), 'error');
+        return;
+      }
+      await runCommand(entry.cmd, 'elevated');
+    } finally {
+      setPrivilegeRetryEntryId(null);
+    }
+  }
+
+  function renderRecoveryActions(entry: TerminalTranscriptEntry) {
+    if (!isPrivilegeRecoveryCode(entry.errorCode)) {
+      return (
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={running}
+            onClick={() => focusPromptAtEnd(entry.cmd)}
+          >
+            {t('term.edit_command')}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            disabled={running}
+            onClick={() => void runCommand(entry.cmd)}
+          >
+            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+            {t('term.retry_command')}
+          </Button>
+        </div>
+      );
+    }
+    const retryBusy = privilegeRetryEntryId === entry.id || privilegeController.busy !== 'idle';
+    return (
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="xs"
+          disabled={running || retryBusy}
+          data-testid="terminal-privilege-elevate-retry"
+          onClick={() => void handleElevateAndRetry(entry)}
+        >
+          {retryBusy ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+          )}
+          {t('term.privilege_retry_elevate')}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={running}
+          data-testid="terminal-privilege-retry-original"
+          onClick={() => {
+            void privilegeController.savePreferences({ command_identity: 'original' });
+            void runCommand(entry.cmd, 'original');
+          }}
+        >
+          {t('term.privilege_retry_original')}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          disabled={running}
+          onClick={() => focusPromptAtEnd(entry.cmd)}
+        >
+          {t('term.edit_command')}
+        </Button>
+      </div>
+    );
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -979,6 +1184,23 @@ export const TerminalView: React.FC<Props> = ({
   const hasOptionOverrides = nonDefaultShell || nonDefaultEncoding || nonDefaultTimeout;
   const optionsSummary = `${nonDefaultShell ? SHELL_DISPLAY[shell] : t('term.interpreter_auto_short')} · ${nonDefaultEncoding ? formatEncodingLabel(encoding) : t('term.encoding_auto_short')} · ${timeoutMs / 1000}s`;
   const outputWrapClass = wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre';
+  const elevatedActive = privilegeController.view?.status === 'elevated';
+  const interactiveIdentity =
+    privilegeEnabled && privilegeController.view?.status !== 'unsupported';
+  const originalPromptUser = username.trim();
+  const elevatedIdentityUser = privilegeController.view?.identity?.trim() || '';
+  const elevatedPromptUser = elevatedIdentityUser || t('priv.command_elevated');
+
+  function promptUserForIdentity(targetIdentity: CommandIdentity): string {
+    if (targetIdentity === 'elevated' && elevatedActive) {
+      return elevatedPromptUser;
+    }
+    return originalPromptUser || (interactiveIdentity ? t('priv.command_original') : '');
+  }
+
+  const promptUsername = promptUserForIdentity(identity);
+  const promptContext = formatTerminalPromptContext(promptUsername, cwd);
+  const cwdLabel = cwd.trim() || '~';
 
   function renderActiveExecutionBlock() {
     if (!activeExecution) return null;
@@ -987,18 +1209,26 @@ export const TerminalView: React.FC<Props> = ({
     return (
       <div
         data-testid="terminal-entry-running"
-        className="flex shrink-0 flex-col gap-2 border-b border-border/60 bg-muted/30 px-4 py-3 last:border-b-0"
+        className="flex shrink-0 flex-col gap-2 border-b border-border/60 bg-muted/30 px-3 py-3 last:border-b-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2 select-text">
-            <Spinner className="size-3.5 shrink-0 text-primary" />
-            <span className="shrink-0 text-primary">{activeExecution.cwdBefore || '~'}</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 select-text">
+            <span className="inline-flex min-w-0 max-w-full items-baseline gap-2">
+              {activeExecution.promptUser && (
+                <>
+                  <span className="shrink-0 font-semibold">{activeExecution.promptUser}</span>
+                  <span className="shrink-0">@</span>
+                </>
+              )}
+              <span className="min-w-0 wrap-anywhere">{activeExecution.cwdBefore || '~'}</span>
+            </span>
             <span className="shrink-0 text-muted-foreground">$</span>
             <span className="min-w-0 font-semibold text-foreground wrap-anywhere">
               {activeExecution.cmd}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2 font-sans text-[11px]">
+            <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="tabular-nums text-muted-foreground">
               {t('term.running_elapsed', { elapsed: elapsedSec, timeout: timeoutSec })}
             </span>
@@ -1015,6 +1245,7 @@ export const TerminalView: React.FC<Props> = ({
 
   function renderEntryBlock(entry: TerminalTranscriptEntry) {
     const resp = entry.response;
+    const privilege = entry.privilege ?? resp?.privilege;
     const okExit = Boolean(resp && !resp.timed_out && resp.exit_code === 0);
     const isWarnState = Boolean(entry.aborted || resp?.timed_out);
     const isFailedState = Boolean(
@@ -1038,6 +1269,11 @@ export const TerminalView: React.FC<Props> = ({
     const cwdChanged = Boolean(
       entry.cwdAfter && entry.cwdBefore && entry.cwdAfter !== entry.cwdBefore
     );
+    const historyUser = resolveHistoryPromptUsername(
+      privilege,
+      originalPromptUser,
+      elevatedIdentityUser
+    );
     const friendlyBackend = formatBackendLabel(resp?.backend);
     const iconActionBtnClass =
       'inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45';
@@ -1051,15 +1287,42 @@ export const TerminalView: React.FC<Props> = ({
         data-terminal-entry-tag={entryTag}
         data-testid="terminal-entry"
         className={cn(
-          'group/entry flex shrink-0 flex-col gap-2 border-b border-border/60 px-4 py-3 last:border-b-0',
+          'group/entry flex shrink-0 flex-col gap-2 border-b border-border/60 px-3 py-3 last:border-b-0',
           isFailedState && 'bg-destructive/5',
           isWarnState && 'bg-status-warn/5'
         )}
       >
         {/* Entry Header */}
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-start gap-2 select-text">
-            <span className="translate-y-0.5 shrink-0" aria-hidden="true">
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 select-text">
+            <span
+              data-testid="terminal-entry-prompt"
+              className="inline-flex min-w-0 max-w-full items-baseline gap-2"
+            >
+              {historyUser && (
+                <>
+                  <span className="shrink-0 font-semibold">{historyUser}</span>
+                  <span className="shrink-0">@</span>
+                </>
+              )}
+              <span className="min-w-0 wrap-anywhere">
+                {entry.cwdBefore || '~'}
+                {cwdChanged && (
+                  <span className="ml-1 font-normal text-muted-foreground">→ {entry.cwdAfter}</span>
+                )}
+              </span>
+            </span>
+            <span className="text-muted-foreground">$</span>
+            <span
+              data-testid="terminal-entry-command"
+              className="min-w-0 font-semibold text-foreground wrap-anywhere"
+            >
+              {hasFilter ? highlightTerminalText(entry.cmd, outputFilter) : entry.cmd}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2 font-sans text-[11px]">
+            <span className="inline-flex shrink-0" aria-hidden="true">
               {isWarnState ? (
                 <HugeiconsIcon
                   icon={Alert02Icon}
@@ -1080,21 +1343,6 @@ export const TerminalView: React.FC<Props> = ({
                 />
               )}
             </span>
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span className="text-primary">
-                {entry.cwdBefore || '~'}
-                {cwdChanged && (
-                  <span className="ml-1 font-normal text-muted-foreground">→ {entry.cwdAfter}</span>
-                )}
-              </span>
-              <span className="text-muted-foreground">$</span>
-              <span className="font-semibold text-foreground wrap-anywhere">
-                {hasFilter ? highlightTerminalText(entry.cmd, outputFilter) : entry.cmd}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-2 font-sans text-[11px]">
             {entry.aborted ? (
               <span className="inline-flex h-5 items-center rounded-sm bg-status-warn/15 px-2 font-mono font-medium text-status-warn">
                 {t('term.aborted_badge')}
@@ -1276,7 +1524,7 @@ export const TerminalView: React.FC<Props> = ({
 
         {/* Entry Body */}
         {entry.error ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 pl-6 font-sans text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-sans text-xs">
             <span
               className={cn(
                 'min-w-0 flex-1 break-words select-text',
@@ -1285,32 +1533,10 @@ export const TerminalView: React.FC<Props> = ({
             >
               {entry.error}
             </span>
-            {showRecoveryActions && (
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={running}
-                  onClick={() => focusPromptAtEnd(entry.cmd)}
-                >
-                  {t('term.edit_command')}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="secondary"
-                  disabled={running}
-                  onClick={() => void runCommand(entry.cmd)}
-                >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                  {t('term.retry_command')}
-                </Button>
-              </div>
-            )}
+            {showRecoveryActions && renderRecoveryActions(entry)}
           </div>
         ) : (
-          <div className="flex flex-col gap-2 pl-6">
+          <div className="flex flex-col gap-2">
             {resp?.stdout && (
               <ScrollArea
                 as="pre"
@@ -1357,27 +1583,7 @@ export const TerminalView: React.FC<Props> = ({
               </div>
             )}
             {showRecoveryActions && (
-              <div className="flex items-center gap-2 pt-1 font-sans">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={running}
-                  onClick={() => focusPromptAtEnd(entry.cmd)}
-                >
-                  {t('term.edit_command')}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="secondary"
-                  disabled={running}
-                  onClick={() => void runCommand(entry.cmd)}
-                >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                  {t('term.retry_command')}
-                </Button>
-              </div>
+              <div className="pt-1 font-sans">{renderRecoveryActions(entry)}</div>
             )}
           </div>
         )}
@@ -1397,168 +1603,54 @@ export const TerminalView: React.FC<Props> = ({
       </div>
 
       {/* Distilled Top Control Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        {/* Group 1: Working Directory (inline-editable + explicit copy & Open in Files) */}
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {editingCwd && !offlineCachedMode ? (
-            <form
-              className="flex min-w-0 flex-1 max-w-md items-center gap-1"
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleCommitCwdEdit();
-              }}
-            >
-              <InputGroup size="sm" className="flex-1 bg-background">
-                <InputGroupAddon align="inline-start">
-                  <HugeiconsIcon
-                    icon={Folder01Icon}
-                    strokeWidth={2}
-                    className="size-3.5 text-primary"
-                  />
-                </InputGroupAddon>
-                <InputGroupInput
-                  ref={cwdInputRef}
-                  aria-label={t('term.cwd_input_aria')}
-                  data-testid="terminal-cwd-input"
-                  className="font-mono text-xs"
-                  value={cwdDraft}
-                  onChange={(e) => setCwdDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setEditingCwd(false);
-                    }
-                  }}
-                />
-                <InputGroupAddon align="inline-end" className="gap-1 pr-1">
-                  <InputGroupButton
-                    type="submit"
-                    size="icon-xs"
-                    aria-label={t('term.cwd_save')}
-                    className="text-status-ok hover:text-status-ok"
-                  >
-                    <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3.5" />
-                  </InputGroupButton>
-                  <InputGroupButton
-                    type="button"
-                    size="icon-xs"
-                    aria-label={t('term.cwd_cancel')}
-                    onClick={() => setEditingCwd(false)}
-                  >
-                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
-                  </InputGroupButton>
-                </InputGroupAddon>
-              </InputGroup>
-            </form>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1">
-              {!offlineCachedMode ? (
-                <TooltipLabel
-                  content={cwd ? t('term.cwd_edit_title') : t('term.default_cwd_title')}
-                  side="bottom"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCwdDraft(cwd);
-                      setEditingCwd(true);
-                    }}
-                    className="inline-flex h-7 max-w-sm cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-muted/40 px-2 font-mono text-xs text-foreground transition-colors hover:border-border hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  >
-                    <HugeiconsIcon
-                      icon={Folder01Icon}
-                      strokeWidth={2}
-                      className="size-3.5 shrink-0 text-primary"
-                    />
-                    <span className="truncate" data-testid="terminal-cwd">
-                      {cwd || t('term.default_cwd_label')}
-                    </span>
-                  </button>
-                </TooltipLabel>
-              ) : (
-                <span className="inline-flex h-7 max-w-sm items-center gap-2 rounded-md border border-border/70 bg-muted/40 px-2 font-mono text-xs text-foreground">
-                  <HugeiconsIcon
-                    icon={Folder01Icon}
-                    strokeWidth={2}
-                    className="size-3.5 shrink-0 text-primary"
-                  />
-                  {cwd ? (
-                    <TruncatedTooltip data-testid="terminal-cwd" content={cwd} side="bottom">
-                      {cwd}
-                    </TruncatedTooltip>
-                  ) : (
-                    <TooltipLabel content={t('term.default_cwd_title')} side="bottom">
-                      <span className="truncate" data-testid="terminal-cwd">
-                        {t('term.default_cwd_label')}
-                      </span>
-                    </TooltipLabel>
-                  )}
-                </span>
-              )}
-
-              {cwd && (
-                <TooltipLabel content={t('term.cwd_copy')} side="bottom">
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={t('term.cwd_copy')}
-                    onClick={() => {
-                      void copyText(cwd).then((ok) => {
-                        if (ok) pushToast(t('term.toast_copied_cwd'), 'success');
-                      });
-                    }}
-                  >
-                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
-                  </Button>
-                </TooltipLabel>
-              )}
-
-              {onOpenPathInFiles && cwd && (
-                <TooltipLabel content={t('term.open_cwd_in_files')} side="bottom">
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={t('term.open_cwd_in_files')}
-                    onClick={() => onOpenPathInFiles(cwd)}
-                  >
-                    <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={2} className="size-3.5" />
-                  </Button>
-                </TooltipLabel>
-              )}
-
-              {!offlineCachedMode && defaultCwd && cwd !== defaultCwd && (
-                <Button
+      <div
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2"
+        data-testid="terminal-top-controls"
+      >
+        {/* Group 1: Quick Presets (safe fill-on-click, Shift/Cmd+Click to run) */}
+        {!offlineCachedMode && (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-[11px] text-muted-foreground">{t('term.presets')}:</span>
+            {presets.map((p) => (
+              <TooltipLabel
+                key={p.cmd}
+                content={t('term.preset_tooltip', { cmd: p.cmd })}
+                side="bottom"
+              >
+                <button
                   type="button"
-                  size="xs"
-                  variant="ghost"
+                  disabled={running}
                   data-local-click-recovery="true"
                   onMouseDown={preservePromptFocusOnMouseDown}
-                  onMouseUp={(e) => handleButtonMouseUp(e, () => setCwd(defaultCwd))}
-                  onClick={() => handleButtonClick(() => setCwd(defaultCwd))}
+                  onMouseUp={(e) =>
+                    handleButtonMouseUp(e, () => {
+                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                        void runCommand(p.cmd);
+                      } else {
+                        focusPromptAtEnd(p.cmd);
+                      }
+                    })
+                  }
+                  onClick={(e) =>
+                    handleButtonClick(() => {
+                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                        void runCommand(p.cmd);
+                      } else {
+                        focusPromptAtEnd(p.cmd);
+                      }
+                    })
+                  }
+                  className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/30 px-2 py-1 font-mono text-[11px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                 >
-                  {t('common.reset')}
-                </Button>
-              )}
-
-              {offlineCachedMode && entries.length > 0 && (
-                <span
-                  data-testid="terminal-cached-notice"
-                  className="ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-status-warn/30 bg-status-warn/8 px-2 font-sans text-[11px] font-medium text-status-warn"
-                >
-                  <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-3.5" />
-                  <span className="tabular-nums">
-                    {t('term.cached_inline_count', { count: entries.length })}
-                  </span>
-                </span>
-              )}
-            </div>
-          )}
-        </div>
+                  {p.label}
+                </button>
+              </TooltipLabel>
+            ))}
+          </div>
+        )}
 
         {/* Group 2–4: Filter + Session Options Popover + Utility Actions */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {entries.length > 0 && (
             <InputGroup size="sm" className={cn('bg-background', hasFilter ? 'w-64' : 'w-44')}>
               <InputGroupAddon align="inline-start">
@@ -1664,6 +1756,11 @@ export const TerminalView: React.FC<Props> = ({
                         setShell('auto');
                         setEncoding('auto');
                         setTimeoutMs(10000);
+                        onUpdatePreferencesRef.current?.({
+                          shell: 'auto',
+                          encoding: 'auto',
+                          timeout_ms: 10000,
+                        });
                       }}
                     >
                       {t('common.reset')}
@@ -1686,7 +1783,11 @@ export const TerminalView: React.FC<Props> = ({
                     data-testid="terminal-interpreter-select"
                     value={shell}
                     disabled={offlineCachedMode}
-                    onChange={(e) => setShell(e.target.value as TerminalShell)}
+                    onChange={(e) => {
+                      const nextShell = e.target.value as TerminalShell;
+                      setShell(nextShell);
+                      onUpdatePreferencesRef.current?.({ shell: nextShell });
+                    }}
                   >
                     <NativeSelectOption value="auto">
                       {t('term.interpreter_auto_short')}
@@ -1732,7 +1833,11 @@ export const TerminalView: React.FC<Props> = ({
                     data-testid="terminal-encoding-select"
                     value={encoding}
                     disabled={offlineCachedMode}
-                    onChange={(e) => setEncoding(e.target.value as TerminalEncoding)}
+                    onChange={(e) => {
+                      const nextEncoding = e.target.value as TerminalEncoding;
+                      setEncoding(nextEncoding);
+                      onUpdatePreferencesRef.current?.({ encoding: nextEncoding });
+                    }}
                   >
                     <NativeSelectOptGroup label={t('term.encoding_group_common')}>
                       <NativeSelectOption value="auto">
@@ -1768,7 +1873,11 @@ export const TerminalView: React.FC<Props> = ({
                     data-testid="terminal-timeout-select"
                     disabled={offlineCachedMode}
                     value={String(timeoutMs)}
-                    onValueChange={(v) => setTimeoutMs(Number(v))}
+                    onValueChange={(v) => {
+                      const nextTimeout = Number(v);
+                      setTimeoutMs(nextTimeout);
+                      onUpdatePreferencesRef.current?.({ timeout_ms: nextTimeout });
+                    }}
                   >
                     <SegmentedControlItem
                       value="5000"
@@ -1815,7 +1924,13 @@ export const TerminalView: React.FC<Props> = ({
               aria-label={t('term.wrap_lines')}
               aria-pressed={wrapLines}
               data-testid="terminal-wrap-toggle"
-              onClick={() => setWrapLines((v) => !v)}
+              onClick={() => {
+                setWrapLines((prev) => {
+                  const next = !prev;
+                  onUpdatePreferencesRef.current?.({ wrap_lines: next });
+                  return next;
+                });
+              }}
             >
               <HugeiconsIcon icon={TextWrapIcon} strokeWidth={2} className="size-3.5" />
             </Button>
@@ -1900,48 +2015,6 @@ export const TerminalView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Quick Presets (safe fill-on-click, Shift/Cmd+Click to run) */}
-      {!offlineCachedMode && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <span className="text-[11px] text-muted-foreground">{t('term.presets')}:</span>
-          {presets.map((p) => (
-            <TooltipLabel
-              key={p.cmd}
-              content={t('term.preset_tooltip', { cmd: p.cmd })}
-              side="bottom"
-            >
-              <button
-                type="button"
-                disabled={running}
-                data-local-click-recovery="true"
-                onMouseDown={preservePromptFocusOnMouseDown}
-                onMouseUp={(e) =>
-                  handleButtonMouseUp(e, () => {
-                    if (e.shiftKey || e.metaKey || e.ctrlKey) {
-                      void runCommand(p.cmd);
-                    } else {
-                      focusPromptAtEnd(p.cmd);
-                    }
-                  })
-                }
-                onClick={(e) =>
-                  handleButtonClick(() => {
-                    if (e.shiftKey || e.metaKey || e.ctrlKey) {
-                      void runCommand(p.cmd);
-                    } else {
-                      focusPromptAtEnd(p.cmd);
-                    }
-                  })
-                }
-                className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/30 px-2 py-1 font-mono text-[11px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-              >
-                {p.label}
-              </button>
-            </TooltipLabel>
-          ))}
-        </div>
-      )}
-
       {/* Flat Single-Surface Transcript Pane (zero nested cards) */}
       <ScrollArea
         className="min-h-0 flex-1 rounded-xl border border-border bg-card"
@@ -2025,26 +2098,198 @@ export const TerminalView: React.FC<Props> = ({
         )}
       </ScrollArea>
 
-      {/* Co-located Context + Multi-line Prompt Bar */}
-      <form
+      <div
         className="flex shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleButtonClick(() => {
-            void runCommand();
-          });
-        }}
+        data-testid="terminal-command-card"
       >
+        {privilegeEnabled && <PrivilegeBar controller={privilegeController} embedded />}
+
         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="shrink-0 font-semibold text-foreground">{site.name}</span>
-            <span className="text-muted-foreground">:</span>
-            <TruncatedTooltip
-              className="max-w-md text-primary"
-              content={cwd || t('term.default_cwd_title')}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            <div
+              className={cn(
+                'flex min-w-0 items-center gap-2',
+                editingCwd && !offlineCachedMode && 'flex-1'
+              )}
+              data-testid="terminal-prompt-context"
+              aria-label={promptContext}
             >
-              {cwd || '~'}
-            </TruncatedTooltip>
+              {interactiveIdentity ? (
+                <>
+                  <TerminalIdentitySelector
+                    username={username}
+                    identity={identity}
+                    view={privilegeController.view}
+                    onIdentityChange={(next) =>
+                      void privilegeController.savePreferences({ command_identity: next })
+                    }
+                  />
+                  <span className="shrink-0">@</span>
+                </>
+              ) : (
+                promptUsername && <span className="shrink-0">{promptUsername}@</span>
+              )}
+              {editingCwd && !offlineCachedMode ? (
+                <form
+                  className="flex min-w-0 max-w-md flex-1 items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleCommitCwdEdit();
+                  }}
+                >
+                  <InputGroup size="sm" className="flex-1 bg-background">
+                    <InputGroupAddon align="inline-start">
+                      <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5" />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      ref={cwdInputRef}
+                      aria-label={t('term.cwd_input_aria')}
+                      data-testid="terminal-cwd-input"
+                      className="font-mono text-xs"
+                      value={cwdDraft}
+                      onChange={(e) => setCwdDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setEditingCwd(false);
+                        }
+                      }}
+                    />
+                    <InputGroupAddon align="inline-end" className="gap-1 pr-1">
+                      <InputGroupButton
+                        type="submit"
+                        size="icon-xs"
+                        aria-label={t('term.cwd_save')}
+                        data-testid="terminal-cwd-save"
+                        className="text-status-ok hover:text-status-ok"
+                      >
+                        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3.5" />
+                      </InputGroupButton>
+                      <InputGroupButton
+                        type="button"
+                        size="icon-xs"
+                        aria-label={t('term.cwd_cancel')}
+                        data-testid="terminal-cwd-cancel"
+                        onClick={() => setEditingCwd(false)}
+                      >
+                        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
+                </form>
+              ) : offlineCachedMode && !cwd ? (
+                <span className="inline-flex h-6 max-w-64 items-center gap-1 rounded-sm px-1 font-mono text-[11px]">
+                  <HugeiconsIcon
+                    icon={Folder01Icon}
+                    strokeWidth={2}
+                    className="size-3.5 shrink-0"
+                  />
+                  <span className="truncate" data-testid="terminal-cwd">
+                    {cwdLabel}
+                  </span>
+                </span>
+              ) : (
+                <DropdownMenu>
+                  <TooltipLabel
+                    content={cwd.trim() ? cwd : t('term.default_cwd_title')}
+                    side="bottom"
+                  >
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          data-testid="terminal-cwd-trigger"
+                          className="inline-flex h-6 max-w-64 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 font-mono text-[11px] transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 data-popup-open:bg-muted/60"
+                        />
+                      }
+                    >
+                      <HugeiconsIcon
+                        icon={Folder01Icon}
+                        strokeWidth={2}
+                        className="size-3.5 shrink-0"
+                      />
+                      <span className="truncate" data-testid="terminal-cwd">
+                        {cwdLabel}
+                      </span>
+                      <HugeiconsIcon
+                        icon={ArrowDown01Icon}
+                        strokeWidth={2}
+                        className="size-3 shrink-0"
+                      />
+                    </DropdownMenuTrigger>
+                  </TooltipLabel>
+                  <DropdownMenuContent align="start" className="min-w-64">
+                    {!offlineCachedMode && (
+                      <DropdownMenuItem
+                        data-testid="terminal-cwd-edit"
+                        onClick={() => {
+                          setCwdDraft(cwd);
+                          setEditingCwd(true);
+                        }}
+                      >
+                        <HugeiconsIcon
+                          icon={PencilEdit01Icon}
+                          strokeWidth={2}
+                          className="size-3.5"
+                        />
+                        {t('term.cwd_edit_action')}
+                      </DropdownMenuItem>
+                    )}
+                    {cwd && (
+                      <DropdownMenuItem
+                        data-testid="terminal-cwd-copy"
+                        onClick={() => {
+                          void copyText(cwd).then((ok) => {
+                            if (ok) pushToast(t('term.toast_copied_cwd'), 'success');
+                          });
+                          focusPromptAtEnd();
+                        }}
+                      >
+                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                        {t('term.cwd_copy')}
+                      </DropdownMenuItem>
+                    )}
+                    {cwd && onOpenPathInFiles && (
+                      <DropdownMenuItem
+                        data-testid="terminal-cwd-open"
+                        onClick={() => onOpenPathInFiles(cwd)}
+                      >
+                        <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={2} className="size-3.5" />
+                        {t('term.open_cwd_in_files')}
+                      </DropdownMenuItem>
+                    )}
+                    {!offlineCachedMode && defaultCwd && cwd !== defaultCwd && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          data-testid="terminal-cwd-reset"
+                          onClick={() => {
+                            setCwd(defaultCwd);
+                            onUpdatePreferencesRef.current?.({ cwd: '' });
+                            focusPromptAtEnd();
+                          }}
+                        >
+                          <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-3.5" />
+                          {t('term.cwd_reset_default')}
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+
+            {offlineCachedMode && entries.length > 0 && (
+              <span
+                data-testid="terminal-cached-notice"
+                className="ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-status-warn/30 bg-status-warn/8 px-2 font-sans text-[11px] font-medium text-status-warn"
+              >
+                <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-3.5" />
+                <span className="tabular-nums">
+                  {t('term.cached_inline_count', { count: entries.length })}
+                </span>
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2 font-sans">
             {!offlineCachedMode && hasOptionOverrides && (
@@ -2064,11 +2309,22 @@ export const TerminalView: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex items-end gap-2">
-          <InputGroup className="min-h-8 flex-1 items-start bg-background">
+        <form
+          className="flex items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleButtonClick(() => {
+              void runCommand();
+            });
+          }}
+        >
+          <InputGroup
+            size="sm"
+            className="min-h-7 flex-1 items-start border-0 bg-background ring-1 ring-input ring-inset"
+          >
             <InputGroupAddon
               align="inline-start"
-              className="pt-2 pl-3 font-mono font-semibold text-primary"
+              className="pt-1 pl-3 font-mono leading-5 font-semibold text-primary"
             >
               $
             </InputGroupAddon>
@@ -2076,7 +2332,7 @@ export const TerminalView: React.FC<Props> = ({
               ref={inputRef}
               rows={1}
               aria-label={t('term.cmd_input_aria')}
-              className="min-h-8 py-2 font-mono text-xs leading-snug"
+              className="min-h-7 py-1 font-mono text-xs leading-5"
               data-testid="terminal-cmd-input"
               value={cmdInput}
               onChange={(e) => setCmdInput(e.target.value)}
@@ -2121,8 +2377,8 @@ export const TerminalView: React.FC<Props> = ({
             )}
             {t('term.run')}
           </Button>
-        </div>
-      </form>
+        </form>
+      </div>
     </div>
   );
 };

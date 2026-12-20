@@ -405,6 +405,7 @@ export const RiskPortPresetsSettings: React.FC = () => {
                 </FieldLabel>
                 <Input
                   id="portscan-preset-name"
+                  size="sm"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder={t('settings.portscan_field_name_placeholder')}
@@ -480,6 +481,7 @@ export const RiskPortPresetsSettings: React.FC = () => {
                 </FieldLabel>
                 <Input
                   id="portscan-preset-desc"
+                  size="sm"
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
                   placeholder={t('settings.portscan_field_desc_placeholder')}

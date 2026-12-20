@@ -64,6 +64,11 @@ import type {
   PortScanPresetInput,
   PortScanRequest,
   PortScanResponse,
+  PrivilegeElevateRequest,
+  PrivilegeElevateResponse,
+  PrivilegePreferences,
+  PrivilegePreferencesUpdate,
+  PrivilegeView,
   RiskPortPreset,
   ProcNetHistoryEntry,
   ProcNetRequest,
@@ -75,6 +80,7 @@ import type {
   SitePluginsCacheResponse,
   SitePluginsResponse,
   SiteTab,
+  SiteWorkspacePreferences,
   Snapshot,
   TrafficProfile,
   TrafficProfilePreview,
@@ -826,6 +832,28 @@ export const api = {
     req<{ entries: CmdExecHistoryEntry[] }>(
       sitePath(siteId, `/cmd/history${limit ? `?limit=${limit}` : ''}`)
     ),
+  getSitePrivilege: (siteId: string) => req<PrivilegeView>(sitePath(siteId, '/privilege')),
+  elevateSitePrivilege: (siteId: string, body: PrivilegeElevateRequest) =>
+    req<PrivilegeElevateResponse>(sitePath(siteId, '/privilege/elevate'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  unelevateSitePrivilege: (siteId: string) =>
+    req<PrivilegeView>(sitePath(siteId, '/privilege/unelevate'), {
+      method: 'POST',
+    }),
+  updateSitePrivilegePreferences: (siteId: string, body: PrivilegePreferencesUpdate) =>
+    req<PrivilegePreferences>(sitePath(siteId, '/privilege/preferences'), {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getSitePreferences: (siteId: string) =>
+    req<{ preferences: SiteWorkspacePreferences }>(sitePath(siteId, '/preferences')),
+  updateSitePreferences: (siteId: string, body: SiteWorkspacePreferences) =>
+    req<{ preferences: SiteWorkspacePreferences }>(sitePath(siteId, '/preferences'), {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 
   getPortScanCatalog: () => req<PortScanCatalogResponse>('/api/portscan/catalog'),
   listPortScanPresets: () => req<{ presets: RiskPortPreset[] }>('/api/portscan/presets'),

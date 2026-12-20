@@ -74,11 +74,14 @@ import type {
   HttpRepeaterSendRequest,
   HttpRepeaterSendResponse,
   Site,
+  SiteHTTPRepeaterPreferences,
 } from '@/types';
 
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  preferences?: SiteHTTPRepeaterPreferences;
+  onUpdatePreferences?: (patch: SiteHTTPRepeaterPreferences) => void;
   initialTargetUrl?: { url: string; nonce: number } | null;
   onOpenSettings?: () => void;
   onBackToDiagnostics?: () => void;
@@ -249,6 +252,8 @@ function readStoredRepeaterSplitPct(): number {
 export const HttpRepeaterView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  preferences,
+  onUpdatePreferences,
   initialTargetUrl = null,
   onOpenSettings,
   onBackToDiagnostics,
@@ -256,9 +261,53 @@ export const HttpRepeaterView: React.FC<Props> = ({
   reconnecting = false,
 }) => {
   const { t, locale } = useI18n();
+  const onUpdatePreferencesRef = useRef(onUpdatePreferences);
+  onUpdatePreferencesRef.current = onUpdatePreferences;
+  const pendingPatchRef = useRef<SiteHTTPRepeaterPreferences>({});
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingPreferences = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const patch = pendingPatchRef.current;
+    pendingPatchRef.current = {};
+    if (Object.keys(patch).length > 0) {
+      onUpdatePreferencesRef.current?.(patch);
+    }
+  }, []);
+
+  const queuePreferencesPatch = useCallback(
+    (patch: SiteHTTPRepeaterPreferences, immediate = false) => {
+      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      if (immediate) {
+        flushPendingPreferences();
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(flushPendingPreferences, 300);
+    },
+    [flushPendingPreferences]
+  );
+
+  useEffect(() => {
+    return () => {
+      flushPendingPreferences();
+    };
+  }, [flushPendingPreferences]);
+
   const [draft, setDraft] = useState<RepeaterDraft>(() => {
     const base = createDefaultDraft();
-    return initialTargetUrl?.url ? { ...base, url: initialTargetUrl.url } : base;
+    return {
+      ...base,
+      ...(initialTargetUrl?.url ? { url: initialTargetUrl.url } : {}),
+      timeoutMs: preferences?.timeout_ms ?? base.timeoutMs,
+      followRedirects: preferences?.follow_redirects ?? base.followRedirects,
+      insecureTls: preferences?.insecure_tls ?? base.insecureTls,
+    };
   });
 
   useEffect(() => {
@@ -269,14 +318,76 @@ export const HttpRepeaterView: React.FC<Props> = ({
       url: initialTargetUrl.url,
       timeoutMs: prev.timeoutMs,
       followRedirects: prev.followRedirects,
+      insecureTls: prev.insecureTls,
     }));
   }, [initialTargetUrl]);
-  const [reqTab, setReqTab] = useState<RequestTab>('params');
-  const [respTab, setRespTab] = useState<ResponseTab>('body');
+  const [reqTab, setReqTabState] = useState<RequestTab>(() => preferences?.req_tab ?? 'params');
+  const [respTab, setRespTabState] = useState<ResponseTab>(() => preferences?.resp_tab ?? 'body');
   const [bodyRenderMode, setBodyRenderMode] = useState<BodyRenderMode>('tree');
   const [rawSide, setRawSide] = useState<RawSide>('response');
   const [importOpen, setImportOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(true);
+  const [historyOpen, setHistoryOpenState] = useState(() => preferences?.history_open ?? true);
+
+  useEffect(() => {
+    if (preferences?.timeout_ms !== undefined) {
+      setDraft((prev) =>
+        prev.timeoutMs === preferences.timeout_ms
+          ? prev
+          : { ...prev, timeoutMs: preferences.timeout_ms! }
+      );
+    }
+  }, [preferences?.timeout_ms]);
+  useEffect(() => {
+    if (preferences?.follow_redirects !== undefined) {
+      setDraft((prev) =>
+        prev.followRedirects === preferences.follow_redirects
+          ? prev
+          : { ...prev, followRedirects: preferences.follow_redirects! }
+      );
+    }
+  }, [preferences?.follow_redirects]);
+  useEffect(() => {
+    if (preferences?.insecure_tls !== undefined) {
+      setDraft((prev) =>
+        prev.insecureTls === preferences.insecure_tls
+          ? prev
+          : { ...prev, insecureTls: preferences.insecure_tls! }
+      );
+    }
+  }, [preferences?.insecure_tls]);
+  useEffect(() => {
+    if (preferences?.history_open !== undefined) setHistoryOpenState(preferences.history_open);
+  }, [preferences?.history_open]);
+  useEffect(() => {
+    if (preferences?.req_tab !== undefined) setReqTabState(preferences.req_tab);
+  }, [preferences?.req_tab]);
+  useEffect(() => {
+    if (preferences?.resp_tab !== undefined) setRespTabState(preferences.resp_tab);
+  }, [preferences?.resp_tab]);
+
+  const setReqTab = useCallback(
+    (next: RequestTab) => {
+      setReqTabState(next);
+      queuePreferencesPatch({ req_tab: next }, true);
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setRespTab = useCallback(
+    (next: ResponseTab) => {
+      setRespTabState(next);
+      queuePreferencesPatch({ resp_tab: next }, true);
+    },
+    [queuePreferencesPatch]
+  );
+
+  const toggleHistoryOpen = useCallback(() => {
+    setHistoryOpenState((prev) => {
+      const next = !prev;
+      queuePreferencesPatch({ history_open: next }, true);
+      return next;
+    });
+  }, [queuePreferencesPatch]);
   const [historySearch, setHistorySearch] = useState('');
   const [historyLoadFailed, setHistoryLoadFailed] = useState(false);
   const [history, setHistory] = useState<RepeaterHistoryEntry[]>([]);
@@ -847,7 +958,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
               type="button"
               variant={historyOpen ? 'secondary' : 'outline'}
               size="sm"
-              onClick={() => setHistoryOpen((prev) => !prev)}
+              onClick={toggleHistoryOpen}
               data-testid="http-repeater-history-toggle-btn"
             >
               <HugeiconsIcon icon={Activity01Icon} size={14} strokeWidth={2} />
@@ -1038,6 +1149,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
             {/* Method + URL + Send bar */}
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <NativeSelect
+                size="sm"
                 aria-label={t('repeater.method_label')}
                 value={draft.method}
                 onChange={(e) =>
@@ -1054,6 +1166,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
               </NativeSelect>
 
               <Input
+                size="sm"
                 value={draft.url}
                 onChange={(e) => handleUrlChange(e.target.value)}
                 onKeyDown={(e) => {
@@ -1071,6 +1184,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 <Button
                   type="button"
                   variant="destructive"
+                  size="sm"
                   onClick={handleCancel}
                   data-testid="http-repeater-cancel-btn"
                 >
@@ -1080,6 +1194,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
               ) : (
                 <Button
                   type="button"
+                  size="sm"
                   disabled={offlineCachedMode}
                   onClick={() => void handleSend()}
                   data-testid="http-repeater-send-btn"
@@ -1098,27 +1213,34 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 </label>
                 <Input
                   id="repeater-timeout-ms"
+                  size="sm"
                   type="number"
                   min={500}
                   max={25000}
                   step={500}
                   value={draft.timeoutMs}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextTimeout = Number(e.target.value) || 10000;
                     setDraft((prev) => ({
                       ...prev,
-                      timeoutMs: Number(e.target.value) || 10000,
-                    }))
-                  }
-                  className="h-7 w-24 font-mono text-xs"
+                      timeoutMs: nextTimeout,
+                    }));
+                    if (nextTimeout >= 500 && nextTimeout <= 25000) {
+                      queuePreferencesPatch({ timeout_ms: nextTimeout });
+                    }
+                  }}
+                  onBlur={flushPendingPreferences}
+                  className="w-24 font-mono text-xs"
                 />
               </div>
 
               <label className="inline-flex cursor-pointer items-center gap-2">
                 <Checkbox
                   checked={draft.followRedirects}
-                  onCheckedChange={(checked) =>
-                    setDraft((prev) => ({ ...prev, followRedirects: checked }))
-                  }
+                  onCheckedChange={(checked) => {
+                    setDraft((prev) => ({ ...prev, followRedirects: checked }));
+                    queuePreferencesPatch({ follow_redirects: checked }, true);
+                  }}
                   data-testid="http-repeater-follow-redirects"
                 />
                 <span>{t('repeater.follow_redirects')}</span>
@@ -1127,9 +1249,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
               <label className="inline-flex cursor-pointer items-center gap-2">
                 <Checkbox
                   checked={draft.insecureTls}
-                  onCheckedChange={(checked) =>
-                    setDraft((prev) => ({ ...prev, insecureTls: checked }))
-                  }
+                  onCheckedChange={(checked) => {
+                    setDraft((prev) => ({ ...prev, insecureTls: checked }));
+                    queuePreferencesPatch({ insecure_tls: checked }, true);
+                  }}
                   data-testid="http-repeater-insecure-tls"
                 />
                 <span>{t('repeater.insecure_tls')}</span>
@@ -1241,6 +1364,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             </TableCell>
                             <TableCell>
                               <Input
+                                size="sm"
                                 value={row.key}
                                 onChange={(e) =>
                                   updateQueryParams((rows) =>
@@ -1250,12 +1374,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   )
                                 }
                                 placeholder={t('repeater.param_key_placeholder')}
-                                className="h-7 font-mono text-xs"
+                                className="font-mono text-xs"
                                 data-testid={`http-repeater-param-key-${idx}`}
                               />
                             </TableCell>
                             <TableCell>
                               <Input
+                                size="sm"
                                 value={row.value}
                                 onChange={(e) =>
                                   updateQueryParams((rows) =>
@@ -1265,7 +1390,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   )
                                 }
                                 placeholder={t('repeater.param_value_placeholder')}
-                                className="h-7 font-mono text-xs"
+                                className="font-mono text-xs"
                                 data-testid={`http-repeater-param-val-${idx}`}
                               />
                             </TableCell>
@@ -1368,6 +1493,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             </TableCell>
                             <TableCell>
                               <Input
+                                size="sm"
                                 list="repeater-common-headers"
                                 value={row.key}
                                 onChange={(e) =>
@@ -1378,12 +1504,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   )
                                 }
                                 placeholder={t('repeater.header_name_placeholder')}
-                                className="h-7 font-mono text-xs"
+                                className="font-mono text-xs"
                                 data-testid={`http-repeater-header-key-${idx}`}
                               />
                             </TableCell>
                             <TableCell>
                               <Input
+                                size="sm"
                                 list={
                                   row.key.trim().toLowerCase() === 'content-type'
                                     ? 'repeater-common-content-types'
@@ -1398,7 +1525,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   )
                                 }
                                 placeholder={t('repeater.header_value_placeholder')}
-                                className="h-7 font-mono text-xs"
+                                className="font-mono text-xs"
                                 data-testid={`http-repeater-header-val-${idx}`}
                               />
                             </TableCell>
@@ -1588,6 +1715,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 </TableCell>
                                 <TableCell>
                                   <Input
+                                    size="sm"
                                     value={row.key}
                                     onChange={(e) =>
                                       updateUrlEncoded((rows) =>
@@ -1597,11 +1725,12 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                       )
                                     }
                                     placeholder={t('repeater.param_key_placeholder')}
-                                    className="h-7 font-mono text-xs"
+                                    className="font-mono text-xs"
                                   />
                                 </TableCell>
                                 <TableCell>
                                   <Input
+                                    size="sm"
                                     value={row.value}
                                     onChange={(e) =>
                                       updateUrlEncoded((rows) =>
@@ -1611,7 +1740,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                       )
                                     }
                                     placeholder={t('repeater.param_value_placeholder')}
-                                    className="h-7 font-mono text-xs"
+                                    className="font-mono text-xs"
                                   />
                                 </TableCell>
                                 <TableCell className="text-center">
@@ -1718,6 +1847,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   </TableCell>
                                   <TableCell>
                                     <Input
+                                      size="sm"
                                       value={row.key}
                                       onChange={(e) =>
                                         updateFormData((rows) =>
@@ -1727,7 +1857,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                         )
                                       }
                                       placeholder={t('repeater.param_key_placeholder')}
-                                      className="h-7 font-mono text-xs"
+                                      className="font-mono text-xs"
                                     />
                                   </TableCell>
                                   <TableCell>
@@ -1785,6 +1915,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                       </div>
                                     ) : (
                                       <Input
+                                        size="sm"
                                         value={row.value ?? ''}
                                         onChange={(e) =>
                                           updateFormData((rows) =>
@@ -1794,7 +1925,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                           )
                                         }
                                         placeholder={t('repeater.param_value_placeholder')}
-                                        className="h-7 font-mono text-xs"
+                                        className="font-mono text-xs"
                                       />
                                     )}
                                   </TableCell>
@@ -1896,6 +2027,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         </FieldLabel>
                         <Input
                           id="repeater-basic-user"
+                          size="sm"
                           value={draft.auth.username ?? ''}
                           onChange={(e) =>
                             setDraft((prev) => ({
@@ -1912,6 +2044,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         </FieldLabel>
                         <Input
                           id="repeater-basic-pass"
+                          size="sm"
                           type="text"
                           value={draft.auth.password ?? ''}
                           onChange={(e) =>
@@ -1933,6 +2066,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                       </FieldLabel>
                       <Input
                         id="repeater-bearer-token"
+                        size="sm"
                         type="text"
                         value={draft.auth.token ?? ''}
                         onChange={(e) =>
@@ -1955,6 +2089,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         </FieldLabel>
                         <Input
                           id="repeater-apikey-key"
+                          size="sm"
                           value={draft.auth.key ?? ''}
                           onChange={(e) =>
                             setDraft((prev) => ({
@@ -1972,6 +2107,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         </FieldLabel>
                         <Input
                           id="repeater-apikey-val"
+                          size="sm"
                           type="text"
                           value={draft.auth.value ?? ''}
                           onChange={(e) =>
@@ -1989,6 +2125,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         </FieldLabel>
                         <NativeSelect
                           id="repeater-apikey-in"
+                          size="sm"
                           value={draft.auth.in ?? 'header'}
                           onChange={(e) =>
                             setDraft((prev) => ({
@@ -2252,6 +2389,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
                         />
                         <Input
+                          size="sm"
                           value={respSearch}
                           onChange={(e) => {
                             setRespSearch(e.target.value);
@@ -2268,7 +2406,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             }
                           }}
                           placeholder={t('repeater.resp_search_placeholder')}
-                          className="h-7 w-40 pl-8 text-xs"
+                          className="w-40 pl-8 text-xs"
                           data-testid="http-repeater-resp-search"
                         />
                       </div>

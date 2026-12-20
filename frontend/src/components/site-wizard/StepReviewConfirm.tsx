@@ -115,7 +115,7 @@ export const StepReviewConfirm: React.FC<Props> = ({ controller: c, onJumpToStep
           <PropertyItem label={t('modal.site_name')} valueClassName="font-medium">
             {c.name.trim() || '—'}
           </PropertyItem>
-          <PropertyItem label={t('modal.runtime')}>{runtimeMeta.fullLabel}</PropertyItem>
+          <PropertyItem label={t('modal.runtime')}>{runtimeMeta.label}</PropertyItem>
           <PropertyItem label={t('modal.group')} wide valueClassName="wrap-anywhere">
             {selectedGroup?.pathLabel || c.groupId}
           </PropertyItem>

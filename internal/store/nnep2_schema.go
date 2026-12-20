@@ -218,6 +218,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string"},"shell":{"type":"string"},"encoding":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
 		},
 		{
+			PluginID: "priv.core", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string"},"capability_id":{"type":"string"},"cmd":{"type":"string"}}}`,
+		},
+		{
 			PluginID: "net.port_scan", Version: "1.0.0",
 			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},

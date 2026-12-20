@@ -372,6 +372,7 @@ function CustomAccentPicker({
               />
               <Input
                 ref={inputRef}
+                size="sm"
                 type="text"
                 spellCheck={false}
                 maxLength={7}
@@ -381,7 +382,7 @@ function CustomAccentPicker({
                 placeholder="#4f46e5"
                 data-testid="accent-custom-hex-input"
                 className={cn(
-                  'h-7 flex-1 font-mono text-xs uppercase',
+                  'flex-1 font-mono text-xs uppercase',
                   draftInvalid && 'border-destructive focus-visible:ring-destructive/40'
                 )}
                 onChange={(e) => setHexDraft(e.target.value)}
@@ -394,7 +395,7 @@ function CustomAccentPicker({
               />
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 data-testid="accent-custom-apply-btn"
                 disabled={!parsedDraft}
                 onClick={() => {
@@ -1106,13 +1107,14 @@ export const SettingsView: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <Input
                       id="settings-xfer-chunk-kib"
+                      size="sm"
                       type="number"
                       min={MIN_CHUNK_SIZE_KIB}
                       max={MAX_CHUNK_SIZE_KIB}
                       step={1}
                       data-testid="settings-xfer-chunk-input"
                       aria-label={t('fm.chunk_size_custom_kib')}
-                      className="h-7 w-24 font-mono text-xs tabular-nums"
+                      className="w-24 font-mono text-xs tabular-nums"
                       value={transferSettings.chunkSizeKiB}
                       onChange={(e) => {
                         const n = Number(e.target.value);
@@ -1165,13 +1167,14 @@ export const SettingsView: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <Input
                       id="settings-xfer-retries-input"
+                      size="sm"
                       type="number"
                       min={MIN_CHUNK_MAX_RETRIES}
                       max={MAX_CHUNK_MAX_RETRIES}
                       step={1}
                       data-testid="settings-xfer-retries-input"
                       aria-label={t('fm.chunk_max_retries_custom')}
-                      className="h-7 w-20 font-mono text-xs tabular-nums"
+                      className="w-20 font-mono text-xs tabular-nums"
                       value={transferSettings.chunkMaxRetries}
                       onChange={(e) => {
                         const raw = e.target.value.trim();

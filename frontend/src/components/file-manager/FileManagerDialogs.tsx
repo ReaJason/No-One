@@ -164,6 +164,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 <FieldLabel htmlFor="fs-mkdir-path-input">{t('fm.folder_path')}</FieldLabel>
                 <Input
                   id="fs-mkdir-path-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="fs-mkdir-path"
                   value={mkdirPath}
@@ -184,10 +185,15 @@ export const FileManagerDialogs: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onMkdirModalChange(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onMkdirModalChange(false)}
+              >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" data-testid="fs-mkdir-submit" disabled={busy}>
+              <Button type="submit" size="sm" data-testid="fs-mkdir-submit" disabled={busy}>
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.create_folder')}
               </Button>
@@ -219,6 +225,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 <FieldLabel htmlFor="fs-rename-input">{t('fm.dest_path')}</FieldLabel>
                 <Input
                   id="fs-rename-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="fs-rename-input"
                   value={renameNewPath}
@@ -239,10 +246,10 @@ export const FileManagerDialogs: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={onCloseRename}>
+              <Button type="button" variant="outline" size="sm" onClick={onCloseRename}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" data-testid="fs-rename-submit" disabled={busy}>
+              <Button type="submit" size="sm" data-testid="fs-rename-submit" disabled={busy}>
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.rename_move')}
               </Button>
@@ -272,6 +279,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 <FieldLabel htmlFor="fs-new-file-path-input">{t('fm.file_path')}</FieldLabel>
                 <Input
                   id="fs-new-file-path-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="fs-new-file-path"
                   value={newFilePath}
@@ -304,10 +312,15 @@ export const FileManagerDialogs: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter className="shrink-0">
-              <Button type="button" variant="outline" onClick={() => onNewFileModalChange(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onNewFileModalChange(false)}
+              >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" data-testid="fs-new-file-submit" disabled={busy}>
+              <Button type="submit" size="sm" data-testid="fs-new-file-submit" disabled={busy}>
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.write_file')}
               </Button>

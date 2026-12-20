@@ -7,22 +7,23 @@
 | 组件 | 职责 | 源码与配置入口 |
 | --- | --- | --- |
 | 统一任务入口与桌面清单 | 封装开发、构建、检查、测试与靶场命令；定义应用版本与 `mygo` 打包元数据 | [`justfile`](../../justfile)、[`mygo.json`](../../mygo.json) |
-| 嵌入式连接器与插件构建 | 编译 Java 1.5 `.class` 与 .NET `.dll`，同步脚本文本并生成 `sources.sha256` | [`build-assets.sh`](../../scripts/build-assets.sh) |
+| 嵌入式连接器与插件构建 | 编译 Java 1.5 `.class`、业务插件与内部权限运行时 `.dll`，校验 `priv.core` 128 KiB 与链 48 KiB 上限，同步脚本文本并生成覆盖 `dist/priv` 的 `sources.sha256` | [`build-assets.sh`](../../scripts/build-assets.sh) |
 | JavaGen 分发与离线 JRE | 构建并校验 `javagen-cli.jar`、`lib/*.jar`、`manifest.json`、`sbom.json`、`licenses/`；按 5 平台交叉 `jlink` 生成精简 JRE | [`build-javagen.sh`](../../scripts/build-javagen.sh)、[`javagen_distribution.py`](../../scripts/javagen_distribution.py)、[`build-jre.sh`](../../scripts/build-jre.sh) |
 | 桌面与五平台发包 | 构建注入 `Contents/Resources/javagen/` 的 macOS `.app` 与 DMG 并做 `codesign` 校验；构建注入同级 `javagen/` 的 Windows 原生桌面应用 `NoOne.exe`；构建 5 平台离线压缩包与 `SHA256SUMS.txt` | [`build-macos.sh`](../../scripts/build-macos.sh)、[`build-windows.sh`](../../scripts/build-windows.sh)、[`build-cross-platform.sh`](../../scripts/build-cross-platform.sh) |
 | 四语言 Docker 靶场 | 编排 PHP 8.4 FPM、Tomcat 10.1（JDK 17）、Node.js 22、ASP.NET Core 8 与 Nginx 反向代理靶场，提供沙箱重置与回滚脚本；`lab_lock` 串行化共享靶场的测试与变更 | [`compose.yaml`](../../lab/compose.yaml)、[`deploy-lab.sh`](../../scripts/deploy-lab.sh)、[`seed-sandbox.sh`](../../scripts/seed-sandbox.sh)、[`rollback-lab.sh`](../../scripts/rollback-lab.sh)、[`with_lab_lock.py`](../../scripts/with_lab_lock.py) |
 | 互通、集成与 E2E 套件 | 五语言协议/插件互通测试、四语言真实容器集成测试与 Playwright 浏览器 E2E 测试 | [`run-interop.sh`](../../scripts/run-interop.sh)、[`tests/interop`](../../tests/interop)、[`tests/integration`](../../tests/integration)、[`e2e/tests`](../../e2e/tests) |
+| Windows IIS 提权运行时实验环境 | 在 Windows Server 2012 R2、2016、2022、2025 主机上安装 IIS、.NET Framework 3.5/4.x 与 ASP.NET Core 8 Hosting Bundle，创建独立端口和应用池站点，部署生成的 ASHX/ASP.NET Core 中间件并执行真实提权链集成测试 | [`scripts/windows-lab`](../../scripts/windows-lab)、[`windows_iis_host`](../../tests/integration/testdata/windows_iis_host)、[`windows_iis_privilege_integration_test.go`](../../tests/integration/windows_iis_privilege_integration_test.go) |
 | GitHub Actions CI/CD | 跨平台快速护栏与无头 E2E、五语言互通与四语言 Docker 靶场验证、多平台手动构建 Artifact（3 天过期）、多平台打包与签名公证发布流水线及测试契约代码所有者保护 | [`test.yml`](../../.github/workflows/test.yml)、[`interop-lab.yml`](../../.github/workflows/interop-lab.yml)、[`build-artifacts.yml`](../../.github/workflows/build-artifacts.yml)、[`release.yml`](../../.github/workflows/release.yml)、[`CODEOWNERS`](../../.github/CODEOWNERS) |
 
 ## 主运行路径与状态流转
 
 ### 1. 发布构建流水线顺序
 
-1. **嵌入式产物**：`just build-assets`（`./scripts/build-assets.sh`）更新 `internal/assets/dist/` 与 `sources.sha256`。
+1. **嵌入式产物**：`just build-assets`（`./scripts/build-assets.sh`）更新 `internal/assets/dist/`（含内部权限资产 `dist/priv/`）与 `sources.sha256`；脚本强制校验 `priv.core` 单产物不超过 128 KiB、每条 Windows 链不超过 48 KiB，并将 `.py`/`.sh` 源码与 `dist/priv` 产物纳入清单。
 2. **JavaGen 分发目录**：`just build-javagen build/javagen`（`./scripts/build-javagen.sh`）编译 `javagen-cli.jar`、收集上游完整 `lib/*.jar`、写入逐 JAR 哈希与 `manifest.json` / `sbom.json` / `licenses/`。
 3. **平台离线 JRE**：`just build-jre --platform <platform>` 或 `just build-jre --all --fetch-jmods` 生成各平台精简 JRE 至 `build/jre/<platform>/jre`。
 4. **平台安装包**：
-   - macOS 桌面包：`just build-macos --arch arm64`（或 `arm64,amd64`）调用 `mygo build`、注入 `NoOne.app/Contents/Resources/javagen/`、执行 `codesign` 与 DMG 校验。
+   - macOS 桌面包：`just build-macos --arch arm64`（或 `arm64,amd64`）调用 `mygo build`、注入 `NoOne.app/Contents/Resources/javagen/`、执行 `codesign` 与 DMG 校验；`mygo.json` 的 `macos.infoPlist` 声明 `NSLocalNetworkUsageDescription`，使桌面端获得本地网络访问权限以连接局域网内的目标站点。
    - Windows 原生桌面应用：`just build-windows`（默认 `amd64`，`--without-javagen` 构建仅内置模式）调用 `mygo build -platform windows/amd64`，产出 GUI 子系统、内嵌前端的 `build/windows-amd64/NoOne.exe`（WebView2 将 `mygo://localhost` 映射至 `http://mygo.localhost` 源），并将 `resources/windows-amd64/javagen/` 注入为同级 `javagen/` 目录；默认跳过 NSIS 安装包，传 `--installer` 启用。
    - 五平台离线压缩包：`just build-release` 产出 `windows/amd64`（`.zip`）与 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`darwin/amd64`（`.tar.gz`）以及 `SHA256SUMS.txt`；每个压缩包解压为零 CGO 二进制（含 `-tags embedui` 前端资源）及同级 `javagen/` 目录（可使用 `--without-javagen` 显式构建仅内置模式包）。
 
@@ -58,6 +59,47 @@
    - JavaGen 载荷默认随 `auto` 模式构建并注入 `javagen/` 与 5 平台 `jlink` JRE；`include_javagen=false` 时以 `--without-javagen` 构建仅含 BuiltinProvider 的离线包。
    - macOS 构建 `darwin/arm64` 与 `darwin/amd64` 的 `NoOne.app` 与 `.dmg`；未配置 `MAC_CERTIFICATE_P12` 时回退 ad-hoc 签名，配置签名与 Apple 公证凭据后执行 Developer ID 签名、`notarytool` 公证与带重试的 `stapler` 装订，并对 `arm64` 产物执行无头启动冒烟。
    - 构建五平台离线压缩包（`.zip`/`.tar.gz`）并对 Linux 与 Windows 压缩包执行真实解压启动冒烟校验，最后统一生成 `SHA256SUMS.txt`、签发构建来源证明（Build Provenance Attestation）并发布 GitHub Release（按版本号顺序计算 `Latest` 标记）。
+
+### 4. Windows IIS 提权运行时实验环境
+
+远程实验主机通过 `local_win_env` 或环境变量 `NOONE_WINDOWS_LAB_HOSTS`、`NOONE_WINDOWS_LAB_USER`、`NOONE_WINDOWS_LAB_PASSWORD` 提供连接信息。[`lab.py`](../../scripts/windows-lab/lab.py) 读取连接信息后生成临时 askpass 脚本调用系统 `ssh`（文件下发经 SSH `-R` 回环反向转发完成），连接信息不写入实验清单。`local_win_env` 已加入 `.gitignore`。`lab.py run` 默认建立 SSH 本地回环隧道并将临时清单写入系统临时目录，测试结束后关闭隧道；`--no-tunnel` 可禁用自动隧道。
+
+实验矩阵由四台主机、十六个独立应用池站点组成：
+
+| Windows 主机 | Build | IIS | .NET Framework | 站点数量 |
+| --- | --- | --- | --- | --- |
+| Server 2012 R2 | 9600 | 8.5 | 4.5.51641 | 4 |
+| Server 2016 | 14393 | 10.0 | 4.6.01586 | 4 |
+| Server 2022 | 20348 | 10.0 | 4.8.04161 | 4 |
+| Server 2025 | 26100 | 10.0 | 4.8.09221 | 4 |
+
+每台主机创建四类站点：8081 为 .NET Framework 4.0 ASHX，8082 为 NetFx3 可用时的 .NET Framework 2.0 ASHX，8083 为 ASP.NET Core 8 InProcess，8084 为 ASP.NET Core 8 OutOfProcess。四类站点使用独立应用池、物理目录与端口。
+
+实验环境维持以下职责边界：
+
+- `provision.ps1` 在每台主机上安装 IIS、可用的 .NET Framework 3.5 ASP.NET 特性以及 ASP.NET Core 8 Hosting Bundle，建立 8081–8092 端口的本地子网防火墙规则，将时区设为 UTC 并与控制机时钟同步（传入 `-UtcNow` 时校准并记录偏差），将 Print Spooler 设为自动启动并保持 Running，为实验根目录及 `w3wp.exe`、`dotnet.exe` 添加 Defender 排除项。缺少 Defender PowerShell cmdlet 的主机（例如 Build 9600）将该状态记录为 `Unavailable`。安装结果、IIS 版本、PowerShell 版本、NetFx3 状态、.NET Framework 版本、运行时列表、AspNetCoreModuleV2 状态、时区、时钟偏差、Spooler 状态与 Defender 排除状态写入 `build/windows-lab/provision-report.json`。矩阵在 Server 2022 与 Server 2025 主机上显式启动 `AppXSvc`，测试结束后恢复各主机测试前状态。
+- `prepare` 本地发布 `NoOneIISPrivHost` 的 `win-x64` 框架依赖包，在每台主机创建独立应用池和物理目录并验证业务地址就绪。站点名、端口、业务地址、应用池、运行时与就绪状态写入 `build/windows-lab/manifest.json`。
+- `deploy` 通过站点控制脚本执行应用池停写替换：`iis-ashx` 上传 `noone.ashx`，`aspnet-core` 上传本地编译的 `NoOneMiddleware.dll`。宿主启用 WebSocket 支持并从站点目录动态加载中间件，业务请求返回 `business_ok:true`。
+- `control` 支持应用池回收与启停、Print Spooler 启停、`AppXSvc` 状态与启停以及崩溃事件查询，供能力失效、Spooler 与 AppX 服务自动启动、服务恢复与运行窗口事件检查使用。
+
+当前 Windows 链注册范围与实机结果：
+
+- `priv.chain.efs` 覆盖 Build 6002–19041，Server 2012 R2 与 Server 2016 实测可取得 SYSTEM 令牌，Build 20348 与 26100 返回 `windows_build_out_of_range`。
+- `priv.chain.print` 覆盖 Build 9200–20348，Server 2012 R2、Server 2016 与 Server 2022 实测可取得 SYSTEM 令牌；Build 26100 在打印管道连接阶段失败，注册范围止于 20348。
+- `priv.chain.appx` 不设置静态 Build 范围，在目标端读取 `AppXDeploymentServer.dll` 并扫描 RPC 接口与过程；`AppXSvc` 停止时通过 SCM 启动该已有服务并等待 `Running`，启动失败返回 `appx_service_unavailable`。Server 2022 与 Server 2025 实测可取得 SYSTEM 令牌，Server 2012 R2 与 Server 2016 不存在兼容过程并返回 `appx_unsupported_build`。其他 Windows 版本取决于目标 DLL 是否存在可识别的接口与匹配过程。
+- 当前三条链均为 `standard`；`file_drop` 风险分类与 `allow_file_drop` 偏好字段继续保留给后续链，当前候选不触发 `file_drop_disabled`。
+- Build 26100 的默认提权选择 AppX 并成功；显式指定 EFS 或 Print 时，静态 Build 范围仍将其过滤为不可用，返回 `none`、`all_chains_failed`，候选原因记录为 `windows_build_out_of_range`，且不发起对应链尝试。
+
+`windows_iis_privilege_integration_test.go` 按清单逐站点部署生成脚本并执行以下验证：
+
+- 诊断快照校验 Windows Build、运行时、IIS/ASP.NET Core 标记、应用池身份、`SeImpersonatePrivilege` 与临时目录可写状态，并核对诊断进程身份、`whoami` 结果与应用池身份一致。
+- 候选链校验 EFS 与 Print 的静态范围、`windows_build_out_of_range` 等原因以及 AppX 的 `runtime_build_discovery=true` 与空静态 Build 字段；非法链 ID 与空链返回 `invalid_input`，状态保持 `none`。
+- 默认提权与显式链提权校验 SYSTEM 命令执行、身份路由、`already_elevated` 与 `cmd.exec` 提权元数据；Build 20348 与 26100 要求显式 AppX 成功，Build 9600 与 14393 要求 `appx_unsupported_build` 且记录一条对应失败尝试，未知 Build 允许成功或结构化 AppX 失败，禁止传输错误；静态越界链显式调用返回 `none`、`all_chains_failed` 且无链尝试。
+- 提权状态下验证高权命令超时（`timed_out=true`、`exit_code=124`）；`priv.core` 不出现在 `ListSitePlugins` 的缓存或内置列表中，`LoadSitePlugin`、`UnloadSitePlugin`、`ExecSitePlugin` 均返回 `internal_plugin`；执行 `UnloadSitePlugin("*")` 后活动能力仍可执行 `whoami` 并返回 `NT AUTHORITY\SYSTEM`。
+- 各主机按 Build 选择并发验证链（Build 9600、14393、20348 使用 Print，Build 26100 使用 AppX），并发发起 16 路显式提权，确认一个请求建立能力、至少一个并发请求返回 `worker_busy`，其余请求返回 `worker_busy` 或 `already_elevated`。应用池回收后，存在成功链的站点转入 `expired` 并返回 `capability_expired`；无可用链的站点执行基线重连并验证原身份命令恢复。
+- 每台主机停止 Print Spooler 后，Print 范围内的站点返回 `spooler_stopped`，越界站点返回 `all_chains_failed` 且候选原因为 `windows_build_out_of_range`，测试结束后将 Spooler 恢复为 Running。
+- Server 2022 与 Server 2025 主机在矩阵开始前启动 `AppXSvc`；对每台主机选一个站点停止 `AppXSvc`，显式 AppX 提权通过链自动启动服务并取得成功，服务状态为 `Running`。测试结束后恢复服务初始状态。
+- 完整矩阵覆盖 4 个 Build 与每台主机 4 类站点，共 16 个站点，要求每个 Build 覆盖四类站点且 Build 数量不少于 4。完整矩阵执行后在四台主机上查询本次运行时间窗口，检查应用程序日志 Event ID 1000（匹配 `w3wp.exe` 或 `dotnet.exe`）与系统日志 Event ID 5009/5011（WAS Provider），要求崩溃事件列表为空。定向 `--site` 运行时设置 `NOONE_WINDOWS_LAB_REQUIRE_FULL_MATRIX=0` 跳过矩阵覆盖断言。报告默认写入 `build/windows-lab/privilege-results.json`，`--results` 可指定输出路径。真实链结果按实际错误码记录，不通过 Mock 绕过。
 
 ## 约束与失败行为
 
@@ -115,4 +157,21 @@ just test-integration
 just e2e
 just lab-rollback
 just lab-down
+
+# Windows IIS 实验环境：安装、建站与真实提权链集成测试
+just windows-lab-provision
+just windows-lab-prepare
+just windows-lab-test
+
+# 定向重复验证单个站点并写入独立报告
+python3 scripts/windows-lab/lab.py run --timeout 20m \
+  --site <site-id> --results build/windows-lab/privilege-targeted.json
+
+# 完整 16 站点矩阵（自动建立 SSH 回环隧道）
+PYTHONUNBUFFERED=1 python3 scripts/windows-lab/lab.py run --timeout 45m
+
+# 向指定实验站点部署生成产物并控制应用池或 Spooler
+just windows-lab-deploy --target <site-id> --file <path>
+just windows-lab-control --target <site-id> --action recycle
+just windows-lab-control --host <host-ip> --action spooler-status
 ```

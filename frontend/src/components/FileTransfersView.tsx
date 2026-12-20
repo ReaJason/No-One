@@ -1627,6 +1627,7 @@ export const FileTransfersView: React.FC<Props> = ({
                 </FieldLabel>
                 <Input
                   id="xfer-upload-dir-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="xfer-upload-dir-input"
                   value={uploadTargetDir}
@@ -1730,11 +1731,17 @@ export const FileTransfersView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setUploadDialogOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setUploadDialogOpen(false)}
+              >
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
+                size="sm"
                 data-testid="xfer-upload-submit-btn"
                 disabled={submittingUpload || uploadFiles.length === 0 || !uploadTargetDir.trim()}
               >
@@ -1760,6 +1767,7 @@ export const FileTransfersView: React.FC<Props> = ({
                 </FieldLabel>
                 <Input
                   id="xfer-download-path-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="xfer-download-path-input"
                   value={downloadRemotePath}
@@ -1800,6 +1808,7 @@ export const FileTransfersView: React.FC<Props> = ({
                 </FieldLabel>
                 <Input
                   id="xfer-download-saveas-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="xfer-download-saveas-input"
                   value={downloadSaveAs}
@@ -1809,11 +1818,17 @@ export const FileTransfersView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDownloadDialogOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDownloadDialogOpen(false)}
+              >
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
+                size="sm"
                 data-testid="xfer-download-submit-btn"
                 disabled={submittingDownload || !downloadRemotePath.trim()}
               >
@@ -2005,6 +2020,7 @@ export const FileTransfersView: React.FC<Props> = ({
               <Button
                 type="button"
                 variant="outline"
+                size="sm"
                 data-testid="xfer-skip-overwrite-btn"
                 onClick={() => {
                   const remaining = uploadConflict.remaining;

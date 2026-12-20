@@ -72,11 +72,20 @@ import { useOnTabActiveChange, useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
-import type { CollectionRun, Site, Snapshot } from '@/types';
+import { formatWindowsOsDisplayName } from '@/lib/windowsVersion';
+import type {
+  CollectionRun,
+  DiagnosticsDetailTab,
+  Site,
+  SiteDiagnosticsPreferences,
+  Snapshot,
+} from '@/types';
 
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  preferences?: SiteDiagnosticsPreferences;
+  onUpdatePreferences?: (patch: SiteDiagnosticsPreferences) => void;
   onRefreshSites: () => Promise<void>;
   onLatestSnapshotLoaded?: (data: SysInfoSnapshotData | null) => void;
   onOpenPathInFiles?: (path: string) => void;
@@ -209,7 +218,13 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
       ? `${host.os_family} (${t('diag.bitness', { bits: runtime.bitness })})`
       : host.os_family
     : '-';
-  const osName = fmtText(host.os_name, t);
+  const rawOsName = fmtText(host.os_name, t).trim() || '-';
+  const windowsOsName = formatWindowsOsDisplayName(host);
+  const osName = windowsOsName ?? rawOsName;
+  const osNameTooltip =
+    windowsOsName && rawOsName !== '-' && rawOsName !== windowsOsName
+      ? `${windowsOsName} · ${rawOsName}`
+      : undefined;
   const archText = host.arch
     ? host.cpu_cores
       ? t('diag.arch_cores', { arch: host.arch, cores: host.cpu_cores })
@@ -310,13 +325,9 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
         </div>
         <div className="min-w-0">
           <div className="text-[11px] text-muted-foreground">{t('diag.os_name')}</div>
-          <TruncatedTooltip
-            as="div"
-            className="text-sm font-medium text-foreground"
-            content={osName !== '-' ? osName : undefined}
-          >
-            {osName}
-          </TruncatedTooltip>
+          <TooltipLabel content={osNameTooltip}>
+            <div className="min-w-0 truncate text-sm font-medium text-foreground">{osName}</div>
+          </TooltipLabel>
         </div>
         <div className="min-w-0">
           <div className="text-[11px] text-muted-foreground">{t('diag.architecture')}</div>
@@ -1125,7 +1136,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
                         >
                           <button
                             type="button"
-                            className="inline-flex min-w-0 items-baseline gap-1 rounded px-1 py-1 font-mono font-medium text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                            className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-1 font-mono font-medium text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                             onClick={() => onOpenPathInFiles(m.path)}
                           >
                             <HugeiconsIcon
@@ -1431,6 +1442,8 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
 export const DiagnosticsView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  preferences,
+  onUpdatePreferences,
   onRefreshSites,
   onLatestSnapshotLoaded,
   onOpenPathInFiles,
@@ -1455,8 +1468,16 @@ export const DiagnosticsView: React.FC<Props> = ({
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [compareMode, setCompareMode] = useState(false);
   const [compareBaseRunId, setCompareBaseRunId] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<string>('props');
+  const [activeTab, setActiveTab] = useState<DiagnosticsDetailTab>(
+    () => preferences?.active_tab ?? 'props'
+  );
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (preferences?.active_tab !== undefined) {
+      setActiveTab(preferences.active_tab);
+    }
+  }, [preferences?.active_tab]);
   const showCollectSpinner = useDelayedLoading(busy);
 
   const propsSearchRef = useRef<HTMLInputElement | null>(null);
@@ -2366,7 +2387,14 @@ export const DiagnosticsView: React.FC<Props> = ({
 
             {/* Searchable Tables */}
             <div className="border-t border-border/60 pt-6">
-              <Tabs value={activeTab} onValueChange={setActiveTab}>
+              <Tabs
+                value={activeTab}
+                onValueChange={(next) => {
+                  const tab = next as DiagnosticsDetailTab;
+                  setActiveTab(tab);
+                  onUpdatePreferences?.({ active_tab: tab });
+                }}
+              >
                 <TabsList aria-label={t('diag.details_tabs_aria')}>
                   <TabsTrigger value="props" data-testid="diag-tab-props">
                     {t('diag.tab_props')}

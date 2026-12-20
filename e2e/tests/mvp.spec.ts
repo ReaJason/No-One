@@ -8,6 +8,7 @@ import http from 'node:http';
 
 import {
   ensureAdvancedOptionsExpanded,
+  ensureScriptOptionsExpanded,
   selectWizardRuntime,
   wizardNext,
 } from './helpers/siteWizard';
@@ -205,9 +206,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   const siteSpecs: Array<{
     name: string;
     runtime: 'php' | 'java' | 'dotnet' | 'nodejs';
+    scriptProfile?: string;
     runtimeLabel: string;
-    runtimeFullLabel: string;
-    sidebarRuntimeLabel: string;
     scriptFilename: string;
     scriptMarker: string;
     deployGuideKeyword: string;
@@ -222,8 +222,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       name: 'Lab PHP-FPM',
       runtime: 'php',
       runtimeLabel: 'PHP',
-      runtimeFullLabel: 'PHP (PHP-FPM)',
-      sidebarRuntimeLabel: 'PHP · PHP-FPM',
       scriptFilename: 'noone.php',
       scriptMarker: '<?php',
       deployGuideKeyword: 'PHP',
@@ -237,8 +235,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       name: 'Lab Tomcat HTTPS',
       runtime: 'java',
       runtimeLabel: 'Java',
-      runtimeFullLabel: 'Java (Tomcat)',
-      sidebarRuntimeLabel: 'Java · Tomcat',
       scriptFilename: 'noone.jsp',
       scriptMarker: 'NN_PSK_HEX',
       deployGuideKeyword: 'Java',
@@ -251,9 +247,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     {
       name: 'Lab DotNet CA',
       runtime: 'dotnet',
+      scriptProfile: 'aspnet-core',
       runtimeLabel: '.NET',
-      runtimeFullLabel: '.NET (ASP.NET Core)',
-      sidebarRuntimeLabel: '.NET · ASP.NET Core',
       scriptFilename: 'NoOneMiddleware.cs',
       scriptMarker: 'NoOneManagementExtensions',
       deployGuideKeyword: '.NET',
@@ -268,8 +263,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       name: 'Lab Node22',
       runtime: 'nodejs',
       runtimeLabel: 'Node.js',
-      runtimeFullLabel: 'Node.js',
-      sidebarRuntimeLabel: 'Node.js · CommonJS',
       scriptFilename: 'noone-middleware.js',
       scriptMarker: 'NOONE_PSK_HEX',
       deployGuideKeyword: 'Node.js',
@@ -297,6 +290,13 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await page.getByTestId('create-site-name').fill(spec.name);
     await wizardNext(page);
     await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+    if (spec.scriptProfile) {
+      await ensureScriptOptionsExpanded(page);
+      await page.getByTestId(`script-profile-option-${spec.scriptProfile}`).click();
+      await expect(
+        page.getByTestId(`script-profile-option-${spec.scriptProfile}`)
+      ).toHaveAttribute('aria-checked', 'true');
+    }
 
     const previewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
     await page.getByTestId('builtin-generate-btn').click();
@@ -359,7 +359,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(page.getByTestId('sites-view')).toBeVisible();
     await expect(page.getByTestId('toast-container')).toContainText(spec.name);
     await expect(page.getByTestId(`site-row-${siteId}`)).toBeVisible();
-    await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(spec.runtimeFullLabel);
+    await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(spec.runtimeLabel);
     await expect(page.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
 
     // Click Enter Site -> opens dedicated Site Management window, runs Connection Gate & initial auto-diagnostics!
@@ -379,7 +379,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage.getByTestId('site-nav-connect')).toHaveCount(0);
     await expect(sitePage).toHaveTitle(`${spec.name} [${spec.runtimeLabel}] — NoOne`);
     await expect(sitePage.getByTestId('site-window-name')).toHaveText(spec.name);
-    await expect(sitePage.getByTestId('site-window-runtime')).toHaveText(spec.sidebarRuntimeLabel);
+    await expect(sitePage.getByTestId('site-window-runtime')).toHaveText(spec.runtimeLabel);
 
     // Connection Gate connects & auto-collects initial diagnostic snapshot!
     await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
@@ -389,7 +389,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     // Open Connection Inspector Popover to verify full plaintext Target & TLS metadata
     await sitePage.getByTestId('site-connection-trigger').click();
     await expect(sitePage.getByTestId('site-connection-popover')).toBeVisible();
-    await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeFullLabel);
+    await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeLabel);
     await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveCount(1);
     await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
     await expect(sitePage.getByTestId('site-target-endpoint')).toHaveText(spec.endpoint);

@@ -101,11 +101,14 @@ import type {
   ProcNetMode,
   ProcNetSummary,
   Site,
+  SiteProcNetPreferences,
 } from '@/types';
 
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  preferences?: SiteProcNetPreferences;
+  onUpdatePreferences?: (patch: SiteProcNetPreferences) => void;
   initialPortFilter?: { port: string; nonce: number } | null;
   onOpenSettings?: () => void;
   onOpenTagSettings?: () => void;
@@ -201,6 +204,8 @@ function correlateLocal(
 export const ProcNetView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  preferences,
+  onUpdatePreferences,
   initialPortFilter = null,
   onOpenSettings,
   onOpenTagSettings,
@@ -211,6 +216,44 @@ export const ProcNetView: React.FC<Props> = ({
   const isActiveRef = useTabActiveRef('procnet');
   const { t, locale } = useI18n();
   const { rules: tagRules } = useSyncedProcessTagRules();
+  const onUpdatePreferencesRef = useRef(onUpdatePreferences);
+  onUpdatePreferencesRef.current = onUpdatePreferences;
+  const pendingPatchRef = useRef<SiteProcNetPreferences>({});
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingPreferences = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const patch = pendingPatchRef.current;
+    pendingPatchRef.current = {};
+    if (Object.keys(patch).length > 0) {
+      onUpdatePreferencesRef.current?.(patch);
+    }
+  }, []);
+
+  const queuePreferencesPatch = useCallback(
+    (patch: SiteProcNetPreferences, immediate = false) => {
+      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      if (immediate) {
+        flushPendingPreferences();
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(flushPendingPreferences, 200);
+    },
+    [flushPendingPreferences]
+  );
+
+  useEffect(() => {
+    return () => {
+      flushPendingPreferences();
+    };
+  }, [flushPendingPreferences]);
+
   const [rawProcesses, setRawProcesses] = useState<ProcessEntry[]>([]);
   const [rawPorts, setRawPorts] = useState<PortEntry[]>([]);
   const [meta, setMeta] = useState<SnapshotMeta | null>(null);
@@ -222,20 +265,56 @@ export const ProcNetView: React.FC<Props> = ({
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
 
   const [procQuery, setProcQuery] = useState('');
-  const [onlyWithPorts, setOnlyWithPorts] = useState(false);
-  const [onlyAnomalous, setOnlyAnomalous] = useState(false);
+  const [onlyWithPorts, setOnlyWithPortsState] = useState(
+    () => preferences?.only_with_ports ?? false
+  );
+  const [onlyAnomalous, setOnlyAnomalousState] = useState(
+    () => preferences?.only_anomalous ?? false
+  );
   const [profileExpanded, setProfileExpanded] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   const [portQuery, setPortQuery] = useState(() => initialPortFilter?.port ?? '');
-  const [portStateFilter, setPortStateFilter] = useState<PortStateFilter>('all');
+  const [portStateFilter, setPortStateFilterState] = useState<PortStateFilter>(() =>
+    initialPortFilter?.port ? 'all' : (preferences?.port_state_filter ?? 'all')
+  );
   const [portPage, setPortPage] = useState(1);
+
+  const setOnlyWithPorts = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setOnlyWithPortsState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        queuePreferencesPatch({ only_with_ports: resolved }, true);
+        return resolved;
+      });
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setOnlyAnomalous = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setOnlyAnomalousState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        queuePreferencesPatch({ only_anomalous: resolved }, true);
+        return resolved;
+      });
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setPortStateFilter = useCallback(
+    (next: PortStateFilter) => {
+      setPortStateFilterState(next);
+      queuePreferencesPatch({ port_state_filter: next }, true);
+    },
+    [queuePreferencesPatch]
+  );
 
   useEffect(() => {
     if (!initialPortFilter?.port) return;
     setPortQuery(initialPortFilter.port);
     setPortStateFilter('all');
     setPortPage(1);
-  }, [initialPortFilter]);
+  }, [initialPortFilter, setPortStateFilter]);
   const PORT_PAGE_SIZE = 50;
 
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
@@ -249,20 +328,147 @@ export const ProcNetView: React.FC<Props> = ({
     seq: number;
   } | null>(null);
   const [copiedPid, setCopiedPid] = useState<number | null>(null);
-  const [viewLayout, setViewLayout] = useState<ProcNetLayoutMode>('split');
+  const [viewLayout, setViewLayoutState] = useState<ProcNetLayoutMode>(
+    () => preferences?.view_layout ?? 'split'
+  );
   const [compactActivePane, setCompactActivePane] = useState<'proc' | 'port'>('proc');
   const [containerWidth, setContainerWidth] = useState(0);
-  const [splitRatio, setSplitRatio] = useState(50);
-  const [inspectorHeight, setInspectorHeight] = useState(220);
-  const [procSortKey, setProcSortKey] = useState<ProcSortKey>('risk');
-  const [procSortDir, setProcSortDir] = useState<SortDir>('asc');
-  const [portSortKey, setPortSortKey] = useState<PortSortKey>('default');
-  const [portSortDir, setPortSortDir] = useState<SortDir>('asc');
-  const [compareWithPrevious, setCompareWithPrevious] = useState(false);
-  const [diffOnlyChanges, setDiffOnlyChanges] = useState(false);
+  const [splitRatio, setSplitRatioState] = useState(() =>
+    clampSplitRatio(preferences?.split_ratio ?? 50)
+  );
+  const splitRatioRef = useRef(splitRatio);
+  splitRatioRef.current = splitRatio;
+  const [inspectorHeight, setInspectorHeightState] = useState(
+    () => preferences?.inspector_height ?? 220
+  );
+  const [procSortKey, setProcSortKeyState] = useState<ProcSortKey>(
+    () => preferences?.proc_sort_key ?? 'risk'
+  );
+  const [procSortDir, setProcSortDirState] = useState<SortDir>(
+    () => preferences?.proc_sort_dir ?? 'asc'
+  );
+  const [portSortKey, setPortSortKeyState] = useState<PortSortKey>(
+    () => preferences?.port_sort_key ?? 'default'
+  );
+  const [portSortDir, setPortSortDirState] = useState<SortDir>(
+    () => preferences?.port_sort_dir ?? 'asc'
+  );
+  const [compareWithPrevious, setCompareWithPreviousState] = useState(
+    () => preferences?.compare_with_previous ?? false
+  );
+  const [diffOnlyChanges, setDiffOnlyChangesState] = useState(
+    () => preferences?.diff_only_changes ?? false
+  );
   const [warningsExpanded, setWarningsExpanded] = useState(false);
   const [warningsDismissed, setWarningsDismissed] = useState(false);
-  const [onlyUnknownPidPorts, setOnlyUnknownPidPorts] = useState(false);
+  const [onlyUnknownPidPorts, setOnlyUnknownPidPortsState] = useState(
+    () => preferences?.only_unknown_pid_ports ?? false
+  );
+
+  const setViewLayout = useCallback(
+    (next: ProcNetLayoutMode) => {
+      setViewLayoutState(next);
+      queuePreferencesPatch({ view_layout: next }, true);
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setInspectorHeight = useCallback(
+    (next: number) => {
+      const clamped = Math.round(Math.min(600, Math.max(120, next)));
+      setInspectorHeightState(clamped);
+      queuePreferencesPatch({ inspector_height: clamped });
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setCompareWithPrevious = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setCompareWithPreviousState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        queuePreferencesPatch({ compare_with_previous: resolved }, true);
+        return resolved;
+      });
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setDiffOnlyChanges = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setDiffOnlyChangesState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        queuePreferencesPatch({ diff_only_changes: resolved }, true);
+        return resolved;
+      });
+    },
+    [queuePreferencesPatch]
+  );
+
+  const setOnlyUnknownPidPorts = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setOnlyUnknownPidPortsState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        queuePreferencesPatch({ only_unknown_pid_ports: resolved }, true);
+        return resolved;
+      });
+    },
+    [queuePreferencesPatch]
+  );
+
+  useEffect(() => {
+    if (preferences?.view_layout !== undefined) setViewLayoutState(preferences.view_layout);
+  }, [preferences?.view_layout]);
+  useEffect(() => {
+    if (preferences?.split_ratio !== undefined) {
+      setSplitRatioState(clampSplitRatio(preferences.split_ratio));
+    }
+  }, [preferences?.split_ratio]);
+  useEffect(() => {
+    if (preferences?.inspector_height !== undefined) {
+      setInspectorHeightState(preferences.inspector_height);
+    }
+  }, [preferences?.inspector_height]);
+  useEffect(() => {
+    if (preferences?.proc_sort_key !== undefined) setProcSortKeyState(preferences.proc_sort_key);
+  }, [preferences?.proc_sort_key]);
+  useEffect(() => {
+    if (preferences?.proc_sort_dir !== undefined) setProcSortDirState(preferences.proc_sort_dir);
+  }, [preferences?.proc_sort_dir]);
+  useEffect(() => {
+    if (preferences?.port_sort_key !== undefined) setPortSortKeyState(preferences.port_sort_key);
+  }, [preferences?.port_sort_key]);
+  useEffect(() => {
+    if (preferences?.port_sort_dir !== undefined) setPortSortDirState(preferences.port_sort_dir);
+  }, [preferences?.port_sort_dir]);
+  useEffect(() => {
+    if (preferences?.only_with_ports !== undefined) {
+      setOnlyWithPortsState(preferences.only_with_ports);
+    }
+  }, [preferences?.only_with_ports]);
+  useEffect(() => {
+    if (preferences?.only_anomalous !== undefined)
+      setOnlyAnomalousState(preferences.only_anomalous);
+  }, [preferences?.only_anomalous]);
+  useEffect(() => {
+    if (preferences?.port_state_filter !== undefined) {
+      setPortStateFilterState(preferences.port_state_filter);
+    }
+  }, [preferences?.port_state_filter]);
+  useEffect(() => {
+    if (preferences?.only_unknown_pid_ports !== undefined) {
+      setOnlyUnknownPidPortsState(preferences.only_unknown_pid_ports);
+    }
+  }, [preferences?.only_unknown_pid_ports]);
+  useEffect(() => {
+    if (preferences?.compare_with_previous !== undefined) {
+      setCompareWithPreviousState(preferences.compare_with_previous);
+    }
+  }, [preferences?.compare_with_previous]);
+  useEffect(() => {
+    if (preferences?.diff_only_changes !== undefined) {
+      setDiffOnlyChangesState(preferences.diff_only_changes);
+    }
+  }, [preferences?.diff_only_changes]);
   const [helpPopoverOpen, setHelpPopoverOpen] = useState(false);
   const [focusedProcRowKey, setFocusedProcRowKey] = useState<string | null>(null);
   const [focusedPortId, setFocusedPortId] = useState<string | null>(null);
@@ -304,7 +510,8 @@ export const ProcNetView: React.FC<Props> = ({
       active.target.releasePointerCapture(active.pointerId);
     }
     splitDragRef.current = null;
-  }, []);
+    queuePreferencesPatch({ split_ratio: Math.round(splitRatioRef.current) }, true);
+  }, [queuePreferencesPatch]);
 
   useEffect(() => {
     window.addEventListener('blur', endSplitDrag);
@@ -317,30 +524,37 @@ export const ProcNetView: React.FC<Props> = ({
   const toggleProcSort = useCallback(
     (key: ProcSortKey) => {
       if (procSortKey === key) {
-        setProcSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+        const nextDir: SortDir = procSortDir === 'asc' ? 'desc' : 'asc';
+        setProcSortDirState(nextDir);
+        queuePreferencesPatch({ proc_sort_key: key, proc_sort_dir: nextDir }, true);
       } else {
-        setProcSortKey(key);
-        setProcSortDir(key === 'ports' ? 'desc' : 'asc');
+        const nextDir: SortDir = key === 'ports' ? 'desc' : 'asc';
+        setProcSortKeyState(key);
+        setProcSortDirState(nextDir);
+        queuePreferencesPatch({ proc_sort_key: key, proc_sort_dir: nextDir }, true);
       }
     },
-    [procSortKey]
+    [procSortDir, procSortKey, queuePreferencesPatch]
   );
 
   const togglePortSort = useCallback(
     (key: Exclude<PortSortKey, 'default'>) => {
       if (portSortKey === key) {
         if (portSortDir === 'asc') {
-          setPortSortDir('desc');
+          setPortSortDirState('desc');
+          queuePreferencesPatch({ port_sort_key: key, port_sort_dir: 'desc' }, true);
         } else {
-          setPortSortKey('default');
-          setPortSortDir('asc');
+          setPortSortKeyState('default');
+          setPortSortDirState('asc');
+          queuePreferencesPatch({ port_sort_key: 'default', port_sort_dir: 'asc' }, true);
         }
       } else {
-        setPortSortKey(key);
-        setPortSortDir('asc');
+        setPortSortKeyState(key);
+        setPortSortDirState('asc');
+        queuePreferencesPatch({ port_sort_key: key, port_sort_dir: 'asc' }, true);
       }
     },
-    [portSortDir, portSortKey]
+    [portSortDir, portSortKey, queuePreferencesPatch]
   );
   // Keep latest translator outside runCollect deps so locale switches do not re-trigger collection.
   const tRef = useRef(t);
@@ -403,46 +617,51 @@ export const ProcNetView: React.FC<Props> = ({
   const historySeqRef = useRef(0);
   const viewVersionRef = useRef(0);
 
-  const applyHistoryEntry = useCallback((entry: ProcNetHistoryEntry) => {
-    viewVersionRef.current++;
-    setSelectedHistoryId(entry.id);
-    const nextProcesses = entry.response?.processes ?? [];
-    const { selectedPid: nextSelectedPid, resetLinkedFilters } = resolveSelectedPidForSnapshot(
-      selectedPidRef.current,
-      rawProcessesRef.current,
-      nextProcesses
-    );
-    if (nextSelectedPid !== selectedPidRef.current) {
-      setSelectedPid(nextSelectedPid);
-    }
-    if (resetLinkedFilters) {
-      setFilterProcByLinked(false);
-      setFilterPortByLinked(false);
-    }
-    setSelectedExitedProc(null);
-    setPidHistoryStack([]);
-    setWarningsExpanded(false);
-    setWarningsDismissed(false);
-    setOnlyUnknownPidPorts(false);
-    setScrollTarget(null);
-    if (entry.response) {
-      setRawProcesses(nextProcesses);
-      setRawPorts(entry.response.ports ?? []);
-      setMeta({
-        os: entry.response.os || entry.os_name || '',
-        backend: entry.response.backend || entry.backend || '',
-        durationMs: entry.response.duration_ms ?? entry.duration_ms,
-        truncated: Boolean(entry.response.truncated),
-        warnings: entry.response.warnings ?? [],
-      });
-      setErrorRaw(null);
-    } else {
-      setRawProcesses([]);
-      setRawPorts([]);
-      setMeta(null);
-      setErrorRaw(entry.error_message || 'procnet_failed');
-    }
-  }, []);
+  const applyHistoryEntry = useCallback(
+    (entry: ProcNetHistoryEntry, resetUnknownFilter = true) => {
+      viewVersionRef.current++;
+      setSelectedHistoryId(entry.id);
+      const nextProcesses = entry.response?.processes ?? [];
+      const { selectedPid: nextSelectedPid, resetLinkedFilters } = resolveSelectedPidForSnapshot(
+        selectedPidRef.current,
+        rawProcessesRef.current,
+        nextProcesses
+      );
+      if (nextSelectedPid !== selectedPidRef.current) {
+        setSelectedPid(nextSelectedPid);
+      }
+      if (resetLinkedFilters) {
+        setFilterProcByLinked(false);
+        setFilterPortByLinked(false);
+      }
+      setSelectedExitedProc(null);
+      setPidHistoryStack([]);
+      setWarningsExpanded(false);
+      setWarningsDismissed(false);
+      if (resetUnknownFilter) {
+        setOnlyUnknownPidPorts(false);
+      }
+      setScrollTarget(null);
+      if (entry.response) {
+        setRawProcesses(nextProcesses);
+        setRawPorts(entry.response.ports ?? []);
+        setMeta({
+          os: entry.response.os || entry.os_name || '',
+          backend: entry.response.backend || entry.backend || '',
+          durationMs: entry.response.duration_ms ?? entry.duration_ms,
+          truncated: Boolean(entry.response.truncated),
+          warnings: entry.response.warnings ?? [],
+        });
+        setErrorRaw(null);
+      } else {
+        setRawProcesses([]);
+        setRawPorts([]);
+        setMeta(null);
+        setErrorRaw(entry.error_message || 'procnet_failed');
+      }
+    },
+    [setOnlyUnknownPidPorts]
+  );
 
   const loadHistory = useCallback(
     async (selectLatest = false): Promise<ProcNetHistoryEntry[] | null> => {
@@ -454,7 +673,7 @@ export const ProcNetView: React.FC<Props> = ({
         const list = res.entries ?? [];
         setHistory(list);
         if (selectLatest && list.length > 0 && viewVersionRef.current === viewVersionAtStart) {
-          applyHistoryEntry(list[0]);
+          applyHistoryEntry(list[0], false);
         }
         return list;
       } catch {
@@ -981,7 +1200,14 @@ export const ProcNetView: React.FC<Props> = ({
       }
       setScrollTarget((prev) => ({ pane: 'port', pid, seq: (prev?.seq ?? 0) + 1 }));
     },
-    [isCompactContainer, selectedPid, viewLayout]
+    [
+      isCompactContainer,
+      selectedPid,
+      setOnlyUnknownPidPorts,
+      setPortStateFilter,
+      setViewLayout,
+      viewLayout,
+    ]
   );
 
   const handleSelectExitedProcess = useCallback((proc: ProcessEntry) => {
@@ -1021,7 +1247,7 @@ export const ProcNetView: React.FC<Props> = ({
       }
       setScrollTarget((prev) => ({ pane: 'proc', pid, seq: (prev?.seq ?? 0) + 1 }));
     },
-    [isCompactContainer, selectedPid, viewLayout]
+    [isCompactContainer, selectedPid, setOnlyAnomalous, setOnlyWithPorts, setViewLayout, viewLayout]
   );
 
   const handleJumpToProcessPid = useCallback(
@@ -1074,6 +1300,10 @@ export const ProcNetView: React.FC<Props> = ({
       procQuery,
       processes,
       selectedPid,
+      setDiffOnlyChanges,
+      setOnlyAnomalous,
+      setOnlyWithPorts,
+      setViewLayout,
       viewLayout,
     ]
   );
@@ -1155,6 +1385,9 @@ export const ProcNetView: React.FC<Props> = ({
     profileExpanded,
     selectedExitedProc,
     selectedPid,
+    setCompareWithPrevious,
+    setOnlyAnomalous,
+    setViewLayout,
     viewLayout,
   ]);
 
@@ -1677,11 +1910,12 @@ export const ProcNetView: React.FC<Props> = ({
                     />
                     <Input
                       ref={procSearchInputRef}
+                      size="sm"
                       value={procQuery}
                       onChange={(e) => setProcQuery(e.target.value)}
                       placeholder={t('procnet.search_proc_placeholder')}
                       aria-label={t('procnet.search_proc_placeholder')}
-                      className="h-7 pr-8 pl-8 text-xs"
+                      className="pr-8 pl-8 text-xs"
                       data-testid="procnet-proc-search"
                     />
                     {procQuery ? (
@@ -1715,8 +1949,12 @@ export const ProcNetView: React.FC<Props> = ({
                           'border border-primary/45 bg-primary/12 text-sky-800 hover:bg-primary/15 dark:text-sky-300'
                       )}
                       onClick={() => {
-                        setProcSortKey('risk');
-                        setProcSortDir('asc');
+                        setProcSortKeyState('risk');
+                        setProcSortDirState('asc');
+                        queuePreferencesPatch(
+                          { proc_sort_key: 'risk', proc_sort_dir: 'asc' },
+                          true
+                        );
                       }}
                       data-testid="procnet-sort-risk-btn"
                     >
@@ -2336,7 +2574,7 @@ export const ProcNetView: React.FC<Props> = ({
                   const rect = container.getBoundingClientRect();
                   if (rect.width <= 0) return;
                   const nextRatio = ((ev.clientX - rect.left) / rect.width) * 100;
-                  setSplitRatio(clampSplitRatio(nextRatio));
+                  setSplitRatioState(clampSplitRatio(nextRatio));
                 }}
                 onPointerUp={endSplitDrag}
                 onPointerCancel={endSplitDrag}
@@ -2344,10 +2582,18 @@ export const ProcNetView: React.FC<Props> = ({
                 onKeyDown={(ev) => {
                   if (ev.key === 'ArrowLeft') {
                     ev.preventDefault();
-                    setSplitRatio((prev) => clampSplitRatio(prev - 4));
+                    setSplitRatioState((prev) => {
+                      const next = clampSplitRatio(prev - 4);
+                      queuePreferencesPatch({ split_ratio: Math.round(next) }, true);
+                      return next;
+                    });
                   } else if (ev.key === 'ArrowRight') {
                     ev.preventDefault();
-                    setSplitRatio((prev) => clampSplitRatio(prev + 4));
+                    setSplitRatioState((prev) => {
+                      const next = clampSplitRatio(prev + 4);
+                      queuePreferencesPatch({ split_ratio: Math.round(next) }, true);
+                      return next;
+                    });
                   }
                 }}
                 className="group hidden w-3 shrink-0 cursor-col-resize touch-none items-center justify-center focus-visible:outline-none @[960px]:flex"
@@ -2449,11 +2695,12 @@ export const ProcNetView: React.FC<Props> = ({
                       className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
+                      size="sm"
                       value={portQuery}
                       onChange={(e) => setPortQuery(e.target.value)}
                       placeholder={t('procnet.search_port_placeholder')}
                       aria-label={t('procnet.search_port_placeholder')}
-                      className={cn('h-7 pl-8 text-xs', portQuery && 'pr-8')}
+                      className={cn('pl-8 text-xs', portQuery && 'pr-8')}
                       data-testid="procnet-port-search"
                     />
                     {portQuery && (

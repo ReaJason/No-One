@@ -546,6 +546,7 @@ const JavaGenTrafficGateSection: React.FC<{
                 </FieldLabel>
                 <Input
                   id="javagen-traffic-name-input"
+                  size="sm"
                   data-testid="javagen-traffic-name"
                   className="font-mono text-xs"
                   value={javaOpts.traffic_match?.name || ''}
@@ -559,6 +560,7 @@ const JavaGenTrafficGateSection: React.FC<{
                 <div className="flex items-center gap-1">
                   <Input
                     id="javagen-traffic-value-input"
+                    size="sm"
                     data-testid="javagen-traffic-value"
                     className="min-w-0 flex-1 font-mono text-xs"
                     value={javaOpts.traffic_match?.value || ''}
@@ -685,6 +687,7 @@ const JavaGenBuildOptionsSection: React.FC<{
                 </FieldLabel>
                 <Input
                   id="javagen-class-name-input"
+                  size="sm"
                   data-testid="javagen-class-name"
                   className="font-mono text-xs"
                   value={javaOpts.class_name || ''}
@@ -704,6 +707,7 @@ const JavaGenBuildOptionsSection: React.FC<{
                 </FieldLabel>
                 <Input
                   id="javagen-injector-helper-input"
+                  size="sm"
                   data-testid="javagen-injector-helper-class"
                   className="font-mono text-xs"
                   value={javaOpts.injector_helper_class_name || ''}
@@ -895,6 +899,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </FieldLabel>
           <NativeSelect
             id="javagen-container-select"
+            size="sm"
             data-testid="javagen-container"
             className="w-full"
             value={javaOpts.container}
@@ -923,6 +928,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </FieldLabel>
           <Input
             id="javagen-server-version-input"
+            size="sm"
             data-testid="javagen-server-version"
             className="font-mono text-xs"
             value={javaOpts.server_version || ''}
@@ -945,6 +951,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </FieldLabel>
           <NativeSelect
             id="javagen-component-select"
+            size="sm"
             data-testid="javagen-component"
             className="w-full"
             value={javaOpts.component}
@@ -968,6 +975,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </FieldLabel>
           <NativeSelect
             id="javagen-target-jdk-select"
+            size="sm"
             data-testid="javagen-target-jdk"
             className="w-full"
             value={String(javaOpts.target_jdk)}
@@ -989,6 +997,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             </FieldLabel>
             <Input
               id="javagen-url-pattern-input"
+              size="sm"
               data-testid="javagen-url-pattern"
               className="font-mono text-xs"
               value={javaOpts.url_pattern || ''}

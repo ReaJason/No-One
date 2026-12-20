@@ -45,6 +45,7 @@ import { formatLocalDateTime } from '@/lib/time';
 import {
   hasTrafficProfileDrift,
   isRawWebSocketComponent,
+  isSoapTrafficProfileCompatible,
   isWebSocketEndpointUrl,
   serializeTrafficProfile,
   shortContractHash,
@@ -200,6 +201,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     <FieldLabel htmlFor="edit-site-name-input">{t('modal.site_name')}</FieldLabel>
                     <Input
                       id="edit-site-name-input"
+                      size="sm"
                       data-testid="create-site-name"
                       value={c.name}
                       onChange={(e) => c.setName(e.target.value)}
@@ -213,6 +215,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       <FieldLabel htmlFor="edit-site-group-select">{t('modal.group')}</FieldLabel>
                       <NativeSelect
                         id="edit-site-group-select"
+                        size="sm"
                         className="w-full"
                         data-testid="create-site-group"
                         value={c.groupId}
@@ -232,6 +235,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       </FieldLabel>
                       <NativeSelect
                         id="edit-site-runtime-select"
+                        size="sm"
                         className="w-full"
                         data-testid="create-site-runtime"
                         value={c.runtime}
@@ -255,6 +259,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     </FieldLabel>
                     <Input
                       id="edit-site-endpoint-input"
+                      size="sm"
                       className="font-mono"
                       data-testid="create-site-endpoint"
                       aria-invalid={Boolean(c.endpointError) || undefined}
@@ -402,6 +407,9 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       isRawWebSocketComponent(c.javaOpts.component))
                       ? 'ws'
                       : 'http'
+                  }
+                  profileFilter={
+                    c.scriptProfile === 'iis-asmx' ? isSoapTrafficProfileCompatible : undefined
                   }
                   onChangeMode={c.setTrafficProfileMode}
                   onSelectProfile={c.handleSelectTrafficProfile}
@@ -552,13 +560,19 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             <Button
               type="button"
               variant="outline"
+              size="sm"
               onClick={() => c.requestClose()}
               disabled={c.isBusy}
             >
               {t('common.cancel')}
             </Button>
             <DisabledTooltipWrapper reason={submitDisabledReason}>
-              <Button type="submit" data-testid="create-site-submit" disabled={submitDisabled}>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="create-site-submit"
+                disabled={submitDisabled}
+              >
                 {showSavingSpinner === 'save' && <Spinner data-icon="inline-start" />}
                 {c.savingMode === 'save' ? t('common.saving') : t('modal.save_changes')}
               </Button>

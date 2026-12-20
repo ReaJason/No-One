@@ -173,7 +173,8 @@ export const FileManagerToolbar: React.FC<Props> = ({
 
         <div className="flex min-w-52 flex-1 items-center gap-1">
           <Input
-            className="h-7 min-w-0 flex-1 font-mono text-xs"
+            size="sm"
+            className="min-w-0 flex-1 font-mono text-xs"
             data-testid="fs-path-input"
             value={pathInput}
             onChange={(e) => onPathInputChange(e.target.value)}

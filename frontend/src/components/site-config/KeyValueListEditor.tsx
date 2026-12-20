@@ -229,7 +229,8 @@ export const KeyValueListEditor: React.FC<Props> = ({
                 return (
                   <div key={row.id} className="flex items-center gap-2">
                     <Input
-                      className="h-7 w-36 shrink-0 font-mono text-[11px]"
+                      size="sm"
+                      className="w-36 shrink-0 font-mono text-[11px]"
                       data-testid={`${rowNameTestIdPrefix}-${idx}`}
                       aria-label={nameAriaLabel}
                       aria-invalid={isEmptyKey || isDupKey || undefined}
@@ -243,7 +244,8 @@ export const KeyValueListEditor: React.FC<Props> = ({
                       onChange={(e) => onUpdateRow(row.id, 'name', e.target.value)}
                     />
                     <Input
-                      className="h-7 min-w-0 flex-1 font-mono text-[11px]"
+                      size="sm"
+                      className="min-w-0 flex-1 font-mono text-[11px]"
                       data-testid={`${rowValueTestIdPrefix}-${idx}`}
                       aria-label={valueAriaLabel}
                       aria-describedby={helperNote ? helperId : undefined}

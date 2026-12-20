@@ -302,10 +302,11 @@ export const ProcessTagRulesPane: React.FC = () => {
           )}
         </div>
         <Input
+          size="sm"
           value={testInput}
           onChange={(e) => setTestInput(e.target.value)}
           placeholder={t('settings.proc_tags_tester_placeholder')}
-          className="h-8 bg-background font-mono text-xs"
+          className="bg-background font-mono text-xs"
           data-testid="proc-tags-tester-input"
         />
         {testInput.trim() && testMatches.length > 0 && (
@@ -449,11 +450,12 @@ export const ProcessTagRulesPane: React.FC = () => {
                 {t('settings.proc_tags_field_label')}
               </span>
               <Input
+                size="sm"
                 value={draft.label}
                 maxLength={40}
                 onChange={(e) => setDraft({ ...draft, label: e.target.value })}
                 placeholder={t('settings.proc_tags_field_label_ph')}
-                className="h-8 text-xs"
+                className="text-xs"
                 data-testid="proc-tags-input-label"
               />
             </label>
@@ -463,6 +465,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                 {t('settings.proc_tags_field_category')}
               </span>
               <NativeSelect
+                size="sm"
                 value={draft.category}
                 onChange={(e) =>
                   setDraft({ ...draft, category: e.target.value as ProcessTagCategory })
@@ -499,11 +502,12 @@ export const ProcessTagRulesPane: React.FC = () => {
               )}
             </div>
             <Input
+              size="sm"
               value={draft.pattern}
               onChange={(e) => setDraft({ ...draft, pattern: e.target.value })}
               placeholder={t('settings.proc_tags_field_pattern_ph')}
               aria-invalid={Boolean(draftValidation && !draftValidation.valid)}
-              className="h-8 font-mono text-xs"
+              className="font-mono text-xs"
               data-testid="proc-tags-input-pattern"
             />
             {draftValidation && !draftValidation.valid && (
@@ -554,12 +558,12 @@ export const ProcessTagRulesPane: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" size="xs" onClick={() => setDraft(null)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setDraft(null)}>
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
-                size="xs"
+                size="sm"
                 disabled={
                   !draft.label.trim() ||
                   !draft.pattern.trim() ||
@@ -590,10 +594,11 @@ export const ProcessTagRulesPane: React.FC = () => {
               className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
             />
             <Input
+              size="sm"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('settings.proc_tags_search_placeholder')}
-              className="h-8 pl-8 text-xs"
+              className="pl-8 text-xs"
               data-testid="proc-tags-search-input"
             />
           </div>

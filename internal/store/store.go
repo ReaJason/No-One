@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 9
+	SchemaVersion    = 10
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 )
@@ -86,9 +86,28 @@ type TrafficProfileRecord struct {
 	UpdatedAt    string `json:"updated_at"`
 }
 
+type SiteHostOS struct {
+	OSFamily         string `json:"os_family,omitempty"`
+	OSName           string `json:"os_name,omitempty"`
+	OSVersion        string `json:"os_version,omitempty"`
+	KernelVersion    string `json:"kernel_version,omitempty"`
+	Arch             string `json:"arch,omitempty"`
+	IsContainer      bool   `json:"is_container,omitempty"`
+	ContainerRuntime string `json:"container_runtime,omitempty"`
+	K8sDetected      bool   `json:"k8s_detected,omitempty"`
+}
+
+type SiteRuntimeInfo struct {
+	Version    string `json:"version,omitempty"`
+	Container  string `json:"container,omitempty"`
+	SAPIOrHost string `json:"sapi_or_host,omitempty"`
+}
+
 type SiteSnapshotStat struct {
-	Count    int
-	LatestAt string
+	Count       int
+	LatestAt    string
+	HostOS      *SiteHostOS
+	RuntimeInfo *SiteRuntimeInfo
 }
 
 type CollectionRun struct {
@@ -556,6 +575,33 @@ func (s *Store) migrate() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_cmd_exec_history_site_created
 			ON cmd_exec_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_privileges (
+			site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+			status TEXT NOT NULL,
+			identity TEXT NOT NULL DEFAULT '',
+			scope TEXT NOT NULL DEFAULT '',
+			technique TEXT NOT NULL DEFAULT '',
+			chain_id TEXT NOT NULL DEFAULT '',
+			executor_kind TEXT NOT NULL DEFAULT '',
+			boot_instance_id TEXT NOT NULL DEFAULT '',
+			capability_id TEXT NOT NULL DEFAULT '',
+			idle_expires_at INTEGER NOT NULL DEFAULT 0,
+			last_error_code TEXT NOT NULL DEFAULT '',
+			last_error_message TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS site_privilege_preferences (
+			site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+			command_identity TEXT NOT NULL DEFAULT 'original',
+			selected_chains_json TEXT NOT NULL DEFAULT '[]',
+			allow_file_drop INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS site_workspace_preferences (
+			site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+			preferences_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -614,6 +660,12 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.ensureColumn("http_repeater_history", "response_json", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("cmd_exec_history", "privilege_json", `TEXT NOT NULL DEFAULT '{}'`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("site_privileges", "chain_id", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 	if err := s.migrateSiteCacheTables(); err != nil {
@@ -1233,21 +1285,106 @@ func (s *Store) RecordSiteConnectionResult(ctx context.Context, siteID, expected
 	return err
 }
 
-func (s *Store) GetSiteSnapshotStats(ctx context.Context, siteID string) (int, string, error) {
-	var count int
-	var latest sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*), MAX(received_at) FROM snapshots WHERE site_id = ?`, siteID,
-	).Scan(&count, &latest)
-	if err != nil {
-		return 0, "", err
+func extractSnapshotSummaryFromBody(bodyJSON string) (*SiteHostOS, *SiteRuntimeInfo, error) {
+	if strings.TrimSpace(bodyJSON) == "" {
+		return nil, nil, nil
 	}
-	return count, latest.String, nil
+	var payload struct {
+		Host struct {
+			OSFamily      string `json:"os_family"`
+			OSName        string `json:"os_name"`
+			OSVersion     string `json:"os_version"`
+			KernelVersion string `json:"kernel_version"`
+			Arch          string `json:"arch"`
+		} `json:"host"`
+		Container *struct {
+			IsContainer bool   `json:"is_container"`
+			Runtime     string `json:"runtime"`
+			K8sDetected bool   `json:"k8s_detected"`
+		} `json:"container"`
+		Runtime struct {
+			LanguageVersion string `json:"language_version"`
+			Container       string `json:"container"`
+			SAPIOrHost      string `json:"sapi_or_host"`
+		} `json:"runtime"`
+	}
+	if err := json.Unmarshal([]byte(bodyJSON), &payload); err != nil {
+		return nil, nil, fmt.Errorf("decode snapshot summary: %w", err)
+	}
+
+	var hostOS *SiteHostOS
+	osInfo := SiteHostOS{
+		OSFamily:      strings.TrimSpace(payload.Host.OSFamily),
+		OSName:        strings.TrimSpace(payload.Host.OSName),
+		OSVersion:     strings.TrimSpace(payload.Host.OSVersion),
+		KernelVersion: strings.TrimSpace(payload.Host.KernelVersion),
+		Arch:          strings.TrimSpace(payload.Host.Arch),
+	}
+	if payload.Container != nil && (payload.Container.IsContainer || payload.Container.K8sDetected) {
+		osInfo.IsContainer = true
+		osInfo.K8sDetected = payload.Container.K8sDetected
+		cRuntime := strings.TrimSpace(payload.Container.Runtime)
+		if cRuntime != "" && !strings.EqualFold(cRuntime, "none") && !strings.EqualFold(cRuntime, "unknown") {
+			osInfo.ContainerRuntime = cRuntime
+		}
+	}
+	if (osInfo.OSFamily != "" && !strings.EqualFold(osInfo.OSFamily, "unknown")) ||
+		osInfo.OSName != "" ||
+		osInfo.OSVersion != "" ||
+		osInfo.KernelVersion != "" ||
+		osInfo.IsContainer {
+		hostOS = &osInfo
+	}
+
+	var runtimeInfo *SiteRuntimeInfo
+	rt := SiteRuntimeInfo{
+		Version:    strings.TrimSpace(payload.Runtime.LanguageVersion),
+		Container:  strings.TrimSpace(payload.Runtime.Container),
+		SAPIOrHost: strings.TrimSpace(payload.Runtime.SAPIOrHost),
+	}
+	if rt.Version != "" || rt.Container != "" || rt.SAPIOrHost != "" {
+		runtimeInfo = &rt
+	}
+
+	return hostOS, runtimeInfo, nil
+}
+
+func (s *Store) GetSiteSnapshotStat(ctx context.Context, siteID string) (SiteSnapshotStat, error) {
+	var stat SiteSnapshotStat
+	var latest, bodyJSON sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), MAX(received_at),
+		        (SELECT body_json FROM snapshots WHERE site_id = ? ORDER BY received_at DESC, run_id DESC LIMIT 1)
+		 FROM snapshots WHERE site_id = ?`, siteID, siteID,
+	).Scan(&stat.Count, &latest, &bodyJSON)
+	if err != nil {
+		return SiteSnapshotStat{}, err
+	}
+	stat.LatestAt = latest.String
+	stat.HostOS, stat.RuntimeInfo, err = extractSnapshotSummaryFromBody(bodyJSON.String)
+	if err != nil {
+		return SiteSnapshotStat{}, err
+	}
+	return stat, nil
 }
 
 func (s *Store) GetAllSiteSnapshotStats(ctx context.Context) (map[string]SiteSnapshotStat, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT site_id, COUNT(*), MAX(received_at) FROM snapshots GROUP BY site_id`,
+		`SELECT agg.site_id, agg.cnt, agg.latest_at, COALESCE(latest.body_json, '')
+		 FROM (
+		   SELECT site_id, COUNT(*) AS cnt, MAX(received_at) AS latest_at
+		   FROM snapshots
+		   GROUP BY site_id
+		 ) agg
+		 LEFT JOIN (
+		   SELECT site_id, body_json
+		   FROM (
+		     SELECT site_id, body_json,
+		            ROW_NUMBER() OVER (PARTITION BY site_id ORDER BY received_at DESC, run_id DESC) AS rn
+		     FROM snapshots
+		   )
+		   WHERE rn = 1
+		 ) latest ON latest.site_id = agg.site_id`,
 	)
 	if err != nil {
 		return nil, err
@@ -1257,11 +1394,20 @@ func (s *Store) GetAllSiteSnapshotStats(ctx context.Context) (map[string]SiteSna
 	for rows.Next() {
 		var siteID string
 		var cnt int
-		var latest sql.NullString
-		if err := rows.Scan(&siteID, &cnt, &latest); err != nil {
+		var latest, bodyJSON sql.NullString
+		if err := rows.Scan(&siteID, &cnt, &latest, &bodyJSON); err != nil {
 			return nil, err
 		}
-		out[siteID] = SiteSnapshotStat{Count: cnt, LatestAt: latest.String}
+		hostOS, runtimeInfo, err := extractSnapshotSummaryFromBody(bodyJSON.String)
+		if err != nil {
+			return nil, err
+		}
+		out[siteID] = SiteSnapshotStat{
+			Count:       cnt,
+			LatestAt:    latest.String,
+			HostOS:      hostOS,
+			RuntimeInfo: runtimeInfo,
+		}
 	}
 	return out, rows.Err()
 }

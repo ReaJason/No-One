@@ -93,6 +93,7 @@ export const StepConnectionTest: React.FC<Props> = ({
           <Input
             ref={endpointInputRef}
             id="create-site-endpoint-input"
+            size="sm"
             className="font-mono"
             data-testid="create-site-endpoint"
             autoFocus

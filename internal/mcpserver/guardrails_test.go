@@ -150,21 +150,24 @@ func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
 
 func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 	return map[string]map[string]any{
-		"collect_snapshot":      {"site_id": siteID},
-		"scan_risk_ports":       {"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22}},
-		"inspect_process_ports": {"site_id": siteID, "mode": "all"},
-		"send_http_request":     {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
-		"file_list":             {"site_id": siteID, "path": "/sandbox"},
-		"file_read":             {"site_id": siteID, "path": "/sandbox/a.txt"},
-		"file_download":         {"site_id": siteID, "path": "/sandbox/a.txt"},
-		"file_write":            {"site_id": siteID, "path": "/sandbox/a.txt", "content": "hello"},
-		"file_upload":           {"site_id": siteID, "path": "/sandbox/a.txt", "content_base64": "aGVsbG8="},
-		"file_delete":           {"site_id": siteID, "path": "/sandbox/a.txt"},
-		"exec_command":          {"site_id": siteID, "cmd": "id"},
-		"list_plugins":          {"site_id": siteID},
-		"load_plugin":           {"site_id": siteID, "builtin_id": "diag.sys_info"},
-		"exec_plugin":           {"site_id": siteID, "plugin_id": "custom.probe"},
-		"unload_plugin":         {"site_id": siteID, "plugin_id": "custom.probe"},
+		"collect_snapshot":          {"site_id": siteID},
+		"scan_risk_ports":           {"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22}},
+		"inspect_process_ports":     {"site_id": siteID, "mode": "all"},
+		"send_http_request":         {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
+		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
+		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
+		"file_download":             {"site_id": siteID, "path": "/sandbox/a.txt"},
+		"file_write":                {"site_id": siteID, "path": "/sandbox/a.txt", "content": "hello"},
+		"file_upload":               {"site_id": siteID, "path": "/sandbox/a.txt", "content_base64": "aGVsbG8="},
+		"file_delete":               {"site_id": siteID, "path": "/sandbox/a.txt"},
+		"exec_command":              {"site_id": siteID, "cmd": "id"},
+		"get_site_privilege_status": {"site_id": siteID},
+		"elevate_site":              {"site_id": siteID},
+		"unelevate_site":            {"site_id": siteID},
+		"list_plugins":              {"site_id": siteID},
+		"load_plugin":               {"site_id": siteID, "builtin_id": "diag.sys_info"},
+		"exec_plugin":               {"site_id": siteID, "plugin_id": "custom.probe"},
+		"unload_plugin":             {"site_id": siteID, "plugin_id": "custom.probe"},
 	}
 }
 
@@ -903,6 +906,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDPortScan:     {"scan_risk_ports"},
 		assets.PluginIDProcNet:      {"inspect_process_ports"},
 		assets.PluginIDHttpRepeater: {"send_http_request"},
+		assets.PluginIDPrivCore:     {"get_site_privilege_status", "elevate_site", "unelevate_site"},
 	}
 
 	sess := connectMCP(t, st.URL, issued.Token)

@@ -422,6 +422,7 @@ jobs:
             --project=${{ matrix.project }} \
             tests/cached-replay.spec.ts \
             tests/dev-browser-entry.spec.ts \
+            tests/dotnet-profiles.spec.ts \
             tests/feedback.spec.ts \
             tests/filemanager.spec.ts \
             tests/groups.spec.ts \

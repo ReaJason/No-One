@@ -177,7 +177,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="truncate">{site.name}</span>
           </SheetTitle>
           <SheetDescription className="flex flex-wrap items-center gap-2">
-            <span>{runtimeMeta.fullLabel}</span>
+            <span>{runtimeMeta.label}</span>
             <span>·</span>
             <span>{groupPath}</span>
           </SheetDescription>

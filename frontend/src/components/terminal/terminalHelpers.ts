@@ -1,4 +1,10 @@
-import type { CmdExecResponse } from '@/types';
+import type {
+  CmdExecResponse,
+  CommandIdentity,
+  CommandPrivilege,
+  PrivilegePreferences,
+  PrivilegeView,
+} from '@/types';
 
 export interface ExportableTerminalEntry {
   cmd: string;
@@ -7,6 +13,8 @@ export interface ExportableTerminalEntry {
   timestamp: string;
   response?: CmdExecResponse;
   error?: string;
+  errorCode?: string;
+  privilege?: CommandPrivilege;
   aborted?: boolean;
 }
 
@@ -54,6 +62,35 @@ export function formatBackendLabel(backend?: string): string {
   return key in BACKEND_LABELS ? BACKEND_LABELS[key as keyof typeof BACKEND_LABELS] : backend;
 }
 
+export function formatTerminalPromptContext(username: string | undefined, cwd: string): string {
+  const user = username?.trim() || '';
+  const path = cwd.trim() || '~';
+  return user ? `${user}@${path}` : path;
+}
+
+export function resolveHistoryPromptUsername(
+  privilege: Pick<CommandPrivilege, 'identity_label' | 'elevated' | 'executor_kind'> | undefined,
+  originalUsername: string,
+  elevatedUsername: string
+): string {
+  const label = privilege?.identity_label?.trim();
+  if (label) return label;
+  if (!privilege?.elevated) return originalUsername.trim();
+  const elevated = elevatedUsername.trim();
+  if (elevated) return elevated;
+  if (privilege.executor_kind === 'windows_token') return 'NT AUTHORITY\\SYSTEM';
+  return originalUsername.trim();
+}
+
+export function resolveCommandIdentity(
+  privilegeEnabled: boolean,
+  view?: Pick<PrivilegeView, 'status'> | null,
+  preferences?: Pick<PrivilegePreferences, 'command_identity'> | null
+): CommandIdentity {
+  if (!privilegeEnabled || view?.status !== 'elevated') return 'original';
+  return preferences?.command_identity === 'elevated' ? 'elevated' : 'original';
+}
+
 export function formatTranscriptExport(entries: ExportableTerminalEntry[]): string {
   return entries
     .map((e) => {
@@ -66,6 +103,7 @@ export function formatTranscriptExport(entries: ExportableTerminalEntry[]): stri
         metaParts.push('status=aborted');
       } else if (e.error) {
         metaParts.push('status=error');
+        if (e.errorCode) metaParts.push(`code=${e.errorCode}`);
       } else if (e.response) {
         metaParts.push(e.response.timed_out ? 'status=timeout' : `exit=${e.response.exit_code}`);
         metaParts.push(`duration=${e.response.duration_ms}ms`);
@@ -73,6 +111,16 @@ export function formatTranscriptExport(entries: ExportableTerminalEntry[]): stri
         if (e.response.encoding)
           metaParts.push(`encoding=${formatEncodingLabel(e.response.encoding)}`);
         if (e.response.truncated) metaParts.push('truncated=true');
+      }
+      const privilege = e.privilege ?? e.response?.privilege;
+      if (privilege) {
+        const effective = privilege.elevated
+          ? 'elevated'
+          : privilege.effective_identity || privilege.requested_identity;
+        metaParts.push(`identity=${effective}`);
+        if (privilege.elevated) metaParts.push('elevated=true');
+        if (privilege.scope) metaParts.push(`scope=${privilege.scope}`);
+        if (privilege.executor_kind) metaParts.push(`executor=${privilege.executor_kind}`);
       }
       const metaSuffix = metaParts.length > 0 ? `  # ${metaParts.join(' | ')}` : '';
       const header = `[${e.timestamp}] ${cwdPart} $ ${e.cmd}${metaSuffix}`;

@@ -41,6 +41,7 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
 import { MobileSidebarAutoClose, RouteErrorBoundary } from '@/components/RouteErrorBoundary';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useSitePreferences } from '@/hooks/useSitePreferences';
 import { TabActiveProvider } from '@/hooks/useTabActive';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
@@ -122,8 +123,14 @@ import type {
   FileManagerSubView,
   Site,
   SiteCacheSummary,
+  SiteDiagnosticsPreferences,
+  SiteFilesPreferences,
   SiteGroup,
+  SiteHTTPRepeaterPreferences,
+  SitePortScanPreferences,
+  SiteProcNetPreferences,
   SiteTab,
+  SiteTerminalPreferences,
   WorkspaceInfo,
 } from '@/types';
 
@@ -363,6 +370,12 @@ function renderShortcutTooltip(label: string, shortcut?: string) {
 export function SiteWorkspaceWindow({ siteId }: Props) {
   const initialRouteFromUrl = useRef<InitialSiteRoute | null>(parseInitialRoute());
   const [site, setSite] = useState<Site | null>(null);
+  const sitePrefsController = useSitePreferences(siteId);
+  const {
+    preferences: sitePreferences,
+    refresh: refreshSitePreferences,
+    updatePreferences: updateSitePreferences,
+  } = sitePrefsController;
   const [cacheSummary, setCacheSummary] = useState<SiteCacheSummary | null>(null);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -706,6 +719,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           api
             .getSiteCacheSummary(siteId)
             .catch(() => ({ summary: null as SiteCacheSummary | null })),
+          refreshSitePreferences(),
         ]);
         if (seq !== fetchSeqRef.current) return;
         lastFetchAtRef.current = Date.now();
@@ -789,7 +803,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         }
       }
     },
-    [runLiveProbe, siteId]
+    [refreshSitePreferences, runLiveProbe, siteId]
   );
 
   // Elapsed timer while connection gate is probing
@@ -1570,6 +1584,43 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const httpRepeaterMounted = mountedTabs.has('http_repeater');
   const pluginsMounted = mountedTabs.has('plugins');
 
+  const handleUpdateDiagnosticsPreferences = useCallback(
+    (patch: SiteDiagnosticsPreferences) => {
+      void updateSitePreferences({ diagnostics: patch });
+    },
+    [updateSitePreferences]
+  );
+  const handleUpdateFilesPreferences = useCallback(
+    (patch: SiteFilesPreferences) => {
+      void updateSitePreferences({ files: patch });
+    },
+    [updateSitePreferences]
+  );
+  const handleUpdateTerminalPreferences = useCallback(
+    (patch: SiteTerminalPreferences) => {
+      void updateSitePreferences({ terminal: patch });
+    },
+    [updateSitePreferences]
+  );
+  const handleUpdatePortScanPreferences = useCallback(
+    (patch: SitePortScanPreferences) => {
+      void updateSitePreferences({ portscan: patch });
+    },
+    [updateSitePreferences]
+  );
+  const handleUpdateProcNetPreferences = useCallback(
+    (patch: SiteProcNetPreferences) => {
+      void updateSitePreferences({ procnet: patch });
+    },
+    [updateSitePreferences]
+  );
+  const handleUpdateHttpRepeaterPreferences = useCallback(
+    (patch: SiteHTTPRepeaterPreferences) => {
+      void updateSitePreferences({ http_repeater: patch });
+    },
+    [updateSitePreferences]
+  );
+
   const diagnosticsPanelNode = useMemo(() => {
     if (!site || !diagMounted) return null;
     return (
@@ -1578,6 +1629,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           key={site.id}
           site={site}
           offlineCachedMode={cachedMode}
+          preferences={sitePreferences.diagnostics}
+          onUpdatePreferences={handleUpdateDiagnosticsPreferences}
           onRefreshSites={handleSiteMutated}
           onLatestSnapshotLoaded={setLatestSnapData}
           onOpenPathInFiles={canUseFm ? handleOpenPathInFiles : undefined}
@@ -1594,8 +1647,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleOpenPathInFiles,
     handleReconnect,
     handleSiteMutated,
+    handleUpdateDiagnosticsPreferences,
     showReconnectSpinner,
     site,
+    sitePreferences.diagnostics,
   ]);
 
   const filesPanelNode = useMemo(() => {
@@ -1610,6 +1665,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={`${site.id}:${filesResetNonce}`}
             site={site}
             offlineCachedMode={cachedMode}
+            preferences={sitePreferences.files}
+            onUpdatePreferences={handleUpdateFilesPreferences}
             initialPathTarget={fileNavTarget}
             defaultPath={defaultWorkingDir}
             lastPath={lastFileManagerPath}
@@ -1645,10 +1702,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleGoHomeDiagnostics,
     handleOpenSettings,
     handleReconnect,
+    handleUpdateFilesPreferences,
     lastFileManagerPath,
     quickPaths,
     reconnecting,
     site,
+    sitePreferences.files,
     stableConfirmCredentialInline,
     transfers,
   ]);
@@ -1661,8 +1720,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           key={site.id}
           site={site}
           offlineCachedMode={cachedMode}
+          preferences={sitePreferences.terminal}
+          onUpdatePreferences={handleUpdateTerminalPreferences}
           defaultCwd={defaultTerminalCwd}
           osFamily={latestSnapData?.host?.os_family}
+          username={latestSnapData?.process?.user}
           onOpenPathInFiles={canUseFm ? handleOpenPathInFiles : undefined}
           onOpenSettings={handleOpenSettings}
           onBackToDiagnostics={handleBackToDiagnostics}
@@ -1682,9 +1744,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleOpenPathInFiles,
     handleOpenSettings,
     handleReconnect,
+    handleUpdateTerminalPreferences,
     latestSnapData?.host?.os_family,
+    latestSnapData?.process?.user,
     reconnecting,
     site,
+    sitePreferences.terminal,
     terminalMounted,
     terminalSession,
   ]);
@@ -1698,6 +1763,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={site.id}
             site={site}
             offlineCachedMode={cachedMode}
+            preferences={sitePreferences.portscan}
+            onUpdatePreferences={handleUpdatePortScanPreferences}
             suggestedTargets={latestSnapData?.network?.local_ips}
             onOpenSettings={handleOpenSettings}
             onOpenPresetSettings={handleOpenPresetSettings}
@@ -1719,10 +1786,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleOpenPresetSettings,
     handleOpenSettings,
     handleReconnect,
+    handleUpdatePortScanPreferences,
     latestSnapData?.network?.local_ips,
     portScanMounted,
     reconnecting,
     site,
+    sitePreferences.portscan,
   ]);
 
   const procNetPanelNode = useMemo(() => {
@@ -1734,6 +1803,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={site.id}
             site={site}
             offlineCachedMode={cachedMode}
+            preferences={sitePreferences.procnet}
+            onUpdatePreferences={handleUpdateProcNetPreferences}
             initialPortFilter={procNetPortTarget}
             onOpenSettings={handleOpenSettings}
             onOpenTagSettings={handleOpenTagSettings}
@@ -1751,10 +1822,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleOpenSettings,
     handleOpenTagSettings,
     handleReconnect,
+    handleUpdateProcNetPreferences,
     procNetMounted,
     procNetPortTarget,
     reconnecting,
     site,
+    sitePreferences.procnet,
   ]);
 
   const httpRepeaterPanelNode = useMemo(() => {
@@ -1766,6 +1839,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={site.id}
             site={site}
             offlineCachedMode={cachedMode}
+            preferences={sitePreferences.http_repeater}
+            onUpdatePreferences={handleUpdateHttpRepeaterPreferences}
             initialTargetUrl={httpRepeaterUrlTarget}
             onOpenSettings={handleOpenSettings}
             onBackToDiagnostics={handleBackToDiagnostics}
@@ -1781,10 +1856,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleGoHomeDiagnostics,
     handleOpenSettings,
     handleReconnect,
+    handleUpdateHttpRepeaterPreferences,
     httpRepeaterMounted,
     httpRepeaterUrlTarget,
     reconnecting,
     site,
+    sitePreferences.http_repeater,
   ]);
 
   const pluginsPanelNode = useMemo(() => {
@@ -1855,7 +1932,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 className="truncate pl-4 font-mono text-[11px] text-sidebar-muted"
                 data-testid="site-window-runtime"
               >
-                {site ? getRuntimeMeta(site.runtime, t).sidebarLabel : siteId}
+                {site ? getRuntimeMeta(site.runtime, t).label : siteId}
               </span>
             </div>
           </div>

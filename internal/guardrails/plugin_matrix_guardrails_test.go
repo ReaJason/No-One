@@ -16,6 +16,7 @@ import (
 
 type pluginMatrixSpec struct {
 	runtime          string
+	targetOS         string
 	variantMapFile   string
 	variantMapNames  []string
 	suiteFile        string
@@ -37,6 +38,7 @@ var fullPluginMatrixSpecs = []pluginMatrixSpec{
 	},
 	{
 		runtime:         "dotnet",
+		targetOS:        assets.OSLinux,
 		variantMapFile:  "tests/integration/dotnet_matrix_helpers_test.go",
 		variantMapNames: []string{"dotnet35PluginVariants", "dotnet8LinuxPluginVariants"},
 		suiteFile:       "tests/integration/dotnet_plugin_matrix_helpers_test.go",
@@ -64,6 +66,18 @@ var fullPluginMatrixSpecs = []pluginMatrixSpec{
 	},
 }
 
+var windowsOnlyPluginSuiteSpecs = map[string]struct {
+	suiteFile     string
+	isolationFunc string
+	requiredCalls []string
+}{
+	"dotnet/" + assets.PluginIDPrivCore: {
+		suiteFile:     "tests/integration/windows_iis_privilege_integration_test.go",
+		isolationFunc: "verifyWindowsLabInternalPluginIsolation",
+		requiredCalls: []string{"ListSitePlugins", "LoadSitePlugin", "UnloadSitePlugin", "ExecSitePlugin"},
+	},
+}
+
 // TestBuiltinPluginsCoveredByFullPluginIntegrationSuites enforces the repository rule
 // that every builtin plugin registered in internal/assets/variants.go must be added to
 // every supported runtime's full-plugin integration test suite (variant maps, action
@@ -73,15 +87,12 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 	root := repoRoot(t)
 	pluginConstToID := parseAssetsPluginIDConstants(t, filepath.Join(root, "internal", "assets", "variants.go"))
 
-	pluginsByRuntime := make(map[string]map[string]map[string]bool)
+	pluginsByRuntime := make(map[string]map[string][]assets.PluginVariantSpec)
 	for _, spec := range assets.AllPluginVariants() {
 		if pluginsByRuntime[spec.Runtime] == nil {
-			pluginsByRuntime[spec.Runtime] = make(map[string]map[string]bool)
+			pluginsByRuntime[spec.Runtime] = make(map[string][]assets.PluginVariantSpec)
 		}
-		if pluginsByRuntime[spec.Runtime][spec.PluginID] == nil {
-			pluginsByRuntime[spec.Runtime][spec.PluginID] = make(map[string]bool)
-		}
-		pluginsByRuntime[spec.Runtime][spec.PluginID][spec.VariantID] = true
+		pluginsByRuntime[spec.Runtime][spec.PluginID] = append(pluginsByRuntime[spec.Runtime][spec.PluginID], spec)
 	}
 
 	for _, matrix := range fullPluginMatrixSpecs {
@@ -90,7 +101,15 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 			if len(supported) == 0 {
 				t.Fatalf("no builtin plugins registered for runtime %q", matrix.runtime)
 			}
-			expectedPluginIDs := sortedMapKeys(supported)
+			supportedIDs := sortedMapKeys(supported)
+			expectedPluginIDs := make([]string, 0, len(supportedIDs))
+			for _, pluginID := range supportedIDs {
+				if matrix.targetOS != "" && !pluginVariantsSupportOS(supported[pluginID], matrix.targetOS) {
+					assertWindowsOnlyPluginSuiteCoverage(t, root, matrix.runtime, pluginID)
+					continue
+				}
+				expectedPluginIDs = append(expectedPluginIDs, pluginID)
+			}
 
 			// 1. Every expectedPluginVariants map covers every builtin plugin for this runtime with a valid variant ID.
 			variantFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(matrix.variantMapFile)))
@@ -102,7 +121,7 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 						t.Errorf("%s: %s is missing builtin plugin %q", matrix.variantMapFile, mapName, pluginID)
 						continue
 					}
-					if !supported[pluginID][variantID] {
+					if !pluginHasVariant(supported[pluginID], variantID) {
 						t.Errorf("%s: %s[%q] = %q is not a registered variant for runtime %q", matrix.variantMapFile, mapName, pluginID, variantID, matrix.runtime)
 					}
 				}
@@ -153,6 +172,90 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertWindowsOnlyPluginSuiteCoverage(t *testing.T, root, runtime, pluginID string) {
+	t.Helper()
+	key := runtime + "/" + pluginID
+	spec, ok := windowsOnlyPluginSuiteSpecs[key]
+	if !ok {
+		t.Errorf("non-Linux builtin plugin %q (runtime %q) has no Windows integration suite guardrail registered in windowsOnlyPluginSuiteSpecs", pluginID, runtime)
+		return
+	}
+	suiteFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(spec.suiteFile)))
+	isolationFn := findFuncDecl(t, suiteFile, spec.isolationFunc, spec.suiteFile)
+	if !fileCallsFunc(suiteFile, spec.isolationFunc) {
+		t.Errorf("%s defines %s for %q but never calls it", spec.suiteFile, spec.isolationFunc, pluginID)
+	}
+	calledSelectors := collectCalledSelectorNames(isolationFn)
+	for _, wantCall := range spec.requiredCalls {
+		if !calledSelectors[wantCall] {
+			t.Errorf("%s: %s must call %s to verify internal plugin isolation for %q", spec.suiteFile, spec.isolationFunc, wantCall, pluginID)
+		}
+	}
+}
+
+func fileCallsFunc(file *ast.File, funcName string) bool {
+	found := false
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name == funcName || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == funcName {
+				found = true
+				return false
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func collectCalledSelectorNames(fn *ast.FuncDecl) map[string]bool {
+	seen := make(map[string]bool)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			seen[sel.Sel.Name] = true
+		}
+		return true
+	})
+	return seen
+}
+
+func pluginVariantsSupportOS(variants []assets.PluginVariantSpec, targetOS string) bool {
+	for _, spec := range variants {
+		if len(spec.OSFamilies) == 0 {
+			return true
+		}
+		for _, family := range spec.OSFamilies {
+			if family == targetOS || family == assets.OSUnix {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pluginHasVariant(variants []assets.PluginVariantSpec, variantID string) bool {
+	for _, spec := range variants {
+		if spec.VariantID == variantID {
+			return true
+		}
+	}
+	return false
 }
 
 func parseGoFile(t *testing.T, path string) *ast.File {

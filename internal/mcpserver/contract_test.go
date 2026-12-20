@@ -43,6 +43,7 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		"file_read":       true,
 		"file_write":      true,
 		"cmd_exec":        true,
+		"privilege":       true,
 		"plugin_manage":   true,
 	}
 	validScopes := map[string]bool{
@@ -54,6 +55,8 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		app.ScopeFileRead:     true,
 		app.ScopeFileWrite:    true,
 		app.ScopeCmdExec:      true,
+		app.ScopePrivRead:     true,
+		app.ScopePrivManage:   true,
 		app.ScopePluginManage: true,
 	}
 
@@ -347,21 +350,24 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 
 	// 2. Every plugin tool (RequiredScope != "") must deny by default and emit mcp.<tool> audit log.
 	pluginArgs := map[string]map[string]any{
-		"collect_snapshot":      {"site_id": siteID},
-		"scan_risk_ports":       {"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22, 80}},
-		"inspect_process_ports": {"site_id": siteID, "mode": "all"},
-		"send_http_request":     {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
-		"file_list":             {"site_id": siteID, "path": "/tmp"},
-		"file_read":             {"site_id": siteID, "path": "/tmp/a.txt"},
-		"file_download":         {"site_id": siteID, "path": "/tmp/a.txt"},
-		"file_write":            {"site_id": siteID, "path": "/tmp/a.txt", "content": "x"},
-		"file_upload":           {"site_id": siteID, "path": "/tmp/a.txt", "content_base64": "aGk="},
-		"file_delete":           {"site_id": siteID, "path": "/tmp/a.txt"},
-		"exec_command":          {"site_id": siteID, "cmd": "id"},
-		"list_plugins":          {"site_id": siteID},
-		"load_plugin":           {"site_id": siteID, "builtin_id": "diag.sys_info"},
-		"exec_plugin":           {"site_id": siteID, "plugin_id": "custom.probe"},
-		"unload_plugin":         {"site_id": siteID, "plugin_id": "custom.probe"},
+		"collect_snapshot":          {"site_id": siteID},
+		"scan_risk_ports":           {"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22, 80}},
+		"inspect_process_ports":     {"site_id": siteID, "mode": "all"},
+		"send_http_request":         {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
+		"file_list":                 {"site_id": siteID, "path": "/tmp"},
+		"file_read":                 {"site_id": siteID, "path": "/tmp/a.txt"},
+		"file_download":             {"site_id": siteID, "path": "/tmp/a.txt"},
+		"file_write":                {"site_id": siteID, "path": "/tmp/a.txt", "content": "x"},
+		"file_upload":               {"site_id": siteID, "path": "/tmp/a.txt", "content_base64": "aGk="},
+		"file_delete":               {"site_id": siteID, "path": "/tmp/a.txt"},
+		"exec_command":              {"site_id": siteID, "cmd": "id"},
+		"get_site_privilege_status": {"site_id": siteID},
+		"elevate_site":              {"site_id": siteID},
+		"unelevate_site":            {"site_id": siteID},
+		"list_plugins":              {"site_id": siteID},
+		"load_plugin":               {"site_id": siteID, "builtin_id": "diag.sys_info"},
+		"exec_plugin":               {"site_id": siteID, "plugin_id": "custom.probe"},
+		"unload_plugin":             {"site_id": siteID, "plugin_id": "custom.probe"},
 	}
 
 	for _, spec := range specs {

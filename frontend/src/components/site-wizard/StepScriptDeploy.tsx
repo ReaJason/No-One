@@ -28,7 +28,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { getBuiltinProfiles, getRuntimeMeta } from '@/lib/runtimeMeta';
-import { isRawWebSocketComponent, shortContractHash } from '@/lib/trafficProfile';
+import {
+  isRawWebSocketComponent,
+  isSoapTrafficProfileCompatible,
+  shortContractHash,
+} from '@/lib/trafficProfile';
 
 interface Props {
   controller: SiteConfigController;
@@ -172,7 +176,7 @@ const ArtifactAndGuideSection: React.FC<{
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
-                  <span>{runtimeMeta.fullLabel}</span>
+                  <span>{runtimeMeta.label}</span>
                   {artifactByteSize > 0 && (
                     <span data-testid="script-artifact-size">{formatBytes(artifactByteSize)}</span>
                   )}
@@ -326,6 +330,7 @@ export const StepScriptDeploy: React.FC<Props> = ({
       jsonError={c.trafficJsonError}
       mode={c.trafficProfileMode}
       protocolFilter={trafficProtocolFilter}
+      profileFilter={c.scriptProfile === 'iis-asmx' ? isSoapTrafficProfileCompatible : undefined}
       onChangeMode={c.setTrafficProfileMode}
       onSelectProfile={c.handleSelectTrafficProfile}
       onChangeProfile={c.handleChangeTrafficProfile}

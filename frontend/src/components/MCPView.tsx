@@ -99,7 +99,13 @@ function resolveListenAddr(st?: MCPStatus): string {
   return '127.0.0.1:18765';
 }
 
-const HIGH_RISK_SCOPES = new Set(['file:write', 'cmd:exec', 'http:send', 'plugin:manage']);
+const HIGH_RISK_SCOPES = new Set([
+  'file:write',
+  'cmd:exec',
+  'http:send',
+  'plugin:manage',
+  'priv:manage',
+]);
 
 const PLUGIN_SCOPES: Array<{
   id: string;
@@ -153,6 +159,18 @@ const PLUGIN_SCOPES: Array<{
     id: 'plugin:manage',
     label: 'plugin:manage',
     descKey: 'mcp.scope_plugin_manage_desc',
+    highRisk: true,
+  },
+  {
+    id: 'priv:read',
+    label: 'priv:read',
+    descKey: 'mcp.scope_priv_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'priv:manage',
+    label: 'priv:manage',
+    descKey: 'mcp.scope_priv_manage_desc',
     highRisk: true,
   },
 ];
@@ -338,6 +356,25 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'cmd:exec',
   },
   {
+    name: 'get_site_privilege_status',
+    description:
+      'Query site privilege status, current identity, candidate chains, and elevated capability metadata',
+    category: 'privilege',
+    required_scope: 'priv:read',
+  },
+  {
+    name: 'elevate_site',
+    description: 'Attempt privilege elevation on a .NET site using eligible chains',
+    category: 'privilege',
+    required_scope: 'priv:manage',
+  },
+  {
+    name: 'unelevate_site',
+    description: 'Release the active elevated capability on a .NET site',
+    category: 'privilege',
+    required_scope: 'priv:manage',
+  },
+  {
     name: 'list_plugins',
     description: 'List cached remote plugins and built-in compatibility',
     category: 'plugin_manage',
@@ -384,6 +421,13 @@ const TOOL_GROUP_ORDER: Array<{
   { scope: 'file:read', labelKey: 'mcp.group_file_read', badge: 'file:read', tone: 'ok' },
   { scope: 'file:write', labelKey: 'mcp.group_file_write', badge: 'file:write', tone: 'danger' },
   { scope: 'cmd:exec', labelKey: 'mcp.group_cmd_exec', badge: 'cmd:exec', tone: 'danger' },
+  { scope: 'priv:read', labelKey: 'mcp.group_priv_read', badge: 'priv:read', tone: 'ok' },
+  {
+    scope: 'priv:manage',
+    labelKey: 'mcp.group_priv_manage',
+    badge: 'priv:manage',
+    tone: 'danger',
+  },
   {
     scope: 'plugin:manage',
     labelKey: 'mcp.group_plugin_manage',
@@ -825,6 +869,7 @@ export const MCPView: React.FC<Props> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <Input
+              size="sm"
               className="w-60 font-mono"
               data-testid="mcp-listen-addr"
               value={listenAddr}
@@ -1436,6 +1481,12 @@ export const MCPView: React.FC<Props> = ({
                     <AlertDescription>{t('mcp.plugin_manage_warning')}</AlertDescription>
                   </Alert>
                 )}
+                {selectedScopes.includes('priv:manage') && (
+                  <Alert variant="destructive" data-testid="priv-manage-risk-warning">
+                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                    <AlertDescription>{t('mcp.priv_manage_warning')}</AlertDescription>
+                  </Alert>
+                )}
               </FieldSet>
 
               <Field>
@@ -1444,6 +1495,7 @@ export const MCPView: React.FC<Props> = ({
                 </FieldLabel>
                 <Input
                   id="mcp-site-allowed-roots-input"
+                  size="sm"
                   className="font-mono"
                   data-testid="mcp-site-allowed-roots"
                   aria-invalid={permSubmitted && isUnrestrictedRootsBlocked ? true : undefined}
@@ -1511,6 +1563,7 @@ export const MCPView: React.FC<Props> = ({
                 <FieldLabel htmlFor="mcp-site-expires-input">{t('mcp.expires_at')}</FieldLabel>
                 <Input
                   id="mcp-site-expires-input"
+                  size="sm"
                   type="datetime-local"
                   aria-invalid={expiresAtInPast}
                   data-testid="mcp-site-expires-at"
@@ -1543,11 +1596,12 @@ export const MCPView: React.FC<Props> = ({
             </FieldGroup>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={closeSitePermModal}>
+              <Button type="button" variant="outline" size="sm" onClick={closeSitePermModal}>
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
+                size="sm"
                 data-testid="mcp-site-perm-submit"
                 disabled={busyAction === 'save-perm'}
               >

@@ -182,6 +182,20 @@ export function useSiteFormState({
     [setValidTrafficProfile]
   );
 
+  const applyAutomaticTrafficSnapshot = useCallback((rawJSON: string, profileID: string) => {
+    setTrafficProfileJSON(rawJSON);
+    setLastValidTrafficJSON(rawJSON);
+    setTrafficJsonError('');
+    setSelectedTrafficProfileIDRaw(profileID);
+  }, []);
+
+  const applyAutomaticTrafficProfile = useCallback(
+    (profile: TrafficProfile) => {
+      applyAutomaticTrafficSnapshot(serializeTrafficProfile(profile), profile.id);
+    },
+    [applyAutomaticTrafficSnapshot]
+  );
+
   const handleChangeTrafficRawJSON = useCallback((raw: string) => {
     trafficTouchedRef.current = true;
     setTrafficProfileJSON(raw);
@@ -723,6 +737,8 @@ export function useSiteFormState({
     referencedSiteCount,
     advancedConfiguredCount,
     setValidTrafficProfile,
+    applyAutomaticTrafficSnapshot,
+    applyAutomaticTrafficProfile,
     handleChangeTrafficProfile,
     handleChangeTrafficRawJSON,
     handleResetToLastValidJSON,

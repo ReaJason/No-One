@@ -137,6 +137,7 @@ func (s *Service) completeTransportChange(ctx context.Context, actor Actor, site
 
 // RevokeSite transitions a site to revoked status and immediately terminates all active streams.
 func (s *Service) RevokeSite(ctx context.Context, actor Actor, siteID string) error {
+	s.cleanupSitePrivilege(ctx, siteID, "site_revoked")
 	if err := s.store.SetSiteLifecycleStatus(ctx, siteID, "revoked"); err != nil {
 		s.logActivity(ctx, actor, "site.revoke", siteID, "", "deny", errorCodeOf(err))
 		return err

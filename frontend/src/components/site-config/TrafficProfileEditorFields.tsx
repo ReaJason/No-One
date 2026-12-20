@@ -292,6 +292,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               </FieldLabel>
               <NativeSelect
                 id="tp-req-carrier-select"
+                size="sm"
                 className="w-full"
                 data-testid="tp-req-carrier"
                 disabled={readOnly}
@@ -370,6 +371,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <Field>
               <FieldLabel>{t('tp.req_content_type')}</FieldLabel>
               <Input
+                size="sm"
                 data-testid="tp-req-content-type"
                 className="font-mono text-xs"
                 disabled={readOnly}
@@ -388,6 +390,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <Field>
                 <FieldLabel>{t('tp.req_field_name')}</FieldLabel>
                 <Input
+                  size="sm"
                   data-testid="tp-req-field-name"
                   className="font-mono text-xs"
                   disabled={readOnly}
@@ -409,6 +412,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <Field>
                 <FieldLabel>{t('tp.req_file_name')}</FieldLabel>
                 <Input
+                  size="sm"
                   data-testid="tp-req-file-name"
                   className="font-mono text-xs"
                   disabled={readOnly}
@@ -471,8 +475,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     <Field>
                       <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
                       <Input
+                        size="sm"
                         data-testid="tp-req-left-anchor"
-                        className="h-7 font-mono text-[11px]"
+                        className="font-mono text-[11px]"
                         disabled={readOnly}
                         aria-invalid={reqTplCheck.leftErr || undefined}
                         value={profile.request.carrier.left_anchor || ''}
@@ -493,8 +498,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     <Field>
                       <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
                       <Input
+                        size="sm"
                         data-testid="tp-req-right-anchor"
-                        className="h-7 font-mono text-[11px]"
+                        className="font-mono text-[11px]"
                         disabled={readOnly}
                         aria-invalid={reqTplCheck.rightErr || undefined}
                         value={profile.request.carrier.right_anchor || ''}
@@ -599,6 +605,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <Field>
               <FieldLabel>{t('tp.resp_content_type')}</FieldLabel>
               <Input
+                size="sm"
                 data-testid="tp-resp-content-type"
                 className="font-mono text-xs"
                 disabled={readOnly}
@@ -615,6 +622,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <Field>
               <FieldLabel>{t('tp.resp_status_code')}</FieldLabel>
               <Input
+                size="sm"
                 data-testid="tp-resp-status-code"
                 type="number"
                 min={100}
@@ -634,6 +642,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <Field className="col-span-2">
                 <FieldLabel>{t('tp.resp_field_name')}</FieldLabel>
                 <Input
+                  size="sm"
                   data-testid="tp-resp-field-name"
                   className="font-mono text-xs"
                   disabled={readOnly}
@@ -695,8 +704,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     <Field>
                       <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
                       <Input
+                        size="sm"
                         data-testid="tp-resp-left-anchor"
-                        className="h-7 font-mono text-[11px]"
+                        className="font-mono text-[11px]"
                         disabled={readOnly}
                         aria-invalid={respTplCheck.leftErr || undefined}
                         value={profile.response.carrier.left_anchor || ''}
@@ -717,8 +727,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     <Field>
                       <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
                       <Input
+                        size="sm"
                         data-testid="tp-resp-right-anchor"
-                        className="h-7 font-mono text-[11px]"
+                        className="font-mono text-[11px]"
                         disabled={readOnly}
                         aria-invalid={respTplCheck.rightErr || undefined}
                         value={profile.response.carrier.right_anchor || ''}
@@ -770,7 +781,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 {matchRules.map((rule, idx) => (
                   <div key={idx} className="grid grid-cols-12 items-center gap-1">
                     <NativeSelect
-                      className="col-span-3 h-7 text-[11px]"
+                      size="sm"
+                      className="col-span-3 w-full text-[11px]"
                       aria-label={t('tp.match_location')}
                       disabled={readOnly}
                       value={rule.location}
@@ -785,7 +797,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       ))}
                     </NativeSelect>
                     <Input
-                      className="col-span-3 h-7 font-mono text-[11px]"
+                      size="sm"
+                      className="col-span-3 font-mono text-[11px]"
                       aria-label={t('tp.match_name')}
                       placeholder={t('tp.match_name')}
                       disabled={
@@ -795,7 +808,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       onChange={(e) => updateMatchRule(idx, { name: e.target.value })}
                     />
                     <NativeSelect
-                      className="col-span-2 h-7 text-[11px]"
+                      size="sm"
+                      className="col-span-2 w-full text-[11px]"
                       aria-label={t('tp.match_op')}
                       disabled={readOnly}
                       value={rule.op}
@@ -810,7 +824,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       ))}
                     </NativeSelect>
                     <Input
-                      className="col-span-3 h-7 font-mono text-[11px]"
+                      size="sm"
+                      className="col-span-3 font-mono text-[11px]"
                       aria-label={t('tp.match_value')}
                       placeholder={t('tp.match_value')}
                       disabled={readOnly || rule.op === 'exists'}
@@ -865,6 +880,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 <Field>
                   <FieldLabel>{t('tp.fallback_status')}</FieldLabel>
                   <Input
+                    size="sm"
                     type="number"
                     min={100}
                     max={599}
@@ -884,6 +900,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 <Field>
                   <FieldLabel>{t('tp.fallback_content_type')}</FieldLabel>
                   <Input
+                    size="sm"
                     className="font-mono text-xs"
                     disabled={readOnly}
                     value={profile.response.fallback_content_type || ''}

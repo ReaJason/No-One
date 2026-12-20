@@ -191,6 +191,7 @@ export const GroupModal: React.FC<Props> = ({
               <FieldLabel htmlFor="group-name-input">{t('groups.name_label')}</FieldLabel>
               <Input
                 id="group-name-input"
+                size="sm"
                 data-testid="group-name-input"
                 autoFocus
                 maxLength={80}
@@ -205,6 +206,7 @@ export const GroupModal: React.FC<Props> = ({
               <FieldLabel htmlFor="group-parent-select">{t('groups.parent_label')}</FieldLabel>
               <NativeSelect
                 id="group-parent-select"
+                size="sm"
                 className="w-full"
                 data-testid="group-parent-select"
                 value={parentId}
@@ -228,12 +230,18 @@ export const GroupModal: React.FC<Props> = ({
             <Button
               type="button"
               variant="outline"
+              size="sm"
               disabled={saving}
               onClick={() => onOpenChange(false)}
             >
               {t('common.cancel')}
             </Button>
-            <Button type="submit" disabled={saving || !name.trim()} data-testid="group-submit-btn">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={saving || !name.trim()}
+              data-testid="group-submit-btn"
+            >
               {showSavingSpinner && <Spinner data-icon="inline-start" />}
               {isEdit ? t('modal.save_changes') : t('groups.create_btn')}
             </Button>

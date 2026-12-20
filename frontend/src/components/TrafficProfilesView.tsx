@@ -987,6 +987,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       <FieldLabel htmlFor="tp-lib-name">{t('tp.profile_name')}</FieldLabel>
                       <Input
                         id="tp-lib-name"
+                        size="sm"
                         data-testid="tp-library-edit-name"
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
@@ -996,6 +997,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       <FieldLabel htmlFor="tp-lib-desc">{t('tp.profile_desc')}</FieldLabel>
                       <Input
                         id="tp-lib-desc"
+                        size="sm"
                         data-testid="tp-library-edit-desc"
                         value={editDesc}
                         onChange={(e) => setEditDesc(e.target.value)}
@@ -1170,6 +1172,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </FieldLabel>
                       <Input
                         id="tp-preview-sample"
+                        size="sm"
                         data-testid="tp-preview-sample"
                         value={previewSample}
                         onChange={(event) => {
@@ -1321,6 +1324,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                 <FieldLabel htmlFor="tp-dialog-name">{t('tp.profile_name')}</FieldLabel>
                 <Input
                   id="tp-dialog-name"
+                  size="sm"
                   data-testid="tp-library-dialog-name"
                   autoFocus
                   value={dialogName}
@@ -1354,6 +1358,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                 <FieldLabel htmlFor="tp-dialog-desc">{t('tp.profile_desc')}</FieldLabel>
                 <Input
                   id="tp-dialog-desc"
+                  size="sm"
                   data-testid="tp-library-dialog-desc"
                   value={dialogDesc}
                   onChange={(e) => setDialogDesc(e.target.value)}
@@ -1364,6 +1369,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               <Button
                 type="button"
                 variant="ghost"
+                size="sm"
                 disabled={savingAction === 'create-dialog'}
                 onClick={() => setNameDialogMode('none')}
               >
@@ -1371,6 +1377,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
               </Button>
               <Button
                 type="submit"
+                size="sm"
                 data-testid="tp-library-dialog-submit"
                 disabled={savingAction === 'create-dialog' || !dialogName.trim()}
               >

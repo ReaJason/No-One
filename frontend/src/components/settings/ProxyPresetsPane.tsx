@@ -485,6 +485,7 @@ export const ProxyPresetsPane: React.FC = () => {
                 {t('settings.proxy_presets_field_name')}
               </span>
               <Input
+                size="sm"
                 value={draft.name}
                 maxLength={40}
                 onChange={(e) => {
@@ -492,7 +493,7 @@ export const ProxyPresetsPane: React.FC = () => {
                   setDraft({ ...draft, name: e.target.value });
                 }}
                 placeholder={t('settings.proxy_presets_field_name_ph')}
-                className="h-8 text-xs"
+                className="text-xs"
                 data-testid="proxy-presets-input-name"
               />
             </label>
@@ -502,6 +503,7 @@ export const ProxyPresetsPane: React.FC = () => {
                 {t('settings.proxy_presets_field_url')}
               </span>
               <Input
+                size="sm"
                 value={draft.url}
                 onChange={(e) => {
                   setSaveError(null);
@@ -509,7 +511,7 @@ export const ProxyPresetsPane: React.FC = () => {
                 }}
                 placeholder={t('modal.proxy_placeholder')}
                 aria-invalid={Boolean(inlineUrlError)}
-                className="h-8 font-mono text-xs"
+                className="font-mono text-xs"
                 data-testid="proxy-presets-input-url"
               />
               {inlineUrlError && (
@@ -528,12 +530,12 @@ export const ProxyPresetsPane: React.FC = () => {
               {t('settings.proxy_presets_creds_hint')}
             </p>
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" size="xs" onClick={closeDraft}>
+              <Button type="button" variant="outline" size="sm" onClick={closeDraft}>
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
-                size="xs"
+                size="sm"
                 disabled={!draft.name.trim() || !draft.url.trim() || Boolean(inlineUrlError)}
                 data-testid="proxy-presets-save-btn"
               >

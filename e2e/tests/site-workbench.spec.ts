@@ -31,6 +31,88 @@ async function expectNoOuterPageScrollbar(page: import('@playwright/test').Page)
   expect(metrics.insetScrollHeight).toBeLessThanOrEqual(metrics.insetClientHeight + 1);
 }
 
+async function expectFileSystemIconAlignment(page: import('@playwright/test').Page) {
+  const section = page.locator('section').filter({
+    has: page.getByRole('heading', { name: 'File Systems', exact: true }),
+  });
+  const pathButton = section.getByRole('button').first();
+  await expect(pathButton).toBeVisible();
+  const centerDelta = await pathButton.evaluate((button) => {
+    const icon = button.querySelector('svg');
+    const label = button.querySelector('span');
+    if (!icon || !label) throw new Error('filesystem path content not found');
+    const iconRect = icon.getBoundingClientRect();
+    const labelRect = label.getBoundingClientRect();
+    return iconRect.top + iconRect.height / 2 - (labelRect.top + labelRect.height / 2);
+  });
+  expect(Math.abs(centerDelta)).toBeLessThanOrEqual(1);
+}
+
+async function expectTerminalPromptAlignment(page: import('@playwright/test').Page) {
+  const metrics = await page.getByTestId('terminal-cmd-input').evaluate((input) => {
+    const group = input.closest<HTMLElement>('[data-slot="input-group"]');
+    const runButton = input
+      .closest('form')
+      ?.querySelector<HTMLElement>('[data-testid="terminal-run-btn"]');
+    if (!group || !runButton) throw new Error('terminal prompt layout not found');
+    const groupRect = group.getBoundingClientRect();
+    const runRect = runButton.getBoundingClientRect();
+    return {
+      topDelta: runRect.top - groupRect.top,
+      heightDelta: runRect.height - groupRect.height,
+    };
+  });
+  expect(Math.abs(metrics.topDelta)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.heightDelta)).toBeLessThanOrEqual(1);
+}
+
+async function expectTerminalPromptMultilineLayout(page: import('@playwright/test').Page) {
+  const metrics = await page.getByTestId('terminal-cmd-input').evaluate((input) => {
+    const group = input.closest<HTMLElement>('[data-slot="input-group"]');
+    const wrapper = input.parentElement;
+    if (!group || !wrapper) throw new Error('terminal prompt container not found');
+    const groupRect = group.getBoundingClientRect();
+    const inputRect = input.getBoundingClientRect();
+    const wrapperRect = wrapper.getBoundingClientRect();
+    return {
+      groupHeight: groupRect.height,
+      inputHeight: inputRect.height,
+      groupBottom: groupRect.bottom,
+      inputBottom: inputRect.bottom,
+      wrapperBottom: wrapperRect.bottom,
+    };
+  });
+  expect(metrics.inputHeight).toBeGreaterThan(32);
+  expect(metrics.groupHeight).toBeGreaterThanOrEqual(metrics.inputHeight - 1);
+  expect(metrics.inputBottom).toBeLessThanOrEqual(metrics.groupBottom + 1);
+  expect(metrics.wrapperBottom).toBeLessThanOrEqual(metrics.groupBottom + 1);
+}
+
+async function expectTerminalHistoryEntryPrompt(
+  page: import('@playwright/test').Page,
+  expectedPrompt: string
+) {
+  const entry = page.getByTestId('terminal-entry').first();
+  const prompt = entry.getByTestId('terminal-entry-prompt');
+  await expect(prompt).toHaveText(expectedPrompt);
+  await expect(entry.getByTestId('command-identity-badge')).toHaveCount(0);
+  await expect(page.getByTestId('command-identity-badge')).toHaveCount(0);
+  const metrics = await prompt.evaluate((node) => {
+    const root = node.closest<HTMLElement>('[data-testid="terminal-entry"]');
+    const input = document.querySelector<HTMLElement>('[data-testid="terminal-cmd-input"]');
+    const inputGroup = input?.closest<HTMLElement>('[data-slot="input-group"]');
+    const command = root?.querySelector<HTMLElement>('[data-testid="terminal-entry-command"]');
+    if (!inputGroup || !command) throw new Error('terminal history prompt layout not found');
+    return {
+      leftDelta: node.getBoundingClientRect().left - inputGroup.getBoundingClientRect().left,
+      promptColor: getComputedStyle(node).color,
+      commandColor: getComputedStyle(command).color,
+    };
+  });
+  expect(Math.abs(metrics.leftDelta)).toBeLessThanOrEqual(1);
+  expect(metrics.promptColor).toBe(metrics.commandColor);
+}
+
 async function expectInternalScrollContainer(
   page: import('@playwright/test').Page,
   testId: string
@@ -191,6 +273,7 @@ http.createServer((req, res) => mw(req, res, () => {
     // 2. Navigate to Site Workspace -> Diagnostics -> Terminal
     await page.goto(`${server.baseURL}/sites/${siteId}`);
     await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+    await expectFileSystemIconAlignment(page);
     await expect(page.getByTestId('site-header-stream-badge')).toHaveCount(0);
     await page.getByTestId('site-connection-trigger').click();
     await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
@@ -200,9 +283,51 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();
     await expect(page.getByTestId('terminal-cmd-input')).toBeFocused();
+    await expectTerminalPromptAlignment(page);
+    await page.getByTestId('terminal-cmd-input').fill('123123\nadfadf');
+    await expectTerminalPromptMultilineLayout(page);
+    await page.getByTestId('terminal-cmd-input').fill('');
+    await expect(
+      page.getByTestId('terminal-top-controls').getByRole('button', { name: /id & uname/i })
+    ).toBeVisible();
+    await expect(
+      page.getByTestId('terminal-command-card').getByTestId('terminal-cwd')
+    ).toBeVisible();
+    const terminalCwd = await page.getByTestId('terminal-cwd').textContent();
+    await expect(page.getByTestId('terminal-prompt-context')).toHaveText(
+      `${os.userInfo().username}@${terminalCwd}`
+    );
+    const terminalCwdTrigger = page.getByTestId('terminal-cwd-trigger');
+    await terminalCwdTrigger.click();
+    await expect(page.getByTestId('terminal-cwd-edit')).toBeVisible();
+    await expect(page.getByTestId('terminal-cwd-open')).toBeVisible();
+    await page.getByTestId('terminal-cwd-copy').click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+        )
+      )
+      .toBe(terminalCwd);
+    await terminalCwdTrigger.click();
+    await page.getByTestId('terminal-cwd-edit').click();
+    await expect(page.getByTestId('terminal-cwd-input')).toBeVisible();
+    const editedCwd = path.join(terminalCwd, 'noone-e2e-cwd');
+    await page.getByTestId('terminal-cwd-input').fill(editedCwd);
+    await page.getByTestId('terminal-cwd-save').click();
+    await expect(page.getByTestId('terminal-cwd')).toHaveText(editedCwd);
+    await expect(page.getByTestId('terminal-prompt-context')).toHaveText(
+      `${os.userInfo().username}@${editedCwd}`
+    );
+    await terminalCwdTrigger.click();
+    await expect(page.getByTestId('terminal-cwd-reset')).toBeVisible();
+    await page.getByTestId('terminal-cwd-reset').click();
+    await expect(page.getByTestId('terminal-cwd')).toHaveText(terminalCwd);
+    await expect(page.getByTestId('terminal-cmd-input')).toBeFocused();
 
     await page
-      .getByTestId('terminal-view')
+      .getByTestId('terminal-top-controls')
       .getByRole('button', { name: /id & uname/i })
       .click();
     await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('id && uname -a');
@@ -211,11 +336,12 @@ http.createServer((req, res) => mw(req, res, () => {
       timeout: 15_000,
     });
     await expect(page.getByTestId('terminal-entry')).toHaveCount(1);
+    await expectTerminalHistoryEntryPrompt(page, `${os.userInfo().username}@${terminalCwd}`);
 
     // Inverted WKWebView sequence (mouseup before mousedown without click) triggers preset fill on first tap
     await page.evaluate(() => {
       const btn = Array.from(
-        document.querySelectorAll('[data-testid="terminal-view"] button')
+        document.querySelectorAll('[data-testid="terminal-top-controls"] button')
       ).find((b) => /df -h/i.test(b.textContent || ''));
       if (!btn) throw new Error('df -h preset button not found');
       btn.dispatchEvent(
@@ -347,6 +473,7 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.reload();
     await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('terminal-entry')).toHaveCount(8, { timeout: 15_000 });
+    await expectTerminalHistoryEntryPrompt(page, `${os.userInfo().username}@${terminalCwd}`);
     await expect(page.getByTestId('terminal-transcript')).toContainText(
       '驱动器 C 中的卷没有标签。'
     );
@@ -1348,6 +1475,330 @@ http.createServer((req, res) => mw(req, res, () => {
       }
       await stopChildProcess(targetProc);
       await scrollServer.stop();
+      fs.rmSync(targetTmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('persists site workbench tool preferences across exit and re-entry', async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const prefsServer = await startHeadlessServer('noone-prefs-persist-');
+    const targetTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-prefs-node-'));
+    let targetProc: ChildProcess | null = null;
+
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(prefsServer.baseURL);
+      await expect(page.getByTestId('empty-sites-hint')).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId('open-create-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+
+      await selectWizardRuntime(page, 'nodejs');
+      await page.getByTestId('create-site-name').fill('Prefs-Persist-Site');
+      await wizardNext(page);
+      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+
+      const previewPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('builtin-generate-btn').click();
+      const previewRes = await previewPromise;
+      expect(previewRes.ok()).toBeTruthy();
+      const previewBody = (await previewRes.json()) as { script: { content: string } };
+
+      const nodePort = await allocateFreePort();
+      const endpoint = `http://127.0.0.1:${nodePort}/`;
+      const mwPath = path.join(targetTmpDir, 'noone-middleware.js');
+      const srvPath = path.join(targetTmpDir, 'server.js');
+      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
+      fs.writeFileSync(
+        srvPath,
+        [
+          "const http = require('node:http');",
+          `const mw = require(${JSON.stringify(mwPath)});`,
+          'http.createServer((req, res) => mw(req, res, () => {',
+          '  res.writeHead(200); res.end("ok");',
+          `})).listen(${nodePort}, '127.0.0.1');`,
+        ].join('\n'),
+        'utf8'
+      );
+      targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
+      await waitForHTTPReady(endpoint);
+
+      await wizardNext(page);
+      await page.getByTestId('create-site-endpoint').fill(endpoint);
+      await page.getByTestId('create-site-test-btn').click();
+      await expect(page.getByTestId('create-site-test-result')).toBeVisible({
+        timeout: 15_000,
+      });
+      await wizardNext(page);
+
+      const createSiteResPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('create-site-submit').click();
+      const createSiteRes = await createSiteResPromise;
+      expect(createSiteRes.ok()).toBeTruthy();
+      const created = (await createSiteRes.json()) as { site: { id: string } };
+      const siteId = created.site.id;
+
+      const waitForPrefsPut = () =>
+        page.waitForResponse(
+          (r) =>
+            r.url().endsWith(`/api/sites/${siteId}/preferences`) &&
+            r.request().method() === 'PUT' &&
+            r.ok()
+        );
+
+      await page.goto(`${prefsServer.baseURL}/sites/${siteId}`);
+      await expect(page.getByTestId('diag-tab-env')).toBeVisible({ timeout: 20_000 });
+
+      // 1. Diagnostics detail tab
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('diag-tab-env').click();
+        await saved;
+      }
+
+      // 2. Terminal: interpreter, encoding, timeout, wrap lines
+      await page.getByTestId('site-nav-terminal').click();
+      await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId('terminal-options-trigger').click();
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('terminal-interpreter-select').selectOption('bash');
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('terminal-encoding-select').selectOption('gbk');
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('terminal-timeout-25000').click();
+        await saved;
+      }
+      await page.keyboard.press('Escape');
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('terminal-wrap-toggle').click();
+        await saved;
+      }
+      await expect(page.getByTestId('terminal-wrap-toggle')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+
+      // 3. File Manager: tree toggle, sort, order, page size
+      await page.getByTestId('site-nav-files').click();
+      await expect(page.getByTestId('fs-workbench')).toBeVisible({ timeout: 15_000 });
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('fs-tree-toggle').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('fs-sort-select').selectOption('size');
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('fs-order-desc').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('fs-pagesize-select').selectOption('100');
+        await saved;
+      }
+
+      // 4. Port Scan: target IP, includeCommon, ports expr, timeout, concurrency (without scanning)
+      await page.getByTestId('site-nav-portscan').click();
+      await expect(page.getByTestId('portscan-view')).toBeVisible({ timeout: 15_000 });
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('portscan-include-common').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('portscan-ip-input').fill('10.10.0.8');
+        await page.getByTestId('portscan-ip-input').blur();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('portscan-ports-input').fill('22, 80, 443');
+        await page.getByTestId('portscan-ports-input').blur();
+        await saved;
+      }
+      await page.getByTestId('portscan-options-btn').click();
+      await expect(page.getByTestId('portscan-options-dialog')).toBeVisible();
+      {
+        const saved = waitForPrefsPut();
+        await page.locator('#portscan-timeout').fill('1500');
+        await page.locator('#portscan-conc').fill('24');
+        await page.keyboard.press('Escape');
+        await saved;
+      }
+
+      // 5. ProcNet: layout, only-with-ports filter, port state filter
+      await page.getByTestId('site-nav-procnet').click();
+      await expect(page.getByTestId('procnet-view')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('procnet-layout-proc-btn')).toBeVisible({ timeout: 15_000 });
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('procnet-only-with-ports-btn').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('procnet-layout-proc-btn').click();
+        await saved;
+      }
+
+      // 6. HTTP Repeater: timeout, follow redirects, insecure TLS, history panel toggle, req tab
+      await page.getByTestId('site-nav-http-repeater').click();
+      await expect(page.getByTestId('http-repeater-view')).toBeVisible({ timeout: 15_000 });
+      {
+        const saved = waitForPrefsPut();
+        await page.locator('#repeater-timeout-ms').fill('15000');
+        await page.locator('#repeater-timeout-ms').blur();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('http-repeater-follow-redirects').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('http-repeater-insecure-tls').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('http-repeater-history-toggle-btn').click();
+        await saved;
+      }
+      {
+        const saved = waitForPrefsPut();
+        await page.getByTestId('http-repeater-tab-headers').click();
+        await saved;
+      }
+
+      // Exit site workbench completely back to Control Hub, then re-enter site
+      await page.goto(prefsServer.baseURL);
+      await expect(page.getByText('Prefs-Persist-Site')).toBeVisible({ timeout: 15_000 });
+      await page.goto(`${prefsServer.baseURL}/sites/${siteId}`);
+      await expect(page.getByTestId('diag-tab-env')).toBeVisible({ timeout: 20_000 });
+
+      // Verify Diagnostics tab persisted
+      await expect(page.getByTestId('diag-tab-env')).toHaveAttribute('aria-selected', 'true');
+
+      // Verify Terminal preferences persisted
+      await page.getByTestId('site-nav-terminal').click();
+      await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('terminal-wrap-toggle')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await page.getByTestId('terminal-options-trigger').click();
+      await expect(page.getByTestId('terminal-interpreter-select')).toHaveValue('bash');
+      await expect(page.getByTestId('terminal-encoding-select')).toHaveValue('gbk');
+      await expect(page.getByTestId('terminal-timeout-25000')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await page.keyboard.press('Escape');
+
+      // Verify File Manager preferences persisted
+      await page.getByTestId('site-nav-files').click();
+      await expect(page.getByTestId('fs-workbench')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('fs-file-tree')).toHaveCount(0);
+      await expect(page.getByTestId('fs-sort-select')).toHaveValue('size');
+      await expect(page.getByTestId('fs-order-desc')).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByTestId('fs-pagesize-select')).toHaveValue('100');
+
+      // Verify Port Scan preferences persisted
+      await page.getByTestId('site-nav-portscan').click();
+      await expect(page.getByTestId('portscan-view')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('portscan-ip-input')).toHaveValue('10.10.0.8');
+      await expect(page.getByTestId('portscan-ports-input')).toHaveValue('22, 80, 443');
+      await expect(page.getByTestId('portscan-include-common')).toHaveAttribute(
+        'aria-checked',
+        'false'
+      );
+      await page.getByTestId('portscan-options-btn').click();
+      await expect(page.locator('#portscan-timeout')).toHaveValue('1500');
+      await expect(page.locator('#portscan-conc')).toHaveValue('24');
+      await page.keyboard.press('Escape');
+
+      // Verify ProcNet preferences persisted
+      await page.getByTestId('site-nav-procnet').click();
+      await expect(page.getByTestId('procnet-view')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('procnet-layout-proc-btn')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await expect(page.getByTestId('procnet-port-panel')).toHaveCount(0);
+      await expect(page.getByTestId('procnet-only-with-ports-btn')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+
+      // Verify HTTP Repeater preferences persisted
+      await page.getByTestId('site-nav-http-repeater').click();
+      await expect(page.getByTestId('http-repeater-view')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('#repeater-timeout-ms')).toHaveValue('15000');
+      await expect(page.getByTestId('http-repeater-follow-redirects')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await expect(page.getByTestId('http-repeater-insecure-tls')).toHaveAttribute(
+        'aria-checked',
+        'false'
+      );
+      await expect(page.getByTestId('http-repeater-history-panel')).toHaveCount(0);
+      await expect(page.getByTestId('http-repeater-headers-panel')).toBeVisible();
+
+      // Verify resetting Terminal options persists back to defaults across re-entry
+      await page.getByTestId('site-nav-terminal').click();
+      await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId('terminal-options-trigger').click();
+      {
+        const saved = waitForPrefsPut();
+        await page
+          .locator('[data-slot="popover-content"] button')
+          .filter({ hasText: /^(Reset|重置)$/ })
+          .click();
+        await saved;
+      }
+      await page.keyboard.press('Escape');
+
+      await page.goto(`${prefsServer.baseURL}/sites/${siteId}?tab=terminal`);
+      await expect(page.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
+      await page.getByTestId('terminal-options-trigger').click();
+      await expect(page.getByTestId('terminal-interpreter-select')).toHaveValue('auto');
+      await expect(page.getByTestId('terminal-encoding-select')).toHaveValue('auto');
+      await expect(page.getByTestId('terminal-timeout-10000')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await page.keyboard.press('Escape');
+
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      await stopChildProcess(targetProc);
+      await prefsServer.stop();
       fs.rmSync(targetTmpDir, { recursive: true, force: true });
     }
   });

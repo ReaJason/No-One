@@ -29,6 +29,8 @@ export const HIGH_RISK_ACTIONS = new Set([
   'plugin.load',
   'plugin.unload',
   'plugin.exec',
+  'privilege.elevate',
+  'privilege.unelevate',
 ]);
 
 export const ACTION_CATEGORY_OPTIONS: Array<{ value: string; labelKey: I18nKey }> = [
@@ -39,6 +41,7 @@ export const ACTION_CATEGORY_OPTIONS: Array<{ value: string; labelKey: I18nKey }
   { value: 'mcp_key.*', labelKey: 'local.action_cat_mcp_key' },
   { value: 'mcp_site_perm.*', labelKey: 'local.action_cat_mcp_perm' },
   { value: 'plugin.*', labelKey: 'local.action_cat_plugin' },
+  { value: 'privilege.*', labelKey: 'local.action_cat_privilege' },
   { value: 'traffic_profile.*', labelKey: 'local.action_cat_traffic' },
   { value: 'workspace.*', labelKey: 'local.action_cat_workspace' },
 ];
@@ -73,6 +76,9 @@ const KNOWN_SPECIFIC_ACTIONS = [
   'plugin.load',
   'plugin.unload',
   'plugin.exec',
+  'privilege.status',
+  'privilege.elevate',
+  'privilege.unelevate',
   'workspace.export_db',
   'activity.export',
 ];

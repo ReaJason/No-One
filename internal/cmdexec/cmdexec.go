@@ -34,20 +34,32 @@ type ExecRequest struct {
 	Cwd         string `json:"cwd,omitempty"`
 	Shell       string `json:"shell,omitempty"`    // auto | sh | bash | cmd | powershell
 	Encoding    string `json:"encoding,omitempty"` // auto | utf-8 | gbk | gb18030 | big5 | shift_jis | euc-kr | utf-16le | utf-16be | windows-1252 | ...
+	Identity    string `json:"identity,omitempty"` // original | elevated
 	TimeoutMS   int    `json:"timeout_ms,omitempty"`
 	HintCharset string `json:"-"` // Optional host/runtime charset hint supplied by control plane (never serialized over WebAPI/MCP).
 }
 
+type PrivilegeInfo struct {
+	RequestedIdentity string `json:"requested_identity"`
+	EffectiveIdentity string `json:"effective_identity"`
+	IdentityLabel     string `json:"identity_label,omitempty"`
+	Elevated          bool   `json:"elevated"`
+	Scope             string `json:"scope,omitempty"`
+	ExecutorKind      string `json:"executor_kind,omitempty"`
+}
+
 type ExecResponse struct {
-	ExitCode   int    `json:"exit_code"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	Cwd        string `json:"cwd"`
-	Backend    string `json:"backend"`
-	Encoding   string `json:"encoding,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
-	Truncated  bool   `json:"truncated"`
-	TimedOut   bool   `json:"timed_out,omitempty"`
+	ExitCode   int            `json:"exit_code"`
+	Stdout     string         `json:"stdout"`
+	Stderr     string         `json:"stderr"`
+	Cwd        string         `json:"cwd"`
+	Shell      string         `json:"shell,omitempty"`
+	Backend    string         `json:"backend"`
+	Encoding   string         `json:"encoding,omitempty"`
+	DurationMS int64          `json:"duration_ms"`
+	Truncated  bool           `json:"truncated"`
+	TimedOut   bool           `json:"timed_out,omitempty"`
+	Privilege  *PrivilegeInfo `json:"privilege,omitempty"`
 }
 
 // Client invokes cmd.exec v1.0.0 over an NNEP/2.0 endpoint session.
@@ -150,6 +162,7 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 				Stdout:     stdoutText,
 				Stderr:     stderrText,
 				Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
+				Shell:      ntlv.ScalarString(resp.Data["shell"]),
 				Backend:    ntlv.ScalarString(resp.Data["backend"]),
 				Encoding:   resolvedEncoding,
 				DurationMS: dur,
@@ -169,6 +182,7 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		Stdout:     stdoutText,
 		Stderr:     stderrText,
 		Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
+		Shell:      ntlv.ScalarString(resp.Data["shell"]),
 		Backend:    ntlv.ScalarString(resp.Data["backend"]),
 		Encoding:   resolvedEncoding,
 		DurationMS: dur,

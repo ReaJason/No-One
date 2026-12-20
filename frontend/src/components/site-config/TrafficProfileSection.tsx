@@ -62,6 +62,7 @@ interface Props {
   jsonError: string;
   mode: 'structured' | 'json';
   protocolFilter?: TrafficProfileProtocol;
+  profileFilter?: (profile: TrafficProfile) => boolean;
   onChangeMode: (nextMode: 'structured' | 'json') => void;
   onSelectProfile: (profile: TrafficProfile | null) => void;
   onChangeProfile: (profile: TrafficProfile) => void;
@@ -88,6 +89,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   jsonError,
   mode,
   protocolFilter,
+  profileFilter,
   onChangeMode,
   onSelectProfile,
   onChangeProfile,
@@ -121,13 +123,12 @@ export const TrafficProfileSection: React.FC<Props> = ({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const selectedLibraryItem = profiles.find((item) => item.id === selectedProfileId);
-  const visibleProfiles = protocolFilter
-    ? profiles.filter(
-        (item) =>
-          isTrafficProfileCompatibleWithProtocol(item, protocolFilter) ||
-          item.id === selectedProfileId
-      )
-    : profiles;
+  const visibleProfiles = profiles.filter(
+    (item) =>
+      item.id === selectedProfileId ||
+      ((!protocolFilter || isTrafficProfileCompatibleWithProtocol(item, protocolFilter)) &&
+        (!profileFilter || profileFilter(item)))
+  );
   const activeProtocol: TrafficProfileProtocol =
     protocolFilter || effectiveTrafficProtocol(currentProfile);
   const canEditSelectedCustom = Boolean(selectedLibraryItem && !selectedLibraryItem.builtin);
@@ -317,6 +318,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               </label>
               <NativeSelect
                 id="traffic-profile-select-input"
+                size="sm"
                 aria-label={t('tp.select_profile_aria')}
                 className="min-w-44 flex-1"
                 data-testid="traffic-profile-select"
@@ -351,7 +353,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               {!wizardMode && canEditSelectedCustom && (
                 <Button
                   type="button"
-                  size="xs"
+                  size="sm"
                   variant="outline"
                   data-testid="tp-save-custom-btn"
                   disabled={savingAction === 'save-custom' || Boolean(jsonError)}
@@ -364,7 +366,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
 
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="outline"
                 data-testid="tp-save-copy-btn"
                 disabled={savingAction !== 'none' || Boolean(jsonError)}
@@ -377,7 +379,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               {!wizardMode && canEditSelectedCustom && (
                 <Button
                   type="button"
-                  size="xs"
+                  size="sm"
                   variant="ghost"
                   className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                   data-testid="tp-delete-custom-btn"
@@ -542,6 +544,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 <FieldLabel htmlFor="tp-clone-name-input">{t('tp.profile_name')}</FieldLabel>
                 <Input
                   id="tp-clone-name-input"
+                  size="sm"
                   data-testid="tp-clone-name-input"
                   autoFocus
                   value={cloneName}
@@ -553,6 +556,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 <FieldLabel htmlFor="tp-clone-desc-input">{t('tp.profile_desc')}</FieldLabel>
                 <Input
                   id="tp-clone-desc-input"
+                  size="sm"
                   data-testid="tp-clone-desc-input"
                   value={cloneDesc}
                   onChange={(e) => setCloneDesc(e.target.value)}
@@ -563,6 +567,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               <Button
                 type="button"
                 variant="outline"
+                size="sm"
                 disabled={savingAction === 'clone-dialog'}
                 onClick={() => setCloneModalOpen(false)}
               >
@@ -570,6 +575,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
               </Button>
               <Button
                 type="submit"
+                size="sm"
                 data-testid="tp-clone-submit-btn"
                 disabled={savingAction === 'clone-dialog' || !cloneName.trim()}
               >

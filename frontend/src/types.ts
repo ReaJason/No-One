@@ -45,6 +45,23 @@ export interface EndpointCapabilities {
   builtin_apis?: string[];
 }
 
+export interface SiteHostOS {
+  os_family?: string;
+  os_name?: string;
+  os_version?: string;
+  kernel_version?: string;
+  arch?: string;
+  is_container?: boolean;
+  container_runtime?: string;
+  k8s_detected?: boolean;
+}
+
+export interface SiteRuntimeInfo {
+  version?: string;
+  container?: string;
+  sapi_or_host?: string;
+}
+
 export interface Site {
   id: string;
   group_id: string;
@@ -96,6 +113,8 @@ export interface Site {
   latest_run_status?: string;
   latest_run_error?: string;
   snapshot_count: number;
+  host_os?: SiteHostOS;
+  runtime_info?: SiteRuntimeInfo;
 }
 
 export interface ScriptProfile {
@@ -583,12 +602,159 @@ export type CmdExecEncoding =
   | 'utf-16le'
   | 'windows-1252';
 
+export type CommandIdentity = 'original' | 'elevated';
+
+export type PrivilegeStatus = 'unsupported' | 'none' | 'elevating' | 'elevated' | 'expired';
+
+export interface PrivilegeChainCandidate {
+  chain_id: string;
+  technique: string;
+  risk_class: string;
+  priority: number;
+  min_build: number;
+  max_build: number;
+  supported_builds?: number[];
+  runtime_build_discovery?: boolean;
+  eligible: boolean;
+  reason?: string;
+}
+
+export interface PrivilegeChainAttempt {
+  chain_id: string;
+  technique: string;
+  risk_class: string;
+  status: string;
+  error_code?: string;
+  error_message?: string;
+  duration_ms: number;
+}
+
+export interface PrivilegePreferences {
+  command_identity: CommandIdentity;
+  selected_chains: string[];
+  allow_file_drop: boolean;
+  updated_at?: string;
+}
+
+export interface PrivilegePreferencesUpdate {
+  command_identity?: CommandIdentity;
+  selected_chains?: string[];
+  allow_file_drop?: boolean;
+}
+
+export type DiagnosticsDetailTab = 'props' | 'env' | 'caps' | 'raw';
+
+export interface SiteDiagnosticsPreferences {
+  active_tab?: DiagnosticsDetailTab;
+}
+
+export interface SiteFilesPreferences {
+  tree_open?: boolean;
+  sort_by?: 'name' | 'size' | 'mtime';
+  order?: 'asc' | 'desc';
+  page_size?: number;
+  read_mode?: 'bytes' | 'lines';
+  bytes_chunk_limit?: number;
+  lines_chunk_limit?: number;
+}
+
+export interface SiteTerminalPreferences {
+  shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
+  encoding?: CmdExecEncoding;
+  timeout_ms?: number;
+  wrap_lines?: boolean;
+  cwd?: string;
+}
+
+export interface SitePortScanPreferences {
+  target_ip?: string;
+  include_common?: boolean;
+  ports_expr?: string;
+  timeout_ms?: number;
+  concurrency?: number;
+}
+
+export interface SiteProcNetPreferences {
+  view_layout?: 'split' | 'proc' | 'port';
+  split_ratio?: number;
+  inspector_height?: number;
+  proc_sort_key?: 'risk' | 'pid' | 'name' | 'user' | 'ports';
+  proc_sort_dir?: 'asc' | 'desc';
+  port_sort_key?: 'default' | 'protocol' | 'local' | 'remote' | 'state' | 'pid';
+  port_sort_dir?: 'asc' | 'desc';
+  only_with_ports?: boolean;
+  only_anomalous?: boolean;
+  port_state_filter?: 'all' | 'LISTEN' | 'ESTABLISHED';
+  only_unknown_pid_ports?: boolean;
+  compare_with_previous?: boolean;
+  diff_only_changes?: boolean;
+}
+
+export interface SiteHTTPRepeaterPreferences {
+  timeout_ms?: number;
+  follow_redirects?: boolean;
+  insecure_tls?: boolean;
+  history_open?: boolean;
+  req_tab?: 'params' | 'headers' | 'body' | 'auth' | 'raw';
+  resp_tab?: 'body' | 'headers' | 'raw';
+}
+
+export interface SiteWorkspacePreferences {
+  site_id?: string;
+  diagnostics?: SiteDiagnosticsPreferences;
+  files?: SiteFilesPreferences;
+  terminal?: SiteTerminalPreferences;
+  portscan?: SitePortScanPreferences;
+  procnet?: SiteProcNetPreferences;
+  http_repeater?: SiteHTTPRepeaterPreferences;
+  updated_at?: string;
+}
+
+export interface PrivilegeView {
+  site_id?: string;
+  status: PrivilegeStatus;
+  identity?: string;
+  scope?: string;
+  technique?: string;
+  chain_id?: string;
+  executor_kind?: string;
+  capability_id?: string;
+  idle_expires_at?: number;
+  boot_instance_id?: string;
+  last_error_code?: string;
+  last_error_message?: string;
+  updated_at?: string;
+  windows_build?: number;
+  candidates: PrivilegeChainCandidate[];
+  preferences?: PrivilegePreferences;
+}
+
+export interface PrivilegeElevateRequest {
+  allow_file_drop?: boolean;
+  chains?: string[];
+}
+
+export interface PrivilegeElevateResponse extends PrivilegeView {
+  attempts: PrivilegeChainAttempt[];
+  error_code?: string;
+}
+
+export interface CommandPrivilege {
+  requested_identity: CommandIdentity;
+  effective_identity: CommandIdentity | '';
+  identity_label?: string;
+  elevated: boolean;
+  scope?: string;
+  executor_kind?: string;
+}
+
 export interface CmdExecRequest {
   cmd: string;
   cwd?: string;
   shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
   encoding?: CmdExecEncoding;
   timeout_ms?: number;
+  identity?: CommandIdentity;
 }
 
 export interface CmdExecResponse {
@@ -596,11 +762,13 @@ export interface CmdExecResponse {
   stdout: string;
   stderr: string;
   cwd: string;
+  shell?: string;
   backend: string;
   encoding?: string;
   duration_ms: number;
   truncated: boolean;
   timed_out?: boolean;
+  privilege?: CommandPrivilege;
 }
 
 export interface CmdExecHistoryEntry {
@@ -620,6 +788,7 @@ export interface CmdExecHistoryEntry {
   truncated?: boolean;
   timed_out?: boolean;
   error_message?: string;
+  privilege?: CommandPrivilege;
 }
 
 export type RiskPortLevel = 'critical' | 'high' | 'medium' | 'info';

@@ -260,6 +260,8 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/test-draft":                                 {http.MethodPost, "/api/sites/test-draft", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites":                                            {http.MethodPost, "/api/sites", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}":                                        {http.MethodGet, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/preferences":                            {http.MethodGet, "/api/sites/missing-site/preferences", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/sites/{id}/preferences":                            {http.MethodPut, "/api/sites/missing-site/preferences", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/sites/{id}":                                      {http.MethodPatch, "/api/sites/missing-site", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}":                                     {http.MethodDelete, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/archive":                               {http.MethodPost, "/api/sites/missing-site/archive", "", "", http.StatusNotFound, "not_found"},
@@ -311,6 +313,10 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/save-desktop": {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/save-desktop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/cmd/exec":                              {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/cmd/history":                            {http.MethodGet, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/privilege":                              {http.MethodGet, "/api/sites/missing-site/privilege", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/privilege/elevate":                     {http.MethodPost, "/api/sites/missing-site/privilege/elevate", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/privilege/unelevate":                   {http.MethodPost, "/api/sites/missing-site/privilege/unelevate", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/sites/{id}/privilege/preferences":                  {http.MethodPut, "/api/sites/missing-site/privilege/preferences", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins":                                {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins/cache":                          {http.MethodGet, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}/plugins/cache":                       {http.MethodDelete, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
@@ -628,6 +634,18 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/cmd/exec": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/cmd/exec", []byte(`{"command":"id"}`), "application/json")
 		},
+		"GET /api/sites/{id}/privilege": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/privilege", nil, "")
+		},
+		"POST /api/sites/{id}/privilege/elevate": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/privilege/elevate", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/privilege/unelevate": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/privilege/unelevate", nil, "")
+		},
+		"PUT /api/sites/{id}/privilege/preferences": func() {
+			_ = send(http.MethodPut, "/api/sites/"+siteID+"/privilege/preferences", []byte(`{"command_identity":"original","selected_chains":[],"allow_file_drop":false}`), "application/json")
+		},
 		"POST /api/sites/{id}/portscan": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/portscan", []byte(`{"ip":"127.0.0.1","ports":[22,80]}`), "application/json")
 		},
@@ -761,6 +779,10 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/cancel",
 		"POST /api/sites/{id}/files/transfers/{taskId}/retry",
 		"POST /api/sites/{id}/cmd/exec",
+		"GET /api/sites/{id}/privilege",
+		"POST /api/sites/{id}/privilege/elevate",
+		"POST /api/sites/{id}/privilege/unelevate",
+		"PUT /api/sites/{id}/privilege/preferences",
 		"POST /api/sites/{id}/portscan",
 		"POST /api/portscan/presets",
 		"PATCH /api/portscan/presets/{id}",
