@@ -552,7 +552,12 @@ export function qualifyTableName(
       : quoteIdentifier(table, engine);
   }
   if (family === 'sqlite') {
-    if (database && database !== 'main') {
+    if (
+      database &&
+      database !== 'main' &&
+      !/[\\/:]/.test(database) &&
+      !/\.(sqlite3?|db)$/i.test(database)
+    ) {
       return `${quoteIdentifier(database, engine)}.${quoteIdentifier(table, engine)}`;
     }
     return quoteIdentifier(table, engine);

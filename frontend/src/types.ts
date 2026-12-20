@@ -790,16 +790,16 @@ export interface SiteConnectionPreferences {
 }
 
 export interface SiteDatabasePreferences {
-  connection_id?: string;
-  database?: string;
-  schema?: string;
+  active_connection_id?: string;
+  selected_database?: string;
+  selected_schema?: string;
   sidebar_open?: boolean;
   sidebar_width?: number;
   inspector_open?: boolean;
   inspector_width?: number;
   query_split_ratio?: number;
   editor_font_size?: number;
-  page_size?: number;
+  default_page_size?: number;
   export_format?: DatabaseExportFormat;
 }
 

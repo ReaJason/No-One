@@ -55,8 +55,6 @@ func buildNodeConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		if cfg.QueryTimeoutMS > 0 {
 			after = append(after, fmt.Sprintf("SET statement_timeout = %d", cfg.QueryTimeoutMS))
 		}
-	case EngineSQLite:
-		after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", cfg.ConnectTimeoutMS))
 	}
 
 	database := cfg.Database

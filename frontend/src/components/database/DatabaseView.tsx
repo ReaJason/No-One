@@ -110,7 +110,7 @@ export const DatabaseView: React.FC<Props> = ({
   const [loadError, setLoadError] = useState<AppError | null>(null);
   const [connections, setConnections] = useState<DatabaseConnection[]>([]);
   const [activeConnId, setActiveConnId] = useState<string | null>(
-    preferences?.connection_id ?? null
+    preferences?.active_connection_id ?? null
   );
   const [connecting, setConnecting] = useState(false);
   const [session, setSession] = useState<DatabaseSession | null>(null);
@@ -119,8 +119,8 @@ export const DatabaseView: React.FC<Props> = ({
 
   const [databases, setDatabases] = useState<string[]>([]);
   const [schemas, setSchemas] = useState<string[]>([]);
-  const [activeDatabase, setActiveDatabase] = useState(preferences?.database ?? '');
-  const [activeSchema, setActiveSchema] = useState(preferences?.schema ?? '');
+  const [activeDatabase, setActiveDatabase] = useState(preferences?.selected_database ?? '');
+  const [activeSchema, setActiveSchema] = useState(preferences?.selected_schema ?? '');
   const [objects, setObjects] = useState<DatabaseCatalogItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
 
@@ -138,9 +138,13 @@ export const DatabaseView: React.FC<Props> = ({
     preferences?.inspector_width ?? DEFAULT_INSPECTOR_WIDTH
   );
   const [inspectorTab, setInspectorTab] = useState<DatabaseInspectorTab>('record');
-  const [querySplitRatio, setQuerySplitRatio] = useState(preferences?.query_split_ratio ?? 0.42);
+  const [querySplitRatio, setQuerySplitRatio] = useState(() => {
+    const raw = preferences?.query_split_ratio;
+    if (typeof raw !== 'number' || Number.isNaN(raw)) return 0.42;
+    return raw > 1 ? Math.min(0.8, Math.max(0.2, raw / 100)) : Math.min(0.8, Math.max(0.2, raw));
+  });
   const [editorFontSize] = useState(preferences?.editor_font_size ?? 13);
-  const [pageSize] = useState(preferences?.page_size ?? 200);
+  const [pageSize] = useState(preferences?.default_page_size ?? 200);
   const [exportFormat, setExportFormat] = useState<DatabaseExportFormat>(
     preferences?.export_format ?? 'csv'
   );
@@ -203,6 +207,11 @@ export const DatabaseView: React.FC<Props> = ({
     [exportJobs]
   );
 
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const preferredConnIdRef = useRef(preferences?.active_connection_id);
+  preferredConnIdRef.current = preferences?.active_connection_id;
+
   // Initial workspace data load (connections, saved queries, history, exports, procnet discovery)
   const loadInitialData = useCallback(async () => {
     setInitialLoading(true);
@@ -224,18 +233,18 @@ export const DatabaseView: React.FC<Props> = ({
         setLatestProcNet(procRes.entries[0].response);
       }
 
-      const preferredId = preferences?.connection_id;
+      const preferredId = preferredConnIdRef.current;
       const resolvedConnId =
         preferredId && conns.some((c) => c.id === preferredId)
           ? preferredId
           : (conns[0]?.id ?? null);
       setActiveConnId(resolvedConnId);
     } catch (err) {
-      setLoadError(classifyError(err, locale));
+      setLoadError(classifyError(err, localeRef.current));
     } finally {
       setInitialLoading(false);
     }
-  }, [locale, preferences?.connection_id, site.id]);
+  }, [site.id]);
 
   useEffect(() => {
     void loadInitialData();
@@ -466,8 +475,11 @@ export const DatabaseView: React.FC<Props> = ({
 
         const dbList = dbRes?.catalog.databases ?? [];
         setDatabases(dbList);
-        const targetDb = conn.database || (dbList.length > 0 ? dbList[0] : '');
-        const targetSchema = conn.schema || '';
+        const targetDb =
+          conn.engine === 'sqlite'
+            ? dbList[0] || 'main'
+            : conn.database || (dbList.length > 0 ? dbList[0] : '');
+        const targetSchema = conn.engine === 'sqlite' ? '' : conn.schema || '';
         setActiveDatabase(targetDb);
         setActiveSchema(targetSchema);
 
@@ -495,7 +507,7 @@ export const DatabaseView: React.FC<Props> = ({
       if (connId === activeConnId) return;
       setActiveConnId(connId);
       setSelectedCell(null);
-      onUpdatePreferences?.({ connection_id: connId });
+      onUpdatePreferences?.({ active_connection_id: connId });
     },
     [activeConnId, onUpdatePreferences]
   );
@@ -504,7 +516,7 @@ export const DatabaseView: React.FC<Props> = ({
     (db: string) => {
       setActiveDatabase(db);
       setActiveSchema('');
-      onUpdatePreferences?.({ database: db, schema: '' });
+      onUpdatePreferences?.({ selected_database: db, selected_schema: '' });
       if (activeConnection) {
         void loadObjectsForContext(activeConnection, session?.session_id, db, '');
       }
@@ -515,7 +527,7 @@ export const DatabaseView: React.FC<Props> = ({
   const handleSelectSchema = useCallback(
     (sc: string) => {
       setActiveSchema(sc);
-      onUpdatePreferences?.({ schema: sc });
+      onUpdatePreferences?.({ selected_schema: sc });
       if (activeConnection) {
         void loadObjectsForContext(activeConnection, session?.session_id, activeDatabase, sc);
       }
@@ -1222,7 +1234,8 @@ export const DatabaseView: React.FC<Props> = ({
                   }
                   onChangeSplitRatio={(ratio) => {
                     setQuerySplitRatio(ratio);
-                    onUpdatePreferences?.({ query_split_ratio: ratio });
+                    const pct = Math.min(80, Math.max(20, Math.round(ratio * 100)));
+                    onUpdatePreferences?.({ query_split_ratio: pct });
                   }}
                   onSaveQuery={async (qName, qSql) => {
                     const res = await api.createDatabaseSavedQuery(site.id, {
@@ -1354,7 +1367,7 @@ export const DatabaseView: React.FC<Props> = ({
             return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [saved, ...prev];
           });
           setActiveConnId(saved.id);
-          onUpdatePreferences?.({ connection_id: saved.id });
+          onUpdatePreferences?.({ active_connection_id: saved.id });
         }}
         onDeleted={(deletedId) => {
           setConnections((prev) => {

@@ -107,12 +107,14 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [persistedConn, setPersistedConn] = useState<DatabaseConnection | null>(null);
   const [testResult, setTestResult] = useState<DatabaseSessionResult | null>(null);
   const [testError, setTestError] = useState<AppError | null>(null);
   const [formError, setFormError] = useState('');
 
   useEffect(() => {
     if (!open) return;
+    setPersistedConn(editing ?? null);
     setPasteRaw('');
     setTestResult(null);
     setTestError(null);
@@ -275,6 +277,8 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     };
   };
 
+  const activeTargetConn = editing ?? persistedConn;
+
   const persistConnection = async (): Promise<DatabaseConnection> => {
     const payload = buildInputPayload();
     if (!payload.name) {
@@ -283,11 +287,13 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (isSqlite && !payload.path && !payload.url_override) {
       throw new Error(t('db.conn_sqlite_path_required'));
     }
-    if (editing) {
-      const res = await api.updateDatabaseConnection(site.id, editing.id, payload);
+    if (activeTargetConn) {
+      const res = await api.updateDatabaseConnection(site.id, activeTargetConn.id, payload);
+      setPersistedConn(res.connection);
       return res.connection;
     }
     const res = await api.createDatabaseConnection(site.id, payload);
+    setPersistedConn(res.connection);
     return res.connection;
   };
 
@@ -296,9 +302,10 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setFormError('');
     setSaving(true);
     try {
+      const wasExisting = Boolean(activeTargetConn);
       const saved = await persistConnection();
       pushToast(
-        editing
+        wasExisting
           ? t('db.toast_conn_updated', { name: saved.name })
           : t('db.toast_conn_created', { name: saved.name }),
         'success'
@@ -331,12 +338,13 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   };
 
   const handleDelete = async () => {
-    if (!editing) return;
+    const target = editing ?? persistedConn;
+    if (!target) return;
     setDeleting(true);
     try {
-      await api.deleteDatabaseConnection(site.id, editing.id);
-      pushToast(t('db.toast_conn_deleted', { name: editing.name }), 'info');
-      onDeleted?.(editing.id);
+      await api.deleteDatabaseConnection(site.id, target.id);
+      pushToast(t('db.toast_conn_deleted', { name: target.name }), 'info');
+      onDeleted?.(target.id);
       onOpenChange(false);
     } catch (err) {
       setFormError(formatErrorHint(err));

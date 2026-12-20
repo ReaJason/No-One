@@ -550,7 +550,7 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 	defer m.releaseSessionExec(req.SessionID)
 
 	cfg := conn.ConnectionConfig
-	if req.Database != "" {
+	if req.Database != "" && cfg.Engine != EngineSQLite {
 		cfg.Database = req.Database
 	}
 	if req.Schema != "" {
@@ -649,7 +649,7 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 	defer m.releaseSessionExec(req.SessionID)
 
 	cfg := conn.ConnectionConfig
-	if req.Database != "" {
+	if req.Database != "" && cfg.Engine != EngineSQLite {
 		cfg.Database = req.Database
 	}
 	if req.Schema != "" {
@@ -987,7 +987,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 
 	started := time.Now()
 	cfg := conn.ConnectionConfig
-	if req.Database != "" {
+	if req.Database != "" && cfg.Engine != EngineSQLite {
 		cfg.Database = req.Database
 	}
 	if req.Schema != "" {

@@ -2613,7 +2613,12 @@ function runSqliteCliSync(action, spec, args, t0) {
   baseCliArgs.push('-cmd', '.timeout ' + String(spec.queryTimeoutMs));
   baseCliArgs.push(dbPath);
 
-  const afterSql = spec.after.filter((s) => s && s.trim()).map((s) => s.trim().replace(/;+$/, '') + ';').join('\n');
+  // sqlite3 CLI already applies busy timeout via `-cmd '.timeout ...'`; running
+  // `PRAGMA busy_timeout = ...` in stdin prints a bare numeric line before query headers.
+  const afterSql = spec.after
+    .filter((s) => s && s.trim() && !/^\s*PRAGMA\s+busy_timeout\b/i.test(s))
+    .map((s) => s.trim().replace(/;+$/, '') + ';')
+    .join('\n');
 
   if (action === 'open' || action === 'test' || action === 'ping') {
     if (!fs.existsSync(dbPath) && spec.readOnly) {

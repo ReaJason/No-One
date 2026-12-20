@@ -153,6 +153,21 @@ func catalogSchemasSQL(family string) []string {
 	}
 }
 
+func isSQLiteAttachedDB(database string) bool {
+	db := strings.TrimSpace(database)
+	if db == "" || strings.EqualFold(db, "main") {
+		return false
+	}
+	if strings.ContainsAny(db, `/\:`) {
+		return false
+	}
+	lower := strings.ToLower(db)
+	if strings.HasSuffix(lower, ".sqlite") || strings.HasSuffix(lower, ".sqlite3") || strings.HasSuffix(lower, ".db") {
+		return false
+	}
+	return true
+}
+
 func catalogObjectsSQL(family, act, database, schema, pattern string, limit int) []string {
 	patFilter := ""
 	if strings.TrimSpace(pattern) != "" {
@@ -230,7 +245,7 @@ func catalogObjectsSQL(family, act, database, schema, pattern string, limit int)
 			typeCond = `type = 'view'`
 		}
 		master := "sqlite_master"
-		if database != "" && !strings.EqualFold(database, "main") {
+		if isSQLiteAttachedDB(database) {
 			master = QuoteIdent(family, database) + ".sqlite_master"
 		}
 		return []string{
@@ -284,7 +299,7 @@ func catalogColumnsSQL(family, database, schema, table string) []string {
 		}
 	case FamilySQLite:
 		prefix := ""
-		if database != "" && !strings.EqualFold(database, "main") {
+		if isSQLiteAttachedDB(database) {
 			prefix = QuoteIdent(family, database) + "."
 		}
 		return []string{
@@ -328,7 +343,7 @@ func catalogIndexesSQL(family, database, schema, table string) []string {
 		}
 	case FamilySQLite:
 		prefix := ""
-		if database != "" && !strings.EqualFold(database, "main") {
+		if isSQLiteAttachedDB(database) {
 			prefix = QuoteIdent(family, database) + "."
 		}
 		return []string{
@@ -377,7 +392,7 @@ func catalogConstraintsSQL(family, act, database, schema, table string) []string
 		}
 	case FamilySQLite:
 		prefix := ""
-		if database != "" && !strings.EqualFold(database, "main") {
+		if isSQLiteAttachedDB(database) {
 			prefix = QuoteIdent(family, database) + "."
 		}
 		return []string{
@@ -427,7 +442,7 @@ func catalogTriggersSQL(family, database, schema, table string) []string {
 		}
 	case FamilySQLite:
 		master := "sqlite_master"
-		if database != "" && !strings.EqualFold(database, "main") {
+		if isSQLiteAttachedDB(database) {
 			master = QuoteIdent(family, database) + ".sqlite_master"
 		}
 		cond := "type = 'trigger'"
@@ -493,7 +508,7 @@ func catalogDDLSQL(family, flavor, database, schema, table string) []string {
 		}
 	case FamilySQLite:
 		master := "sqlite_master"
-		if database != "" && !strings.EqualFold(database, "main") {
+		if isSQLiteAttachedDB(database) {
 			master = QuoteIdent(family, database) + ".sqlite_master"
 		}
 		return []string{
