@@ -242,7 +242,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
 		},
 		{
-			PluginID: "java.container", Version: "1.0.0",
+			PluginID: "java.container", Version: "1.1.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","netty_handler","agent"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
