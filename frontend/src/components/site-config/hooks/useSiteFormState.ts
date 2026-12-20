@@ -32,6 +32,7 @@ export interface SiteFormInitParams {
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
   defaultTrafficProfileId?: string;
+  defaultTrafficProfile?: TrafficProfile;
   defaultConnectionPatch?: ConnectionPatch;
   onOpenChange: (open: boolean) => void;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
@@ -46,6 +47,7 @@ export function useSiteFormState({
   defaultGroupId = null,
   defaultRuntime,
   defaultTrafficProfileId,
+  defaultTrafficProfile,
   defaultConnectionPatch,
   onOpenChange,
   onCreated,
@@ -322,15 +324,20 @@ export function useSiteFormState({
         setTrafficProfiles(list);
         setProfilesErrorRaw(null);
         if (!siteRef.current && list.length > 0 && !trafficTouchedRef.current) {
-          const defaultProfile =
-            (defaultTrafficProfileId
-              ? list.find((item) => item.id === defaultTrafficProfileId)
-              : undefined) ||
-            list.find((item) => item.id === 'nnep-http-raw-v1') ||
-            list.find((item) => item.builtin) ||
-            list[0];
-          setValidTrafficProfile(defaultProfile, true);
-          setSelectedTrafficProfileIDRaw(defaultProfile.id);
+          const matchedById = defaultTrafficProfileId
+            ? list.find((item) => item.id === defaultTrafficProfileId)
+            : undefined;
+          if (matchedById) {
+            setValidTrafficProfile(matchedById, true);
+            setSelectedTrafficProfileIDRaw(matchedById.id);
+          } else if (!defaultTrafficProfile) {
+            const fallbackProfile =
+              list.find((item) => item.id === 'nnep-http-raw-v1') ||
+              list.find((item) => item.builtin) ||
+              list[0];
+            setValidTrafficProfile(fallbackProfile, true);
+            setSelectedTrafficProfileIDRaw(fallbackProfile.id);
+          }
         }
       })
       .catch((err) => {
@@ -430,9 +437,9 @@ export function useSiteFormState({
       setInitialQueryParamsJSON(JSON.stringify(prefilledQuery));
       setShowCustomQueryParams(Object.keys(prefilledQuery).length > 0);
       lastSyncedGatePatchRef.current = defaultConnectionPatch;
-      setValidTrafficProfile(undefined, true);
+      setValidTrafficProfile(defaultTrafficProfile, true);
       setShowTrafficProfile(false);
-      setSelectedTrafficProfileIDRaw('');
+      setSelectedTrafficProfileIDRaw(defaultTrafficProfileId || defaultTrafficProfile?.id || '');
     }
   }, [
     open,
@@ -440,6 +447,7 @@ export function useSiteFormState({
     defaultGroupId,
     initialRuntime,
     defaultTrafficProfileId,
+    defaultTrafficProfile,
     defaultConnectionPatch,
     nextRowId,
     setValidTrafficProfile,

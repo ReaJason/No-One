@@ -82,7 +82,12 @@ interface Props {
   onSessionSnapshotChange?: (snapshot: GeneratorSessionSnapshot) => void;
   pairModalOpen?: boolean;
   onOpenTrafficProfilesLibrary?: () => void;
-  onPairSite?: (runtime: RuntimeType, profileId: string, connectionPatch?: ConnectionPatch) => void;
+  onPairSite?: (
+    runtime: RuntimeType,
+    profileId: string,
+    connectionPatch?: ConnectionPatch,
+    trafficProfile?: TrafficProfile
+  ) => void;
 }
 
 function splitProfileLabel(raw: string): { title: string; file?: string } {
@@ -743,9 +748,16 @@ export const GeneratorView: React.FC<Props> = ({
       const matchedProfile = entry.traffic_profile_id
         ? profiles.find((p) => p.id === entry.traffic_profile_id) || null
         : null;
-      const profileId = matchedProfile?.id || selectedProfile?.id || entry.traffic_profile_id || '';
-      if (!profileId) return;
-      onPairSite(entry.runtime, profileId, entry.script.connection_patch);
+      const effectiveTrafficProfile =
+        matchedProfile ?? entry.script.traffic_profile ?? selectedProfile ?? undefined;
+      const profileId =
+        matchedProfile?.id ||
+        entry.script.traffic_profile?.id ||
+        entry.traffic_profile_id ||
+        selectedProfile?.id ||
+        '';
+      if (!profileId && !effectiveTrafficProfile) return;
+      onPairSite(entry.runtime, profileId, entry.script.connection_patch, effectiveTrafficProfile);
     },
     [handleRestoreHistoryEntry, onPairSite, profiles, selectedProfile]
   );
@@ -968,7 +980,8 @@ export const GeneratorView: React.FC<Props> = ({
                         onPairSite(
                           runtime,
                           selectedProfile.id,
-                          !isActiveDirty ? script?.connection_patch : undefined
+                          !isActiveDirty ? script?.connection_patch : undefined,
+                          selectedProfile
                         )
                       }
                     >

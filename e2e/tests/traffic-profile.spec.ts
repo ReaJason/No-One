@@ -437,7 +437,9 @@ srv.listen(${connPort}, '127.0.0.1');
 
   await page.getByTestId('generator-pair-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await expect(page.getByTestId('create-site-profile-select')).toHaveValue('nnep-json-api-v1');
+  await expect(page.getByTestId('create-site-profile-select')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-profile-summary')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-modal')).toContainText('JSON REST API Envelope');
   await page.getByTestId('create-site-name').fill('Node JSON Traffic Site');
   await page.getByTestId('create-site-endpoint').fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
   await expect(page.getByTestId('advanced-options-content')).toBeVisible();

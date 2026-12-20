@@ -31,6 +31,8 @@ export interface SiteConfigModalProps {
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
   defaultTrafficProfileId?: string;
+  defaultTrafficProfile?: TrafficProfile;
+  hideTrafficProfileSelector?: boolean;
   defaultConnectionPatch?: ConnectionPatch;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;

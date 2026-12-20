@@ -53,6 +53,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     onOpenProxyPresetsSettings,
     onOpenGenerator,
     onSwitchToImport,
+    hideTrafficProfileSelector = false,
   } = props;
   const { t } = useI18n();
   const c = useSiteConfigController({ ...props, site: null });
@@ -82,7 +83,14 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
   // Auto-select WS profile when user enters a ws:// or wss:// endpoint URL without manual override
   useEffect(() => {
-    if (!open || profileManuallySelectedRef.current || trafficProfiles.length === 0) return;
+    if (
+      !open ||
+      hideTrafficProfileSelector ||
+      profileManuallySelectedRef.current ||
+      trafficProfiles.length === 0
+    ) {
+      return;
+    }
     if (!isWebSocketEndpointUrl(endpoint)) return;
     const current = trafficProfiles.find((p) => p.id === selectedTrafficProfileID);
     if (current && effectiveTrafficProtocol(current) === 'ws') return;
@@ -92,7 +100,14 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     if (wsProfile) {
       handleSelectTrafficProfile(wsProfile);
     }
-  }, [open, endpoint, trafficProfiles, selectedTrafficProfileID, handleSelectTrafficProfile]);
+  }, [
+    open,
+    hideTrafficProfileSelector,
+    endpoint,
+    trafficProfiles,
+    selectedTrafficProfileID,
+    handleSelectTrafficProfile,
+  ]);
 
   const selectedProfile = useMemo(
     () =>
@@ -171,7 +186,13 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </Button>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">{t('create_site.subtitle')}</p>
+          <p className="text-xs text-muted-foreground">
+            {hideTrafficProfileSelector
+              ? selectedProfile?.name
+                ? t('create_site.pair_subtitle', { profile: selectedProfile.name })
+                : t('create_site.pair_subtitle_default')
+              : t('create_site.subtitle')}
+          </p>
         </DialogHeader>
 
         {c.error && (
@@ -219,105 +240,108 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
               {/* Profile + Target URL pairing */}
               <FieldGroup className="gap-3">
-                <Field>
-                  <div className="flex items-center justify-between gap-2">
-                    <FieldLabel htmlFor="create-site-profile-select">
-                      {t('create_site.profile_label')}
-                    </FieldLabel>
-                    <div className="flex items-center gap-2">
-                      {onOpenGenerator && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          data-testid="create-site-open-generator-btn"
-                          onClick={() =>
-                            c.requestClose(() =>
-                              onOpenGenerator(c.selectedTrafficProfileID || undefined)
-                            )
-                          }
-                        >
-                          <HugeiconsIcon
-                            icon={TestTube01Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('create_site.open_generator')}
-                        </Button>
-                      )}
-                      {onOpenTrafficProfilesLibrary && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => c.requestClose(onOpenTrafficProfilesLibrary)}
-                        >
-                          <HugeiconsIcon
-                            icon={VenetianMaskIcon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('gen.manage_profiles')}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <NativeSelect
-                    id="create-site-profile-select"
-                    size="sm"
-                    className="w-full"
-                    data-testid="create-site-profile-select"
-                    value={c.selectedTrafficProfileID}
-                    onChange={(e) => {
-                      profileManuallySelectedRef.current = true;
-                      const found = c.trafficProfiles.find((p) => p.id === e.target.value) || null;
-                      c.handleSelectTrafficProfile(found);
-                    }}
-                  >
-                    {c.trafficProfiles.length === 0 ? (
-                      <NativeSelectOption value="">
-                        {t('create_site.profile_empty')}
-                      </NativeSelectOption>
-                    ) : (
-                      c.trafficProfiles.map((p) => (
-                        <NativeSelectOption key={p.id} value={p.id}>
-                          {p.name} ({effectiveTrafficProtocol(p).toUpperCase()})
-                        </NativeSelectOption>
-                      ))
-                    )}
-                  </NativeSelect>
-                  {selectedProfile && (
-                    <div
-                      className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-[11px]"
-                      data-testid="create-site-profile-summary"
-                    >
-                      <span className="font-mono text-muted-foreground">
-                        {selectedProfile.request.method} · {selectedProfile.request.carrier.type} ·{' '}
-                        {selectedProfile.request.encoding}
-                      </span>
-                      {selectedProfile.hash && (
-                        <span className="font-mono text-muted-foreground">
-                          #{shortContractHash(selectedProfile.hash)}
-                        </span>
-                      )}
-                      {selectedProfile.password && (
-                        <span className="inline-flex min-w-0 items-center gap-1 font-mono text-foreground">
-                          <HugeiconsIcon
-                            icon={Key01Icon}
-                            strokeWidth={2}
-                            className="size-3 shrink-0 text-primary"
-                          />
-                          <code
-                            data-testid="create-site-profile-password"
-                            className="truncate select-text"
+                {!hideTrafficProfileSelector && (
+                  <Field>
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel htmlFor="create-site-profile-select">
+                        {t('create_site.profile_label')}
+                      </FieldLabel>
+                      <div className="flex items-center gap-2">
+                        {onOpenGenerator && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            data-testid="create-site-open-generator-btn"
+                            onClick={() =>
+                              c.requestClose(() =>
+                                onOpenGenerator(c.selectedTrafficProfileID || undefined)
+                              )
+                            }
                           >
-                            {selectedProfile.password}
-                          </code>
-                        </span>
-                      )}
+                            <HugeiconsIcon
+                              icon={TestTube01Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('create_site.open_generator')}
+                          </Button>
+                        )}
+                        {onOpenTrafficProfilesLibrary && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => c.requestClose(onOpenTrafficProfilesLibrary)}
+                          >
+                            <HugeiconsIcon
+                              icon={VenetianMaskIcon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('gen.manage_profiles')}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </Field>
+                    <NativeSelect
+                      id="create-site-profile-select"
+                      size="sm"
+                      className="w-full"
+                      data-testid="create-site-profile-select"
+                      value={c.selectedTrafficProfileID}
+                      onChange={(e) => {
+                        profileManuallySelectedRef.current = true;
+                        const found =
+                          c.trafficProfiles.find((p) => p.id === e.target.value) || null;
+                        c.handleSelectTrafficProfile(found);
+                      }}
+                    >
+                      {c.trafficProfiles.length === 0 ? (
+                        <NativeSelectOption value="">
+                          {t('create_site.profile_empty')}
+                        </NativeSelectOption>
+                      ) : (
+                        c.trafficProfiles.map((p) => (
+                          <NativeSelectOption key={p.id} value={p.id}>
+                            {p.name} ({effectiveTrafficProtocol(p).toUpperCase()})
+                          </NativeSelectOption>
+                        ))
+                      )}
+                    </NativeSelect>
+                    {selectedProfile && (
+                      <div
+                        className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-[11px]"
+                        data-testid="create-site-profile-summary"
+                      >
+                        <span className="font-mono text-muted-foreground">
+                          {selectedProfile.request.method} · {selectedProfile.request.carrier.type}{' '}
+                          · {selectedProfile.request.encoding}
+                        </span>
+                        {selectedProfile.hash && (
+                          <span className="font-mono text-muted-foreground">
+                            #{shortContractHash(selectedProfile.hash)}
+                          </span>
+                        )}
+                        {selectedProfile.password && (
+                          <span className="inline-flex min-w-0 items-center gap-1 font-mono text-foreground">
+                            <HugeiconsIcon
+                              icon={Key01Icon}
+                              strokeWidth={2}
+                              className="size-3 shrink-0 text-primary"
+                            />
+                            <code
+                              data-testid="create-site-profile-password"
+                              className="truncate select-text"
+                            >
+                              {selectedProfile.password}
+                            </code>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </Field>
+                )}
 
                 <Field>
                   <FieldLabel htmlFor="create-site-endpoint-input">

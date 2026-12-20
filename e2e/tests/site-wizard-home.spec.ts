@@ -328,7 +328,9 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
     'aria-checked',
     'true'
   );
-  await expect(page.getByTestId('create-site-profile-password')).toBeVisible();
+  await expect(page.getByTestId('create-site-profile-select')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-profile-summary')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-profile-password')).toHaveCount(0);
   await page.getByTestId('create-site-name').fill('Wizard Node Lab');
 
   // Expand Advanced Options to configure proxy presets
@@ -357,7 +359,12 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   await page.getByTestId('create-site-submit').click();
   const createResp = await createRespPromise;
   expect(createResp.status()).toBe(201);
-  const createdSiteId = (await createResp.json()).site.id as string;
+  const createdSite = (await createResp.json()).site as {
+    id: string;
+    traffic_profile_id: string;
+  };
+  expect(createdSite.traffic_profile_id).toBe('nnep-http-raw-v1');
+  const createdSiteId = createdSite.id;
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
   expect(page.url()).toContain('tab=generator');
   await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();

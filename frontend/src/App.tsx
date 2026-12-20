@@ -107,6 +107,7 @@ import {
   type Site,
   type SiteGroup,
   type SiteTab,
+  type TrafficProfile,
   type WorkspaceInfo,
 } from '@/types';
 
@@ -384,6 +385,7 @@ function MainControlWindow({
   const [pairModalDefaults, setPairModalDefaults] = useState<{
     runtime?: RuntimeType;
     profileId?: string;
+    trafficProfile?: TrafficProfile;
     connectionPatch?: ConnectionPatch;
   }>({});
   const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
@@ -1273,10 +1275,11 @@ function MainControlWindow({
                       onSessionSnapshotChange={setGeneratorSession}
                       pairModalOpen={pairModalOpen}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
-                      onPairSite={(rt, profileId, connectionPatch) => {
+                      onPairSite={(rt, profileId, connectionPatch, trafficProfile) => {
                         setPairModalDefaults({
                           runtime: rt,
                           profileId,
+                          trafficProfile,
                           connectionPatch,
                         });
                         setPairModalOpen(true);
@@ -1339,8 +1342,9 @@ function MainControlWindow({
         defaultGroupId={DEFAULT_GROUP_ID}
         defaultRuntime={pairModalDefaults.runtime}
         defaultTrafficProfileId={pairModalDefaults.profileId}
+        defaultTrafficProfile={pairModalDefaults.trafficProfile}
+        hideTrafficProfileSelector
         defaultConnectionPatch={pairModalDefaults.connectionPatch}
-        onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
         onOpenProxyPresetsSettings={() => {
           setSettingsTab('proxy_presets');
           switchHubTab('settings');
