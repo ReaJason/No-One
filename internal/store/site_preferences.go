@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -57,6 +58,25 @@ type SiteProcNetPreferences struct {
 	DiffOnlyChanges     *bool   `json:"diff_only_changes,omitempty"`
 }
 
+// SiteConnectionPreferences configures classified connection endpoints and
+// upload payload splitting for one site. An empty URL list falls back to the
+// site Endpoint (operation) or the operation URL list (upload).
+type SiteConnectionPreferences struct {
+	OperationURLs     []string `json:"operation_urls,omitempty"`
+	UploadURLs        []string `json:"upload_urls,omitempty"`
+	Strategy          string   `json:"strategy,omitempty"`
+	PayloadSplitBytes int      `json:"payload_split_bytes,omitempty"`
+}
+
+const (
+	SiteConnectionMaxURLs          = 16
+	SiteConnectionMaxURLLength     = 2048
+	SiteConnectionMinSplitBytes    = 1024
+	SiteConnectionMaxSplitBytes    = 1024 * 1024
+	SiteConnectionStrategyRandom   = "random"
+	SiteConnectionStrategyRoundRob = "round_robin"
+)
+
 type SiteHTTPRepeaterPreferences struct {
 	TimeoutMS       *int    `json:"timeout_ms,omitempty"`
 	FollowRedirects *bool   `json:"follow_redirects,omitempty"`
@@ -74,6 +94,7 @@ type SiteWorkspacePreferences struct {
 	PortScan     *SitePortScanPreferences     `json:"portscan,omitempty"`
 	ProcNet      *SiteProcNetPreferences      `json:"procnet,omitempty"`
 	HTTPRepeater *SiteHTTPRepeaterPreferences `json:"http_repeater,omitempty"`
+	Connection   *SiteConnectionPreferences   `json:"connection,omitempty"`
 	UpdatedAt    string                       `json:"updated_at,omitempty"`
 }
 
@@ -84,6 +105,7 @@ type siteWorkspacePreferencesPayload struct {
 	PortScan     *SitePortScanPreferences     `json:"portscan,omitempty"`
 	ProcNet      *SiteProcNetPreferences      `json:"procnet,omitempty"`
 	HTTPRepeater *SiteHTTPRepeaterPreferences `json:"http_repeater,omitempty"`
+	Connection   *SiteConnectionPreferences   `json:"connection,omitempty"`
 }
 
 func validateEnum(field, val string, allowed ...string) error {
@@ -135,6 +157,11 @@ func ValidateSiteWorkspacePreferencesPatch(patch SiteWorkspacePreferences) error
 	}
 	if patch.HTTPRepeater != nil {
 		if err := validateHTTPRepeaterPreferences(patch.HTTPRepeater); err != nil {
+			return err
+		}
+	}
+	if patch.Connection != nil {
+		if err := ValidateSiteConnectionPreferences(*patch.Connection); err != nil {
 			return err
 		}
 	}
@@ -318,6 +345,12 @@ func cloneIntPtr(v *int) *int {
 }
 
 func mergeSiteWorkspacePreferencesPayload(dst *siteWorkspacePreferencesPayload, patch SiteWorkspacePreferences) {
+	if patch.Connection != nil {
+		copied := *patch.Connection
+		copied.OperationURLs = append([]string(nil), patch.Connection.OperationURLs...)
+		copied.UploadURLs = append([]string(nil), patch.Connection.UploadURLs...)
+		dst.Connection = &copied
+	}
 	if patch.Diagnostics != nil {
 		if dst.Diagnostics == nil {
 			dst.Diagnostics = &SiteDiagnosticsPreferences{}
@@ -491,6 +524,7 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 		PortScan:     payload.PortScan,
 		ProcNet:      payload.ProcNet,
 		HTTPRepeater: payload.HTTPRepeater,
+		Connection:   payload.Connection,
 		UpdatedAt:    updatedAt,
 	}, nil
 }
@@ -564,6 +598,65 @@ func (s *Store) PatchSiteWorkspacePreferences(
 		PortScan:     payload.PortScan,
 		ProcNet:      payload.ProcNet,
 		HTTPRepeater: payload.HTTPRepeater,
+		Connection:   payload.Connection,
 		UpdatedAt:    updatedAt,
 	}, nil
+}
+
+// ValidateSiteConnectionPreferences checks classified connection endpoints and
+// upload payload splitting bounds before persisting the preference block.
+func ValidateSiteConnectionPreferences(p SiteConnectionPreferences) error {
+	if err := validateConnectionURLs("connection.operation_urls", p.OperationURLs); err != nil {
+		return err
+	}
+	if err := validateConnectionURLs("connection.upload_urls", p.UploadURLs); err != nil {
+		return err
+	}
+	switch p.Strategy {
+	case "", SiteConnectionStrategyRandom, SiteConnectionStrategyRoundRob:
+	default:
+		return fmt.Errorf("connection.strategy must be %q or %q", SiteConnectionStrategyRandom, SiteConnectionStrategyRoundRob)
+	}
+	if p.PayloadSplitBytes != 0 && (p.PayloadSplitBytes < SiteConnectionMinSplitBytes || p.PayloadSplitBytes > SiteConnectionMaxSplitBytes) {
+		return fmt.Errorf("connection.payload_split_bytes must be 0 or between %d and %d", SiteConnectionMinSplitBytes, SiteConnectionMaxSplitBytes)
+	}
+	return nil
+}
+
+func validateConnectionURLs(field string, urls []string) error {
+	if len(urls) > SiteConnectionMaxURLs {
+		return fmt.Errorf("%s allows at most %d URLs", field, SiteConnectionMaxURLs)
+	}
+	seen := make(map[string]struct{}, len(urls))
+	for index, raw := range urls {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return fmt.Errorf("%s[%d] must not be empty", field, index)
+		}
+		if len(trimmed) > SiteConnectionMaxURLLength {
+			return fmt.Errorf("%s[%d] exceeds %d bytes", field, index, SiteConnectionMaxURLLength)
+		}
+		parsed, err := url.Parse(trimmed)
+		if err != nil {
+			return fmt.Errorf("%s[%d] is not a valid URL", field, index)
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
+			return fmt.Errorf("%s[%d] must use http, https, ws or wss", field, index)
+		}
+		if parsed.Host == "" {
+			return fmt.Errorf("%s[%d] must include a host", field, index)
+		}
+		if parsed.User != nil {
+			return fmt.Errorf("%s[%d] must not embed credentials", field, index)
+		}
+		if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+			return fmt.Errorf("%s[%d] must not include query parameters or fragments", field, index)
+		}
+		if _, dup := seen[trimmed]; dup {
+			return fmt.Errorf("%s[%d] duplicates an earlier URL", field, index)
+		}
+		seen[trimmed] = struct{}{}
+	}
+	return nil
 }

@@ -773,6 +773,13 @@ export interface SiteHTTPRepeaterPreferences {
   resp_tab?: 'body' | 'headers' | 'raw';
 }
 
+export interface SiteConnectionPreferences {
+  operation_urls?: string[];
+  upload_urls?: string[];
+  strategy?: 'random' | 'round_robin';
+  payload_split_bytes?: number;
+}
+
 export interface SiteWorkspacePreferences {
   site_id?: string;
   diagnostics?: SiteDiagnosticsPreferences;
@@ -781,6 +788,7 @@ export interface SiteWorkspacePreferences {
   portscan?: SitePortScanPreferences;
   procnet?: SiteProcNetPreferences;
   http_repeater?: SiteHTTPRepeaterPreferences;
+  connection?: SiteConnectionPreferences;
   updated_at?: string;
 }
 

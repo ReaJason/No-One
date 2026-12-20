@@ -16,6 +16,7 @@ import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel'
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import { TrafficProfileSection } from '@/components/site-config/TrafficProfileSection';
+import { ConnectionRoutingSection } from '@/components/site-config/ConnectionRoutingSection';
 import {
   useSiteConfigController,
   type SiteConfigModalProps,
@@ -308,6 +309,9 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsContent>
 
               <TabsContent value="transport" className="mt-0 flex flex-col gap-4">
+                {c.localSite?.id && (
+                  <ConnectionRoutingSection siteId={c.localSite.id} primaryEndpoint={c.endpoint} />
+                )}
                 <TlsOptionsSection
                   expanded={c.showAdvancedTLS}
                   onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}

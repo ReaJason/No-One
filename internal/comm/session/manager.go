@@ -45,6 +45,9 @@ type SiteSpec struct {
 	SiteBaseID        [envelope.SiteBaseIDSize]byte
 	PSK               []byte
 	Endpoint          string
+	OperationURLs     []string
+	UploadURLs        []string
+	RouteStrategy     string
 	ProxyURL          string
 	TLSVerify         bool
 	CACertPEM         string
@@ -105,6 +108,9 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 	siteID := spec.SiteID
 	cfg := carrier.EndpointConfig{
 		Endpoint:          spec.Endpoint,
+		OperationURLs:     spec.OperationURLs,
+		UploadURLs:        spec.UploadURLs,
+		RouteStrategy:     spec.RouteStrategy,
 		ProxyURL:          spec.ProxyURL,
 		TLSVerify:         spec.TLSVerify,
 		CACertPEM:         spec.CACertPEM,
@@ -294,6 +300,9 @@ func (s *endpointSession) matches(spec SiteSpec, keys envelope.DerivedKeys) bool
 	return s.siteID == spec.SiteID && s.keys.SiteBaseID == spec.SiteBaseID &&
 		hmac.Equal(s.cfg.Keys.PRK[:], keys.PRK[:]) &&
 		s.cfg.Endpoint == spec.Endpoint && s.cfg.ProxyURL == spec.ProxyURL &&
+		reflect.DeepEqual(s.cfg.OperationURLs, spec.OperationURLs) &&
+		reflect.DeepEqual(s.cfg.UploadURLs, spec.UploadURLs) &&
+		s.cfg.RouteStrategy == spec.RouteStrategy &&
 		s.cfg.TLSVerify == spec.TLSVerify && s.cfg.CACertPEM == spec.CACertPEM &&
 		s.cfg.TLSFingerprint == spec.TLSFingerprint && s.cfg.TLSJA3 == spec.TLSJA3 &&
 		reflect.DeepEqual(s.cfg.CustomHeaders, spec.CustomHeaders) &&

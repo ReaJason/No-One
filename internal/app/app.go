@@ -676,13 +676,33 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 	return javacontainer.MergeSnapshots(primarySnap, extras...), nil
 }
 
+// siteConnectionPreferences loads classified endpoint routing for a site.
+// Missing preferences and read failures fall back to the primary Endpoint.
+func (s *Service) siteConnectionPreferences(ctx context.Context, siteID string) store.SiteConnectionPreferences {
+	prefs, err := s.store.GetSiteWorkspacePreferences(ctx, siteID)
+	if err != nil || prefs == nil || prefs.Connection == nil {
+		return store.SiteConnectionPreferences{}
+	}
+	return *prefs.Connection
+}
+
+// uploadPayloadSplitBytes returns the configured upload chunk size, or 0 when
+// uploads follow the transfer settings.
+func (s *Service) uploadPayloadSplitBytes(ctx context.Context, siteID string) int {
+	return s.siteConnectionPreferences(ctx, siteID).PayloadSplitBytes
+}
+
 func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time.Duration) (session.EndpointSession, error) {
 	site := resolved.Site
+	connPrefs := s.siteConnectionPreferences(context.Background(), site.ID)
 	sess, err := s.sessions.RegisterSite(session.SiteSpec{
 		SiteID:            site.ID,
 		SiteBaseID:        resolved.Keys.SiteBaseID,
 		PSK:               resolved.PSK,
 		Endpoint:          site.Endpoint,
+		OperationURLs:     connPrefs.OperationURLs,
+		UploadURLs:        connPrefs.UploadURLs,
+		RouteStrategy:     connPrefs.Strategy,
 		ProxyURL:          resolved.FullProxy,
 		TLSVerify:         site.TLSVerify,
 		CACertPEM:         strings.TrimSpace(site.CACertPEM),
@@ -2920,6 +2940,9 @@ func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, rem
 
 func (s *Service) FileUploadReaderWithOptions(ctx context.Context, actor Actor, siteID, remotePath string, r io.Reader, totalSize int64, createParents bool, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.UploadResponse, error) {
 	reqPath := sanitizePath(remotePath)
+	if split := s.uploadPayloadSplitBytes(ctx, siteID); split > 0 {
+		opts.ChunkSize = split
+	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
 	params := map[string]any{
 		"requested_path":     reqPath,
@@ -3019,6 +3042,9 @@ func (s *Service) FileUploadLocal(ctx context.Context, actor Actor, siteID, remo
 
 func (s *Service) FileUploadLocalWithOptions(ctx context.Context, actor Actor, siteID, remotePath, localPath string, createParents bool, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.UploadResponse, error) {
 	reqPath := sanitizePath(remotePath)
+	if split := s.uploadPayloadSplitBytes(ctx, siteID); split > 0 {
+		opts.ChunkSize = split
+	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
 	params := map[string]any{
 		"requested_path":     reqPath,

@@ -163,3 +163,71 @@ func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
 		t.Fatalf("site_workspace_preferences count after DeleteSite = %d, want 0", count)
 	}
 }
+
+func TestSiteConnectionPreferencesValidationAndRoundTrip(t *testing.T) {
+	valid := SiteConnectionPreferences{
+		OperationURLs:     []string{"https://a.example/x.jsp", "https://b.example/x.jsp:8443"},
+		UploadURLs:        []string{"https://u.example/x.jsp"},
+		Strategy:          SiteConnectionStrategyRoundRob,
+		PayloadSplitBytes: 65536,
+	}
+	if err := ValidateSiteConnectionPreferences(valid); err != nil {
+		t.Fatalf("valid connection preferences rejected: %v", err)
+	}
+	invalid := []SiteConnectionPreferences{
+		{OperationURLs: []string{"ftp://a.example/x"}},
+		{OperationURLs: []string{"https://a.example/x?a=1"}},
+		{OperationURLs: []string{"https://user:pass@a.example/x"}},
+		{UploadURLs: []string{"https://a.example/x", "https://a.example/x"}},
+		{Strategy: "sequential"},
+		{PayloadSplitBytes: 512},
+		{PayloadSplitBytes: 2 * 1024 * 1024},
+	}
+	for i, candidate := range invalid {
+		if err := ValidateSiteConnectionPreferences(candidate); err == nil {
+			t.Fatalf("invalid connection case %d accepted: %+v", i, candidate)
+		}
+	}
+
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "routing.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if err := s.CreateSite(ctx, Site{
+		ID: "routing-site", Name: "Routing Site", Runtime: "java",
+		PSKHex: strings.Repeat("22", 32), CredentialRef: "routing-key", CreatedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	saved, err := s.PatchSiteWorkspacePreferences(ctx, "routing-site", SiteWorkspacePreferences{Connection: &valid})
+	if err != nil {
+		t.Fatalf("patch connection preferences: %v", err)
+	}
+	if saved.Connection == nil || len(saved.Connection.OperationURLs) != 2 || saved.Connection.Strategy != SiteConnectionStrategyRoundRob || saved.Connection.PayloadSplitBytes != 65536 {
+		t.Fatalf("saved connection preferences = %+v", saved.Connection)
+	}
+	loaded, err := s.GetSiteWorkspacePreferences(ctx, "routing-site")
+	if err != nil {
+		t.Fatalf("get preferences: %v", err)
+	}
+	if loaded.Connection == nil || len(loaded.Connection.UploadURLs) != 1 || loaded.Connection.UploadURLs[0] != "https://u.example/x.jsp" {
+		t.Fatalf("loaded connection preferences = %+v", loaded.Connection)
+	}
+	// A later unrelated patch must preserve the connection block.
+	preserved, err := s.PatchSiteWorkspacePreferences(ctx, "routing-site", SiteWorkspacePreferences{
+		Files: &SiteFilesPreferences{PageSize: new(100)},
+	})
+	if err != nil {
+		t.Fatalf("preserve patch: %v", err)
+	}
+	if preserved.Connection == nil || preserved.Connection.PayloadSplitBytes != 65536 {
+		t.Fatalf("connection block lost after partial patch: %+v", preserved.Connection)
+	}
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "routing-site", SiteWorkspacePreferences{
+		Connection: &SiteConnectionPreferences{OperationURLs: []string{"invalid-url"}},
+	}); err == nil {
+		t.Fatal("expected invalid connection patch rejection")
+	}
+}

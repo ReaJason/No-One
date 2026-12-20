@@ -63,6 +63,7 @@ func ReadLPMFrame(r io.Reader, maxLen int) (byte, []byte, error) {
 // as well as gRPC-Web trailer-framed streaming (application/grpc-web+nnep).
 type GRPCStreamCarrier struct {
 	cfg     EndpointConfig
+	routes  *EndpointRouteSelector
 	grpcWeb bool
 }
 
@@ -76,7 +77,11 @@ func NewGRPCStreamCarrier(cfg EndpointConfig, grpcWeb bool) (*GRPCStreamCarrier,
 	if _, err := ValidateCustomQueryParams(cfg.CustomQueryParams); err != nil {
 		return nil, err
 	}
-	return &GRPCStreamCarrier{cfg: cfg, grpcWeb: grpcWeb}, nil
+	routes, err := NewEndpointRouteSelector(cfg.Endpoint, cfg.OperationURLs, cfg.UploadURLs, cfg.RouteStrategy)
+	if err != nil {
+		return nil, err
+	}
+	return &GRPCStreamCarrier{cfg: cfg, routes: routes, grpcWeb: grpcWeb}, nil
 }
 
 func (c *GRPCStreamCarrier) Mode() handshake.TransportMode {
@@ -84,7 +89,7 @@ func (c *GRPCStreamCarrier) Mode() handshake.TransportMode {
 }
 
 func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error) {
-	u, err := parseHTTPEndpointURL(c.cfg.Endpoint)
+	u, err := parseHTTPEndpointURL(c.routes.Pick(ctx))
 	if err != nil {
 		return nil, err
 	}
