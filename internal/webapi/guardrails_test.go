@@ -751,6 +751,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/plugins/exec": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/plugins/exec", []byte(`{"plugin_id":"fs.manager","payload":{}}`), "application/json")
 		},
+		"PUT /api/opsec": func() {
+			rec := send(http.MethodPut, "/api/opsec", []byte(`{"enabled":false}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/opsec status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"POST /api/mcp/start": func() {
 			rec := send(http.MethodPost, "/api/mcp/start", []byte(`{"address":"127.0.0.1:0"}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -810,6 +816,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	executionOrder := []string{
 		"POST /api/workspace/export",
 		"GET /api/activity/export",
+		"PUT /api/opsec",
 		"POST /api/groups",
 		"PATCH /api/groups/{id}",
 		"DELETE /api/groups/{id}",

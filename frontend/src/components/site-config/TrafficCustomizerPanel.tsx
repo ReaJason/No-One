@@ -17,13 +17,15 @@ interface Props {
   onChangeProfile: (next: TrafficProfile) => void;
 }
 
-type RequestLocation = 'query' | 'header';
+type RequestLocation = 'body' | 'query' | 'header';
 type ResponseLocation = 'header' | 'body';
 
 const DEFAULT_RANDOM_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
 function allowedRequestEncodings(location: RequestLocation): TrafficEncoding[] {
-  return location === 'header' ? ['base64url', 'hex'] : ['base64url', 'hex'];
+  if (location === 'body') return ['raw', 'base64', 'base64url', 'hex'];
+  if (location === 'header') return ['base64', 'base64url', 'hex'];
+  return ['base64url', 'hex'];
 }
 
 function allowedResponseEncodings(location: ResponseLocation): TrafficEncoding[] {
@@ -47,11 +49,13 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
   const { t } = useI18n();
   const isWS = profile.protocol === 'ws';
   const requestLocation: RequestLocation | null =
-    profile.request.carrier.type === 'query'
-      ? 'query'
-      : profile.request.carrier.type === 'header'
-        ? 'header'
-        : null;
+    profile.request.carrier.type === 'raw_body'
+      ? 'body'
+      : profile.request.carrier.type === 'query'
+        ? 'query'
+        : profile.request.carrier.type === 'header'
+          ? 'header'
+          : null;
   const responseLocation: ResponseLocation | null =
     profile.response.carrier.type === 'header'
       ? 'header'
@@ -67,17 +71,62 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
     onChangeProfile({ ...profile, response: { ...profile.response, ...patch } });
   }
   function patchRandom(patch: Partial<ReturnType<typeof randomSpecFrom>>) {
-    patchRequest({ random: { ...random, ...patch } });
+    const next = { ...random, ...patch };
+    patchRequest({ random: next.enabled ? next : undefined });
+  }
+
+  function mergeCarrierMatch(
+    existing: TrafficProfile['request']['match'],
+    prevLoc: RequestLocation | null,
+    prevField: string | undefined,
+    nextLoc: RequestLocation,
+    nextField: string
+  ) {
+    const preserved = (existing ?? []).filter(
+      (rule) =>
+        !(
+          prevLoc &&
+          prevLoc !== 'body' &&
+          rule.location === prevLoc &&
+          rule.op === 'exists' &&
+          (!prevField || rule.name === prevField)
+        )
+    );
+    if (nextLoc === 'body' || !nextField.trim())
+      return preserved.length > 0 ? preserved : undefined;
+    return [...preserved, { location: nextLoc, name: nextField, op: 'exists' as const }];
   }
 
   function applyRequestLocation(next: RequestLocation) {
     if (next === requestLocation) return;
+    if (next === 'body') {
+      patchRequest({
+        method: profile.request.method === 'GET' ? 'POST' : profile.request.method,
+        carrier: { ...profile.request.carrier, type: 'raw_body', field_name: '' },
+        encoding: 'raw',
+        match: mergeCarrierMatch(
+          profile.request.match,
+          requestLocation,
+          profile.request.carrier.field_name,
+          'body',
+          ''
+        ),
+      });
+      return;
+    }
     const field = next === 'query' ? 'payload' : 'X-Trace-Data';
+    const nextMethod = next === 'query' ? 'GET' : profile.request.method;
     patchRequest({
-      method: 'GET',
+      method: nextMethod,
       carrier: { ...profile.request.carrier, type: next, field_name: field },
       encoding: 'base64url',
-      match: [{ location: next, name: field, op: 'exists' }],
+      match: mergeCarrierMatch(
+        profile.request.match,
+        requestLocation,
+        profile.request.carrier.field_name,
+        next,
+        field
+      ),
     });
   }
 
@@ -119,9 +168,16 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
             size="xs"
             value={requestLocation ?? ''}
             onValueChange={(next) => {
-              if (!readOnly) applyRequestLocation(next === 'header' ? 'header' : 'query');
+              if (!readOnly) {
+                applyRequestLocation(
+                  next === 'header' ? 'header' : next === 'body' ? 'body' : 'query'
+                );
+              }
             }}
           >
+            <SegmentedControlItem value="body" data-testid="tp-custom-req-body" disabled={readOnly}>
+              {t('tp.custom_response_body')}
+            </SegmentedControlItem>
             <SegmentedControlItem
               value="query"
               data-testid="tp-custom-req-query"
@@ -144,14 +200,24 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
               size="sm"
               className="font-mono"
               data-testid="tp-custom-req-field"
-              readOnly={readOnly || !requestLocation}
-              value={profile.request.carrier.field_name || ''}
+              readOnly={readOnly || !requestLocation || requestLocation === 'body'}
+              value={
+                requestLocation && requestLocation !== 'body'
+                  ? profile.request.carrier.field_name || ''
+                  : ''
+              }
               onChange={(e) => {
-                if (!requestLocation) return;
+                if (!requestLocation || requestLocation === 'body') return;
                 const field = e.target.value;
                 patchRequest({
                   carrier: { ...profile.request.carrier, field_name: field },
-                  match: [{ location: requestLocation, name: field, op: 'exists' }],
+                  match: mergeCarrierMatch(
+                    profile.request.match,
+                    requestLocation,
+                    profile.request.carrier.field_name,
+                    requestLocation,
+                    field
+                  ),
                 });
               }}
             />

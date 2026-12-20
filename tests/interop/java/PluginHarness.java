@@ -173,11 +173,14 @@ public final class PluginHarness extends ClassLoader {
             String procNetPath = args.length >= 8 ? args[7] : null;
             String httpRepPath = args.length >= 9 ? args[8] : null;
             String javaContainerPath = args.length >= 10 ? args[9] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath);
+            String[] toolkitPaths = args.length >= 15
+                ? new String[]{args[10], args[11], args[12], args[13], args[14]}
+                : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths);
         }
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -206,6 +209,17 @@ public final class PluginHarness extends ClassLoader {
             throw new RuntimeException("fs.manager Boolean overwrite option mismatch: " + out);
         }
         if (!source.equals(new String(readAllBytes(tempPath), "UTF-8"))) throw new RuntimeException("fs.manager overwrite=false changed existing content");
+
+        args = new java.util.LinkedHashMap();
+        args.put("action", "setattr");
+        args.put("path", tempPath);
+        args.put("mtime", "1700000000");
+        args.put("allowed_roots", java.util.Arrays.asList(new String[]{new java.io.File(tempPath).getParent()}));
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager setattr Map ABI rejected");
+        if (!"1".equals(new String((byte[]) out.get("ok"), "UTF-8"))) {
+            throw new RuntimeException("fs.manager setattr failed: " + out);
+        }
 
         Object cmd = loader.loadAnonymousPlugin(cmdPath);
         args = new java.util.LinkedHashMap();
@@ -390,6 +404,76 @@ public final class PluginHarness extends ClassLoader {
                 throw new RuntimeException("java.container expected invalid_action, got: " + out);
             }
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater and java.container Map ABI");
+        if (toolkitPaths != null) {
+            java.io.File parentDir = new java.io.File(tempPath).getParentFile();
+            String root = parentDir.getCanonicalPath();
+            String zipOut = new java.io.File(parentDir, "interop-pack.zip").getCanonicalPath();
+            Object ap = loader.loadAnonymousPlugin(toolkitPaths[0]);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "compress");
+            args.put("paths", tempPath);
+            args.put("output", zipOut);
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok"))) || !new java.io.File(zipOut).isFile()) {
+                throw new RuntimeException("archive.pack failed: " + out);
+            }
+            new java.io.File(zipOut).delete();
+
+            java.net.ServerSocket epSrv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
+            try {
+                Object ep = loader.loadAnonymousPlugin(toolkitPaths[1]);
+                args = new java.util.LinkedHashMap();
+                args.put("protocol", "tcp");
+                args.put("host", "127.0.0.1");
+                args.put("port", String.valueOf(epSrv.getLocalPort()));
+                args.put("timeout_ms", "1500");
+                out = new java.util.LinkedHashMap();
+                if (!ep.equals(new Object[]{"exec", args, out})) throw new RuntimeException("net.egress_probe Map ABI rejected");
+                if (!"1".equals(String.valueOf(out.get("ok"))) || !"1".equals(String.valueOf(out.get("reachable")))) {
+                    throw new RuntimeException("net.egress_probe TCP check failed: " + out);
+                }
+            } finally {
+                epSrv.close();
+            }
+
+            Object md = loader.loadAnonymousPlugin(toolkitPaths[2]);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "info");
+            out = new java.util.LinkedHashMap();
+            if (!md.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.memory_dump Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok"))) || out.get("heap_used") == null) {
+                throw new RuntimeException("java.memory_dump info failed: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "dump");
+            args.put("path", "/noone-denied-outside/heap.hprof");
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!md.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.memory_dump deny ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"permission_denied".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("java.memory_dump allowed_roots deny mismatch: " + out);
+            }
+
+            Object bl = loader.loadAnonymousPlugin(toolkitPaths[3]);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "invoke");
+            out = new java.util.LinkedHashMap();
+            if (!bl.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.bytecode Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || out.get("error_code") == null) {
+                throw new RuntimeException("java.bytecode missing bytes should return structured error: " + out);
+            }
+
+            Object sk = loader.loadAnonymousPlugin(toolkitPaths[4]);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "show");
+            out = new java.util.LinkedHashMap();
+            if (!sk.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.shiro_key Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"shiro_not_detected".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("java.shiro_key standalone JVM expected shiro_not_detected: " + out);
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container and 5 toolkit plugins Map ABI");
     }
 }

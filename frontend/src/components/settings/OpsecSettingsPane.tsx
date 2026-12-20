@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
-import { OPSEC_OPERATION_LABEL_KEYS, OPSEC_STATUS_CHANGED_EVENT } from '@/lib/opsec';
+import { OPSEC_OPERATION_LABEL_KEYS, notifyOpsecStatusChanged } from '@/lib/opsec';
 import type { OpsecStatus } from '@/types';
 
 export function OpsecSettingsPane(): React.JSX.Element {
@@ -39,9 +39,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
     try {
       const updated = await api.setOpsecEnabled(next);
       setStatus(updated);
-      window.dispatchEvent(
-        new CustomEvent(OPSEC_STATUS_CHANGED_EVENT, { detail: { enabled: updated.enabled } })
-      );
+      notifyOpsecStatusChanged(updated.enabled);
       pushToast(
         t(updated.enabled ? 'settings.opsec_saved_on' : 'settings.opsec_saved_off'),
         'success'

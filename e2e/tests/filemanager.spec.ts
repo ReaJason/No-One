@@ -833,6 +833,18 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(newFileModal).toBeHidden({ timeout: 10_000 });
   expect(fs.readFileSync(path.join(sandboxDir, longFileName), 'utf8')).toBe(longFileContent);
 
+  // 15. File Attributes dialog modifies octal permissions and mtime on the live Node target
+  const attrTargetPath = path.join(sandboxDir, longFileName);
+  await page.getByTestId(`fs-entry-${longFileName}`).click({ button: 'right' });
+  await expect(page.getByTestId('fs-context-menu')).toBeVisible();
+  await page.getByTestId('fs-context-attributes').click();
+  await expect(page.getByTestId('fs-attributes-modal')).toBeVisible();
+  await page.getByTestId('fs-attributes-octal').fill('0640');
+  await page.getByTestId('fs-attributes-mtime').fill('2025-01-15T12:00:00');
+  await page.getByTestId('fs-attributes-submit').click();
+  await expect(page.getByTestId('fs-attributes-modal')).toBeHidden({ timeout: 10_000 });
+  expect(fs.statSync(attrTargetPath).mode & 0o777).toBe(0o640);
+
   const unexpectedErrors = consoleErrors.filter((msg) => !msg.includes('409 (Conflict)'));
   expect(unexpectedErrors).toEqual([]);
 });

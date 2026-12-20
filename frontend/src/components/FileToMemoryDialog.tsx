@@ -18,14 +18,14 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
-import type { GeneratedScript, JavaGenOptions } from '@/types';
+import type { DraftScriptPreview, GeneratedScript, JavaGenOptions } from '@/types';
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   javaOpts: JavaGenOptions;
   profileId?: string;
-  onConverted: (script: GeneratedScript) => void;
+  onConverted: (script: GeneratedScript, preview?: DraftScriptPreview) => void;
 }
 
 const PSK_PATTERN = /NN_PSK_HEX\s*=\s*"([0-9a-fA-F]{64})"/;
@@ -83,7 +83,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
         java_options: { ...javaOpts, shell_tool: 'noone' },
         ...(profileId ? { traffic_profile_id: profileId } : {}),
       });
-      onConverted(res.script);
+      onConverted(res.script, res);
       pushToast(t('gen.fileless_success'), 'success');
       onOpenChange(false);
     } catch (err) {

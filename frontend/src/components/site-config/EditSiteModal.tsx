@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -16,7 +16,10 @@ import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel'
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import { TrafficProfileSection } from '@/components/site-config/TrafficProfileSection';
-import { ConnectionRoutingSection } from '@/components/site-config/ConnectionRoutingSection';
+import {
+  ConnectionRoutingSection,
+  type ConnectionRoutingSectionHandle,
+} from '@/components/site-config/ConnectionRoutingSection';
 import {
   useSiteConfigController,
   type SiteConfigModalProps,
@@ -64,6 +67,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
 
   const [activeTab, setActiveTab] = useState<EditSiteTab>('connection');
+  const routingRef = useRef<ConnectionRoutingSectionHandle | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -174,7 +178,16 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            void c.handleSubmit(false);
+            void (async () => {
+              if (routingRef.current) {
+                const ok = await routingRef.current.saveIfDirty();
+                if (!ok) {
+                  setActiveTab('transport');
+                  return;
+                }
+              }
+              await c.handleSubmit(false);
+            })();
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
@@ -310,7 +323,11 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
               <TabsContent value="transport" className="mt-0 flex flex-col gap-4">
                 {c.localSite?.id && (
-                  <ConnectionRoutingSection siteId={c.localSite.id} primaryEndpoint={c.endpoint} />
+                  <ConnectionRoutingSection
+                    ref={routingRef}
+                    siteId={c.localSite.id}
+                    primaryEndpoint={c.endpoint}
+                  />
                 )}
                 <TlsOptionsSection
                   expanded={c.showAdvancedTLS}

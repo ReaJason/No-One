@@ -299,7 +299,11 @@ func (p TrafficProfile) Normalized() TrafficProfile {
 	p.Request.Cookies = normalizeStringMap(p.Request.Cookies)
 	p.Request.Carrier.ExtraFields = normalizeStringMap(p.Request.Carrier.ExtraFields)
 	if p.Request.Random != nil {
-		p.Request.Random.Normalized()
+		if !p.Request.Random.Enabled {
+			p.Request.Random = nil
+		} else {
+			p.Request.Random.Normalized()
+		}
 	}
 	if len(p.Request.Match) == 0 {
 		p.Request.Match = nil
@@ -455,10 +459,12 @@ func (p TrafficProfile) ContractHash() (string, error) {
 	if err := validateProfileWithoutHash(p); err != nil {
 		return "", err
 	}
+	reqForHash := p.Request
+	reqForHash.Random = nil
 	canonical, err := json.Marshal(struct {
 		Request  RequestSpec  `json:"request"`
 		Response ResponseSpec `json:"response"`
-	}{Request: p.Request, Response: p.Response})
+	}{Request: reqForHash, Response: p.Response})
 	if err != nil {
 		return "", err
 	}

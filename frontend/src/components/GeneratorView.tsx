@@ -1098,6 +1098,7 @@ export const GeneratorView: React.FC<Props> = ({
               >
                 {runtime === 'java' ? (
                   <JavaGenAdvancedForm
+                    allowSuo5
                     javaGenAvailable={javaGenStatus === 'available'}
                     javaGenStatusLoading={javaGenStatus === 'loading'}
                     javaGenPackers={javaGenPackers}
@@ -1675,11 +1676,63 @@ export const GeneratorView: React.FC<Props> = ({
         onOpenChange={setFileToMemoryOpen}
         javaOpts={javaOpts}
         profileId={selectedProfileId || undefined}
-        onConverted={(converted) => {
+        onConverted={(converted, preview) => {
           setScriptErrorRaw(null);
           setJavaGenMode('advanced');
           setScript(converted);
           setGeneratedJavaOptsKey(javaOptsKey);
+          setHistoryOpen(false);
+          const primaryArt = converted.artifacts?.[0];
+          const primaryIsBin = primaryArt?.encoding === 'base64';
+          const primaryRaw = primaryArt ? primaryArt.content : converted.content;
+          const primaryBytes = primaryRaw
+            ? primaryIsBin
+              ? decodedBase64ByteLength(primaryRaw)
+              : new TextEncoder().encode(primaryRaw).length
+            : 0;
+          const contractHash =
+            converted.traffic_profile_hash ||
+            converted.traffic_profile?.hash ||
+            selectedProfile?.hash ||
+            '';
+          if (
+            preview?.matched_traffic_profile_hash &&
+            contractHash &&
+            preview.matched_traffic_profile_hash !== contractHash
+          ) {
+            pushToast(
+              t('gen.fileless_profile_mismatch_warn', {
+                site: preview.matched_site_name || preview.matched_site_id || '',
+                expected: shortContractHash(preview.matched_traffic_profile_hash),
+                actual: shortContractHash(contractHash),
+              }),
+              'info',
+              7000
+            );
+          }
+          const sanitizedJavaOpts: JavaGenOptions = { ...javaOpts, shell_tool: 'noone' };
+          void api
+            .appendGeneratorHistory({
+              runtime: 'java',
+              mode: 'javagen',
+              profile_id: `${sanitizedJavaOpts.container}/${sanitizedJavaOpts.component}/${sanitizedJavaOpts.packer}`,
+              traffic_profile_id: selectedProfile?.id || preview?.matched_traffic_profile_id || '',
+              traffic_profile_name: selectedProfile?.name || '',
+              traffic_profile_hash: contractHash,
+              filename: primaryArt?.filename || converted.filename,
+              sha256: primaryArt?.sha256 || converted.sha256,
+              byte_size: primaryBytes,
+              java_options: sanitizedJavaOpts,
+              script: converted,
+            })
+            .then((saved) => {
+              setActiveHistoryId(saved.entry.id);
+              setHistory((prev) => [
+                saved.entry,
+                ...prev.filter((item) => item.id !== saved.entry.id).slice(0, 49),
+              ]);
+            })
+            .catch(() => {});
         }}
       />
     </div>

@@ -183,6 +183,38 @@ function parseSingleCandidate(
   const sourceHash =
     typeof candidate.hash === 'string' && candidate.hash.trim() ? candidate.hash.trim() : undefined;
 
+  const rawRandom = isPlainRecord(req.random) ? req.random : undefined;
+  const sanitizedRandom =
+    rawRandom && rawRandom.enabled === true
+      ? {
+          enabled: true,
+          query_params:
+            typeof rawRandom.query_params === 'number' && Number.isFinite(rawRandom.query_params)
+              ? Math.max(0, Math.min(8, Math.trunc(rawRandom.query_params)))
+              : 0,
+          headers:
+            typeof rawRandom.headers === 'number' && Number.isFinite(rawRandom.headers)
+              ? Math.max(0, Math.min(8, Math.trunc(rawRandom.headers)))
+              : 0,
+          cookies:
+            typeof rawRandom.cookies === 'number' && Number.isFinite(rawRandom.cookies)
+              ? Math.max(0, Math.min(8, Math.trunc(rawRandom.cookies)))
+              : 0,
+          name_length:
+            typeof rawRandom.name_length === 'number' && Number.isFinite(rawRandom.name_length)
+              ? Math.max(4, Math.min(32, Math.trunc(rawRandom.name_length)))
+              : 8,
+          value_length:
+            typeof rawRandom.value_length === 'number' && Number.isFinite(rawRandom.value_length)
+              ? Math.max(4, Math.min(64, Math.trunc(rawRandom.value_length)))
+              : 12,
+          alphabet:
+            typeof rawRandom.alphabet === 'string' && rawRandom.alphabet.trim()
+              ? rawRandom.alphabet.trim()
+              : undefined,
+        }
+      : undefined;
+
   const typedCandidate = candidate as unknown as TrafficProfile;
   const profile: TrafficProfile = {
     ...typedCandidate,
@@ -204,6 +236,7 @@ function parseSingleCandidate(
         type: reqCarrier.type as TrafficCarrierType,
       },
       encoding: reqEncoding as TrafficEncoding,
+      random: sanitizedRandom,
     },
     response: {
       ...typedCandidate.response,

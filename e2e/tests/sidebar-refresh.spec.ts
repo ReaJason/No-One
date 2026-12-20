@@ -123,6 +123,7 @@ test.describe('Sidebar Refresh Persistence E2E', () => {
 
     const settingsSubTabs = [
       'appearance',
+      'opsec',
       'transfers',
       'proxy_presets',
       'process_tags',

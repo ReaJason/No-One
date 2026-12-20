@@ -20,6 +20,7 @@ import {
 } from '@/components/file-manager/pathUtils';
 import {
   formatPermissionOctal,
+  hasKnownPermissionMode,
   localInputToUnixSeconds,
   unixSecondsToLocalInput,
 } from '@/components/file-manager/fileAttributes';
@@ -191,10 +192,12 @@ export function useFileManagerController(
   const [renameOverwrite, setRenameOverwrite] = useState(false);
 
   const [attrTarget, setAttrTarget] = useState<FsEntry | null>(null);
-  const [attrMode, setAttrMode] = useState('0644');
+  const [attrMode, setAttrMode] = useState('');
   const [attrMtime, setAttrMtime] = useState('');
   const [attrAtime, setAttrAtime] = useState('');
   const [attrError, setAttrError] = useState('');
+  const attrTargetPathRef = useRef('');
+  const attrEditedRef = useRef({ mode: false, atime: false });
 
   const [overwriteConfirm, setOverwriteConfirm] = useState<OverwriteConfirmState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FsEntry | null>(null);
@@ -1097,24 +1100,68 @@ export function useFileManagerController(
 
   function openAttrDialog(entry: FsEntry) {
     setAttrTarget(entry);
-    setAttrMode(formatPermissionOctal(entry.mode ?? 0o644));
+    attrTargetPathRef.current = entry.path;
+    attrEditedRef.current = { mode: false, atime: false };
+    setAttrMode(hasKnownPermissionMode(entry.mode) ? formatPermissionOctal(entry.mode) : '');
     setAttrMtime(unixSecondsToLocalInput(entry.mtime));
     setAttrAtime(unixSecondsToLocalInput(entry.atime ?? entry.mtime));
     setAttrError('');
+    if (entry.mode === undefined && !offlineCachedMode) {
+      const targetPath = entry.path;
+      const dirPath = listing?.resolved_path || pathInput;
+      void api
+        .fileList(site.id, {
+          path: dirPath,
+          page,
+          page_size: pageSize,
+          sort: sortBy,
+          order,
+          include_attributes: true,
+        })
+        .then((res) => {
+          if (attrTargetPathRef.current !== targetPath) return;
+          const fresh = res.entries.find((item) => item.path === targetPath);
+          if (!fresh) return;
+          setAttrTarget(fresh);
+          if (!attrEditedRef.current.mode && hasKnownPermissionMode(fresh.mode)) {
+            setAttrMode(formatPermissionOctal(fresh.mode));
+          }
+          if (!attrEditedRef.current.atime && typeof fresh.atime === 'number' && fresh.atime > 0) {
+            setAttrAtime(unixSecondsToLocalInput(fresh.atime));
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   function closeAttrDialog() {
+    attrTargetPathRef.current = '';
     setAttrTarget(null);
     setAttrError('');
+  }
+
+  function handleAttrModeChange(value: string) {
+    attrEditedRef.current.mode = true;
+    setAttrMode(value);
+  }
+
+  function handleAttrAtimeChange(value: string) {
+    attrEditedRef.current.atime = true;
+    setAttrAtime(value);
   }
 
   async function handleAttrSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!attrTarget) return;
-    const modeNum = Number.parseInt(attrMode.trim(), 8);
-    if (!/^[0-7]{1,4}$/.test(attrMode.trim()) || !Number.isFinite(modeNum)) {
-      setAttrError(t('fm.attr_invalid_mode'));
-      return;
+    const trimmedMode = attrMode.trim();
+    let modeNum: number | undefined;
+    if (trimmedMode !== '') {
+      const parsed = Number.parseInt(trimmedMode, 8);
+      if (!/^[0-7]{1,4}$/.test(trimmedMode) || !Number.isFinite(parsed) || parsed > 0o7777) {
+        setAttrError(t('fm.attr_invalid_mode'));
+        return;
+      }
+      modeNum = parsed;
     }
     const mtimeNum = localInputToUnixSeconds(attrMtime);
     const atimeNum = localInputToUnixSeconds(attrAtime);
@@ -1125,16 +1172,18 @@ export function useFileManagerController(
     setBusy(true);
     setAttrError('');
     try {
-      const res = await api.fileSetAttributes(site.id, attrTarget.path, {
-        mode: modeNum,
+      const payload: { mode?: number; mtime?: number; atime?: number } = {
         mtime: mtimeNum,
         atime: atimeNum,
-      });
+      };
+      if (modeNum !== undefined) payload.mode = modeNum;
+      const res = await api.fileSetAttributes(site.id, attrTarget.path, payload);
+      attrTargetPathRef.current = '';
       setAttrTarget(null);
       pushToast(
         t('fm.attr_toast_success', {
           path: res.resolved_path,
-          mode: formatPermissionOctal(res.mode),
+          mode: hasKnownPermissionMode(res.mode) ? formatPermissionOctal(res.mode) : '-',
         }),
         'success'
       );
@@ -1572,11 +1621,11 @@ export function useFileManagerController(
     attrTarget,
     setAttrTarget,
     attrMode,
-    setAttrMode,
+    setAttrMode: handleAttrModeChange,
     attrMtime,
     setAttrMtime,
     attrAtime,
-    setAttrAtime,
+    setAttrAtime: handleAttrAtimeChange,
     attrError,
     openAttrDialog,
     closeAttrDialog,

@@ -91,3 +91,29 @@ func TestRandomTrafficSpecGenerateIsFreshAndWellFormed(t *testing.T) {
 		t.Fatalf("disabled spec must generate no noise: %+v err=%v", disabled, err)
 	}
 }
+
+func TestRandomTrafficDoesNotDriftContractHash(t *testing.T) {
+	base := DefaultTrafficProfile()
+	baseHash, err := base.ContractHash()
+	if err != nil {
+		t.Fatalf("base ContractHash: %v", err)
+	}
+
+	withDisabled := base
+	withDisabled.Request.Random = &RandomTrafficSpec{Enabled: false, QueryParams: 2, Headers: 1, NameLength: 6, ValueLength: 10}
+	norm := withDisabled.Normalized()
+	if norm.Request.Random != nil {
+		t.Fatalf("expected disabled random spec to normalize to nil, got %+v", norm.Request.Random)
+	}
+	disabledHash, err := withDisabled.ContractHash()
+	if err != nil || disabledHash != baseHash {
+		t.Fatalf("disabled random spec drifted ContractHash: got %q want %q err=%v", disabledHash, baseHash, err)
+	}
+
+	withEnabled := base
+	withEnabled.Request.Random = &RandomTrafficSpec{Enabled: true, QueryParams: 2, Headers: 1, NameLength: 8, ValueLength: 12, Alphabet: DefaultRandomAlphabet}
+	enabledHash, err := withEnabled.ContractHash()
+	if err != nil || enabledHash != baseHash {
+		t.Fatalf("client-only random noise must not drift server ContractHash: got %q want %q err=%v", enabledHash, baseHash, err)
+	}
+}

@@ -76,12 +76,21 @@ public final class MemoryDumpPlugin {
     private static void handleDump(Map args, Map out) throws Exception {
         long startNanos = System.nanoTime();
 
+        String rootsRaw = rootsArg(args);
         String rawPath = argStr(args, "path", "");
         String targetPath;
         if (rawPath.trim().length() == 0) {
-            String tempDir = property("java.io.tmpdir");
-            if (tempDir.length() == 0) tempDir = ".";
-            File defaultFile = new File(tempDir, "noone-heap-" + System.currentTimeMillis() + ".hprof");
+            String defaultDir = property("java.io.tmpdir");
+            String[] rootLines = rootsRaw.split("[\r\n,;]+");
+            for (int i = 0; i < rootLines.length; i++) {
+                String candidate = rootLines[i].trim();
+                if (candidate.length() > 0) {
+                    defaultDir = candidate;
+                    break;
+                }
+            }
+            if (defaultDir.length() == 0) defaultDir = ".";
+            File defaultFile = new File(defaultDir, "noone-heap-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL) + ".hprof");
             targetPath = defaultFile.getAbsolutePath();
         } else {
             if (rawPath.indexOf('\0') >= 0) {
@@ -98,7 +107,7 @@ public final class MemoryDumpPlugin {
 
         File target = new File(targetPath);
         String canonicalPath = target.getCanonicalPath();
-        if (!isWithinAllowedRoots(canonicalPath, rootsArg(args))) {
+        if (!isWithinAllowedRoots(canonicalPath, rootsRaw)) {
             setErr(out, "permission_denied", "path is outside allowed_roots: " + canonicalPath);
             return;
         }
@@ -126,32 +135,51 @@ public final class MemoryDumpPlugin {
             }
         }
 
-        if (target.exists()) {
-            if (!overwrite) {
-                setErr(out, "output_exists", "file already exists (set overwrite=1 to replace): " + targetPath);
-                return;
-            }
-            if (!target.delete() && target.exists()) {
-                setErr(out, "io_error", "failed to remove existing file: " + targetPath);
-                return;
-            }
-        }
-
-        Throwable failure = invokeDumpHeap(targetPath, live);
-        if (failure != null) {
-            setFailure(out, failure);
+        if (target.exists() && !overwrite) {
+            setErr(out, "output_exists", "file already exists (set overwrite=1 to replace): " + targetPath);
             return;
         }
 
-        if (!target.isFile()) {
-            setErr(out, "io_error", "dumpHeap completed but output file was not created: " + targetPath);
-            return;
+        File dumpFile = target;
+        boolean usingTemp = target.exists();
+        if (usingTemp) {
+            dumpFile = new File(parent != null ? parent : new File("."), ".noone-dump-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL) + ".hprof");
         }
+
+        try {
+            Throwable failure = invokeDumpHeap(dumpFile.getAbsolutePath(), live);
+            if (failure != null) {
+                setFailure(out, failure);
+                return;
+            }
+            if (!dumpFile.isFile()) {
+                setErr(out, "io_error", "dumpHeap completed but output file was not created: " + targetPath);
+                return;
+            }
+            if (dumpFile.length() <= 0L) {
+                setErr(out, "io_error", "heap dump file is empty: " + targetPath);
+                return;
+            }
+            if (usingTemp) {
+                if (!dumpFile.renameTo(target)) {
+                    if (target.exists() && !target.delete()) {
+                        setErr(out, "io_error", "failed to replace existing file: " + targetPath);
+                        return;
+                    }
+                    if (!dumpFile.renameTo(target)) {
+                        setErr(out, "io_error", "failed to move temporary dump into place: " + targetPath);
+                        return;
+                    }
+                }
+                dumpFile = target;
+            }
+        } finally {
+            if (usingTemp && dumpFile != target && dumpFile.exists()) {
+                dumpFile.delete();
+            }
+        }
+
         long fileSize = target.length();
-        if (fileSize <= 0L) {
-            setErr(out, "io_error", "heap dump file is empty: " + targetPath);
-            return;
-        }
 
         String sha256 = sha256Hex(target);
         long durationMs = (System.nanoTime() - startNanos) / 1000000L;

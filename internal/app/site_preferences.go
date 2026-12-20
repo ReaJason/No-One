@@ -19,11 +19,17 @@ func (s *Service) UpdateSiteWorkspacePreferences(
 	siteID string,
 	patch store.SiteWorkspacePreferences,
 ) (*store.SiteWorkspacePreferences, error) {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
 		return nil, err
 	}
 	if err := store.ValidateSiteWorkspacePreferencesPatch(patch); err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+	if patch.Connection != nil {
+		if err := store.ValidateSiteConnectionPreferencesForEndpoint(*patch.Connection, site.Endpoint); err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+		}
 	}
 	return s.store.PatchSiteWorkspacePreferences(ctx, siteID, patch)
 }

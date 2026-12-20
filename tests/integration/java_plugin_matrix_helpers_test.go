@@ -1340,15 +1340,17 @@ func assertJavaMatrixArchivePack(t *testing.T, ctx context.Context, env *testEnv
 			t.Fatalf("archive missing entry %q in %v", want, names)
 		}
 	}
-	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
 		"action": "compress", "paths": workDir + "/dir", "output": output, "overwrite": "0", "allowed_roots": workDir,
-	}, 60000); err == nil || !strings.Contains(err.Error(), "output_exists") {
-		t.Fatalf("archive overwrite=false expected output_exists, got %v", err)
+	}, 60000)
+	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "output_exists" {
+		t.Fatalf("archive overwrite=false expected output_exists, got resp=%+v err=%v", resp, err)
 	}
-	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
 		"action": "compress", "paths": workDir + "/dir", "output": workDir + "/bad.tar", "format": "tar", "allowed_roots": workDir,
-	}, 60000); err == nil || !strings.Contains(err.Error(), "unsupported_format") {
-		t.Fatalf("archive unsupported format expected unsupported_format, got %v", err)
+	}, 60000)
+	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "unsupported_format" {
+		t.Fatalf("archive unsupported format expected unsupported_format, got resp=%+v err=%v", resp, err)
 	}
 }
 
@@ -1381,8 +1383,9 @@ func assertJavaMatrixEgressProbe(t *testing.T, ctx context.Context, env *testEnv
 	if err != nil || resp.Result["ok"] != "1" || resp.Result["reachable"] != "1" {
 		t.Fatalf("egress dns system resolver probe failed: resp=%+v err=%v", resp, err)
 	}
-	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{"protocol": "bogus", "host": "127.0.0.1"}, 20000); err == nil || !strings.Contains(err.Error(), "invalid_argument") {
-		t.Fatalf("egress invalid protocol expected invalid_argument, got %v", err)
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{"protocol": "bogus", "host": "127.0.0.1"}, 20000)
+	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "invalid_argument" {
+		t.Fatalf("egress invalid protocol expected invalid_argument, got resp=%+v err=%v", resp, err)
 	}
 }
 
@@ -1429,10 +1432,11 @@ func assertJavaMatrixBytecodeLoad(t *testing.T, ctx context.Context, env *testEn
 	if err != nil || resp.Result["ok"] != "1" || resp.Result["result"] != "false" {
 		t.Fatalf("bytecode load/invoke unexpected result: resp=%+v err=%v", resp, err)
 	}
-	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDBytecodeLoader, map[string]string{
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDBytecodeLoader, map[string]string{
 		"class_bytes_b64": "%%%not-base64%%%", "class_name": "Broken",
-	}, 30000); err == nil || !strings.Contains(err.Error(), "invalid_argument") {
-		t.Fatalf("bytecode invalid base64 expected invalid_argument, got %v", err)
+	}, 30000)
+	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "invalid_argument" {
+		t.Fatalf("bytecode invalid base64 expected invalid_argument, got resp=%+v err=%v", resp, err)
 	}
 }
 
@@ -1440,14 +1444,18 @@ func assertJavaMatrixShiroKey(t *testing.T, ctx context.Context, env *testEnv, a
 	t.Helper()
 	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDShiroKey, map[string]string{"action": "show"}, 15000)
 	if err != nil {
-		if !strings.Contains(err.Error(), "shiro_not_detected") {
-			t.Fatalf("shiro key show failed with unexpected error: %v", err)
+		t.Fatalf("shiro key show transport error: %v", err)
+	}
+	if resp.Result["ok"] == "0" {
+		if resp.Result["error_code"] != "shiro_not_detected" {
+			t.Fatalf("shiro key show failed with unexpected error_code: %+v", resp.Result)
 		}
 	} else if resp.Result["ok"] != "1" || (resp.Result["key_hex"] == "" && resp.Result["encryption_key_hex"] == "") {
 		t.Fatalf("shiro key show returned success without a key: %+v", resp.Result)
 	}
-	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDShiroKey, map[string]string{"action": "bogus"}, 15000); err == nil || !strings.Contains(err.Error(), "invalid_action") {
-		t.Fatalf("shiro key invalid action expected invalid_action, got %v", err)
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDShiroKey, map[string]string{"action": "bogus"}, 15000)
+	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "invalid_action" {
+		t.Fatalf("shiro key invalid action expected invalid_action, got resp=%+v err=%v", resp, err)
 	}
 }
 

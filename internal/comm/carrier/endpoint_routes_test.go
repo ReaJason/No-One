@@ -46,7 +46,7 @@ func TestEndpointRouteSelectorPoolsAndStrategies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fallback selector: %v", err)
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		if got := fallback.Pick(uploadCtx); got != "https://primary.test/a.jsp" {
 			t.Fatalf("fallback pick = %q", got)
 		}
@@ -60,7 +60,7 @@ func TestEndpointRouteSelectorPoolsAndStrategies(t *testing.T) {
 		t.Fatalf("random selector: %v", err)
 	}
 	seen := map[string]int{}
-	for i := 0; i < 64; i++ {
+	for range 64 {
 		seen[randomSelector.Pick(opCtx)]++
 	}
 	if seen["https://op1.test/a.jsp"] == 0 || seen["https://op2.test/a.jsp"] == 0 {
@@ -107,7 +107,7 @@ func TestUnaryHTTPCarrierRoutesUploadsToUploadPool(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		_, _ = carrier.exchangeOnce(ctx, []byte("wire"))
 	}
 	if op1Hits.Load() != 2 || op2Hits.Load() != 2 {
@@ -117,7 +117,7 @@ func TestUnaryHTTPCarrierRoutesUploadsToUploadPool(t *testing.T) {
 		t.Fatalf("operation requests hit upload pool %d times", uploadHits.Load())
 	}
 	uploadCtx := WithRequestClass(ctx, RequestClassUpload)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, _ = carrier.exchangeOnce(uploadCtx, []byte("wire"))
 	}
 	if uploadHits.Load() != 3 {

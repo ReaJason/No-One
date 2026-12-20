@@ -251,3 +251,58 @@ func TestMergeSnapshotsMultiLayerComposition(t *testing.T) {
 		t.Fatalf("unexpected merged summary: %+v", merged.Summary)
 	}
 }
+
+func TestMergeSnapshotsPreservesEnrichedContextAndClassMetadata(t *testing.T) {
+	primary := &SnapshotResponse{
+		ContainerType: "tomcat",
+		ServerInfo:    "Apache Tomcat/10.1.34",
+		Contexts:      []ContextInfo{{Path: "/", State: "STARTED"}},
+		Components: []ComponentEntry{
+			{
+				Type:        "filter",
+				ContextPath: "/",
+				Scope:       "context",
+				Name:        "authFilter",
+				ClassName:   "com.example.AuthFilter",
+				Order:       0,
+				ClassOnDisk: true,
+				CodeSource:  "file:/app.war",
+			},
+		},
+	}
+	extra := &SnapshotResponse{
+		ContainerType: "spring_mvc",
+		Contexts: []ContextInfo{{
+			Path:                  "/",
+			InitParams:            map[string]string{"env": "lab"},
+			Attributes:            map[string]string{"app": "demo"},
+			WelcomeFiles:          []string{"index.jsp"},
+			EffectiveMajorVersion: 6,
+			EffectiveMinorVersion: 0,
+		}},
+		Components: []ComponentEntry{
+			{
+				Type:              "filter",
+				ContextPath:       "/",
+				Scope:             "context",
+				Name:              "authFilter",
+				ClassName:         "com.example.AuthFilter",
+				Order:             0,
+				ClassSHA256:       "deadbeef",
+				ClassSize:         1024,
+				ClassMajorVersion: 55,
+			},
+		},
+	}
+	merged := MergeSnapshots(primary, extra)
+	ctxInfo := merged.Contexts[0]
+	if ctxInfo.InitParams["env"] != "lab" || ctxInfo.Attributes["app"] != "demo" ||
+		len(ctxInfo.WelcomeFiles) != 1 || ctxInfo.WelcomeFiles[0] != "index.jsp" ||
+		ctxInfo.EffectiveMajorVersion != 6 {
+		t.Fatalf("enriched context metadata not preserved during merge: %+v", ctxInfo)
+	}
+	comp := merged.Components[0]
+	if comp.ClassSHA256 != "deadbeef" || comp.ClassSize != 1024 || comp.ClassMajorVersion != 55 {
+		t.Fatalf("enriched component class fingerprint not preserved during merge: %+v", comp)
+	}
+}

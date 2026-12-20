@@ -512,6 +512,7 @@ return function ($action, $args) {
         if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing unresolved symlink');
         $resolved = $resolvePath($rawPath);
         if (!$isWithinRoots($resolved, $allowedRoots)) return $errOut('permission_denied', 'path outside allowed_roots');
+        if ($resolved === '/' || preg_match('/^[A-Za-z]:[\\\/]?$/', $resolved) === 1) return $errOut('invalid_argument', 'cannot modify attributes of filesystem root');
         clearstatcache(true, $resolved);
         if (!@file_exists($resolved)) return $errOut('path_not_found', 'path not found');
 

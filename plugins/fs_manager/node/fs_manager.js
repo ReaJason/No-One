@@ -19,7 +19,7 @@ const DEFAULT_CHUNK_BYTES = 256 * 1024;
 const MAX_PAGE_SIZE = 500;
 const DEFAULT_PAGE_SIZE = 100;
 const RE_UPLOAD_ID = /^[A-Za-z0-9._-]{1,64}$/;
-const MAX_ATTR_TIME_SECONDS = 8640000000000;
+const MAX_ATTR_TIME_SECONDS = 253402300799;
 
 function argStr(args, k, def) {
   if (!args || args[k] === undefined || args[k] === null) return def;
@@ -191,6 +191,9 @@ function handleList(args, allowedRoots) {
   const resolved = resolveRealOrParent(rawPath);
   if (!isWithinAllowedRoots(resolved, allowedRoots)) {
     return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  if (path.parse(resolved).root === resolved) {
+    return errOut('invalid_argument', 'cannot modify attributes of filesystem root');
   }
   let st;
   try {

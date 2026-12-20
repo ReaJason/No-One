@@ -23,6 +23,7 @@ import type { FsEntry } from '@/types';
 import {
   MODE_BITS,
   formatPermissionOctal,
+  hasKnownPermissionMode,
   parsePermissionOctal,
   togglePermissionBit,
 } from './fileAttributes';
@@ -56,8 +57,21 @@ export const FileAttributesDialog: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const showBusySpinner = useDelayedLoading(busy);
-  const parsedMode = parsePermissionOctal(mode);
-  const effectiveMode = parsedMode ?? target?.mode ?? 0;
+  const trimmedMode = mode.trim();
+  const parsedMode = trimmedMode === '' ? null : parsePermissionOctal(trimmedMode);
+  const modeInvalid = trimmedMode !== '' && parsedMode === null;
+  const fallbackBaseMode = hasKnownPermissionMode(target?.mode)
+    ? target.mode
+    : target?.type === 'dir'
+      ? 0o755
+      : 0o644;
+  const effectiveMode = parsedMode ?? fallbackBaseMode;
+  const displayOctal =
+    parsedMode !== null
+      ? formatPermissionOctal(parsedMode)
+      : hasKnownPermissionMode(target?.mode) && trimmedMode === ''
+        ? formatPermissionOctal(target.mode)
+        : '----';
 
   return (
     <Dialog
@@ -100,12 +114,13 @@ export const FileAttributesDialog: React.FC<Props> = ({
                     className="w-28 font-mono"
                     data-testid="fs-attributes-octal"
                     inputMode="numeric"
+                    placeholder="----"
                     value={mode}
-                    aria-invalid={parsedMode === null || undefined}
+                    aria-invalid={modeInvalid || undefined}
                     onChange={(e) => onModeChange(e.target.value)}
                   />
                   <span className="font-mono text-[11px] text-muted-foreground">
-                    {formatPermissionOctal(effectiveMode)}
+                    {displayOctal}
                   </span>
                 </div>
                 <FieldDescription>{t('fm.attr_mode_hint')}</FieldDescription>
@@ -140,8 +155,8 @@ export const FileAttributesDialog: React.FC<Props> = ({
                         <Checkbox
                           aria-label={`${t(`fm.attr_${bucket}`)} ${bit.action}`}
                           data-testid={`fs-attributes-${bucket}-${bit.action}`}
-                          checked={(effectiveMode & bit.mask) !== 0}
-                          disabled={parsedMode === null}
+                          checked={parsedMode !== null && (effectiveMode & bit.mask) !== 0}
+                          disabled={modeInvalid}
                           onCheckedChange={(checked) =>
                             onModeChange(
                               formatPermissionOctal(

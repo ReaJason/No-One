@@ -95,6 +95,7 @@ const KNOWN_SPECIFIC_ACTIONS = [
   'privilege.unelevate',
   'workspace.export_db',
   'activity.export',
+  'settings.opsec.update',
 ];
 
 export function isHighRiskActivity(entry: ActivityEntry): boolean {

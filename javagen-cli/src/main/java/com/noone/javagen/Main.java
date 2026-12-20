@@ -552,6 +552,12 @@ public class Main {
         }
         String server = mapServer(req.container);
         String componentType = mapComponentType(req.container, req.component);
+        Map<String, List<String>> tools = new MemShellGenerator().getShellTypeCatalog().asMap().get(server);
+        List<String> suo5Types = tools == null ? null : tools.get("Suo5");
+        if (suo5Types == null || !suo5Types.contains(componentType)) {
+            throw new IllegalArgumentException("unsupported_combination container="
+                    + canonicalContainer(req.container) + " component=" + canonicalComponent(req.component));
+        }
         boolean jakarta = componentType.startsWith(ShellType.JAKARTA);
         int targetJdk = req.targetJdk <= 0 ? (jakarta ? 17 : 8) : req.targetJdk;
         int targetJreVersion = 44 + targetJdk;

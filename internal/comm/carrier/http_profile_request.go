@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -80,9 +81,7 @@ func newProfileHTTPRequest(ctx context.Context, endpoint string, profile traffic
 	cookies := encoded.Cookies
 	if len(noise.Cookies) > 0 {
 		cookies = make(map[string]string, len(encoded.Cookies)+len(noise.Cookies))
-		for key, value := range encoded.Cookies {
-			cookies[key] = value
-		}
+		maps.Copy(cookies, encoded.Cookies)
 		for key, value := range noise.Cookies {
 			if _, exists := cookies[key]; !exists {
 				cookies[key] = value

@@ -9,6 +9,7 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/javagen"
 	"noone/internal/scriptgen"
+	"noone/internal/store"
 )
 
 // MaxFileShellSourceBytes bounds the pasted/uploaded file-based shell content.
@@ -62,9 +63,34 @@ func (s *Service) ConvertFileToMemory(ctx context.Context, runtime, profile, sou
 	if err != nil {
 		return nil, err
 	}
+	var matchedSite *store.Site
+	if s != nil && s.store != nil {
+		if sites, listErr := s.store.ListSites(ctx, false); listErr == nil {
+			for i := range sites {
+				candidate := &sites[i]
+				if candidate.Runtime != "java" {
+					continue
+				}
+				if candidate.SiteBaseIDHex != "" && strings.EqualFold(candidate.SiteBaseIDHex, identity.SiteBaseIDHex) {
+					matchedSite = candidate
+					break
+				}
+				if candidate.SiteBaseIDHex == "" && candidate.PSKHex != "" && strings.EqualFold(candidate.PSKHex, identity.PSKHex) {
+					matchedSite = candidate
+					break
+				}
+			}
+		}
+	}
 	tp := traffic.DefaultTrafficProfile()
 	if trafficProfile != nil {
 		withHash, hashErr := trafficProfile.WithHash()
+		if hashErr != nil {
+			return nil, fmt.Errorf("%w: traffic_profile: %w", ErrInvalidInput, hashErr)
+		}
+		tp = withHash
+	} else if matchedSite != nil && matchedSite.TrafficProfile != nil {
+		withHash, hashErr := matchedSite.TrafficProfile.WithHash()
 		if hashErr != nil {
 			return nil, fmt.Errorf("%w: traffic_profile: %w", ErrInvalidInput, hashErr)
 		}
@@ -80,5 +106,12 @@ func (s *Service) ConvertFileToMemory(ctx context.Context, runtime, profile, sou
 	if err != nil {
 		return nil, wrapScriptGenError(err)
 	}
-	return &PreviewScriptResult{Script: gen, PSKHex: identity.PSKHex}, nil
+	res := &PreviewScriptResult{Script: gen, PSKHex: identity.PSKHex}
+	if matchedSite != nil {
+		res.MatchedSiteID = matchedSite.ID
+		res.MatchedSiteName = matchedSite.Name
+		res.MatchedTrafficProfileID = matchedSite.TrafficProfileID
+		res.MatchedTrafficProfileHash = matchedSite.TrafficProfileHash
+	}
+	return res, nil
 }

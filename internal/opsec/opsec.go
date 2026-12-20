@@ -6,27 +6,29 @@ package opsec
 import "strings"
 
 const (
-	HeaderOpsec              = "X-NoOne-OPSEC"
-	HeaderOpsecOperation     = "X-NoOne-OPSEC-Operation"
-	HeaderValueNoOpsec       = "no-opsec"
-	PolicyVersion            = 1
-	OperationCommandExec     = "cmd.exec"
-	OperationFileWrite       = "file.write"
-	OperationFileUpload      = "file.upload"
-	OperationFileDelete      = "file.delete"
-	OperationFileMkdir       = "file.mkdir"
-	OperationFileRename      = "file.rename"
-	OperationFileSetAttr     = "file.setattr"
-	OperationFileTransfer    = "file.transfer"
-	OperationPortScan        = "net.port_scan"
-	OperationHTTPRepeater    = "net.http_repeater"
-	OperationContainerList   = "java.container.list"
-	OperationContainerRemove = "java.container.remove"
-	OperationPrivilegeElev   = "privilege.elevate"
-	OperationPrivilegeUnelev = "privilege.unelevate"
-	OperationPluginLoad      = "plugin.load"
-	OperationPluginUnload    = "plugin.unload"
-	OperationPluginExec      = "plugin.exec"
+	HeaderOpsec               = "X-NoOne-OPSEC"
+	HeaderOpsecOperation      = "X-NoOne-OPSEC-Operation"
+	HeaderValueNoOpsec        = "no-opsec"
+	PolicyVersion             = 1
+	OperationCommandExec      = "cmd.exec"
+	OperationFileWrite        = "file.write"
+	OperationFileUpload       = "file.upload"
+	OperationFileDelete       = "file.delete"
+	OperationFileMkdir        = "file.mkdir"
+	OperationFileRename       = "file.rename"
+	OperationFileSetAttr      = "file.setattr"
+	OperationFileTransfer     = "file.transfer"
+	OperationPortScan         = "net.port_scan"
+	OperationProcNet          = "net.procnet"
+	OperationHTTPRepeater     = "net.http_repeater"
+	OperationTransportUpgrade = "transport.upgrade"
+	OperationContainerList    = "java.container.list"
+	OperationContainerRemove  = "java.container.remove"
+	OperationPrivilegeElev    = "privilege.elevate"
+	OperationPrivilegeUnelev  = "privilege.unelevate"
+	OperationPluginLoad       = "plugin.load"
+	OperationPluginUnload     = "plugin.unload"
+	OperationPluginExec       = "plugin.exec"
 )
 
 type Operation struct {
@@ -46,7 +48,9 @@ var catalog = []Operation{
 	{ID: OperationFileSetAttr, Title: "Remote file attribute change", Warning: "Changes permissions or timestamps of target files.", NoOpsec: true},
 	{ID: OperationFileTransfer, Title: "File transfer retry", Warning: "Resumes a remote file transfer and may write more chunks on the target.", NoOpsec: true},
 	{ID: OperationPortScan, Title: "Risk port scan", Warning: "Sends outbound connection attempts from the target; connection bursts are visible in network logs and IDS.", NoOpsec: true},
+	{ID: OperationProcNet, Title: "Network connection table inspection", Warning: "Reads target socket and process network tables (such as /proc/net or netstat); may execute platform inspection utilities.", NoOpsec: true},
 	{ID: OperationHTTPRepeater, Title: "HTTP request replay", Warning: "Sends an HTTP request from the target and contacts a remote service.", NoOpsec: true},
+	{ID: OperationTransportUpgrade, Title: "Stream transport upgrade", Warning: "Attempts to upgrade the live session to WebSocket/gRPC/HTTP duplex streaming; changes connection behavior visible to network monitoring.", NoOpsec: true},
 	{ID: OperationContainerList, Title: "Java container enumeration", Warning: "Actively traverses a live Java web container, reads contexts, components and attributes, and may trigger class loading or leave access trails.", NoOpsec: true},
 	{ID: OperationContainerRemove, Title: "Java container component removal", Warning: "Modifies a live Java web container by removing a component; may disrupt the application.", NoOpsec: true},
 	{ID: OperationPrivilegeElev, Title: "Privilege elevation", Warning: "Changes the target execution identity and manipulates the privilege runtime.", NoOpsec: true},
@@ -75,7 +79,9 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/files/transfers/upload":         OperationFileUpload,
 	"POST /api/sites/{id}/files/transfers/{taskId}/retry": OperationFileTransfer,
 	"POST /api/sites/{id}/portscan":                       OperationPortScan,
+	"POST /api/sites/{id}/procnet":                        OperationProcNet,
 	"POST /api/sites/{id}/http-repeater":                  OperationHTTPRepeater,
+	"POST /api/sites/{id}/transport/upgrade":              OperationTransportUpgrade,
 	"POST /api/sites/{id}/java-container":                 OperationContainerList,
 	"POST /api/sites/{id}/java-container/remove":          OperationContainerRemove,
 	"POST /api/sites/{id}/privilege/elevate":              OperationPrivilegeElev,
@@ -86,20 +92,22 @@ var routeOperations = map[string]string{
 }
 
 var toolOperations = map[string]string{
-	"exec_command":          OperationCommandExec,
-	"file_write":            OperationFileWrite,
-	"file_upload":           OperationFileUpload,
-	"file_delete":           OperationFileDelete,
-	"scan_risk_ports":       OperationPortScan,
-	"send_http_request":     OperationHTTPRepeater,
-	"list_java_components":  OperationContainerList,
-	"remove_java_component": OperationContainerRemove,
-	"run_target_toolkit":    OperationPluginExec,
-	"load_plugin":           OperationPluginLoad,
-	"unload_plugin":         OperationPluginUnload,
-	"exec_plugin":           OperationPluginExec,
-	"elevate_site":          OperationPrivilegeElev,
-	"unelevate_site":        OperationPrivilegeUnelev,
+	"exec_command":           OperationCommandExec,
+	"file_write":             OperationFileWrite,
+	"file_upload":            OperationFileUpload,
+	"file_delete":            OperationFileDelete,
+	"scan_risk_ports":        OperationPortScan,
+	"collect_proc_net":       OperationProcNet,
+	"send_http_request":      OperationHTTPRepeater,
+	"upgrade_site_transport": OperationTransportUpgrade,
+	"list_java_components":   OperationContainerList,
+	"remove_java_component":  OperationContainerRemove,
+	"run_target_toolkit":     OperationPluginExec,
+	"load_plugin":            OperationPluginLoad,
+	"unload_plugin":          OperationPluginUnload,
+	"exec_plugin":            OperationPluginExec,
+	"elevate_site":           OperationPrivilegeElev,
+	"unelevate_site":         OperationPrivilegeUnelev,
 }
 
 // Catalog returns a copy of the OPSEC operation catalogue.

@@ -1,0 +1,295 @@
+import { expect, test } from '@playwright/test';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import Module from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  FRONTEND_DIST_DIR,
+  REPO_ROOT,
+  allocateFreePort,
+  ensureDesktopBinary,
+  startHeadlessServer,
+  stopChildProcess,
+  waitForHTTPReady,
+  type HeadlessServerHandle,
+} from './helpers/server';
+import { openGenerator, selectWizardRuntime, switchEditSiteTab } from './helpers/siteWizard';
+
+const REAL_JAVAGEN_DIR = path.join(REPO_ROOT, 'javagen-cli', 'build', 'javagen-dist');
+const JAVAGEN_DISTRIBUTION_TOOL = path.join(REPO_ROOT, 'scripts', 'javagen_distribution.py');
+
+function loadNodeMiddleware(code: string) {
+  const mod = new (Module as any)('noone-middleware.js');
+  mod.paths = (Module as any)._nodeModulePaths(REPO_ROOT);
+  mod._compile(code, 'noone-middleware.js');
+  const exported = mod.exports;
+  if (typeof exported === 'function') return exported;
+  if (typeof exported?.nooneMiddleware === 'function') return exported.nooneMiddleware;
+  if (typeof exported?.createNoOneMiddleware === 'function') return exported.createNoOneMiddleware();
+  throw new Error('Could not resolve middleware export from generated script');
+}
+
+function prepareRealJavaGenDir(): { dir: string; cleanup: () => void } | null {
+  if (!fs.existsSync(path.join(REAL_JAVAGEN_DIR, 'javagen-cli.jar'))) {
+    return null;
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-javagen-toolkit-'));
+  const dir = path.join(tmpDir, 'runtime');
+  execFileSync('python3', ['-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir], {
+    cwd: REPO_ROOT,
+    stdio: 'pipe',
+  });
+  return {
+    dir,
+    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
+  };
+}
+
+test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
+  let server: HeadlessServerHandle;
+
+  test.beforeEach(async () => {
+    server = await startHeadlessServer('noone-toolkit-opsec-');
+  });
+
+  test.afterEach(async () => {
+    if (server) {
+      await server.stop();
+    }
+  });
+
+  test('OPSEC alerts fire in SiteWorkspaceWindow on executed requests, skip 400 rejections, and sync across windows', async ({
+    browser,
+  }) => {
+    let activeMiddleware:
+      | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
+      | null = null;
+    const targetServer = http.createServer((req, res) => {
+      if (activeMiddleware) {
+        activeMiddleware(req, res, () => {
+          res.writeHead(404);
+          res.end('not handled');
+        });
+        return;
+      }
+      res.writeHead(503);
+      res.end('no middleware');
+    });
+    await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', () => resolve()));
+    const targetPort = (targetServer.address() as { port: number }).port;
+    const targetUrl = `http://127.0.0.1:${targetPort}/nnep`;
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const hubPage = await context.newPage();
+    const sitePage = await context.newPage();
+    const consoleErrors: string[] = [];
+    hubPage.on('pageerror', (e) => consoleErrors.push(e.message));
+    sitePage.on('pageerror', (e) => consoleErrors.push(e.message));
+
+    try {
+      await hubPage.goto(server.baseURL);
+      await openGenerator(hubPage);
+      await selectWizardRuntime(hubPage, 'nodejs');
+      const previewPromise = hubPage.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      await hubPage.getByTestId('builtin-generate-btn').click();
+      const previewResp = await previewPromise;
+      expect(previewResp.ok()).toBeTruthy();
+      const scriptContent: string = (await previewResp.json()).script.content;
+      activeMiddleware = loadNodeMiddleware(scriptContent);
+
+      await hubPage.getByTestId('generator-pair-site-btn').click();
+      await hubPage.getByTestId('create-site-name').fill('OPSEC Node Target');
+      await hubPage.getByTestId('create-site-endpoint').fill(targetUrl);
+      const createPromise = hubPage.waitForResponse(
+        (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+      );
+      await hubPage.getByTestId('create-site-submit').click();
+      const createdSiteId: string = (await (await createPromise).json()).site.id;
+
+      await sitePage.goto(`${server.baseURL}/sites/${createdSiteId}?tab=terminal`);
+      await expect(sitePage.getByTestId('terminal-view')).toBeVisible({ timeout: 20_000 });
+      await expect(sitePage.getByTestId('terminal-opsec-warning')).toBeVisible();
+
+      // 400 pre-execution rejection must not emit X-NoOne-OPSEC or trigger opsec-no-opsec-alert
+      const badHeader = await sitePage.evaluate(async (siteId) => {
+        const token =
+          document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
+        const res = await fetch(`/api/sites/${encodeURIComponent(siteId)}/cmd/exec`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { 'X-NoOne-Token': token } : {}),
+          },
+          body: '{',
+        });
+        return { status: res.status, opsec: res.headers.get('X-NoOne-OPSEC') };
+      }, createdSiteId);
+      expect(badHeader.status).toBe(400);
+      expect(badHeader.opsec).toBeNull();
+      await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
+
+      // Executed command emits X-NoOne-OPSEC and displays non-blocking alert in SiteWorkspaceWindow
+      const cmdInput = sitePage.getByTestId('terminal-cmd-input');
+      await cmdInput.fill('echo opsec_live_check');
+      await sitePage.getByTestId('terminal-run-btn').click();
+      await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toBeVisible({ timeout: 15_000 });
+      await sitePage.getByTestId('opsec-alert-dismiss').click();
+      await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
+
+      // Toggling OPSEC off in Settings syncs to open SiteWorkspaceWindow via BroadcastChannel
+      await hubPage.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+      await expect(hubPage.getByTestId('settings-pane-opsec')).toBeVisible();
+      await expect(hubPage.getByTestId('opsec-operation-net.procnet')).toBeVisible();
+      await expect(hubPage.getByTestId('opsec-operation-transport.upgrade')).toBeVisible();
+      await hubPage.getByTestId('opsec-mode-switch').click();
+      await expect(sitePage.getByTestId('terminal-opsec-warning')).toHaveCount(0, {
+        timeout: 10_000,
+      });
+
+      // Audit log records settings.opsec.update
+      await hubPage.getByTestId('nav-local').click();
+      await expect(hubPage.getByTestId('activity-table')).toContainText('settings.opsec.update');
+
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      await context.close();
+      await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+    }
+  });
+
+  test('TrafficCustomizerPanel supports body, query, and header carriers with random padding toggle', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (e) => consoleErrors.push(e.message));
+
+    await page.goto(server.baseURL);
+    await page.getByTestId('nav-traffic-profiles').click();
+    await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+    await page.getByTestId('tp-library-new-btn').click();
+    await expect(page.getByTestId('tp-library-name-dialog')).toBeVisible();
+    await page.getByTestId('tp-library-dialog-name').fill('Three Carrier Profile');
+    await page.getByTestId('tp-library-dialog-submit').click();
+    await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
+
+    await expect(page.getByTestId('tp-customizer')).toBeVisible();
+    await page.getByTestId('tp-custom-req-query').click();
+    await page.getByTestId('tp-custom-req-field').fill('qdata');
+
+    await page.getByTestId('tp-custom-req-header').click();
+    const headerEncodings = await page
+      .getByTestId('tp-custom-req-encoding')
+      .locator('option')
+      .allTextContents();
+    expect(headerEncodings.join(' ')).not.toMatch(/\bRaw\b|原始/);
+
+    await page.getByTestId('tp-custom-req-body').click();
+    const bodyEncodings = await page
+      .getByTestId('tp-custom-req-encoding')
+      .locator('option')
+      .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+    expect(bodyEncodings).toContain('raw');
+
+    await page.getByTestId('tp-custom-random-toggle').click();
+    await expect(page.getByTestId('tp-custom-random-name')).toBeVisible();
+    await page.getByTestId('tp-custom-random-toggle').click();
+    await expect(page.getByTestId('tp-custom-random-name')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('GeneratorView exposes Suo5 and File-to-Memory history while CreateSiteModal hides Suo5', async ({
+    page,
+  }) => {
+    const javagen = prepareRealJavaGenDir();
+    test.skip(!javagen, 'javagen-cli/build/javagen-dist not built');
+
+    ensureDesktopBinary();
+    const httpPort = await allocateFreePort();
+    const mcpPort = await allocateFreePort();
+    const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-suo5-'));
+    const baseURL = `http://127.0.0.1:${httpPort}`;
+    const env: NodeJS.ProcessEnv = { ...process.env, NOONE_JAVAGEN_DIR: javagen!.dir };
+    delete env.MYGO_DEV;
+    delete env.MYGO_DEV_URL;
+    delete env.MYGO_ENV;
+    const proc: ChildProcess = spawn(
+      path.join(REPO_ROOT, 'bin', 'noone-desktop'),
+      [
+        '-headless',
+        '-static-dir',
+        FRONTEND_DIST_DIR,
+        '-workspace',
+        wsDir,
+        '-http-addr',
+        `127.0.0.1:${httpPort}`,
+        '-mcp-addr',
+        `127.0.0.1:${mcpPort}`,
+      ],
+      { cwd: REPO_ROOT, env, stdio: 'pipe' }
+    );
+
+    try {
+      await waitForHTTPReady(`${baseURL}/api/workspace`);
+      await page.goto(baseURL);
+
+      // GeneratorView DOES expose Suo5 selector and File-to-Memory appends history
+      await openGenerator(page);
+      await selectWizardRuntime(page, 'java');
+      const jspPreviewPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('builtin-generate-btn').click();
+      const jspScript: string = (await (await jspPreviewPromise).json()).script.content;
+
+      await page.getByTestId('javagen-mode-advanced').click();
+      await expect(page.getByTestId('javagen-shell-tool')).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId('javagen-shell-tool').selectOption('suo5');
+      await expect(page.getByTestId('javagen-suo5-gate-fields')).toBeVisible();
+      await page.getByTestId('javagen-shell-tool').selectOption('noone');
+
+      await page.getByTestId('generator-file-to-memory-btn').click();
+      await expect(page.getByTestId('fs-file-to-memory-dialog')).toBeVisible();
+      await page.getByTestId('file-to-memory-source').fill(jspScript);
+      await expect(page.getByTestId('file-to-memory-identity')).toBeVisible();
+      const historyPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/generator/history') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('file-to-memory-submit').click();
+      const historyResp = await historyPromise;
+      expect(historyResp.ok()).toBeTruthy();
+      await expect(page.getByTestId('fs-file-to-memory-dialog')).toBeHidden({ timeout: 20_000 });
+      await expect(page.getByTestId('generator-history-toggle-btn')).toContainText('2');
+
+      // EditSiteModal (via ScriptPreviewPanel) must NOT expose Suo5 selector
+      await page.getByTestId('generator-pair-site-btn').click();
+      await page.getByTestId('create-site-name').fill('Java NoSuo5 Site');
+      await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/shell.jsp');
+      const createPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('create-site-submit').click();
+      const javaSiteId: string = (await (await createPromise).json()).site.id;
+
+      await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+      await page.getByTestId('nav-home').click();
+      await page.getByTestId(`site-actions-menu-${javaSiteId}`).click();
+      await page.getByTestId(`edit-site-${javaSiteId}`).click();
+      await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+      await switchEditSiteTab(page, 'script');
+      await page.getByTestId('javagen-mode-advanced').click();
+      await expect(page.getByTestId('javagen-advanced-form')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('javagen-shell-tool')).toHaveCount(0);
+    } finally {
+      await stopChildProcess(proc);
+      fs.rmSync(wsDir, { recursive: true, force: true });
+      javagen!.cleanup();
+    }
+  });
+});

@@ -197,7 +197,7 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func (s *Server) Handler() http.Handler {
-	fullSrv := s.buildServer(s.Tools())
+	fullSrv := s.buildServer(s.Tools(), true)
 	newStreamHandler := func(srv *mcp.Server, jsonResponse bool) http.Handler {
 		return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 			return srv
@@ -279,7 +279,7 @@ func (s *Server) Handler() http.Handler {
 			if scopedSiteID == "" {
 				scopedSiteID = strings.TrimSpace(r.Header.Get("X-NoOne-Site-ID"))
 			}
-			scopedSrv := s.buildServer(s.filterToolsForScope(ctx, scopedSiteID))
+			scopedSrv := s.buildServer(s.filterToolsForScope(ctx, scopedSiteID), opsecEnabled)
 			newStreamHandler(scopedSrv, !useSSE).ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
@@ -425,14 +425,14 @@ func actorFromCtx(ctx context.Context) app.Actor {
 	}
 }
 
-func (s *Server) buildServer(specs []ToolSpec) *mcp.Server {
+func (s *Server) buildServer(specs []ToolSpec, opsecEnabled bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "noone-mcp",
 		Version: "0.2.0",
 	}, nil)
 
 	for _, spec := range specs {
-		spec.Register(srv)
+		spec.Register(srv, opsecEnabled)
 	}
 
 	return srv
@@ -459,7 +459,7 @@ func siteSupportsTransportControl(st store.Site, activeTransport string) bool {
 }
 
 func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
-	allSpecs := s.Tools()
+	allSpecs := s.toolsForOpsec(s.opsecEnabled(ctx))
 	allowFiles := false
 	allowTransport := false
 	allowPrivilege := false

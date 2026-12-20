@@ -56,11 +56,40 @@ func TestOpsecModeDefaultWarningsAndToggle(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("cmd exec missing-site status = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || rec.Header().Get(opsec.HeaderOpsecOperation) != opsec.OperationCommandExec {
-		t.Fatalf("cmd.exec warning headers = %q/%q", rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
+	if rec.Header().Get(opsec.HeaderOpsec) != "" {
+		t.Fatalf("400 pre-execution response unexpectedly carried NO OPSEC header: %q/%q", rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
 	}
 
-	rec = send(http.MethodGet, "/api/sites/missing-site/files/list", "")
+	rec = send(http.MethodPost, "/api/sites/missing-site/cmd/exec", `{"cmd":"id"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cmd exec missing-site valid json status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(opsec.HeaderOpsec) != "" {
+		t.Fatalf("404 pre-execution response unexpectedly carried NO OPSEC header: %q/%q", rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
+	}
+
+	// Test opsecResponseWriter via an actual executed NO OPSEC route (unreachable endpoint returns 502/500 after dispatch).
+	createRec := send(http.MethodPost, "/api/sites", `{"name":"opsec-test","runtime":"php","endpoint":"http://127.0.0.1:1/shell.php"}`)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create site status = %d, body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		Site struct {
+			ID string `json:"id"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil || created.Site.ID == "" {
+		t.Fatalf("decode created site: %v, body=%s", err, createRec.Body.String())
+	}
+	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/cmd/exec", `{"cmd":"id"}`)
+	if rec.Code == http.StatusBadRequest || rec.Code == http.StatusNotFound {
+		t.Fatalf("expected execution attempt status, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || rec.Header().Get(opsec.HeaderOpsecOperation) != opsec.OperationCommandExec {
+		t.Fatalf("executed cmd.exec status=%d warning headers = %q/%q", rec.Code, rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
+	}
+
+	rec = send(http.MethodGet, "/api/sites/"+created.Site.ID+"/files/list", "")
 	if rec.Header().Get(opsec.HeaderOpsec) != "" {
 		t.Fatalf("read-only file list unexpectedly carried NO OPSEC header: %q", rec.Header().Get(opsec.HeaderOpsec))
 	}
@@ -72,7 +101,7 @@ func TestOpsecModeDefaultWarningsAndToggle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil || status.Enabled {
 		t.Fatalf("disable OPSEC response = %s (err=%v)", rec.Body.String(), err)
 	}
-	rec = send(http.MethodPost, "/api/sites/missing-site/cmd/exec", "{")
+	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/cmd/exec", `{"cmd":"id"}`)
 	if rec.Header().Get(opsec.HeaderOpsec) != "" {
 		t.Fatalf("OPSEC-disabled response still carried NO OPSEC header: %q", rec.Header().Get(opsec.HeaderOpsec))
 	}

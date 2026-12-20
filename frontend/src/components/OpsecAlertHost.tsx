@@ -29,6 +29,12 @@ export function OpsecAlertHost(): React.JSX.Element | null {
     return () => window.removeEventListener(OPSEC_WARNING_EVENT, onWarning);
   }, []);
 
+  useEffect(() => {
+    if (!warning) return;
+    const timer = window.setTimeout(() => setWarning(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [warning, nonce]);
+
   if (!warning) return null;
   const labelKey = OPSEC_OPERATION_LABEL_KEYS[warning.operation];
   const label = labelKey ? t(labelKey) : warning.operation;
@@ -38,7 +44,7 @@ export function OpsecAlertHost(): React.JSX.Element | null {
       role="alert"
       aria-live="assertive"
       data-testid="opsec-no-opsec-alert"
-      className="fixed top-4 left-1/2 z-[120] flex w-[min(92vw,46rem)] -translate-x-1/2 items-start gap-3 rounded-lg border border-status-warn bg-card p-3 shadow-lg"
+      className="fixed right-4 bottom-12 z-[120] flex w-[min(92vw,28rem)] items-start gap-3 rounded-lg border border-status-warn bg-card p-3 shadow-lg"
     >
       <HugeiconsIcon
         icon={Alert02Icon}

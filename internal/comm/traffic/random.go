@@ -144,7 +144,7 @@ func (s *RandomTrafficSpec) Generate() (GeneratedNoise, error) {
 	alphabet := []byte(normalized.Alphabet)
 	reserved := map[string]struct{}{}
 	nextPair := func() (string, string, error) {
-		for attempt := 0; attempt < 32; attempt++ {
+		for range 32 {
 			name, err := randomSymbols(alphabet, normalized.NameLength)
 			if err != nil {
 				return "", "", err
@@ -165,7 +165,7 @@ func (s *RandomTrafficSpec) Generate() (GeneratedNoise, error) {
 		return "", "", errors.New("traffic random noise: unable to sample unique parameter name")
 	}
 	for location, count := range map[string]int{"query": normalized.QueryParams, "header": normalized.Headers, "cookie": normalized.Cookies} {
-		for i := 0; i < count; i++ {
+		for range count {
 			name, value, err := nextPair()
 			if err != nil {
 				return noise, err

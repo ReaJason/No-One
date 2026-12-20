@@ -178,7 +178,8 @@ export function JavaContainerView({
     setHistoryLoaded(false);
     void (async () => {
       // Load only local history here. Container traversal must always be an
-      // explicit operator action (the Scan button / context change).
+      // explicit operator action (the Scan button); changing the context
+      // dropdown filters the loaded snapshot locally.
       const entries = await loadHistoryRef.current();
       if (!active) return;
       setHistoryLoaded(true);
