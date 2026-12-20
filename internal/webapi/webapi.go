@@ -1181,6 +1181,36 @@ func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Runtime          string                  `json:"runtime"`
+		Profile          string                  `json:"profile"`
+		SourceScript     string                  `json:"source_script"`
+		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions    `json:"java_options"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	targetProfile := body.TrafficProfile
+	if targetProfile == nil && strings.TrimSpace(body.TrafficProfileID) != "" {
+		loaded, loadErr := s.app.GetTrafficProfile(r.Context(), body.TrafficProfileID)
+		if loadErr != nil {
+			writeErr(w, loadErr)
+			return
+		}
+		targetProfile = loaded
+	}
+	res, err := s.app.ConvertFileToMemory(r.Context(), body.Runtime, body.Profile, body.SourceScript, body.JavaOptions, targetProfile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleTestDraftConnection(w http.ResponseWriter, r *http.Request) {
 	var in app.DraftConnectionInput
 	if err := decodeJSON(r, &in); err != nil {

@@ -49,6 +49,7 @@ import {
   RUNTIME_ORDER,
 } from '@/lib/runtimeMeta';
 import { saveFileWithPicker } from '@/lib/saveFile';
+import { FileToMemoryDialog } from '@/components/FileToMemoryDialog';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import {
   DEFAULT_HTTP_TRAFFIC_PROFILE_ID,
@@ -161,6 +162,7 @@ export const GeneratorView: React.FC<Props> = ({
   const [script, setScript] = useState<GeneratedScript | null>(
     () => sessionSnapshot?.script ?? null
   );
+  const [fileToMemoryOpen, setFileToMemoryOpen] = useState(false);
   const [scriptLoading, setScriptLoading] = useState(false);
   const [scriptErrorRaw, setScriptErrorRaw] = useState<unknown>(null);
   const [generatedBuiltinKey, setGeneratedBuiltinKey] = useState<string | null>(
@@ -929,6 +931,19 @@ export const GeneratorView: React.FC<Props> = ({
                   <ZhHeadingText>{t('nav.generator')}</ZhHeadingText>
                 </h2>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {runtime === 'java' && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="generator-file-to-memory-btn"
+                      disabled={!selectedProfile}
+                      onClick={() => setFileToMemoryOpen(true)}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                      {t('gen.fileless_open')}
+                    </Button>
+                  )}
                   {onOpenTrafficProfilesLibrary && (
                     <Button
                       type="button"
@@ -1655,6 +1670,18 @@ export const GeneratorView: React.FC<Props> = ({
           </section>
         </div>
       )}
+      <FileToMemoryDialog
+        open={fileToMemoryOpen}
+        onOpenChange={setFileToMemoryOpen}
+        javaOpts={javaOpts}
+        profileId={selectedProfileId || undefined}
+        onConverted={(converted) => {
+          setScriptErrorRaw(null);
+          setJavaGenMode('advanced');
+          setScript(converted);
+          setGeneratedJavaOptsKey(javaOptsKey);
+        }}
+      />
     </div>
   );
 };

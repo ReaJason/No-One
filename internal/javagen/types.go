@@ -52,9 +52,10 @@ type JavaOptions struct {
 	ShellTool               string                  `json:"shell_tool,omitempty"` // ""/"noone" (default) or "suo5"
 	Suo5HeaderName          string                  `json:"suo5_header_name,omitempty"`
 	Suo5HeaderValue         string                  `json:"suo5_header_value,omitempty"`
-	URLPattern              string                  `json:"url_pattern,omitempty"`   // e.g. "/*" or "/api/noone"
-	ClassName               string                  `json:"class_name,omitempty"`    // optional custom adapter FQCN override
-	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"` // traffic gate configuration
+	SiteBaseIDHex           string                  `json:"site_base_id_hex,omitempty"` // optional 24-hex site identity override
+	URLPattern              string                  `json:"url_pattern,omitempty"`      // e.g. "/*" or "/api/noone"
+	ClassName               string                  `json:"class_name,omitempty"`       // optional custom adapter FQCN override
+	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"`    // traffic gate configuration
 	TrafficProfile          *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
 }
 

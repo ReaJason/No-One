@@ -445,6 +445,17 @@ export const api = {
     req<{ ok: boolean }>(`/api/generator/history/${encodeURIComponent(entryId)}`, {
       method: 'DELETE',
     }),
+  convertFileToMemory: (body: {
+    runtime: 'java';
+    profile?: string;
+    source_script: string;
+    java_options: JavaGenOptions;
+    traffic_profile_id?: string;
+  }) =>
+    req<DraftScriptPreview>('/api/scripts/file-to-memory', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   testDraftConnection: (
     body: {
       runtime: RuntimeType;
