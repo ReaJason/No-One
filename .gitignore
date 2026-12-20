@@ -1,4 +1,6 @@
 .mygo/
+.claude/
+.impeccable/
 .interop-work/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
@@ -17,6 +19,7 @@ javagen-cli/tomcat.*/
 lab/certs/generated/
 lab/hosts/dotnet/publish/
 lab/runtime/
+local_win_env
 __pycache__/
 *.pyc
 .DS_Store

@@ -18,7 +18,8 @@
     "infoPlist": {
       "NSAppTransportSecurity": {
         "NSAllowsLocalNetworking": true
-      }
+      },
+      "NSLocalNetworkUsageDescription": "NoOne 需要访问本地网络以连接局域网内的目标站点。"
     }
   }
 }
