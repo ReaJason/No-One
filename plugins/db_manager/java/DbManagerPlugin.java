@@ -283,6 +283,17 @@ public final class DbManagerPlugin {
             }
         }
 
+        List runtimeLoaders = collectRuntimeClassLoaders();
+        Map runtimeServiceJars = new LinkedHashMap();
+        List runtimeServiceDrivers = new ArrayList();
+        collectServiceDriversFromLoaders(runtimeLoaders, runtimeServiceDrivers, runtimeServiceJars);
+        for (int i = 0; i < runtimeServiceDrivers.size(); i++) {
+            String drv = (String) runtimeServiceDrivers.get(i);
+            if (!serviceDrivers.containsKey(drv)) {
+                serviceDrivers.put(drv, Boolean.TRUE);
+            }
+        }
+
         List candidateNames = new ArrayList();
         if (explicitDriver.length() > 0) {
             addUnique(candidateNames, explicitDriver);
@@ -335,6 +346,9 @@ public final class DbManagerPlugin {
             sb.append('}');
         }
         sb.append("],\"candidates\":[");
+        ClassLoader tccl = Thread.currentThread().getContextClassLoader();
+        ClassLoader selfCl = DbManagerPlugin.class.getClassLoader();
+        ClassLoader sysCl = ClassLoader.getSystemClassLoader();
         for (int i = 0; i < candidateNames.size(); i++) {
             if (i > 0) {
                 sb.append(',');
@@ -344,22 +358,54 @@ public final class DbManagerPlugin {
             boolean compat = jarMaj <= 0 || jarMaj <= jvmMajor;
             boolean loaded = false;
             String source = "none";
+            ClassLoader matchedCl = null;
             if (compat) {
                 if (libsLoader != null && canLoadClass(drv, libsLoader)) {
                     loaded = true;
                     source = "libs";
-                } else if (canLoadClass(drv, Thread.currentThread().getContextClassLoader())) {
+                    matchedCl = libsLoader;
+                } else if (canLoadClass(drv, tccl)) {
                     loaded = true;
                     source = "tccl";
-                } else if (canLoadClass(drv, DbManagerPlugin.class.getClassLoader())) {
+                    matchedCl = tccl;
+                } else if (canLoadClass(drv, selfCl)) {
                     loaded = true;
                     source = "plugin";
-                } else if (canLoadClass(drv, ClassLoader.getSystemClassLoader())) {
-                    loaded = true;
-                    source = "system";
+                    matchedCl = selfCl;
+                } else {
+                    for (int li = 0; li < runtimeLoaders.size(); li++) {
+                        ClassLoader rl = (ClassLoader) runtimeLoaders.get(li);
+                        if (rl == null || rl == tccl || rl == selfCl || rl == sysCl) {
+                            continue;
+                        }
+                        if (canLoadClass(drv, rl)) {
+                            loaded = true;
+                            source = "webapp";
+                            matchedCl = rl;
+                            break;
+                        }
+                    }
+                    if (!loaded && canLoadClass(drv, sysCl)) {
+                        loaded = true;
+                        source = "system";
+                        matchedCl = sysCl;
+                    }
                 }
             } else {
                 source = "libs";
+            }
+            String jarPath = "";
+            if (matchedCl != null) {
+                jarPath = resolveClassJarPath(drv, matchedCl);
+            }
+            if (jarPath.length() == 0) {
+                String fromSvc = (String) runtimeServiceJars.get(drv);
+                if (fromSvc != null && fromSvc.length() > 0) {
+                    jarPath = fromSvc;
+                }
+            }
+            if (jarPath.length() == 0 && "libs".equals(source)) {
+                jarPath = findDriverJarInReports(jarReports, drv);
             }
             sb.append("{\"driver\":");
             appendJsonStr(sb, drv);
@@ -367,6 +413,10 @@ public final class DbManagerPlugin {
             sb.append(",\"source\":");
             appendJsonStr(sb, source);
             sb.append(",\"compatible\":").append(compat ? "true" : "false");
+            if (jarPath.length() > 0) {
+                sb.append(",\"jar_path\":");
+                appendJsonStr(sb, jarPath);
+            }
             sb.append('}');
         }
         sb.append("],\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
@@ -1520,6 +1570,9 @@ public final class DbManagerPlugin {
             }
         }
 
+        List runtimeLoaders = collectRuntimeClassLoaders();
+        collectServiceDriversFromLoaders(runtimeLoaders, serviceDrivers, null);
+
         List orderedDrivers = new ArrayList();
         if (explicitDriver.length() > 0) {
             addUnique(orderedDrivers, explicitDriver);
@@ -1541,7 +1594,7 @@ public final class DbManagerPlugin {
 
         for (int i = 0; i < orderedDrivers.size(); i++) {
             String drvClass = (String) orderedDrivers.get(i);
-            Object[] loadedDrv = loadDriverInstance(drvClass, libsLoader, rawLibs.isEmpty());
+            Object[] loadedDrv = loadDriverInstance(drvClass, libsLoader, runtimeLoaders, rawLibs.isEmpty());
             if (loadedDrv[1] != null) {
                 Throwable lt = (Throwable) loadedDrv[1];
                 if (isJvmIncompatibleError(lt)) {
@@ -1564,6 +1617,17 @@ public final class DbManagerPlugin {
                 continue;
             }
             foundAnyDriver = true;
+            if (!explicitDriver.equals(drvClass)) {
+                boolean accepts = true;
+                try {
+                    accepts = drv.acceptsURL(url);
+                } catch (Throwable ignored) {
+                    accepts = true;
+                }
+                if (!accepts) {
+                    continue;
+                }
+            }
             try {
                 Connection candidateConn = drv.connect(url, props);
                 if (candidateConn != null) {
@@ -1688,20 +1752,27 @@ public final class DbManagerPlugin {
         return new Object[]{conn, server, caps, warnings, Boolean.valueOf(roApplied || (reqRo && "sqlite".equals(engine))), matchedDriverName, matchedLoader};
     }
 
-    private static Object[] loadDriverInstance(String className, ClassLoader libsLoader, boolean preferContainer) {
-        ClassLoader[] loaders;
-        ClassLoader tccl = Thread.currentThread().getContextClassLoader();
-        ClassLoader self = DbManagerPlugin.class.getClassLoader();
-        ClassLoader sys = ClassLoader.getSystemClassLoader();
-        if (preferContainer || libsLoader == null) {
-            loaders = new ClassLoader[]{tccl, self, sys, libsLoader};
+    private static Object[] loadDriverInstance(String className, ClassLoader libsLoader, List runtimeLoaders, boolean preferContainer) {
+        List loaders = new ArrayList();
+        if (!preferContainer && libsLoader != null) {
+            addUniqueLoader(loaders, libsLoader);
+        }
+        if (runtimeLoaders != null) {
+            for (int i = 0; i < runtimeLoaders.size(); i++) {
+                addUniqueLoader(loaders, (ClassLoader) runtimeLoaders.get(i));
+            }
         } else {
-            loaders = new ClassLoader[]{libsLoader, tccl, self, sys};
+            addUniqueLoader(loaders, Thread.currentThread().getContextClassLoader());
+            addUniqueLoader(loaders, DbManagerPlugin.class.getClassLoader());
+            addUniqueLoader(loaders, ClassLoader.getSystemClassLoader());
+        }
+        if (preferContainer && libsLoader != null) {
+            addUniqueLoader(loaders, libsLoader);
         }
 
         Throwable firstErr = null;
-        for (int i = 0; i < loaders.length; i++) {
-            ClassLoader cl = loaders[i];
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
             if (cl == null) {
                 continue;
             }
@@ -1731,6 +1802,243 @@ public final class DbManagerPlugin {
             }
         }
         return new Object[]{null, firstErr, null};
+    }
+
+    private static void addUniqueLoader(List loaders, ClassLoader cl) {
+        if (cl == null || loaders.size() >= 32) {
+            return;
+        }
+        for (int i = 0; i < loaders.size(); i++) {
+            if (loaders.get(i) == cl) {
+                return;
+            }
+        }
+        loaders.add(cl);
+    }
+
+    private static List collectRuntimeClassLoaders() {
+        List loaders = new ArrayList(8);
+        try {
+            addUniqueLoader(loaders, Thread.currentThread().getContextClassLoader());
+        } catch (Throwable ignored) {}
+        try {
+            addUniqueLoader(loaders, DbManagerPlugin.class.getClassLoader());
+        } catch (Throwable ignored) {}
+        // Discover Tomcat/Servlet webapp classloaders via MBeanServer reflection
+        try {
+            Class factoryCls = Class.forName("javax.management.MBeanServerFactory");
+            Method findMethod = factoryCls.getMethod("findMBeanServer", new Class[]{String.class});
+            List servers = (List) findMethod.invoke(null, new Object[]{null});
+            if (servers != null) {
+                Class objNameCls = Class.forName("javax.management.ObjectName");
+                Object loaderPattern = objNameCls.getConstructor(new Class[]{String.class})
+                    .newInstance(new Object[]{"*:type=Loader,*"});
+                Object webModPattern = objNameCls.getConstructor(new Class[]{String.class})
+                    .newInstance(new Object[]{"*:j2eeType=WebModule,*"});
+                for (int si = 0; si < servers.size(); si++) {
+                    Object mbs = servers.get(si);
+                    if (mbs == null) continue;
+                    Class mbsCls = mbs.getClass();
+                    Method queryNames = mbsCls.getMethod("queryNames", new Class[]{objNameCls, Class.forName("javax.management.QueryExp")});
+                    Method getAttr = mbsCls.getMethod("getAttribute", new Class[]{objNameCls, String.class});
+                    try {
+                        java.util.Set names = (java.util.Set) queryNames.invoke(mbs, new Object[]{loaderPattern, null});
+                        if (names != null) {
+                            for (Iterator it = names.iterator(); it.hasNext();) {
+                                Object on = it.next();
+                                try {
+                                    Object val = getAttr.invoke(mbs, new Object[]{on, "classLoader"});
+                                    if (val instanceof ClassLoader) {
+                                        addUniqueLoader(loaders, (ClassLoader) val);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        java.util.Set names = (java.util.Set) queryNames.invoke(mbs, new Object[]{webModPattern, null});
+                        if (names != null) {
+                            for (Iterator it = names.iterator(); it.hasNext();) {
+                                Object on = it.next();
+                                try {
+                                    Object ldr = getAttr.invoke(mbs, new Object[]{on, "loader"});
+                                    if (ldr instanceof ClassLoader) {
+                                        addUniqueLoader(loaders, (ClassLoader) ldr);
+                                    } else if (ldr != null) {
+                                        Method getCl = ldr.getClass().getMethod("getClassLoader", new Class[0]);
+                                        Object cl = getCl.invoke(ldr, new Object[0]);
+                                        if (cl instanceof ClassLoader) {
+                                            addUniqueLoader(loaders, (ClassLoader) cl);
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        // Discover context classloaders from active threads
+        try {
+            ThreadGroup group = Thread.currentThread().getThreadGroup();
+            while (group != null && group.getParent() != null) {
+                group = group.getParent();
+            }
+            if (group != null) {
+                int est = group.activeCount() + 16;
+                if (est > 512) est = 512;
+                Thread[] threads = new Thread[est];
+                int n = group.enumerate(threads, true);
+                for (int i = 0; i < n && loaders.size() < 32; i++) {
+                    if (threads[i] != null) {
+                        try {
+                            addUniqueLoader(loaders, threads[i].getContextClassLoader());
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            addUniqueLoader(loaders, ClassLoader.getSystemClassLoader());
+        } catch (Throwable ignored) {}
+        return loaders;
+    }
+
+    private static void collectServiceDriversFromLoaders(List loaders, List outDrivers, Map driverJarPaths) {
+        if (loaders == null) {
+            return;
+        }
+        Map seenUrls = new HashMap();
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            if (cl == null) {
+                continue;
+            }
+            try {
+                Enumeration urls = cl.getResources("META-INF/services/java.sql.Driver");
+                while (urls != null && urls.hasMoreElements()) {
+                    URL u = (URL) urls.nextElement();
+                    if (u == null) continue;
+                    String uKey = u.toExternalForm();
+                    if (seenUrls.containsKey(uKey)) continue;
+                    seenUrls.put(uKey, Boolean.TRUE);
+                    String jarPath = extractJarPathFromUrl(u);
+                    BufferedReader br = null;
+                    try {
+                        br = new BufferedReader(new InputStreamReader(u.openStream(), "UTF-8"));
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            int hash = line.indexOf('#');
+                            if (hash >= 0) {
+                                line = line.substring(0, hash);
+                            }
+                            line = line.trim();
+                            if (line.length() > 0) {
+                                addUnique(outDrivers, line);
+                                if (driverJarPaths != null && jarPath.length() > 0 && !driverJarPaths.containsKey(line)) {
+                                    driverJarPaths.put(line, jarPath);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        quietCloseReader(br);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            Enumeration reg = DriverManager.getDrivers();
+            while (reg != null && reg.hasMoreElements()) {
+                Object d = reg.nextElement();
+                if (d != null) {
+                    String cname = d.getClass().getName();
+                    addUnique(outDrivers, cname);
+                    if (driverJarPaths != null && !driverJarPaths.containsKey(cname)) {
+                        String jp = resolveClassJarPath(cname, d.getClass().getClassLoader());
+                        if (jp.length() > 0) {
+                            driverJarPaths.put(cname, jp);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String resolveClassJarPath(String className, ClassLoader cl) {
+        if (className == null || className.length() == 0 || cl == null) {
+            return "";
+        }
+        try {
+            URL res = cl.getResource(className.replace('.', '/') + ".class");
+            if (res == null) {
+                return "";
+            }
+            return extractJarPathFromUrl(res);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String extractJarPathFromUrl(URL u) {
+        if (u == null) {
+            return "";
+        }
+        String raw = u.toExternalForm();
+        if (raw == null || raw.length() == 0) {
+            return "";
+        }
+        String pathPart = raw;
+        if (pathPart.startsWith("jar:")) {
+            pathPart = pathPart.substring(4);
+            int bang = pathPart.indexOf("!/");
+            if (bang > 0) {
+                pathPart = pathPart.substring(0, bang);
+            }
+        } else if (pathPart.startsWith("war:")) {
+            pathPart = pathPart.substring(4);
+            int sep = pathPart.indexOf("*/");
+            if (sep > 0) {
+                pathPart = pathPart.substring(0, sep);
+            }
+        }
+        if (pathPart.startsWith("file:")) {
+            try {
+                File f = new File(new java.net.URI(pathPart));
+                return canonicalPath(f);
+            } catch (Throwable ignored) {
+                String p = pathPart.substring(5);
+                if (p.startsWith("//")) {
+                    p = p.substring(2);
+                }
+                try {
+                    p = java.net.URLDecoder.decode(p, "UTF-8");
+                } catch (Throwable ignored2) {}
+                return p;
+            }
+        }
+        return "";
+    }
+
+    private static String findDriverJarInReports(List jarReports, String driverClass) {
+        for (int i = 0; i < jarReports.size(); i++) {
+            Map rep = (Map) jarReports.get(i);
+            Map cm = (Map) rep.get("class_majors");
+            if (cm != null && cm.containsKey(driverClass)) {
+                Object p = rep.get("path");
+                if (p != null) {
+                    return String.valueOf(p);
+                }
+            }
+            List svcs = (List) rep.get("services");
+            if (svcs != null && svcs.contains(driverClass)) {
+                Object p = rep.get("path");
+                if (p != null) {
+                    return String.valueOf(p);
+                }
+            }
+        }
+        return "";
     }
 
     private static List collectJarFiles(List rawLibs) {
@@ -2069,11 +2377,19 @@ public final class DbManagerPlugin {
         if ("sqlserver".equals(engine)) {
             return new String[]{"com.microsoft.sqlserver.jdbc.SQLServerDriver"};
         }
+        if ("generic".equals(engine)) {
+            return allKnownDrivers();
+        }
         return new String[0];
     }
 
     private static String[] allKnownDrivers() {
         return new String[]{
+            "org.h2.Driver",
+            "org.hsqldb.jdbc.JDBCDriver",
+            "org.hsqldb.jdbcDriver",
+            "org.apache.derby.jdbc.EmbeddedDriver",
+            "org.apache.derby.jdbc.ClientDriver",
             "com.mysql.cj.jdbc.Driver",
             "com.mysql.jdbc.Driver",
             "org.mariadb.jdbc.Driver",
