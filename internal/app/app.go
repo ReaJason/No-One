@@ -4709,8 +4709,8 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if timeoutMS == 0 {
 		timeoutMS = 10000
 	}
-	if timeoutMS > session.MaxTimeoutMS {
-		timeoutMS = session.MaxTimeoutMS
+	if timeoutMS > maxAdvancedPluginExecTimeoutMS {
+		timeoutMS = maxAdvancedPluginExecTimeoutMS
 	}
 	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
@@ -4806,6 +4806,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	})
 	return execOut, nil
 }
+
+// maxAdvancedPluginExecTimeoutMS raises the generic plugin execution ceiling so
+// long-running toolkit actions such as a Java heap dump can be requested. Each
+// legacy plugin still applies its own smaller validation limits.
+const maxAdvancedPluginExecTimeoutMS uint32 = 180000
 
 // builtinPluginExecDefaultTimeoutMS returns a generous per-plugin timeout for
 // toolkit calls that may legitimately take longer than the generic 10s default.
