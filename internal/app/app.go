@@ -1449,9 +1449,13 @@ func (s *Service) ListSites(ctx context.Context, includeArchived bool) ([]store.
 }
 
 type PreviewScriptResult struct {
-	DraftID string                     `json:"draft_id"`
-	Script  *scriptgen.GeneratedScript `json:"script"`
-	PSKHex  string                     `json:"-"`
+	DraftID                   string                     `json:"draft_id"`
+	Script                    *scriptgen.GeneratedScript `json:"script"`
+	PSKHex                    string                     `json:"-"`
+	MatchedSiteID             string                     `json:"matched_site_id,omitempty"`
+	MatchedSiteName           string                     `json:"matched_site_name,omitempty"`
+	MatchedTrafficProfileID   string                     `json:"matched_traffic_profile_id,omitempty"`
+	MatchedTrafficProfileHash string                     `json:"matched_traffic_profile_hash,omitempty"`
 }
 
 func (s *Service) PreviewScriptWithProfile(runtime, profile, draftID string) (*PreviewScriptResult, error) {
@@ -2942,8 +2946,12 @@ func (s *Service) FileUploadReader(ctx context.Context, actor Actor, siteID, rem
 
 func (s *Service) FileUploadReaderWithOptions(ctx context.Context, actor Actor, siteID, remotePath string, r io.Reader, totalSize int64, createParents bool, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.UploadResponse, error) {
 	reqPath := sanitizePath(remotePath)
-	if split := s.uploadPayloadSplitBytes(ctx, siteID); split > 0 {
-		opts.ChunkSize = split
+	connPrefs := s.siteConnectionPreferences(ctx, siteID)
+	if connPrefs.PayloadSplitBytes > 0 {
+		opts.ChunkSize = connPrefs.PayloadSplitBytes
+		opts.ForceUnary = true
+	} else if len(connPrefs.UploadURLs) > 0 {
+		opts.ForceUnary = true
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
 	params := map[string]any{
@@ -3044,8 +3052,12 @@ func (s *Service) FileUploadLocal(ctx context.Context, actor Actor, siteID, remo
 
 func (s *Service) FileUploadLocalWithOptions(ctx context.Context, actor Actor, siteID, remotePath, localPath string, createParents bool, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.UploadResponse, error) {
 	reqPath := sanitizePath(remotePath)
-	if split := s.uploadPayloadSplitBytes(ctx, siteID); split > 0 {
-		opts.ChunkSize = split
+	connPrefs := s.siteConnectionPreferences(ctx, siteID)
+	if connPrefs.PayloadSplitBytes > 0 {
+		opts.ChunkSize = connPrefs.PayloadSplitBytes
+		opts.ForceUnary = true
+	} else if len(connPrefs.UploadURLs) > 0 {
+		opts.ForceUnary = true
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, allowedRoots)
 	params := map[string]any{
@@ -4435,7 +4447,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{assets.PluginIDArchivePack, "1.0.0", "Compress one or more target files or directories into a ZIP archive (Java)"},
-		{assets.PluginIDEgressProbe, "1.0.0", "Custom TCP, UDP, ICMP and DNS egress probes from the Java target (reachability + response bytes)"},
+		{assets.PluginIDEgressProbe, "1.0.0", "Custom TCP, UDP, ICMP and DNS egress probes from the Java target (TCP/UDP/DNS use in-process sockets; ICMP spawns the system ping subprocess)"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},

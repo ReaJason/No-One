@@ -51,6 +51,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     const tabsBox = (await page.getByTestId('settings-tabs').boundingBox())!;
     const tabIds = [
       'appearance',
+      'opsec',
       'transfers',
       'proxy_presets',
       'process_tags',

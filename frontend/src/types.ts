@@ -389,6 +389,10 @@ export interface CheckConnectionResult {
 export interface DraftScriptPreview {
   draft_id: string;
   script: GeneratedScript;
+  matched_site_id?: string;
+  matched_site_name?: string;
+  matched_traffic_profile_id?: string;
+  matched_traffic_profile_hash?: string;
 }
 
 export interface GeneratorHistoryEntry {

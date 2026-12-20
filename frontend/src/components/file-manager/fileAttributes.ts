@@ -16,6 +16,10 @@ export const MODE_BITS: ModeBit[] = [
   { key: 'other', action: 'execute', mask: 0o001 },
 ];
 
+export function hasKnownPermissionMode(mode?: number | null): mode is number {
+  return typeof mode === 'number' && Number.isFinite(mode) && mode >= 0 && mode <= 0o7777;
+}
+
 export function formatPermissionOctal(mode: number): string {
   const normalized = Number.isFinite(mode) ? Math.max(0, Math.min(0o7777, Math.trunc(mode))) : 0;
   return normalized.toString(8).padStart(4, '0');

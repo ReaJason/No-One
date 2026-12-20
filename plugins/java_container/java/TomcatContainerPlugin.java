@@ -286,7 +286,9 @@ public final class TomcatContainerPlugin {
                     .append(",\"doc_base\":").append(js(str(inv0(ctx, "getDocBase"))))
                     .append(",\"state\":").append(js(ctxState(ctx)))
                     .append(",\"display_name\":").append(js(str(inv0(ctx, "getDisplayName"))))
-                    .append('}');
+                    ;
+            appendCtxMeta(ctxJson, ctx);
+            ctxJson.append('}');
 
             Object host = inv0(ctx, "getParent");
             Object engine = host != null ? inv0(host, "getParent") : null;
@@ -421,7 +423,7 @@ public final class TomcatContainerPlugin {
             Map params = null;
             if (def != null) {
                 Object pm = inv0(def, "getParameterMap");
-                if (pm instanceof Map) params = copyStrMap((Map) pm);
+                if (pm instanceof Map) params = (Map) pm;
             }
             boolean async = def != null && ("true".equalsIgnoreCase(str(inv0(def, "getAsyncSupported"))) || boolVal(fld(def, "asyncSupported")));
             String compType = isRawWs(targetCls) ? "websocket" : "filter";
@@ -671,7 +673,7 @@ public final class TomcatContainerPlugin {
         }
         if (!removed) return false;
         Object newArr = kept.toArray(new Object[kept.size()]);
-        if (!inv1Ok(ctx, setter, Object[].class, newArr) && arrField != null) {
+        boolean ok = false; try { Method m = ctx.getClass().getMethod(setter, new Class[]{Object[].class}); m.setAccessible(true); m.invoke(ctx, new Object[]{newArr}); ok = true; } catch (Throwable ignored) {} if (!ok && arrField != null) {
             setFld(ctx, arrField, newArr);
         }
         if (listField != null) {
@@ -789,9 +791,9 @@ public final class TomcatContainerPlugin {
         int n = Array.getLength(names);
         if (n == 0) return null;
         Map out = new LinkedHashMap();
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n && out.size() < 128; i++) {
             String k = str(Array.get(names, i));
-            if (k.length() > 0) out.put(k, str(inv1(target, valMethod, String.class, k)));
+            if (k.length() > 0) out.put(k, lim1k(inv1(target, valMethod, String.class, k)));
         }
         return out;
     }
@@ -838,37 +840,111 @@ public final class TomcatContainerPlugin {
         if (origin[0].length() > 0) sb.append(",\"class_loader\":").append(js(origin[0]));
         if (origin[1].length() > 0) sb.append(",\"code_source\":").append(js(origin[1]));
         sb.append(",\"class_on_disk\":").append("1".equals(origin[2]))
-                .append(",\"active_endpoint\":").append(isAct)
-                .append('}');
+                .append(",\"active_endpoint\":").append(isAct);
+        if (origin[3].length() > 0) sb.append(",\"class_sha256\":").append(js(origin[3]));
+        if (!"0".equals(origin[4])) sb.append(",\"class_size\":").append(origin[4]);
+        if (!"0".equals(origin[5])) sb.append(",\"class_major_version\":").append(origin[5]);
+        sb.append('}');
     }
 
-    private static String[] inspectOrigin(Class cls, String fallbackName) {
-        String loaderName = "";
-        String codeSrc = "";
-        boolean onDisk = false;
+    private static String[] inspectOrigin(Class cls, String fallback) {
+        String loader = "";
+        String csStr = "";
+        URL resUrl = null;
+        String resName = null;
+        ClassLoader cl = null;
         if (cls != null) {
-            ClassLoader cl = cls.getClassLoader();
-            loaderName = cl != null ? cl.getClass().getName() : "BootstrapClassLoader";
+            cl = cls.getClassLoader();
+            loader = cl != null ? cl.getClass().getName() : "BootstrapClassLoader";
             try {
                 ProtectionDomain pd = cls.getProtectionDomain();
                 CodeSource cs = pd != null ? pd.getCodeSource() : null;
                 URL loc = cs != null ? cs.getLocation() : null;
-                if (loc != null) codeSrc = loc.toString();
+                if (loc != null) csStr = loc.toString();
             } catch (Throwable ignored) {}
-            String res = cls.getName().replace('.', '/') + ".class";
-            try {
-                URL u = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res);
-                onDisk = (u != null);
-            } catch (Throwable ignored) {}
-        } else if (fallbackName != null && fallbackName.length() > 0) {
-            ClassLoader cl = Thread.currentThread().getContextClassLoader();
-            String res = fallbackName.replace('.', '/') + ".class";
-            try {
-                URL u = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res);
-                onDisk = (u != null);
-            } catch (Throwable ignored) {}
+            resName = cls.getName();
+        } else if (fallback != null && fallback.length() > 0) {
+            cl = Thread.currentThread().getContextClassLoader();
+            resName = fallback;
         }
-        return new String[]{loaderName, codeSrc, onDisk ? "1" : "0"};
+        if (resName != null) {
+            String res = resName.replace('.', '/') + ".class";
+            try { resUrl = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res); } catch (Throwable ignored) {}
+        }
+        String sha = "";
+        int sz = 0;
+        int maj = 0;
+        if (resUrl != null) {
+            java.io.InputStream in = null;
+            try {
+                in = resUrl.openStream();
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[8192];
+                byte[] hdr = new byte[8];
+                int n;
+                while (sz < 4194304 && (n = in.read(buf, 0, Math.min(buf.length, 4194304 - sz))) != -1) {
+                    if (n == 0) continue;
+                    if (sz < 8) System.arraycopy(buf, 0, hdr, sz, Math.min(8 - sz, n));
+                    md.update(buf, 0, n);
+                    sz += n;
+                }
+                if (sz >= 8 && hdr[0] == (byte) 0xCA && hdr[1] == (byte) 0xFE && hdr[2] == (byte) 0xBA && hdr[3] == (byte) 0xBE) {
+                    maj = ((hdr[6] & 255) << 8) | (hdr[7] & 255);
+                }
+                byte[] dg = md.digest();
+                char[] hx = new char[dg.length * 2];
+                String hex = "0123456789abcdef";
+                for (int i = 0; i < dg.length; i++) {
+                    int b = dg[i] & 255;
+                    hx[i * 2] = hex.charAt(b >>> 4);
+                    hx[i * 2 + 1] = hex.charAt(b & 15);
+                }
+                sha = new String(hx);
+            } catch (Throwable ignored) {
+            } finally {
+                if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
+            }
+        }
+        return new String[]{loader, csStr, resUrl != null ? "1" : "0", sha, Integer.toString(sz), Integer.toString(maj)};
+    }
+
+    private static String lim1k(Object v) {
+        String s;
+        try { s = v == null ? "" : String.valueOf(v); } catch (Throwable ig) { return ""; }
+        return s.length() > 1024 ? s.substring(0, 1024) + "...(truncated)" : s;
+    }
+
+    private static void readEnum(Object sc, String namesM, String valM, Map dst) {
+        if (sc == null || dst.size() >= 128) return;
+        Object en = inv0(sc, namesM);
+        if (!(en instanceof java.util.Enumeration)) return;
+        java.util.Enumeration e = (java.util.Enumeration) en;
+        while (e.hasMoreElements() && dst.size() < 128) {
+            Object k = e.nextElement();
+            if (k instanceof String) dst.put(k, lim1k(inv1(sc, valM, String.class, k)));
+        }
+    }
+
+    private static void appendCtxMeta(StringBuilder sb, Object t) {
+        Object sc = inv0(t, "getServletContext");
+        Map ip = readParams(t, "findInitParameters", "findInitParameter");
+        if (ip == null) {
+            ip = new LinkedHashMap();
+            readEnum(sc, "getInitParameterNames", "getInitParameter", ip);
+        }
+        Map at = new LinkedHashMap();
+        readEnum(sc, "getAttributeNames", "getAttribute", at);
+        if (!ip.isEmpty()) { sb.append(",\"init_params\":"); jmap(sb, ip); }
+        if (!at.isEmpty()) { sb.append(",\"attributes\":"); jmap(sb, at); }
+        Object w = inv0(t, "findWelcomeFiles");
+        if (w != null && w.getClass().isArray() && Array.getLength(w) > 0) {
+            int n = Math.min(Array.getLength(w), 128);
+            List wf = new ArrayList(n);
+            for (int i = 0; i < n; i++) { Object x = Array.get(w, i); if (x != null) wf.add(String.valueOf(x)); }
+            if (!wf.isEmpty()) { sb.append(",\"welcome_files\":"); jarr(sb, wf); }
+        }
+        int maj = intVal(inv0(sc, "getEffectiveMajorVersion"), 0);
+        if (maj > 0) sb.append(",\"effective_major_version\":").append(maj).append(",\"effective_minor_version\":").append(Math.max(0, intVal(inv0(sc, "getEffectiveMinorVersion"), 0)));
     }
 
     private static List inspectIfaces(Class cls) {
@@ -969,14 +1045,6 @@ public final class TomcatContainerPlugin {
         return out;
     }
 
-    private static Map copyStrMap(Map in) {
-        Map out = new LinkedHashMap();
-        for (Iterator it = in.entrySet().iterator(); it.hasNext();) {
-            Map.Entry e = (Map.Entry) it.next();
-            if (e.getKey() != null) out.put(String.valueOf(e.getKey()), e.getValue() != null ? String.valueOf(e.getValue()) : "");
-        }
-        return out;
-    }
 
     private static boolean hasInterface(Class cls, String iface) {
         Class cur = cls;
@@ -1029,15 +1097,6 @@ public final class TomcatContainerPlugin {
         }
     }
 
-    private static boolean inv1Ok(Object target, String name, Class pType, Object arg) {
-        if (target == null) return false;
-        try {
-            Method m = target.getClass().getMethod(name, new Class[]{pType});
-            m.setAccessible(true);
-            m.invoke(target, new Object[]{arg});
-            return true;
-        } catch (Throwable ignored) { return false; }
-    }
 
     private static void inv1ByName(Object target, String name, Object arg) {
         if (target == null || arg == null) return;

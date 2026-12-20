@@ -94,6 +94,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast } from '@/components/ui/toast';
+import { OpsecAlertHost } from '@/components/OpsecAlertHost';
 import {
   NotificationBell,
   NotificationHost,
@@ -2973,6 +2974,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       </AlertDialog>
       <Toaster />
       <NotificationHost />
+      <OpsecAlertHost />
     </SidebarProvider>
   );
 }

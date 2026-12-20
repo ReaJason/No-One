@@ -926,6 +926,13 @@ class CliGeneratorTest {
             bad.suo5HeaderName = "Bad Header";
             Main.generate(bad);
         });
+        assertThrows(IllegalArgumentException.class, () -> {
+            CliRequest bad = baseRequest("tomcat", "raw_websocket", "jsp");
+            bad.shellTool = "suo5";
+            bad.trafficMatch = null;
+            bad.trafficProfile = null;
+            Main.generate(bad);
+        });
     }
 
 }

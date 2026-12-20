@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -43,7 +44,7 @@ type ToolSpec struct {
 	RequiredScope string
 	AuditActions  []string
 	InputType     reflect.Type
-	Register      func(srv *mcp.Server)
+	Register      func(srv *mcp.Server, opsecEnabled bool)
 }
 
 func newToolSpec[In any](
@@ -59,14 +60,16 @@ func newToolSpec[In any](
 		RequiredScope: requiredScope,
 		AuditActions:  auditActions,
 		InputType:     reflect.TypeOf(zero),
-		Register: func(srv *mcp.Server) {
+		Register: func(srv *mcp.Server, opsecEnabled bool) {
 			wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, map[string]any, error) {
 				res, out, err := handler(ctx, req, in)
 				return res, annotateToolOpsec(ctx, name, res, out), err
 			}
 			registeredDescription := description
-			if op, ok := opsec.ToolOperation(name); ok && op.NoOpsec && !strings.HasPrefix(registeredDescription, "[NO OPSEC] ") {
-				registeredDescription = "[NO OPSEC] " + registeredDescription
+			if opsecEnabled {
+				if op, ok := opsec.ToolOperation(name); ok && op.NoOpsec && !strings.HasPrefix(registeredDescription, "[NO OPSEC] ") {
+					registeredDescription = "[NO OPSEC] " + registeredDescription
+				}
 			}
 			mcp.AddTool(srv, &mcp.Tool{
 				Name:        name,
@@ -76,7 +79,21 @@ func newToolSpec[In any](
 	}
 }
 
-func (s *Server) Tools() []ToolSpec {
+func (s *Server) opsecEnabled(ctx context.Context) bool {
+	if enabled, ok := ctx.Value(opsecEnabledContextKey{}).(bool); ok {
+		return enabled
+	}
+	if s.app == nil {
+		return true
+	}
+	enabled, err := s.app.OpsecEnabled(ctx)
+	if err != nil {
+		return true
+	}
+	return enabled
+}
+
+func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	var specs []ToolSpec
 	specs = append(specs, s.siteOnboardingTools()...)
 	specs = append(specs, s.trafficProfileTools()...)
@@ -92,12 +109,18 @@ func (s *Server) Tools() []ToolSpec {
 	specs = append(specs, s.cmdExecTools()...)
 	specs = append(specs, s.privilegeTools()...)
 	specs = append(specs, s.pluginManageTools()...)
-	for i := range specs {
-		if op, ok := opsec.ToolOperation(specs[i].Name); ok && op.NoOpsec && !strings.HasPrefix(specs[i].Description, "[NO OPSEC] ") {
-			specs[i].Description = "[NO OPSEC] " + specs[i].Description
+	if opsecEnabled {
+		for i := range specs {
+			if op, ok := opsec.ToolOperation(specs[i].Name); ok && op.NoOpsec && !strings.HasPrefix(specs[i].Description, "[NO OPSEC] ") {
+				specs[i].Description = "[NO OPSEC] " + specs[i].Description
+			}
 		}
 	}
 	return specs
+}
+
+func (s *Server) Tools() []ToolSpec {
+	return s.toolsForOpsec(s.opsecEnabled(context.Background()))
 }
 
 func (s *Server) ToolMetadata() []ToolMetadata {
@@ -1121,11 +1144,118 @@ var targetToolkitPluginIDs = map[string]bool{
 	assets.PluginIDShiroKey:       true,
 }
 
+func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string, roots []string) (map[string]string, string, error) {
+	if len(roots) == 0 {
+		return rawArgs, "", nil
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump && pid != fsmanager.PluginID {
+		return rawArgs, "", nil
+	}
+	effective := make(map[string]string, len(rawArgs)+1)
+	maps.Copy(effective, rawArgs)
+	effective["allowed_roots"] = strings.Join(roots, "\n")
+
+	checkPath := func(candidate string) error {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" {
+			return nil
+		}
+		if err := fsmanager.CheckAllowedRoots(trimmed, roots); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	switch pid {
+	case assets.PluginIDArchivePack:
+		if out := strings.TrimSpace(effective["output"]); out != "" {
+			if err := checkPath(out); err != nil {
+				return nil, out, err
+			}
+		}
+		if single := strings.TrimSpace(effective["path"]); single != "" {
+			if err := checkPath(single); err != nil {
+				return nil, single, err
+			}
+		}
+		if multi := strings.TrimSpace(effective["paths"]); multi != "" {
+			for line := range strings.SplitSeq(multi, "\n") {
+				item := strings.TrimSpace(line)
+				if item == "" {
+					continue
+				}
+				if err := checkPath(item); err != nil {
+					return nil, item, err
+				}
+				if strings.Contains(item, ",") {
+					for part := range strings.SplitSeq(item, ",") {
+						sub := strings.TrimSpace(part)
+						if sub == "" {
+							continue
+						}
+						if err := checkPath(sub); err != nil {
+							return nil, sub, err
+						}
+					}
+				}
+			}
+		}
+	case assets.PluginIDMemoryDump:
+		action := strings.ToLower(strings.TrimSpace(effective["action"]))
+		if action == "" || action == "dump" {
+			if target := strings.TrimSpace(effective["path"]); target != "" {
+				if err := checkPath(target); err != nil {
+					return nil, target, err
+				}
+			}
+		}
+	case fsmanager.PluginID:
+		for _, key := range []string{"path", "new_path"} {
+			if target := strings.TrimSpace(effective[key]); target != "" {
+				if err := checkPath(target); err != nil {
+					return nil, target, err
+				}
+			}
+		}
+	}
+	return effective, "", nil
+}
+
+func (s *Server) denyBuiltinPluginPath(ctx context.Context, actor app.Actor, toolName, siteID, pluginID, deniedPath string, err error) *mcp.CallToolResult {
+	scopes, effectiveRoots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, siteID)
+	authScope := &store.ActivityAuthScope{
+		RequiredScope: app.ScopePluginManage,
+		Scopes:        scopes,
+		AllowedRoots:  effectiveRoots,
+		Expired:       expired,
+	}
+	if expiresAt != nil {
+		authScope.ExpiresAt = *expiresAt
+	}
+	s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, deniedPath, "permission_denied", &store.ActivityDetails{
+		Summary: "Plugin path outside site allowed_roots",
+		Params: map[string]any{
+			"tool":      toolName,
+			"plugin_id": pluginID,
+			"path":      deniedPath,
+		},
+		TargetPath: deniedPath,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"error_code":    "permission_denied",
+			"error_message": err.Error(),
+		},
+		HighRisk: true,
+	})
+	return errToolResult(&fsmanager.Error{Code: "permission_denied", Message: err.Error()})
+}
+
 func (s *Server) targetToolkitTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
 			"run_target_toolkit",
-			"Run an advanced Java target toolkit plugin in one authorized call: archive.pack (zip one or more target paths), net.egress_probe (custom TCP/UDP/ICMP/DNS egress probe), java.memory_dump (heap dump to hprof), java.bytecode (load supplied class bytes and invoke a method, returning the result), or java.shiro_key (read or replace the live Shiro rememberMe cipher key). Requires per-site plugin:manage authorization.",
+			"Run an advanced Java target toolkit plugin in one authorized call: archive.pack (zip one or more target paths), net.egress_probe (TCP/UDP/DNS in-process sockets; icmp spawns the system ping subprocess), java.memory_dump (heap dump to hprof), java.bytecode (load supplied class bytes and invoke a method, returning the result), or java.shiro_key (read or replace the live Shiro rememberMe cipher key). Requires per-site plugin:manage authorization.",
 			"target_toolkit",
 			app.ScopePluginManage,
 			[]string{"archive.pack.compress", "net.egress_probe.send", "java.memory_dump.dump", "java.bytecode.invoke", "java.shiro_key.show", "java.shiro_key.set", "mcp.run_target_toolkit"},
@@ -1134,13 +1264,18 @@ func (s *Server) targetToolkitTools() []ToolSpec {
 				defer cleanup()
 				actor := actorFromCtx(ctx)
 				pluginID := strings.TrimSpace(args.PluginID)
-				if _, denied := s.authorizePluginTool(ctx, actor, "run_target_toolkit", args.SiteID, pluginID, app.ScopePluginManage); denied != nil {
+				roots, denied := s.authorizePluginTool(ctx, actor, "run_target_toolkit", args.SiteID, pluginID, app.ScopePluginManage)
+				if denied != nil {
 					return denied, nil, nil
 				}
 				if !targetToolkitPluginIDs[pluginID] {
 					return errToolResult(fmt.Errorf("invalid_input: unsupported toolkit plugin_id %q", pluginID)), nil, nil
 				}
-				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, pluginID, args.Args, args.TimeoutMS)
+				effectiveArgs, deniedPath, pathErr := enforceBuiltinPluginAllowedRoots(pluginID, args.Args, roots)
+				if pathErr != nil {
+					return s.denyBuiltinPluginPath(ctx, actor, "run_target_toolkit", args.SiteID, pluginID, deniedPath, pathErr), nil, nil
+				}
+				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs, args.TimeoutMS)
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil
@@ -1568,8 +1703,14 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
-				if _, denied := s.authorizePluginTool(ctx, actor, "exec_plugin", args.SiteID, strings.TrimSpace(args.PluginID), app.ScopePluginManage); denied != nil {
+				pluginID := strings.TrimSpace(args.PluginID)
+				roots, denied := s.authorizePluginTool(ctx, actor, "exec_plugin", args.SiteID, pluginID, app.ScopePluginManage)
+				if denied != nil {
 					return denied, nil, nil
+				}
+				effectiveArgs, deniedPath, pathErr := enforceBuiltinPluginAllowedRoots(pluginID, args.Args, roots)
+				if pathErr != nil {
+					return s.denyBuiltinPluginPath(ctx, actor, "exec_plugin", args.SiteID, pluginID, deniedPath, pathErr), nil, nil
 				}
 				resp, err := s.app.ExecSitePlugin(ctx, actor, args.SiteID, app.ExecSitePluginInput{
 					PluginID:      args.PluginID,
@@ -1577,7 +1718,7 @@ func (s *Server) pluginManageTools() []ToolSpec {
 					Entry:         args.Entry,
 					PayloadBase64: args.PayloadBase64,
 					Cache:         args.Cache,
-					Args:          args.Args,
+					Args:          effectiveArgs,
 					TimeoutMS:     args.TimeoutMS,
 				})
 				if err != nil {

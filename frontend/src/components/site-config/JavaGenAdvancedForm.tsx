@@ -338,6 +338,7 @@ interface Props {
   scriptLoading: boolean;
   generateDisabled?: boolean;
   hideModeHeader?: boolean;
+  allowSuo5?: boolean;
   afterTrafficGate?: React.ReactNode;
   onChangeMode: (mode: 'builtin' | 'advanced') => void;
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
@@ -905,13 +906,15 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   scriptLoading,
   generateDisabled = false,
   hideModeHeader = false,
+  allowSuo5 = false,
   afterTrafficGate,
   onChangeMode,
   onChangeOpts,
   onGenerate,
 }) => {
   const { t } = useI18n();
-  const shellTool: 'noone' | 'suo5' = javaOpts.shell_tool === 'suo5' ? 'suo5' : 'noone';
+  const shellTool: 'noone' | 'suo5' =
+    allowSuo5 && javaOpts.shell_tool === 'suo5' ? 'suo5' : 'noone';
   const isSuo5 = shellTool === 'suo5';
 
   const hasUrlPattern = supportsUrlPattern(javaOpts.component);
@@ -988,32 +991,36 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
   const formBody = javaGenAvailable && javaGenMode === 'advanced' && (
     <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
-      <Field>
-        <FieldLabel htmlFor="javagen-shell-tool-select">{t('modal.javagen_shell_tool')}</FieldLabel>
-        <NativeSelect
-          id="javagen-shell-tool-select"
-          size="sm"
-          data-testid="javagen-shell-tool"
-          className="w-full"
-          value={shellTool}
-          onChange={(e) =>
-            onChangeOpts((prev) => ({
-              ...prev,
-              shell_tool: e.target.value === 'suo5' ? 'suo5' : 'noone',
-            }))
-          }
-        >
-          <NativeSelectOption value="noone">
-            {t('modal.javagen_shell_tool_noone')}
-          </NativeSelectOption>
-          <NativeSelectOption value="suo5">Suo5</NativeSelectOption>
-        </NativeSelect>
-        <FieldDescription>
-          {isSuo5
-            ? t('modal.javagen_shell_tool_suo5_hint')
-            : t('modal.javagen_shell_tool_noone_hint')}
-        </FieldDescription>
-      </Field>
+      {allowSuo5 && (
+        <Field>
+          <FieldLabel htmlFor="javagen-shell-tool-select">
+            {t('modal.javagen_shell_tool')}
+          </FieldLabel>
+          <NativeSelect
+            id="javagen-shell-tool-select"
+            size="sm"
+            data-testid="javagen-shell-tool"
+            className="w-full"
+            value={shellTool}
+            onChange={(e) =>
+              onChangeOpts((prev) => ({
+                ...prev,
+                shell_tool: e.target.value === 'suo5' ? 'suo5' : 'noone',
+              }))
+            }
+          >
+            <NativeSelectOption value="noone">
+              {t('modal.javagen_shell_tool_noone')}
+            </NativeSelectOption>
+            <NativeSelectOption value="suo5">Suo5</NativeSelectOption>
+          </NativeSelect>
+          <FieldDescription>
+            {isSuo5
+              ? t('modal.javagen_shell_tool_suo5_hint')
+              : t('modal.javagen_shell_tool_noone_hint')}
+          </FieldDescription>
+        </Field>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor="javagen-container-select">

@@ -562,14 +562,17 @@ public final class SpringWebFluxContainerPlugin {
         if (origin[0].length() > 0) sb.append(",\"class_loader\":").append(js(origin[0]));
         if (origin[1].length() > 0) sb.append(",\"code_source\":").append(js(origin[1]));
         sb.append(",\"class_on_disk\":").append("1".equals(origin[2]))
-                .append(",\"active_endpoint\":").append(isAct)
-                .append('}');
+                .append(",\"active_endpoint\":").append(isAct);
+        if (origin[3].length() > 0) sb.append(",\"class_sha256\":").append(js(origin[3]));
+        if (!"0".equals(origin[4])) sb.append(",\"class_size\":").append(origin[4]);
+        if (!"0".equals(origin[5])) sb.append(",\"class_major_version\":").append(origin[5]);
+        sb.append('}');
     }
 
     private static String[] inspectOrigin(Class cls, String fallback) {
         String loader = "";
         String csStr = "";
-        boolean disk = false;
+        URL resUrl = null;
         if (cls != null) {
             ClassLoader cl = cls.getClassLoader();
             loader = cl != null ? cl.getClass().getName() : "BootstrapClassLoader";
@@ -580,13 +583,50 @@ public final class SpringWebFluxContainerPlugin {
                 if (loc != null) csStr = loc.toString();
             } catch (Throwable ignored) {}
             String res = cls.getName().replace('.', '/') + ".class";
-            try { disk = (cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res)) != null; } catch (Throwable ignored) {}
+            try { resUrl = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res); } catch (Throwable ignored) {}
         } else if (fallback != null && fallback.length() > 0) {
             ClassLoader cl = Thread.currentThread().getContextClassLoader();
             String res = fallback.replace('.', '/') + ".class";
-            try { disk = (cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res)) != null; } catch (Throwable ignored) {}
+            try { resUrl = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res); } catch (Throwable ignored) {}
         }
-        return new String[]{loader, csStr, disk ? "1" : "0"};
+        String sha = "";
+        int sz = 0;
+        int maj = 0;
+        if (resUrl != null) {
+            java.io.InputStream in = null;
+            try {
+                in = resUrl.openStream();
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[8192];
+                byte[] hdr = new byte[8];
+                int n;
+                while (sz < 4194304 && (n = in.read(buf, 0, Math.min(buf.length, 4194304 - sz))) != -1) {
+                    if (n == 0) continue;
+                    if (sz < 8) {
+                        int cp = Math.min(8 - sz, n);
+                        System.arraycopy(buf, 0, hdr, sz, cp);
+                    }
+                    md.update(buf, 0, n);
+                    sz += n;
+                }
+                if (sz >= 8 && hdr[0] == (byte) 0xCA && hdr[1] == (byte) 0xFE && hdr[2] == (byte) 0xBA && hdr[3] == (byte) 0xBE) {
+                    maj = ((hdr[6] & 255) << 8) | (hdr[7] & 255);
+                }
+                byte[] dg = md.digest();
+                char[] hx = new char[dg.length * 2];
+                final char[] hex = "0123456789abcdef".toCharArray();
+                for (int i = 0; i < dg.length; i++) {
+                    int b = dg[i] & 255;
+                    hx[i * 2] = hex[b >>> 4];
+                    hx[i * 2 + 1] = hex[b & 15];
+                }
+                sha = new String(hx);
+            } catch (Throwable ignored) {
+            } finally {
+                if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
+            }
+        }
+        return new String[]{loader, csStr, resUrl != null ? "1" : "0", sha, Integer.toString(sz), Integer.toString(maj)};
     }
 
     private static List inspectIfaces(Class cls) {

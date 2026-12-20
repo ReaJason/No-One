@@ -58,6 +58,7 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
 
   // Verify standalone Generator view renders runtime version subtitles and copy/download artifact controls cleanly
   await openGenerator(page);
+  await expect(page.getByTestId('wizard-runtime-card-java')).toBeVisible();
   const generatorRuntimeCards = await page
     .locator('[data-testid^="wizard-runtime-card-"]')
     .evaluateAll((cards) =>

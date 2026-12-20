@@ -239,7 +239,13 @@ public final class JavaContainerSplitHarness {
             "  }\n" +
             "  public static class ServletCtx {\n" +
             "    public Map attrs = new LinkedHashMap();\n" +
+            "    public Map initParams = new LinkedHashMap();\n" +
             "    public Object getAttribute(String k) { return attrs.get(k); }\n" +
+            "    public Enumeration getAttributeNames() { return Collections.enumeration(attrs.keySet()); }\n" +
+            "    public String getInitParameter(String k) { return (String) initParams.get(k); }\n" +
+            "    public Enumeration getInitParameterNames() { return Collections.enumeration(initParams.keySet()); }\n" +
+            "    public int getEffectiveMajorVersion() { return 4; }\n" +
+            "    public int getEffectiveMinorVersion() { return 0; }\n" +
             "  }\n" +
             "  public static class WsContainer {\n" +
             "    public Map configExactMatchMap = new LinkedHashMap();\n" +
@@ -270,6 +276,8 @@ public final class JavaContainerSplitHarness {
             "  public static ClassLoader createRuntime(java.net.URL[] urls, ClassLoader parent) {\n" +
             "    " + ctxClass + " ctx = new " + ctxClass + "();\n" +
             "    Host host = new Host(ctx); ctx.parent = host;\n" +
+            "    ctx.servletContext.initParams.put(\"mode\", \"lab\");\n" +
+            "    ctx.servletContext.attrs.put(\"appTag\", \"meta-ok\");\n" +
             "    BasicValve basic = new BasicValve(); ExtraValve extra = new ExtraValve(); ExtraValve hostValve = new ExtraValve();\n" +
             "    ctx.pipeline.basic = basic; ctx.pipeline.valves.add(extra); ctx.pipeline.valves.add(basic);\n" +
             "    host.pipeline.basic = basic; host.pipeline.valves.add(hostValve); host.pipeline.valves.add(basic);\n" +
@@ -334,6 +342,13 @@ public final class JavaContainerSplitHarness {
             assertContains(variant, snap, "\"type\":\"websocket\"");
             assertContains(variant, snap, "\"name\":\"activeFilter\"");
             assertContains(variant, snap, "\"active_endpoint\":true");
+            assertContains(variant, snap, "\"class_sha256\":\"");
+            assertContains(variant, snap, "\"class_size\":");
+            assertContains(variant, snap, "\"class_major_version\":");
+            assertContains(variant, snap, "\"init_params\":{\"mode\":\"lab\"}");
+            assertContains(variant, snap, "\"attributes\":{");
+            assertContains(variant, snap, "\"appTag\":\"meta-ok\"");
+            assertContains(variant, snap, "\"effective_major_version\":4");
 
             Map ctxFilterArgs = new LinkedHashMap();
             ctxFilterArgs.put("a", "list");

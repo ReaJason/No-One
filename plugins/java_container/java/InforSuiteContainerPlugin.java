@@ -195,7 +195,9 @@ public final class InforSuiteContainerPlugin {
                     .append(",\"doc_base\":").append(js(str(inv0(ctx, "getDocBase"))))
                     .append(",\"state\":").append(js(str(inv0(ctx, "getStateName")).length() > 0 ? str(inv0(ctx, "getStateName")) : "STARTED"))
                     .append(",\"display_name\":").append(js(str(inv0(ctx, "getDisplayName"))))
-                    .append('}');
+                    ;
+            appendCtxMeta(ctxJson, ctx);
+            ctxJson.append('}');
 
             Object host = inv0(ctx, "getParent");
             Object engine = host != null ? inv0(host, "getParent") : null;
@@ -672,14 +674,17 @@ public final class InforSuiteContainerPlugin {
         if (origin[0].length() > 0) sb.append(",\"class_loader\":").append(js(origin[0]));
         if (origin[1].length() > 0) sb.append(",\"code_source\":").append(js(origin[1]));
         sb.append(",\"class_on_disk\":").append("1".equals(origin[2]))
-                .append(",\"active_endpoint\":").append(isAct)
-                .append('}');
+                .append(",\"active_endpoint\":").append(isAct);
+        if (origin[3].length() > 0) sb.append(",\"class_sha256\":").append(js(origin[3]));
+        if (!"0".equals(origin[4])) sb.append(",\"class_size\":").append(origin[4]);
+        if (!"0".equals(origin[5])) sb.append(",\"class_major_version\":").append(origin[5]);
+        sb.append('}');
     }
 
     private static String[] inspectOrigin(Class cls, String fallback) {
         String loader = "";
         String csStr = "";
-        boolean disk = false;
+        URL resUrl = null;
         if (cls != null) {
             ClassLoader cl = cls.getClassLoader();
             loader = cl != null ? cl.getClass().getName() : "BootstrapClassLoader";
@@ -690,13 +695,163 @@ public final class InforSuiteContainerPlugin {
                 if (loc != null) csStr = loc.toString();
             } catch (Throwable ignored) {}
             String res = cls.getName().replace('.', '/') + ".class";
-            try { disk = (cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res)) != null; } catch (Throwable ignored) {}
+            try { resUrl = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res); } catch (Throwable ignored) {}
         } else if (fallback != null && fallback.length() > 0) {
             ClassLoader cl = Thread.currentThread().getContextClassLoader();
             String res = fallback.replace('.', '/') + ".class";
-            try { disk = (cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res)) != null; } catch (Throwable ignored) {}
+            try { resUrl = cl != null ? cl.getResource(res) : ClassLoader.getSystemResource(res); } catch (Throwable ignored) {}
         }
-        return new String[]{loader, csStr, disk ? "1" : "0"};
+        String sha = "";
+        int sz = 0;
+        int maj = 0;
+        if (resUrl != null) {
+            java.io.InputStream in = null;
+            try {
+                in = resUrl.openStream();
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[8192];
+                byte[] hdr = new byte[8];
+                int n;
+                while (sz < 4194304 && (n = in.read(buf, 0, Math.min(buf.length, 4194304 - sz))) != -1) {
+                    if (n == 0) continue;
+                    if (sz < 8) {
+                        int cp = Math.min(8 - sz, n);
+                        System.arraycopy(buf, 0, hdr, sz, cp);
+                    }
+                    md.update(buf, 0, n);
+                    sz += n;
+                }
+                if (sz >= 8 && hdr[0] == (byte) 0xCA && hdr[1] == (byte) 0xFE && hdr[2] == (byte) 0xBA && hdr[3] == (byte) 0xBE) {
+                    maj = ((hdr[6] & 255) << 8) | (hdr[7] & 255);
+                }
+                byte[] dg = md.digest();
+                char[] hx = new char[dg.length * 2];
+                final char[] hex = "0123456789abcdef".toCharArray();
+                for (int i = 0; i < dg.length; i++) {
+                    int b = dg[i] & 255;
+                    hx[i * 2] = hex[b >>> 4];
+                    hx[i * 2 + 1] = hex[b & 15];
+                }
+                sha = new String(hx);
+            } catch (Throwable ignored) {
+            } finally {
+                if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
+            }
+        }
+        return new String[]{loader, csStr, resUrl != null ? "1" : "0", sha, Integer.toString(sz), Integer.toString(maj)};
+    }
+
+
+    private static String limStr(Object v) {
+        String s;
+        try { s = v == null ? "" : String.valueOf(v); } catch (Throwable t) { return ""; }
+        return s.length() > 1024 ? s.substring(0, 1024) + "...(truncated)" : s;
+    }
+
+    private static void putLimMap(Map src, Map dst) {
+        if (src == null) return;
+        for (Iterator it = src.entrySet().iterator(); it.hasNext() && dst.size() < 128;) {
+            Map.Entry e = (Map.Entry) it.next();
+            if (e.getKey() != null) dst.put(String.valueOf(e.getKey()), limStr(e.getValue()));
+        }
+    }
+
+    private static void jmap(StringBuilder sb, Map map) {
+        sb.append('{');
+        boolean first = true;
+        for (Iterator it = map.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(js(String.valueOf(e.getKey()))).append(':').append(js(String.valueOf(e.getValue())));
+        }
+        sb.append('}');
+    }
+
+    private static void appendCtxMeta(StringBuilder sb, Object t) {
+        if (t == null) return;
+        Object sc = inv0(t, "getServletContext");
+        Map ip = new LinkedHashMap();
+        Object arr = inv0(t, "findInitParameters");
+        if (arr != null && arr.getClass().isArray()) {
+            int n = Array.getLength(arr);
+            for (int i = 0; i < n && ip.size() < 128; i++) {
+                String k = str(Array.get(arr, i));
+                if (k.length() > 0) ip.put(k, limStr(inv1(t, "findInitParameter", String.class, k)));
+            }
+        }
+        if (ip.isEmpty()) {
+            Object m = inv0(t, "getInitParams");
+            if (!(m instanceof Map)) m = inv0(t, "getInitParameters");
+            if (m instanceof Map) putLimMap((Map) m, ip);
+        }
+        if (ip.isEmpty() && sc != null) {
+            Object en = inv0(sc, "getInitParameterNames");
+            if (en instanceof java.util.Enumeration) {
+                java.util.Enumeration e = (java.util.Enumeration) en;
+                while (e.hasMoreElements() && ip.size() < 128) {
+                    Object k = e.nextElement();
+                    if (k instanceof String) ip.put(k, limStr(inv1(sc, "getInitParameter", String.class, k)));
+                }
+            }
+        }
+        if (ip.isEmpty()) {
+            Object di = inv0(t, "getDeploymentInfo");
+            if (di != null && di != t) {
+                Object m = inv0(di, "getInitParams");
+                if (m instanceof Map) putLimMap((Map) m, ip);
+            }
+        }
+        Map at = new LinkedHashMap();
+        if (sc != null) {
+            Object en = inv0(sc, "getAttributeNames");
+            if (en instanceof java.util.Enumeration) {
+                java.util.Enumeration e = (java.util.Enumeration) en;
+                while (e.hasMoreElements() && at.size() < 128) {
+                    Object k = e.nextElement();
+                    if (k instanceof String) at.put(k, limStr(inv1(sc, "getAttribute", String.class, k)));
+                }
+            }
+        }
+        if (at.isEmpty()) {
+            Object m = inv0(t, "getAttributes");
+            if (m instanceof Map) putLimMap((Map) m, at);
+        }
+        List wf = new ArrayList();
+        Object w = inv0(t, "findWelcomeFiles");
+        if (w == null) w = inv0(t, "getWelcomeFiles");
+        if (w == null && sc != null) w = inv0(sc, "getWelcomeFiles");
+        if (w != null && w.getClass().isArray()) {
+            int n = Array.getLength(w);
+            for (int i = 0; i < n && wf.size() < 128; i++) {
+                Object x = Array.get(w, i);
+                if (x != null) wf.add(String.valueOf(x));
+            }
+        } else if (w instanceof List) {
+            List l = (List) w;
+            for (int i = 0; i < l.size() && wf.size() < 128; i++) {
+                Object x = l.get(i);
+                if (x != null) wf.add(String.valueOf(x));
+            }
+        }
+        Object maj = inv0(t, "getEffectiveMajorVersion");
+        if (maj == null) maj = inv0(t, "getMajorVersion");
+        if (maj == null && sc != null) {
+            maj = inv0(sc, "getEffectiveMajorVersion");
+            if (maj == null) maj = inv0(sc, "getMajorVersion");
+        }
+        Object min = inv0(t, "getEffectiveMinorVersion");
+        if (min == null) min = inv0(t, "getMinorVersion");
+        if (min == null && sc != null) {
+            min = inv0(sc, "getEffectiveMinorVersion");
+            if (min == null) min = inv0(sc, "getMinorVersion");
+        }
+        if (!ip.isEmpty()) { sb.append(",\"init_params\":"); jmap(sb, ip); }
+        if (!at.isEmpty()) { sb.append(",\"attributes\":"); jmap(sb, at); }
+        if (!wf.isEmpty()) { sb.append(",\"welcome_files\":"); jarr(sb, wf); }
+        int majV = intVal(maj, 0);
+        int minV = intVal(min, 0);
+        if (majV > 0) sb.append(",\"effective_major_version\":").append(majV).append(",\"effective_minor_version\":").append(minV < 0 ? 0 : minV);
     }
 
     private static List inspectIfaces(Class cls) {

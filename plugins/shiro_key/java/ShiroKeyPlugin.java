@@ -43,8 +43,9 @@ public final class ShiroKeyPlugin {
     private static final char[] B64_CHARS =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
     private static final String NOTES =
-        "Reflection-only inspection of cipher keys held by this JVM's live Shiro RememberMeManager;"
-        + " external configuration files, Spring contexts and other classloaders are not scanned.";
+        "Reflection-only inspection of cipher keys held by this JVM's live Shiro RememberMeManager"
+        + " across thread context, plugin, system and active ThreadGroup classloaders (max 32);"
+        + " external configuration files and Spring contexts are not scanned.";
 
     /**
      * NoOne plugin ABI. equals is the dispatch method, not a value comparison.
@@ -97,7 +98,7 @@ public final class ShiroKeyPlugin {
     // ==================== Shiro discovery ====================
 
     private static List candidateClassLoaders() {
-        List list = new ArrayList(3);
+        List list = new ArrayList(8);
         IdentityHashMap seen = new IdentityHashMap();
         try {
             addCandidateLoader(list, seen, Thread.currentThread().getContextClassLoader());
@@ -111,11 +112,30 @@ public final class ShiroKeyPlugin {
             addCandidateLoader(list, seen, ClassLoader.getSystemClassLoader());
         } catch (Throwable ignored) {
         }
+        try {
+            ThreadGroup group = Thread.currentThread().getThreadGroup();
+            while (group != null && group.getParent() != null) {
+                group = group.getParent();
+            }
+            if (group != null) {
+                Thread[] threads = new Thread[Math.min(512, Math.max(32, group.activeCount() * 2 + 16))];
+                int count = group.enumerate(threads, true);
+                for (int i = 0; i < count && list.size() < 32; i++) {
+                    Thread t = threads[i];
+                    if (t == null) continue;
+                    try {
+                        addCandidateLoader(list, seen, t.getContextClassLoader());
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return list;
     }
 
     private static void addCandidateLoader(List list, IdentityHashMap seen, ClassLoader loader) {
-        if (seen.containsKey(loader)) return;
+        if (loader == null || list.size() >= 32 || seen.containsKey(loader)) return;
         seen.put(loader, Boolean.TRUE);
         list.add(loader);
     }

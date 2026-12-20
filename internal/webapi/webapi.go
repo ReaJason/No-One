@@ -251,7 +251,7 @@ func (s *Server) Handler() http.Handler {
 				writeErrCode(w, http.StatusUnauthorized, "unauthorized", "missing or invalid desktop session token")
 				return
 			}
-			s.applyOpsecHeaders(w, r, pattern)
+			w = s.wrapOpsecResponseWriter(w, r, pattern)
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -1352,11 +1352,12 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	resp, err := s.app.FileList(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.ListRequest{
-		Path:     q.Get("path"),
-		Page:     queryInt(r, "page", 1),
-		PageSize: queryInt(r, "page_size", 100),
-		Sort:     q.Get("sort"),
-		Order:    q.Get("order"),
+		Path:        q.Get("path"),
+		Page:        queryInt(r, "page", 1),
+		PageSize:    queryInt(r, "page_size", 100),
+		Sort:        q.Get("sort"),
+		Order:       q.Get("order"),
+		ForcePlugin: q.Get("include_attributes") == "1" || strings.EqualFold(q.Get("include_attributes"), "true"),
 	})
 	if err != nil {
 		writeErr(w, err)

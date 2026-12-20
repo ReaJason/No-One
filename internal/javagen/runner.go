@@ -318,7 +318,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	}
 	shellTool, toolErr := NormalizeShellTool(opts.ShellTool)
 	if toolErr != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, toolErr)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, toolErr.Error())
 	}
 	opts.ShellTool = shellTool
 	if shellTool == "suo5" {
@@ -423,7 +423,7 @@ func ValidateOptions(opts JavaOptions) error {
 	}
 	shellTool, toolErr := NormalizeShellTool(opts.ShellTool)
 	if toolErr != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidInput, toolErr)
+		return fmt.Errorf("%w: %s", ErrInvalidInput, toolErr.Error())
 	}
 	if explicit := strings.ToLower(strings.TrimSpace(opts.SiteBaseIDHex)); explicit != "" {
 		decoded, decodeErr := hex.DecodeString(explicit)

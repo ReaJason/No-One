@@ -623,11 +623,53 @@ func ValidateSiteConnectionPreferences(p SiteConnectionPreferences) error {
 	return nil
 }
 
+func urlSchemeFamily(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return "http"
+	case "ws", "wss":
+		return "ws"
+	default:
+		return ""
+	}
+}
+
+// ValidateSiteConnectionPreferencesForEndpoint verifies that configured URL
+// pools belong to the same scheme family as the site's primary endpoint.
+func ValidateSiteConnectionPreferencesForEndpoint(p SiteConnectionPreferences, primaryEndpoint string) error {
+	if err := ValidateSiteConnectionPreferences(p); err != nil {
+		return err
+	}
+	baseFamily := urlSchemeFamily(primaryEndpoint)
+	if baseFamily == "" {
+		return nil
+	}
+	for _, group := range []struct {
+		field string
+		urls  []string
+	}{
+		{"connection.operation_urls", p.OperationURLs},
+		{"connection.upload_urls", p.UploadURLs},
+	} {
+		for index, raw := range group.urls {
+			if urlSchemeFamily(raw) != baseFamily {
+				return fmt.Errorf("%s[%d] scheme family must match site endpoint (%s)", group.field, index, baseFamily)
+			}
+		}
+	}
+	return nil
+}
+
 func validateConnectionURLs(field string, urls []string) error {
 	if len(urls) > SiteConnectionMaxURLs {
 		return fmt.Errorf("%s allows at most %d URLs", field, SiteConnectionMaxURLs)
 	}
 	seen := make(map[string]struct{}, len(urls))
+	poolFamily := ""
 	for index, raw := range urls {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
@@ -643,6 +685,15 @@ func validateConnectionURLs(field string, urls []string) error {
 		scheme := strings.ToLower(parsed.Scheme)
 		if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
 			return fmt.Errorf("%s[%d] must use http, https, ws or wss", field, index)
+		}
+		itemFamily := "http"
+		if scheme == "ws" || scheme == "wss" {
+			itemFamily = "ws"
+		}
+		if poolFamily == "" {
+			poolFamily = itemFamily
+		} else if poolFamily != itemFamily {
+			return fmt.Errorf("%s[%d] must not mix http(s) and ws(s) URLs in the same pool", field, index)
 		}
 		if parsed.Host == "" {
 			return fmt.Errorf("%s[%d] must include a host", field, index)

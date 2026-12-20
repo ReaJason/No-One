@@ -2,6 +2,49 @@ import type { I18nKey } from './i18n';
 
 export const OPSEC_WARNING_EVENT = 'noone:opsec-warning';
 export const OPSEC_STATUS_CHANGED_EVENT = 'noone:opsec-status-changed';
+const OPSEC_STATUS_CHANNEL = 'noone:opsec-status';
+
+let opsecStatusChannel: BroadcastChannel | null | undefined;
+
+function getOpsecStatusChannel(): BroadcastChannel | null {
+  if (opsecStatusChannel !== undefined) return opsecStatusChannel;
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    opsecStatusChannel = null;
+    return null;
+  }
+  try {
+    const ch = new BroadcastChannel(OPSEC_STATUS_CHANNEL);
+    ch.addEventListener('message', (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data.enabled === 'boolean') {
+        window.dispatchEvent(
+          new CustomEvent(OPSEC_STATUS_CHANGED_EVENT, { detail: { enabled: ev.data.enabled } })
+        );
+      }
+    });
+    opsecStatusChannel = ch;
+  } catch {
+    opsecStatusChannel = null;
+  }
+  return opsecStatusChannel;
+}
+
+if (typeof window !== 'undefined') {
+  getOpsecStatusChannel();
+}
+
+export function notifyOpsecStatusChanged(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(OPSEC_STATUS_CHANGED_EVENT, { detail: { enabled } }));
+  const ch = getOpsecStatusChannel();
+  if (ch) {
+    try {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      ch.postMessage({ enabled });
+    } catch {
+      // ignore closed channel errors
+    }
+  }
+}
 
 export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'cmd.exec': 'opsec.op_cmd_exec',
@@ -13,7 +56,9 @@ export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'file.setattr': 'opsec.op_file_setattr',
   'file.transfer': 'opsec.op_file_transfer',
   'net.port_scan': 'opsec.op_net_port_scan',
+  'net.procnet': 'opsec.op_net_procnet',
   'net.http_repeater': 'opsec.op_net_http_repeater',
+  'transport.upgrade': 'opsec.op_transport_upgrade',
   'java.container.list': 'opsec.op_java_container_list',
   'java.container.remove': 'opsec.op_java_container_remove',
   'privilege.elevate': 'opsec.op_privilege_elevate',

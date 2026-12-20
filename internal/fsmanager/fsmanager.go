@@ -66,6 +66,7 @@ type TransferOptions struct {
 	PreservePartOnError   bool
 	ExpectedFileSize      int64
 	ExpectedMtime         int64
+	ForceUnary            bool
 	OnCheckpoint          func(TransferCheckpoint)
 }
 
@@ -171,6 +172,7 @@ type ListRequest struct {
 	PageSize     int      `json:"page_size"`
 	Sort         string   `json:"sort"`  // name | mtime | size
 	Order        string   `json:"order"` // asc | desc
+	ForcePlugin  bool     `json:"include_attributes,omitempty"`
 	AllowedRoots []string `json:"-"`
 }
 
@@ -625,7 +627,7 @@ func (c *Client) ListContext(ctx context.Context, req ListRequest) (*ListRespons
 	if req.Path != "" {
 		args["path"] = []byte(req.Path)
 	}
-	if sortBy == "name" && order == "asc" && page == 1 {
+	if !req.ForcePlugin && sortBy == "name" && order == "asc" && page == 1 {
 		if resp, handled, err := c.listViaDeclarativeAPI(ctx, req, page, pageSize); handled {
 			return resp, err
 		}
@@ -939,7 +941,7 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 	if err := ValidateTransferOptions(opts); err != nil {
 		return nil, err
 	}
-	if !createParents && opts.ResumeOffset <= 0 {
+	if !opts.ForceUnary && !createParents && opts.ResumeOffset <= 0 {
 		if resp, handled, err := c.uploadReaderStream(ctx, remotePath, r, totalSize, opts, allowedRoots, onProgress); handled {
 			return resp, err
 		}

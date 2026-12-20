@@ -1640,10 +1640,19 @@ func TestValidateOptionsSharedJSONContract(t *testing.T) {
 }
 
 func TestValidateOptionsSuo5ShellTool(t *testing.T) {
-	for raw, want := range map[string]string{"": "noone", "noone": "noone", "NoOne": "noone", "suo5": "suo5", " SUO5 ": "suo5"} {
-		got, err := NormalizeShellTool(raw)
-		if err != nil || got != want {
-			t.Fatalf("NormalizeShellTool(%q) = %q, %v; want %q", raw, got, err, want)
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"", "noone"},
+		{"noone", "noone"},
+		{"NoOne", "noone"},
+		{"suo5", "suo5"},
+		{" SUO5 ", "suo5"},
+	} {
+		got, err := NormalizeShellTool(tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("NormalizeShellTool(%q) = %q, %v; want %q", tc.raw, got, err, tc.want)
 		}
 	}
 	if _, err := NormalizeShellTool("other"); err == nil {

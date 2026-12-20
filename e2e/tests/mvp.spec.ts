@@ -569,10 +569,13 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
 
   await javaPage.getByTestId('site-nav-container').click();
   await expect(javaPage.getByTestId('java-container-scan-btn')).toBeVisible();
+  await expect(javaPage.getByTestId('java-container-history-select')).toHaveCount(0);
+  await javaPage.getByTestId('java-container-scan-btn').click();
   await expect(javaPage.getByTestId('java-container-history-select')).toBeVisible({
     timeout: 20_000,
   });
   await expect(javaPage.getByTestId('java-container-context-select')).toBeVisible();
+  await expect(javaPage.getByTestId('java-container-context-details')).toBeVisible();
   await expect(javaPage.getByTestId('java-container-filter-valve')).toBeVisible();
   await javaPage.getByTestId('java-container-filter-valve').click();
   await expect(

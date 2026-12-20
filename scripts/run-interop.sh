@@ -73,7 +73,12 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map.bin" \
     internal/assets/dist/plugins/PortScanPlugin.class internal/assets/dist/plugins/ProcNetPlugin.class \
     internal/assets/dist/plugins/HttpRepeaterPlugin.class \
-    internal/assets/dist/plugins/JavaContainerProbePlugin.class
+    internal/assets/dist/plugins/JavaContainerProbePlugin.class \
+    internal/assets/dist/plugins/ArchivePackPlugin.class \
+    internal/assets/dist/plugins/EgressProbePlugin.class \
+    internal/assets/dist/plugins/MemoryDumpPlugin.class \
+    internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
+    internal/assets/dist/plugins/ShiroKeyPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
     internal/assets/dist/plugins "$work_dir/jc-split-j8"
   java_os_suffix="unix"
@@ -86,7 +91,12 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j8.bin" \
     internal/assets/dist/plugins/PortScanPlugin.class "internal/assets/dist/plugins/ProcNetPlugin_j8_${java_os_suffix}.class" \
     internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class \
-    internal/assets/dist/plugins/JavaContainerProbePlugin.class
+    internal/assets/dist/plugins/JavaContainerProbePlugin.class \
+    internal/assets/dist/plugins/ArchivePackPlugin.class \
+    internal/assets/dist/plugins/EgressProbePlugin.class \
+    internal/assets/dist/plugins/MemoryDumpPlugin.class \
+    internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
+    internal/assets/dist/plugins/ShiroKeyPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
@@ -101,7 +111,12 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
       internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j11.bin" \
       internal/assets/dist/plugins/PortScanPlugin.class "internal/assets/dist/plugins/ProcNetPlugin_j11_${java_os_suffix}.class" \
       internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class \
-      internal/assets/dist/plugins/JavaContainerProbePlugin.class
+      internal/assets/dist/plugins/JavaContainerProbePlugin.class \
+      internal/assets/dist/plugins/ArchivePackPlugin.class \
+      internal/assets/dist/plugins/EgressProbePlugin.class \
+      internal/assets/dist/plugins/MemoryDumpPlugin.class \
+      internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
+      internal/assets/dist/plugins/ShiroKeyPlugin.class
     "$modern_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
       internal/assets/dist/plugins "$work_dir/jc-split-modern"
   fi

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"math/big"
+	"net/url"
 	"strings"
 	"sync/atomic"
 )
@@ -54,7 +55,8 @@ type EndpointRouteSelector struct {
 
 // NewEndpointRouteSelector validates and normalizes the configured pools.
 func NewEndpointRouteSelector(baseEndpoint string, operationURLs, uploadURLs []string, strategy string) (*EndpointRouteSelector, error) {
-	operation := cleanRouteURLs(operationURLs)
+	baseFamily := routeSchemeFamily(baseEndpoint)
+	operation := cleanRouteURLs(operationURLs, baseFamily)
 	if len(operation) == 0 {
 		if trimmed := strings.TrimSpace(baseEndpoint); trimmed != "" {
 			operation = []string{trimmed}
@@ -63,7 +65,7 @@ func NewEndpointRouteSelector(baseEndpoint string, operationURLs, uploadURLs []s
 	if len(operation) == 0 {
 		return nil, errors.New("endpoint routes: no operation URL is configured")
 	}
-	upload := cleanRouteURLs(uploadURLs)
+	upload := cleanRouteURLs(uploadURLs, baseFamily)
 	if len(upload) == 0 {
 		upload = append([]string(nil), operation...)
 	}
@@ -76,12 +78,32 @@ func NewEndpointRouteSelector(baseEndpoint string, operationURLs, uploadURLs []s
 	return &EndpointRouteSelector{operation: operation, upload: upload, strategy: strategy}, nil
 }
 
-func cleanRouteURLs(urls []string) []string {
+func routeSchemeFamily(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return "http"
+	case "ws", "wss":
+		return "ws"
+	default:
+		return ""
+	}
+}
+
+func cleanRouteURLs(urls []string, baseFamily string) []string {
 	out := make([]string, 0, len(urls))
 	for _, raw := range urls {
-		if trimmed := strings.TrimSpace(raw); trimmed != "" {
-			out = append(out, trimmed)
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
 		}
+		if baseFamily != "" && routeSchemeFamily(trimmed) != baseFamily {
+			continue
+		}
+		out = append(out, trimmed)
 	}
 	return out
 }

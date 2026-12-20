@@ -241,7 +241,7 @@ async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Hea
   const res = await fetch(url, {
     headers: token ? { 'X-NoOne-Token': token } : undefined,
   });
-  notifyOpsecResponse(res);
+  if (res.ok) notifyOpsecResponse(res);
   if (!res.ok) {
     let data: any = {};
     try {
@@ -293,7 +293,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers,
   });
-  notifyOpsecResponse(res);
+  if (res.ok) notifyOpsecResponse(res);
   const text = await res.text();
   let data: any = {};
   let jsonParseFailed = false;
@@ -637,7 +637,14 @@ export const api = {
 
   fileList: (
     siteId: string,
-    params: { path?: string; page?: number; page_size?: number; sort?: string; order?: string }
+    params: {
+      path?: string;
+      page?: number;
+      page_size?: number;
+      sort?: string;
+      order?: string;
+      include_attributes?: boolean;
+    }
   ) => {
     const q = new URLSearchParams();
     if (params.path) q.set('path', params.path);
@@ -645,6 +652,7 @@ export const api = {
     if (params.page_size) q.set('page_size', String(params.page_size));
     if (params.sort) q.set('sort', params.sort);
     if (params.order) q.set('order', params.order);
+    if (params.include_attributes) q.set('include_attributes', '1');
     return req<FsListResponse>(sitePath(siteId, `/files/list?${q.toString()}`));
   },
   fileRead: (
