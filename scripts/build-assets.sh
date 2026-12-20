@@ -102,6 +102,7 @@ do
 done
 compile_java_single "$javac8" "1.5" "plugins/archive_pack/java/ArchivePackPlugin.java" "$dist_dir/plugins/ArchivePackPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/egress_probe/java/EgressProbePlugin.java" "$dist_dir/plugins/EgressProbePlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/memory_dump/java/MemoryDumpPlugin.java" "$dist_dir/plugins/MemoryDumpPlugin.class"
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
