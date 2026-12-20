@@ -1,0 +1,3649 @@
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.sql.Array;
+import java.sql.Blob;
+import java.sql.Clob;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.Date;
+import java.sql.Driver;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.SQLWarning;
+import java.sql.Savepoint;
+import java.sql.Statement;
+import java.sql.Time;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Hashtable;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.jar.Attributes;
+import java.util.jar.Manifest;
+import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/**
+ * NoOne Database Manager Plugin (db.manager v1.0.0) for Java 5+ (bytecode 49.0).
+ * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO lambdas.
+ */
+public final class DbManagerPlugin {
+
+    private static final int MAX_SESSIONS = 16;
+    private static final long SESSION_IDLE_MS = 600000L;
+    private static final int MAX_CURSORS_PER_SESSION = 4;
+    private static final long CURSOR_IDLE_MS = 180000L;
+    private static final int DEF_MAX_ROWS = 200;
+    private static final int MAX_MAX_ROWS = 1000;
+    private static final int DEF_BYTE_BUDGET = 524288;
+    private static final int MAX_BYTE_BUDGET = 524288;
+    private static final int MIN_BYTE_BUDGET = 512;
+    private static final int DEF_PREVIEW_BYTES = 16384;
+    private static final int MAX_PREVIEW_BYTES = 65536;
+    private static final int MAX_TIMEOUT_MS = 30000;
+    private static final int TAIL_RESERVE_BYTES = 384;
+    private static final int JDBC_TYPE_ROWID = -8;
+    private static final int JDBC_TYPE_NVARCHAR = -9;
+    private static final int JDBC_TYPE_NCHAR = -15;
+    private static final int JDBC_TYPE_LONGNVARCHAR = -16;
+    private static final int JDBC_TYPE_SQLXML = 2009;
+    private static final int JDBC_TYPE_NCLOB = 2011;
+    private static final int JDBC_TYPE_TIME_TZ = 2013;
+    private static final int JDBC_TYPE_TIMESTAMP_TZ = 2014;
+
+    private static final int SESS_ID = 0;
+    private static final int SESS_CONN = 1;
+    private static final int SESS_SERVER = 2;
+    private static final int SESS_CAPS = 3;
+    private static final int SESS_IN_TX = 4;
+    private static final int SESS_RO = 5;
+    private static final int SESS_LAST_USED = 6;
+    private static final int SESS_ACTIVE_STMT = 7;
+    private static final int SESS_BUSY = 8;
+    private static final int SESS_CANCELLED = 9;
+    private static final int SESS_CURSORS = 10;
+    private static final int SESS_LOCK = 11;
+    private static final int SESS_ENGINE = 12;
+    private static final int SESS_DRIVER = 13;
+    private static final int SESS_LOADER = 14;
+    private static final int SESS_SIZE = 15;
+
+    private static final int CUR_ID = 0;
+    private static final int CUR_STMT = 1;
+    private static final int CUR_RS = 2;
+    private static final int CUR_COLS = 3;
+    private static final int CUR_LOOKAHEAD = 4;
+    private static final int CUR_EOF = 5;
+    private static final int CUR_LAST_USED = 6;
+    private static final int CUR_SIZE = 7;
+
+    private static final int COL_NAME = 0;
+    private static final int COL_LABEL = 1;
+    private static final int COL_KIND = 2;
+    private static final int COL_NATIVE = 3;
+    private static final int COL_JDBC_TYPE = 4;
+    private static final int COL_PRECISION = 5;
+    private static final int COL_SCALE = 6;
+    private static final int COL_NULLABLE = 7;
+    private static final int COL_SCHEMA = 8;
+    private static final int COL_TABLE = 9;
+    private static final int COL_SIZE = 10;
+
+    private static final Object STATE_LOCK = new Object();
+    private static final Map SESSIONS = new LinkedHashMap();
+    private static final Map LOADER_CACHE = new HashMap();
+    private static final Map DRIVER_CACHE = new HashMap();
+    private static long sessionSeq = 0L;
+    private static long cursorSeq = 0L;
+
+    private static final char[] B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+    private static final int[] B64_DEC = new int[128];
+
+    static {
+        for (int i = 0; i < B64_DEC.length; i++) {
+            B64_DEC[i] = -1;
+        }
+        for (int i = 0; i < B64_CHARS.length; i++) {
+            B64_DEC[B64_CHARS[i]] = i;
+        }
+    }
+
+    public boolean equals(Object obj) {
+        if (obj == this) {
+            return true;
+        }
+        if (!(obj instanceof Object[])) {
+            return false;
+        }
+        Object[] ctx = (Object[]) obj;
+        if (ctx.length < 1 || !(ctx[0] instanceof String)) {
+            return false;
+        }
+        String action = (String) ctx[0];
+        if ("close".equals(action)) {
+            closeAllResources();
+            return true;
+        }
+        if (!"exec".equals(action) || ctx.length < 3) {
+            return false;
+        }
+        if (ctx[1] instanceof Map && ctx[2] instanceof Map) {
+            Map args = (Map) ctx[1];
+            Map out = (Map) ctx[2];
+            boolean nativeTypes = !(out instanceof Hashtable);
+            try {
+                dispatch(args, out, nativeTypes);
+            } catch (Throwable t) {
+                emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void dispatch(Map args, Map out, boolean nativeTypes) {
+        String action = argStr(args, "a", "").trim().toLowerCase(Locale.ENGLISH);
+        if (action.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "action (a) is required", null, null);
+            return;
+        }
+        if ("hello".equals(action)) {
+            handleHello(out, nativeTypes);
+        } else if ("drivers".equals(action)) {
+            handleDrivers(args, out, nativeTypes);
+        } else if ("test".equals(action)) {
+            handleTest(args, out, nativeTypes);
+        } else if ("open".equals(action)) {
+            handleOpen(args, out, nativeTypes);
+        } else if ("ping".equals(action)) {
+            handlePing(args, out, nativeTypes);
+        } else if ("close".equals(action)) {
+            handleCloseSession(args, out, nativeTypes);
+        } else if ("query".equals(action)) {
+            handleQuery(args, out, nativeTypes);
+        } else if ("exec".equals(action)) {
+            handleExec(args, out, nativeTypes);
+        } else if ("tx".equals(action)) {
+            handleTx(args, out, nativeTypes);
+        } else if ("fetch".equals(action)) {
+            handleFetch(args, out, nativeTypes);
+        } else if ("close_cursor".equals(action)) {
+            handleCloseCursor(args, out, nativeTypes);
+        } else if ("cancel".equals(action)) {
+            handleCancel(args, out, nativeTypes);
+        } else if ("meta_fallback".equals(action)) {
+            handleMetaFallback(args, out, nativeTypes);
+        } else {
+            emitError(out, nativeTypes, "invalid_argument", "unsupported action: " + action, null, null);
+        }
+    }
+
+    private void handleHello(Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"kind\":\"hello\",\"runtime\":");
+        appendRuntimeJson(sb);
+        sb.append(",\"session\":{\"mode\":\"stateful\",\"transaction\":\"none\",\"read_only\":false}");
+        sb.append(",\"capabilities\":");
+        appendCapabilitiesJson(sb, defaultCapabilities(true));
+        sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+        emitSuccess(out, nativeTypes, "", sb.toString());
+    }
+
+    private void handleDrivers(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        Map connSpec = argMap(args, "c");
+        List rawLibs = argStringList(args, "libs");
+        if (rawLibs.isEmpty() && connSpec != null) {
+            rawLibs = argStringList(connSpec, "libs");
+        }
+        String engine = connSpec != null ? argStr(connSpec, "engine", "").trim().toLowerCase(Locale.ENGLISH) : "";
+        String explicitDriver = connSpec != null ? argStr(connSpec, "driver", "").trim() : "";
+        if (explicitDriver.length() == 0 && connSpec != null) {
+            explicitDriver = argStr(connSpec, "backend", "").trim();
+        }
+
+        int jvmMajor = getJvmClassMajor();
+        List jarFiles = collectJarFiles(rawLibs);
+        List jarReports = new ArrayList();
+        Map serviceDrivers = new LinkedHashMap();
+        List scanTargets = new ArrayList();
+        if (explicitDriver.length() > 0) {
+            scanTargets.add(explicitDriver);
+        }
+        String[] engineCands = engineDriverCandidates(engine);
+        for (int i = 0; i < engineCands.length; i++) {
+            if (!scanTargets.contains(engineCands[i])) {
+                scanTargets.add(engineCands[i]);
+            }
+        }
+
+        for (int i = 0; i < rawLibs.size(); i++) {
+            String p = (String) rawLibs.get(i);
+            File f = new File(p);
+            if (!f.exists()) {
+                Map missing = new LinkedHashMap();
+                missing.put("path", p);
+                missing.put("size", new Long(0L));
+                missing.put("manifest_version", "");
+                missing.put("services", new ArrayList());
+                missing.put("class_majors", new LinkedHashMap());
+                missing.put("compatible", Boolean.FALSE);
+                List errs = new ArrayList();
+                errs.add("path does not exist: " + p);
+                missing.put("errors", errs);
+                jarReports.add(missing);
+            }
+        }
+
+        for (int i = 0; i < jarFiles.size(); i++) {
+            File jf = (File) jarFiles.get(i);
+            Map rep = inspectJar(jf, scanTargets, jvmMajor);
+            jarReports.add(rep);
+            List svcs = (List) rep.get("services");
+            Map majors = (Map) rep.get("class_majors");
+            if (svcs != null) {
+                for (int j = 0; j < svcs.size(); j++) {
+                    String drv = (String) svcs.get(j);
+                    Integer maj = majors != null ? (Integer) majors.get(drv) : null;
+                    boolean compat = maj == null || maj.intValue() <= jvmMajor;
+                    serviceDrivers.put(drv, Boolean.valueOf(compat));
+                }
+            }
+        }
+
+        ClassLoader libsLoader = null;
+        if (!jarFiles.isEmpty()) {
+            try {
+                libsLoader = getOrCreateClassLoader(jarFiles);
+            } catch (Throwable ignored) {
+                libsLoader = null;
+            }
+        }
+
+        List candidateNames = new ArrayList();
+        if (explicitDriver.length() > 0) {
+            addUnique(candidateNames, explicitDriver);
+        }
+        for (Iterator it = serviceDrivers.keySet().iterator(); it.hasNext();) {
+            addUnique(candidateNames, (String) it.next());
+        }
+        for (int i = 0; i < engineCands.length; i++) {
+            addUnique(candidateNames, engineCands[i]);
+        }
+        if (engine.length() == 0) {
+            String[] allKnown = allKnownDrivers();
+            for (int i = 0; i < allKnown.length; i++) {
+                addUnique(candidateNames, allKnown[i]);
+            }
+        }
+
+        StringBuilder sb = new StringBuilder(1024);
+        sb.append("{\"kind\":\"drivers\",\"runtime\":");
+        appendRuntimeJson(sb);
+        sb.append(",\"jars\":[");
+        for (int i = 0; i < jarReports.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            Map rep = (Map) jarReports.get(i);
+            sb.append("{\"path\":");
+            appendJsonStr(sb, String.valueOf(rep.get("path")));
+            sb.append(",\"size\":").append(rep.get("size"));
+            sb.append(",\"manifest_version\":");
+            appendJsonStr(sb, String.valueOf(rep.get("manifest_version")));
+            sb.append(",\"services\":");
+            appendJsonStringList(sb, (List) rep.get("services"));
+            sb.append(",\"class_majors\":{");
+            Map cm = (Map) rep.get("class_majors");
+            int cIdx = 0;
+            if (cm != null) {
+                for (Iterator it = cm.entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    if (cIdx++ > 0) {
+                        sb.append(',');
+                    }
+                    appendJsonStr(sb, String.valueOf(e.getKey()));
+                    sb.append(':').append(e.getValue());
+                }
+            }
+            sb.append("},\"compatible\":").append(Boolean.TRUE.equals(rep.get("compatible")) ? "true" : "false");
+            sb.append(",\"errors\":");
+            appendJsonStringList(sb, (List) rep.get("errors"));
+            sb.append('}');
+        }
+        sb.append("],\"candidates\":[");
+        for (int i = 0; i < candidateNames.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            String drv = (String) candidateNames.get(i);
+            int jarMaj = findDriverMajorInReports(jarReports, drv);
+            boolean compat = jarMaj <= 0 || jarMaj <= jvmMajor;
+            boolean loaded = false;
+            String source = "none";
+            if (compat) {
+                if (libsLoader != null && canLoadClass(drv, libsLoader)) {
+                    loaded = true;
+                    source = "libs";
+                } else if (canLoadClass(drv, Thread.currentThread().getContextClassLoader())) {
+                    loaded = true;
+                    source = "tccl";
+                } else if (canLoadClass(drv, DbManagerPlugin.class.getClassLoader())) {
+                    loaded = true;
+                    source = "plugin";
+                } else if (canLoadClass(drv, ClassLoader.getSystemClassLoader())) {
+                    loaded = true;
+                    source = "system";
+                }
+            } else {
+                source = "libs";
+            }
+            sb.append("{\"driver\":");
+            appendJsonStr(sb, drv);
+            sb.append(",\"loaded\":").append(loaded ? "true" : "false");
+            sb.append(",\"source\":");
+            appendJsonStr(sb, source);
+            sb.append(",\"compatible\":").append(compat ? "true" : "false");
+            sb.append('}');
+        }
+        sb.append("],\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+        emitSuccess(out, nativeTypes, "", sb.toString());
+    }
+
+    private void handleTest(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        Map c = argMap(args, "c");
+        if (c == null) {
+            emitError(out, nativeTypes, "invalid_argument", "connection spec (c) is required", null, null);
+            return;
+        }
+        boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
+        Object[] opened = null;
+        try {
+            opened = openConnection(c, reqRo, out, nativeTypes);
+            if (opened == null) {
+                return;
+            }
+            Connection conn = (Connection) opened[0];
+            Map server = (Map) opened[1];
+            Map caps = (Map) opened[2];
+            List warnings = (List) opened[3];
+            boolean roActual = ((Boolean) opened[4]).booleanValue();
+
+            StringBuilder sb = new StringBuilder(512);
+            sb.append("{\"kind\":\"ok\",\"server\":");
+            appendStringMapJson(sb, server);
+            sb.append(",\"session\":{\"mode\":\"stateful\",\"transaction\":\"none\",\"read_only\":")
+                .append(roActual ? "true" : "false").append('}');
+            sb.append(",\"capabilities\":");
+            appendCapabilitiesJson(sb, caps);
+            if (warnings != null && !warnings.isEmpty()) {
+                sb.append(",\"warnings\":");
+                appendJsonStringList(sb, warnings);
+            }
+            sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+            emitSuccess(out, nativeTypes, "", sb.toString());
+        } finally {
+            if (opened != null && opened[0] instanceof Connection) {
+                quietCloseConn((Connection) opened[0]);
+            }
+        }
+    }
+
+    private void handleOpen(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        Map c = argMap(args, "c");
+        if (c == null) {
+            emitError(out, nativeTypes, "invalid_argument", "connection spec (c) is required", null, null);
+            return;
+        }
+        boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
+        Object[] opened = openConnection(c, reqRo, out, nativeTypes);
+        if (opened == null) {
+            return;
+        }
+        Connection conn = (Connection) opened[0];
+        Map server = (Map) opened[1];
+        Map caps = (Map) opened[2];
+        List warnings = (List) opened[3];
+        boolean roActual = ((Boolean) opened[4]).booleanValue();
+        String driverClass = (String) opened[5];
+        ClassLoader usedLoader = (ClassLoader) opened[6];
+        String engine = argStr(c, "engine", "").trim().toLowerCase(Locale.ENGLISH);
+
+        String sid;
+        Object[] sess = new Object[SESS_SIZE];
+        synchronized (STATE_LOCK) {
+            evictIdleSessionsLocked();
+            if (SESSIONS.size() >= MAX_SESSIONS) {
+                Object[] evicted = evictOneSessionLocked();
+                if (evicted != null) {
+                    closeSessionResources(evicted);
+                } else {
+                    quietCloseConn(conn);
+                    emitError(out, nativeTypes, "exec_failed", "maximum active database sessions reached (" + MAX_SESSIONS + ")", null, null);
+                    return;
+                }
+            }
+            sessionSeq++;
+            sid = "s" + sessionSeq + "_" + Long.toHexString(System.currentTimeMillis());
+            sess[SESS_ID] = sid;
+            sess[SESS_CONN] = conn;
+            sess[SESS_SERVER] = server;
+            sess[SESS_CAPS] = caps;
+            sess[SESS_IN_TX] = Boolean.FALSE;
+            sess[SESS_RO] = Boolean.valueOf(roActual);
+            sess[SESS_LAST_USED] = new Long(System.currentTimeMillis());
+            sess[SESS_ACTIVE_STMT] = null;
+            sess[SESS_BUSY] = Boolean.FALSE;
+            sess[SESS_CANCELLED] = Boolean.FALSE;
+            sess[SESS_CURSORS] = new LinkedHashMap();
+            sess[SESS_LOCK] = new Object();
+            sess[SESS_ENGINE] = engine;
+            sess[SESS_DRIVER] = driverClass;
+            sess[SESS_LOADER] = usedLoader;
+            SESSIONS.put(sid, sess);
+        }
+
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"kind\":\"ok\",\"server\":");
+        appendStringMapJson(sb, server);
+        sb.append(",\"session\":{\"mode\":\"stateful\",\"transaction\":\"none\",\"read_only\":")
+            .append(roActual ? "true" : "false").append('}');
+        sb.append(",\"capabilities\":");
+        appendCapabilitiesJson(sb, caps);
+        if (warnings != null && !warnings.isEmpty()) {
+            sb.append(",\"warnings\":");
+            appendJsonStringList(sb, warnings);
+        }
+        sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+        emitSuccess(out, nativeTypes, sid, sb.toString());
+    }
+
+    private void handlePing(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sid = argStr(args, "sid", "").trim();
+        Object[] sess = lookupSession(sid);
+        if (sess == null) {
+            emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+            return;
+        }
+        int timeoutMs = clamp(argInt(args, "to", 5000), 1000, MAX_TIMEOUT_MS);
+        int timeoutSec = (timeoutMs + 999) / 1000;
+        if (!acquireSessionBusy(sess)) {
+            emitError(out, nativeTypes, "transaction_state_error", "another statement is currently executing on this session", null, null);
+            return;
+        }
+        try {
+            Connection conn = (Connection) sess[SESS_CONN];
+            boolean alive = checkConnectionAlive(conn, timeoutSec);
+            if (!alive) {
+                removeAndCloseSession(sid);
+                emitError(out, nativeTypes, "connection_lost", "database connection is closed or unreachable", null, null);
+                return;
+            }
+            touchSession(sess);
+            StringBuilder sb = new StringBuilder(256);
+            sb.append("{\"kind\":\"ok\",\"server\":");
+            appendStringMapJson(sb, (Map) sess[SESS_SERVER]);
+            sb.append(",\"session\":");
+            appendSessionJson(sb, sess);
+            sb.append(",\"capabilities\":");
+            appendCapabilitiesJson(sb, (Map) sess[SESS_CAPS]);
+            sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+            emitSuccess(out, nativeTypes, sid, sb.toString());
+        } catch (Throwable t) {
+            emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        } finally {
+            releaseSessionBusy(sess);
+        }
+    }
+
+    private void handleCloseSession(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sid = argStr(args, "sid", "").trim();
+        if (sid.length() > 0) {
+            removeAndCloseSession(sid);
+        }
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"kind\":\"ok\",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+        emitSuccess(out, nativeTypes, "", sb.toString());
+    }
+
+    private void handleTx(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sid = argStr(args, "sid", "").trim();
+        String op = argStr(args, "op", "").trim().toLowerCase(Locale.ENGLISH);
+        if (sid.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "sid is required for tx action", null, null);
+            return;
+        }
+        Object[] sess = lookupSession(sid);
+        if (sess == null) {
+            emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+            return;
+        }
+        if (!acquireSessionBusy(sess)) {
+            emitError(out, nativeTypes, "transaction_state_error", "another statement is currently executing on this session", null, null);
+            return;
+        }
+        try {
+            Connection conn = (Connection) sess[SESS_CONN];
+            boolean inTx = Boolean.TRUE.equals(sess[SESS_IN_TX]);
+            if ("begin".equals(op)) {
+                if (inTx) {
+                    emitError(out, nativeTypes, "transaction_state_error", "transaction is already active", null, null);
+                    return;
+                }
+                conn.setAutoCommit(false);
+                sess[SESS_IN_TX] = Boolean.TRUE;
+            } else if ("commit".equals(op)) {
+                if (!inTx) {
+                    emitError(out, nativeTypes, "transaction_state_error", "no active transaction to commit", null, null);
+                    return;
+                }
+                closeAllSessionCursors(sess);
+                try {
+                    conn.commit();
+                } finally {
+                    sess[SESS_IN_TX] = Boolean.FALSE;
+                    try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                }
+            } else if ("rollback".equals(op)) {
+                if (!inTx) {
+                    emitError(out, nativeTypes, "transaction_state_error", "no active transaction to rollback", null, null);
+                    return;
+                }
+                closeAllSessionCursors(sess);
+                try {
+                    conn.rollback();
+                } finally {
+                    sess[SESS_IN_TX] = Boolean.FALSE;
+                    try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                }
+            } else {
+                emitError(out, nativeTypes, "invalid_argument", "unsupported tx op: " + op, null, null);
+                return;
+            }
+            touchSession(sess);
+            StringBuilder sb = new StringBuilder(256);
+            sb.append("{\"kind\":\"ok\",\"session\":");
+            appendSessionJson(sb, sess);
+            sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+            emitSuccess(out, nativeTypes, sid, sb.toString());
+        } catch (Throwable t) {
+            emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        } finally {
+            releaseSessionBusy(sess);
+        }
+    }
+
+    private void handleCancel(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sid = argStr(args, "sid", "").trim();
+        if (sid.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "sid is required for cancel action", null, null);
+            return;
+        }
+        Object[] sess = lookupSession(sid);
+        if (sess == null) {
+            emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+            return;
+        }
+        Statement active;
+        synchronized (sess[SESS_LOCK]) {
+            active = (Statement) sess[SESS_ACTIVE_STMT];
+            if (active != null) {
+                sess[SESS_CANCELLED] = Boolean.TRUE;
+            }
+        }
+        if (active != null) {
+            try {
+                active.cancel();
+            } catch (Throwable t) {
+                String cname = t.getClass().getName();
+                if (cname.indexOf("NotSupported") >= 0 || cname.indexOf("UnsupportedOperation") >= 0) {
+                    emitError(out, nativeTypes, "capability_unsupported", formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+                    return;
+                }
+                emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+                return;
+            }
+        }
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"kind\":\"ok\",\"session\":");
+        appendSessionJson(sb, sess);
+        sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+        emitSuccess(out, nativeTypes, sid, sb.toString());
+    }
+
+    private void handleQuery(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sql = argStr(args, "q", "");
+        if (sql.trim().length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "query SQL (q) is required", null, null);
+            return;
+        }
+        List params = argList(args, "p");
+        int maxRows = clamp(argInt(args, "mx", DEF_MAX_ROWS), 0, MAX_MAX_ROWS);
+        int byteBudget = clamp(argInt(args, "bb", DEF_BYTE_BUDGET), MIN_BYTE_BUDGET, MAX_BYTE_BUDGET);
+        int previewBytes = clamp(argInt(args, "pb", DEF_PREVIEW_BYTES), 64, MAX_PREVIEW_BYTES);
+        int timeoutMs = clamp(argInt(args, "to", 0), 0, MAX_TIMEOUT_MS);
+
+        String sid = argStr(args, "sid", "").trim();
+        Object[] sess = null;
+        Connection conn = null;
+        boolean ephemeral = false;
+        Map server = null;
+        Map caps = null;
+
+        if (sid.length() > 0) {
+            sess = lookupSession(sid);
+            if (sess == null) {
+                emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+                return;
+            }
+            if (!acquireSessionBusy(sess)) {
+                emitError(out, nativeTypes, "transaction_state_error", "another statement is currently executing on this session", null, null);
+                return;
+            }
+            conn = (Connection) sess[SESS_CONN];
+            server = (Map) sess[SESS_SERVER];
+            caps = (Map) sess[SESS_CAPS];
+        } else {
+            Map c = argMap(args, "c");
+            if (c == null) {
+                emitError(out, nativeTypes, "invalid_argument", "sid or connection spec (c) is required", null, null);
+                return;
+            }
+            boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
+            Object[] opened = openConnection(c, reqRo, out, nativeTypes);
+            if (opened == null) {
+                return;
+            }
+            conn = (Connection) opened[0];
+            server = (Map) opened[1];
+            caps = (Map) opened[2];
+            ephemeral = true;
+            if (timeoutMs <= 0) {
+                timeoutMs = clamp(argInt(c, "query_timeout_ms", 0), 0, MAX_TIMEOUT_MS);
+            }
+        }
+
+        Statement stmt = null;
+        ResultSet rs = null;
+        boolean keepCursor = false;
+        try {
+            if (params != null && !params.isEmpty()) {
+                PreparedStatement ps = conn.prepareStatement(sql);
+                bindParams(ps, params);
+                stmt = ps;
+            } else {
+                stmt = conn.createStatement();
+            }
+            configureStatement(stmt, timeoutMs, maxRows, sess != null);
+            if (sess != null) {
+                setSessionActiveStmt(sess, stmt);
+            }
+
+            boolean isResultSet = (stmt instanceof PreparedStatement)
+                ? ((PreparedStatement) stmt).execute()
+                : stmt.execute(sql);
+            List warnings = collectWarnings(stmt);
+
+            if (isResultSet) {
+                rs = stmt.getResultSet();
+                List cols = readColumnMeta(rs.getMetaData());
+                Object[] page = readResultSetPage(rs, cols, null, false, maxRows, byteBudget, previewBytes);
+                List rows = (List) page[0];
+                Object[] lookahead = (Object[]) page[1];
+                boolean eof = ((Boolean) page[2]).booleanValue();
+                boolean hasMore = ((Boolean) page[3]).booleanValue();
+                boolean truncated = ((Boolean) page[4]).booleanValue();
+                boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+
+                String cursorId = "";
+                if (hasMore && sess != null) {
+                    cursorId = registerCursor(sess, stmt, rs, cols, lookahead, eof);
+                    keepCursor = true;
+                }
+
+                String json = buildRowsJson("rows", server, sess, caps, cols, rows, hasMore, cursorId,
+                    truncated, budgetExhausted, warnings, System.currentTimeMillis() - t0);
+                if (sess != null) {
+                    touchSession(sess);
+                }
+                emitSuccess(out, nativeTypes, sid, json);
+            } else {
+                long aff = stmt.getUpdateCount();
+                if (aff < 0L) {
+                    aff = 0L;
+                }
+                StringBuilder sb = new StringBuilder(256);
+                sb.append("{\"kind\":\"update\",\"affected_rows\":").append(aff);
+                if (sess != null) {
+                    sb.append(",\"session\":");
+                    appendSessionJson(sb, sess);
+                }
+                if (!warnings.isEmpty()) {
+                    sb.append(",\"warnings\":");
+                    appendJsonStringList(sb, warnings);
+                }
+                sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+                if (sess != null) {
+                    touchSession(sess);
+                }
+                emitSuccess(out, nativeTypes, sid, sb.toString());
+            }
+        } catch (Throwable t) {
+            boolean wasCancelled = sess != null && isSessionCancelled(sess);
+            String code = wasCancelled ? "cancelled" : mapThrowableCode(t, false);
+            emitError(out, nativeTypes, code, formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        } finally {
+            if (sess != null) {
+                clearSessionActiveStmt(sess);
+                releaseSessionBusy(sess);
+            }
+            if (!keepCursor) {
+                quietCloseRs(rs);
+                quietCloseStmt(stmt);
+            }
+            if (ephemeral) {
+                quietCloseConn(conn);
+            }
+        }
+    }
+
+    private void handleExec(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        List batchStmts = argStringList(args, "st");
+        String singleSql = argStr(args, "q", "");
+        if (batchStmts.isEmpty() && singleSql.trim().length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "q or st is required for exec action", null, null);
+            return;
+        }
+        List params = argList(args, "p");
+        boolean atomic = argBool(args, "atomic", false);
+        boolean hasMinAff = args.get("min_aff") != null;
+        boolean hasMaxAff = args.get("max_aff") != null;
+        long minAff = hasMinAff ? argLong(args, "min_aff", 0L) : 0L;
+        long maxAff = hasMaxAff ? argLong(args, "max_aff", Long.MAX_VALUE) : Long.MAX_VALUE;
+        int maxRows = clamp(argInt(args, "mx", DEF_MAX_ROWS), 0, MAX_MAX_ROWS);
+        int byteBudget = clamp(argInt(args, "bb", DEF_BYTE_BUDGET), MIN_BYTE_BUDGET, MAX_BYTE_BUDGET);
+        int previewBytes = clamp(argInt(args, "pb", DEF_PREVIEW_BYTES), 64, MAX_PREVIEW_BYTES);
+        int timeoutMs = clamp(argInt(args, "to", 0), 0, MAX_TIMEOUT_MS);
+
+        String sid = argStr(args, "sid", "").trim();
+        Object[] sess = null;
+        Connection conn = null;
+        boolean ephemeral = false;
+        Map server = null;
+        Map caps = null;
+
+        if (sid.length() > 0) {
+            sess = lookupSession(sid);
+            if (sess == null) {
+                emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+                return;
+            }
+            if (!acquireSessionBusy(sess)) {
+                emitError(out, nativeTypes, "transaction_state_error", "another statement is currently executing on this session", null, null);
+                return;
+            }
+            conn = (Connection) sess[SESS_CONN];
+            server = (Map) sess[SESS_SERVER];
+            caps = (Map) sess[SESS_CAPS];
+        } else {
+            Map c = argMap(args, "c");
+            if (c == null) {
+                emitError(out, nativeTypes, "invalid_argument", "sid or connection spec (c) is required", null, null);
+                return;
+            }
+            boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
+            Object[] opened = openConnection(c, reqRo, out, nativeTypes);
+            if (opened == null) {
+                return;
+            }
+            conn = (Connection) opened[0];
+            server = (Map) opened[1];
+            caps = (Map) opened[2];
+            ephemeral = true;
+            if (timeoutMs <= 0) {
+                timeoutMs = clamp(argInt(c, "query_timeout_ms", 0), 0, MAX_TIMEOUT_MS);
+            }
+        }
+
+        try {
+            if (!batchStmts.isEmpty()) {
+                executeBatch(conn, sess, sid, batchStmts, atomic, maxRows, byteBudget, previewBytes, timeoutMs, t0, out, nativeTypes);
+            } else {
+                executeSingleExec(conn, sess, sid, server, caps, singleSql, params, hasMinAff, minAff, hasMaxAff, maxAff,
+                    maxRows, byteBudget, previewBytes, timeoutMs, t0, out, nativeTypes);
+            }
+        } finally {
+            if (sess != null) {
+                clearSessionActiveStmt(sess);
+                releaseSessionBusy(sess);
+            }
+            if (ephemeral) {
+                quietCloseConn(conn);
+            }
+        }
+    }
+
+    private void executeSingleExec(
+        Connection conn, Object[] sess, String sid, Map server, Map caps,
+        String sql, List params, boolean hasMinAff, long minAff, boolean hasMaxAff, long maxAff,
+        int maxRows, int byteBudget, int previewBytes, int timeoutMs, long t0,
+        Map out, boolean nativeTypes
+    ) {
+        boolean needGuard = hasMinAff || hasMaxAff;
+        boolean inExplicitTx = sess != null && Boolean.TRUE.equals(sess[SESS_IN_TX]);
+        boolean startedTempTx = false;
+        Savepoint sp = null;
+        Statement stmt = null;
+        ResultSet rs = null;
+
+        try {
+            if (needGuard) {
+                if (!inExplicitTx) {
+                    conn.setAutoCommit(false);
+                    startedTempTx = true;
+                } else {
+                    try {
+                        sp = conn.setSavepoint();
+                    } catch (Throwable ignored) {
+                        sp = null;
+                    }
+                }
+            }
+
+            if (params != null && !params.isEmpty()) {
+                PreparedStatement ps = conn.prepareStatement(sql);
+                bindParams(ps, params);
+                stmt = ps;
+            } else {
+                stmt = conn.createStatement();
+            }
+            configureStatement(stmt, timeoutMs, maxRows, false);
+            if (sess != null) {
+                setSessionActiveStmt(sess, stmt);
+            }
+
+            boolean isResultSet = (stmt instanceof PreparedStatement)
+                ? ((PreparedStatement) stmt).execute()
+                : stmt.execute(sql);
+            List warnings = collectWarnings(stmt);
+
+            if (isResultSet) {
+                rs = stmt.getResultSet();
+                List cols = readColumnMeta(rs.getMetaData());
+                Object[] page = readResultSetPage(rs, cols, null, false, maxRows, byteBudget, previewBytes);
+                List rows = (List) page[0];
+                boolean hasMore = ((Boolean) page[3]).booleanValue();
+                boolean truncated = ((Boolean) page[4]).booleanValue();
+                boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+
+                long affCheck = rows.size();
+                if (needGuard && ((hasMinAff && affCheck < minAff) || (hasMaxAff && affCheck > maxAff))) {
+                    rollbackGuard(conn, startedTempTx, sp);
+                    startedTempTx = false;
+                    emitError(out, nativeTypes, "constraint_violation",
+                        "affected rows " + affCheck + " outside expected bounds [" + (hasMinAff ? String.valueOf(minAff) : "*") + ", " + (hasMaxAff ? String.valueOf(maxAff) : "*") + "]",
+                        null, null);
+                    return;
+                }
+                commitGuard(conn, startedTempTx, sp);
+                startedTempTx = false;
+
+                String json = buildRowsJson("rows", server, sess, caps, cols, rows, hasMore, "",
+                    truncated, budgetExhausted, warnings, System.currentTimeMillis() - t0);
+                if (sess != null) {
+                    touchSession(sess);
+                }
+                emitSuccess(out, nativeTypes, sid, json);
+            } else {
+                long aff = stmt.getUpdateCount();
+                if (aff < 0L) {
+                    aff = 0L;
+                }
+                if (needGuard && ((hasMinAff && aff < minAff) || (hasMaxAff && aff > maxAff))) {
+                    rollbackGuard(conn, startedTempTx, sp);
+                    startedTempTx = false;
+                    emitError(out, nativeTypes, "constraint_violation",
+                        "affected rows " + aff + " outside expected bounds [" + (hasMinAff ? String.valueOf(minAff) : "*") + ", " + (hasMaxAff ? String.valueOf(maxAff) : "*") + "]",
+                        null, null);
+                    return;
+                }
+                commitGuard(conn, startedTempTx, sp);
+                startedTempTx = false;
+
+                StringBuilder sb = new StringBuilder(256);
+                sb.append("{\"kind\":\"update\",\"affected_rows\":").append(aff);
+                if (sess != null) {
+                    sb.append(",\"session\":");
+                    appendSessionJson(sb, sess);
+                }
+                if (!warnings.isEmpty()) {
+                    sb.append(",\"warnings\":");
+                    appendJsonStringList(sb, warnings);
+                }
+                sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+                if (sess != null) {
+                    touchSession(sess);
+                }
+                emitSuccess(out, nativeTypes, sid, sb.toString());
+            }
+        } catch (Throwable t) {
+            if (startedTempTx || sp != null) {
+                rollbackGuard(conn, startedTempTx, sp);
+            }
+            boolean wasCancelled = sess != null && isSessionCancelled(sess);
+            String code = wasCancelled ? "cancelled" : mapThrowableCode(t, false);
+            emitError(out, nativeTypes, code, formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        } finally {
+            quietCloseRs(rs);
+            quietCloseStmt(stmt);
+        }
+    }
+
+    private void executeBatch(
+        Connection conn, Object[] sess, String sid, List stmts, boolean atomic,
+        int maxRows, int byteBudget, int previewBytes, int timeoutMs, long t0,
+        Map out, boolean nativeTypes
+    ) {
+        boolean inExplicitTx = sess != null && Boolean.TRUE.equals(sess[SESS_IN_TX]);
+        boolean startedTempTx = false;
+        StringBuilder resultsJson = new StringBuilder(512);
+        resultsJson.append('[');
+        long totalAffected = 0L;
+        int usedBytes = 128;
+
+        try {
+            if (atomic && !inExplicitTx) {
+                conn.setAutoCommit(false);
+                startedTempTx = true;
+            }
+            for (int i = 0; i < stmts.size(); i++) {
+                String sql = (String) stmts.get(i);
+                long stStart = System.currentTimeMillis();
+                Statement stmt = null;
+                ResultSet rs = null;
+                try {
+                    stmt = conn.createStatement();
+                    configureStatement(stmt, timeoutMs, maxRows, false);
+                    if (sess != null) {
+                        setSessionActiveStmt(sess, stmt);
+                    }
+                    boolean isRs = stmt.execute(sql);
+                    List warnings = collectWarnings(stmt);
+                    StringBuilder item = new StringBuilder(128);
+                    if (i > 0) {
+                        item.append(',');
+                    }
+                    if (isRs) {
+                        rs = stmt.getResultSet();
+                        List cols = readColumnMeta(rs.getMetaData());
+                        int remBudget = byteBudget - usedBytes - TAIL_RESERVE_BYTES;
+                        if (remBudget < MIN_BYTE_BUDGET) {
+                            remBudget = MIN_BYTE_BUDGET;
+                        }
+                        Object[] page = readResultSetPage(rs, cols, null, false, maxRows, remBudget, previewBytes);
+                        List rows = (List) page[0];
+                        boolean hasMore = ((Boolean) page[3]).booleanValue();
+                        boolean truncated = ((Boolean) page[4]).booleanValue();
+                        boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+                        item.append("{\"index\":").append(i).append(",\"ok\":true,\"kind\":\"rows\",\"columns\":");
+                        appendColumnsJson(item, cols);
+                        item.append(",\"rows\":");
+                        appendRowsArrayJson(item, rows);
+                        item.append(",\"row_count\":").append(rows.size());
+                        item.append(",\"has_more\":").append(hasMore ? "true" : "false");
+                        item.append(",\"truncated\":").append(truncated ? "true" : "false");
+                        item.append(",\"budget_exhausted\":").append(budgetExhausted ? "true" : "false");
+                        if (!warnings.isEmpty()) {
+                            item.append(",\"warnings\":");
+                            appendJsonStringList(item, warnings);
+                        }
+                        item.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - stStart).append('}');
+                    } else {
+                        long aff = stmt.getUpdateCount();
+                        if (aff < 0L) {
+                            aff = 0L;
+                        }
+                        totalAffected += aff;
+                        item.append("{\"index\":").append(i).append(",\"ok\":true,\"kind\":\"update\",\"affected_rows\":")
+                            .append(aff);
+                        if (!warnings.isEmpty()) {
+                            item.append(",\"warnings\":");
+                            appendJsonStringList(item, warnings);
+                        }
+                        item.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - stStart).append('}');
+                    }
+                    String itemStr = item.toString();
+                    resultsJson.append(itemStr);
+                    usedBytes += utf8ByteLength(itemStr);
+                } catch (Throwable stErr) {
+                    if (atomic) {
+                        if (startedTempTx) {
+                            try { conn.rollback(); } catch (Throwable ignored) {}
+                            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                            startedTempTx = false;
+                        }
+                        boolean wasCancelled = sess != null && isSessionCancelled(sess);
+                        String code = wasCancelled ? "cancelled" : mapThrowableCode(stErr, false);
+                        emitError(out, nativeTypes, code, "statement #" + i + ": " + formatThrowable(stErr),
+                            extractSqlState(stErr), extractVendorCode(stErr));
+                        return;
+                    }
+                    if (i > 0) {
+                        resultsJson.append(',');
+                    }
+                    resultsJson.append("{\"index\":").append(i).append(",\"ok\":false,\"kind\":\"error\",\"error_code\":");
+                    appendJsonStr(resultsJson, mapThrowableCode(stErr, false));
+                    resultsJson.append(",\"error_message\":");
+                    appendJsonStr(resultsJson, formatThrowable(stErr));
+                    String ss = extractSqlState(stErr);
+                    if (ss != null && ss.length() > 0) {
+                        resultsJson.append(",\"sql_state\":");
+                        appendJsonStr(resultsJson, ss);
+                    }
+                    String vc = extractVendorCode(stErr);
+                    if (vc != null && vc.length() > 0) {
+                        resultsJson.append(",\"vendor_code\":");
+                        appendJsonStr(resultsJson, vc);
+                    }
+                    resultsJson.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - stStart).append('}');
+                } finally {
+                    quietCloseRs(rs);
+                    quietCloseStmt(stmt);
+                }
+            }
+            if (startedTempTx) {
+                conn.commit();
+                conn.setAutoCommit(true);
+                startedTempTx = false;
+            }
+            resultsJson.append(']');
+
+            StringBuilder sb = new StringBuilder(resultsJson.length() + 192);
+            sb.append("{\"kind\":\"batch\",\"affected_rows\":").append(totalAffected);
+            sb.append(",\"results\":").append(resultsJson.toString());
+            if (sess != null) {
+                sb.append(",\"session\":");
+                appendSessionJson(sb, sess);
+                touchSession(sess);
+            }
+            sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+            emitSuccess(out, nativeTypes, sid, sb.toString());
+        } catch (Throwable t) {
+            if (startedTempTx) {
+                try { conn.rollback(); } catch (Throwable ignored) {}
+                try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+            }
+            emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        }
+    }
+
+    private void handleFetch(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sid = argStr(args, "sid", "").trim();
+        String qid = argStr(args, "qid", "").trim();
+        if (sid.length() == 0 || qid.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "sid and qid are required for fetch", null, null);
+            return;
+        }
+        Object[] sess = lookupSession(sid);
+        if (sess == null) {
+            emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+            return;
+        }
+        int maxRows = clamp(argInt(args, "mx", DEF_MAX_ROWS), 1, MAX_MAX_ROWS);
+        int byteBudget = clamp(argInt(args, "bb", DEF_BYTE_BUDGET), MIN_BYTE_BUDGET, MAX_BYTE_BUDGET);
+        int previewBytes = clamp(argInt(args, "pb", DEF_PREVIEW_BYTES), 64, MAX_PREVIEW_BYTES);
+
+        if (!acquireSessionBusy(sess)) {
+            emitError(out, nativeTypes, "transaction_state_error", "another statement is currently executing on this session", null, null);
+            return;
+        }
+        Object[] cur = null;
+        try {
+            synchronized (sess[SESS_LOCK]) {
+                Map cursors = (Map) sess[SESS_CURSORS];
+                cur = (Object[]) cursors.get(qid);
+                if (cur == null) {
+                    emitError(out, nativeTypes, "cursor_not_found", "cursor not found: " + qid, null, null);
+                    return;
+                }
+                long lastUsed = ((Long) cur[CUR_LAST_USED]).longValue();
+                if (System.currentTimeMillis() - lastUsed > CURSOR_IDLE_MS) {
+                    cursors.remove(qid);
+                    closeCursorResources(cur);
+                    emitError(out, nativeTypes, "cursor_expired", "cursor expired: " + qid, null, null);
+                    return;
+                }
+            }
+
+            ResultSet rs = (ResultSet) cur[CUR_RS];
+            List cols = (List) cur[CUR_COLS];
+            Object[] lookahead = (Object[]) cur[CUR_LOOKAHEAD];
+            boolean eof = Boolean.TRUE.equals(cur[CUR_EOF]);
+
+            Object[] page = readResultSetPage(rs, cols, lookahead, eof, maxRows, byteBudget, previewBytes);
+            List rows = (List) page[0];
+            Object[] nextLookahead = (Object[]) page[1];
+            boolean nextEof = ((Boolean) page[2]).booleanValue();
+            boolean hasMore = ((Boolean) page[3]).booleanValue();
+            boolean truncated = ((Boolean) page[4]).booleanValue();
+            boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+
+            String outCursorId = "";
+            if (hasMore) {
+                cur[CUR_LOOKAHEAD] = nextLookahead;
+                cur[CUR_EOF] = Boolean.valueOf(nextEof);
+                cur[CUR_LAST_USED] = new Long(System.currentTimeMillis());
+                outCursorId = qid;
+            } else {
+                removeAndCloseCursor(sess, qid);
+            }
+            touchSession(sess);
+            String json = buildRowsJson("rows", (Map) sess[SESS_SERVER], sess, (Map) sess[SESS_CAPS],
+                cols, rows, hasMore, outCursorId, truncated, budgetExhausted, null, System.currentTimeMillis() - t0);
+            emitSuccess(out, nativeTypes, sid, json);
+        } catch (Throwable t) {
+            removeAndCloseCursor(sess, qid);
+            emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        } finally {
+            releaseSessionBusy(sess);
+        }
+    }
+
+    private void handleCloseCursor(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String sid = argStr(args, "sid", "").trim();
+        String qid = argStr(args, "qid", "").trim();
+        if (sid.length() == 0 || qid.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "sid and qid are required for close_cursor", null, null);
+            return;
+        }
+        Object[] sess = lookupSession(sid);
+        if (sess == null) {
+            emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+            return;
+        }
+        removeAndCloseCursor(sess, qid);
+        touchSession(sess);
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"kind\":\"ok\",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
+        emitSuccess(out, nativeTypes, sid, sb.toString());
+    }
+
+    private void handleMetaFallback(Map args, Map out, boolean nativeTypes) {
+        long t0 = System.currentTimeMillis();
+        String op = argStr(args, "op", "").trim().toLowerCase(Locale.ENGLISH);
+        if (op.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "op is required for meta_fallback", null, null);
+            return;
+        }
+        Map cat = argMap(args, "cat");
+        String catalog = cat != null ? nullableArgStr(cat, "catalog") : null;
+        String schema = cat != null ? nullableArgStr(cat, "schema") : null;
+        String table = cat != null ? nullableArgStr(cat, "table") : null;
+        String[] types = null;
+        if (cat != null && cat.get("types") != null) {
+            List tlist = argStringList(cat, "types");
+            if (!tlist.isEmpty()) {
+                types = new String[tlist.size()];
+                for (int i = 0; i < tlist.size(); i++) {
+                    types[i] = (String) tlist.get(i);
+                }
+            }
+        }
+        int maxRows = clamp(argInt(args, "mx", DEF_MAX_ROWS), 1, MAX_MAX_ROWS);
+        int byteBudget = clamp(argInt(args, "bb", DEF_BYTE_BUDGET), MIN_BYTE_BUDGET, MAX_BYTE_BUDGET);
+        int previewBytes = clamp(argInt(args, "pb", DEF_PREVIEW_BYTES), 64, MAX_PREVIEW_BYTES);
+
+        String sid = argStr(args, "sid", "").trim();
+        Object[] sess = null;
+        Connection conn = null;
+        boolean ephemeral = false;
+        Map server = null;
+        Map caps = null;
+
+        if (sid.length() > 0) {
+            sess = lookupSession(sid);
+            if (sess == null) {
+                emitError(out, nativeTypes, "session_not_found", "session not found: " + sid, null, null);
+                return;
+            }
+            if (!acquireSessionBusy(sess)) {
+                emitError(out, nativeTypes, "transaction_state_error", "another statement is currently executing on this session", null, null);
+                return;
+            }
+            conn = (Connection) sess[SESS_CONN];
+            server = (Map) sess[SESS_SERVER];
+            caps = (Map) sess[SESS_CAPS];
+        } else {
+            Map c = argMap(args, "c");
+            if (c == null) {
+                emitError(out, nativeTypes, "invalid_argument", "sid or connection spec (c) is required", null, null);
+                return;
+            }
+            Object[] opened = openConnection(c, true, out, nativeTypes);
+            if (opened == null) {
+                return;
+            }
+            conn = (Connection) opened[0];
+            server = (Map) opened[1];
+            caps = (Map) opened[2];
+            ephemeral = true;
+        }
+
+        ResultSet rs = null;
+        try {
+            DatabaseMetaData md = conn.getMetaData();
+            if ("databases".equals(op)) {
+                rs = md.getCatalogs();
+            } else if ("schemas".equals(op)) {
+                rs = invokeGetSchemas(md, catalog, schema);
+            } else if ("tables".equals(op)) {
+                rs = md.getTables(catalog, schema, table != null ? table : "%", types);
+            } else if ("columns".equals(op)) {
+                rs = md.getColumns(catalog, schema, table != null ? table : "%", "%");
+            } else if ("indexes".equals(op)) {
+                if (table == null) {
+                    emitError(out, nativeTypes, "invalid_argument", "cat.table is required for indexes meta_fallback", null, null);
+                    return;
+                }
+                rs = md.getIndexInfo(catalog, schema, table, false, true);
+            } else if ("foreign_keys".equals(op)) {
+                if (table == null) {
+                    emitError(out, nativeTypes, "invalid_argument", "cat.table is required for foreign_keys meta_fallback", null, null);
+                    return;
+                }
+                rs = md.getImportedKeys(catalog, schema, table);
+            } else {
+                emitError(out, nativeTypes, "invalid_argument", "unsupported meta_fallback op: " + op, null, null);
+                return;
+            }
+
+            List cols = readColumnMeta(rs.getMetaData());
+            Object[] page = readResultSetPage(rs, cols, null, false, maxRows, byteBudget, previewBytes);
+            List rows = (List) page[0];
+            boolean hasMore = ((Boolean) page[3]).booleanValue();
+            boolean truncated = ((Boolean) page[4]).booleanValue();
+            boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+
+            String json = buildRowsJson("meta", server, sess, caps, cols, rows, hasMore, "",
+                truncated, budgetExhausted, null, System.currentTimeMillis() - t0);
+            if (sess != null) {
+                touchSession(sess);
+            }
+            emitSuccess(out, nativeTypes, sid, json);
+        } catch (Throwable t) {
+            emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+        } finally {
+            quietCloseRs(rs);
+            if (sess != null) {
+                releaseSessionBusy(sess);
+            }
+            if (ephemeral) {
+                quietCloseConn(conn);
+            }
+        }
+    }
+
+    private Object[] openConnection(Map c, boolean reqRo, Map out, boolean nativeTypes) {
+        String url = argStr(c, "url", "").trim();
+        if (url.length() == 0) {
+            url = argStr(c, "dsn", "").trim();
+        }
+        if (url.length() == 0) {
+            url = argStr(c, "connstr", "").trim();
+        }
+        if (url.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "connection url is required", null, null);
+            return null;
+        }
+
+        String engine = argStr(c, "engine", "").trim().toLowerCase(Locale.ENGLISH);
+        String explicitDriver = argStr(c, "driver", "").trim();
+        if (explicitDriver.length() == 0) {
+            explicitDriver = argStr(c, "backend", "").trim();
+        }
+        List rawLibs = argStringList(c, "libs");
+        List jarFiles = collectJarFiles(rawLibs);
+        int jvmMajor = getJvmClassMajor();
+
+        Properties props = new Properties();
+        Map rawProps = argMap(c, "props");
+        if (rawProps != null) {
+            for (Iterator it = rawProps.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                if (e.getKey() != null && e.getValue() != null) {
+                    props.setProperty(String.valueOf(e.getKey()), valToStr(e.getValue()));
+                }
+            }
+        }
+        String user = argStr(c, "user", "");
+        String pass = argStr(c, "pass", "");
+        if (user.length() > 0 && !props.containsKey("user")) {
+            props.setProperty("user", user);
+        }
+        if (pass.length() > 0 && !props.containsKey("password")) {
+            props.setProperty("password", pass);
+        }
+        if (reqRo && "sqlite".equals(engine) && !props.containsKey("open_mode")) {
+            props.setProperty("open_mode", "1");
+        }
+
+        int connectTimeoutMs = clamp(argInt(c, "connect_timeout_ms", 10000), 500, MAX_TIMEOUT_MS);
+        int loginTimeoutSec = (connectTimeoutMs + 999) / 1000;
+
+        ClassLoader libsLoader = null;
+        List serviceDrivers = new ArrayList();
+        List checkClasses = new ArrayList();
+        if (explicitDriver.length() > 0) {
+            checkClasses.add(explicitDriver);
+        }
+        String[] precheckCands = engineDriverCandidates(engine);
+        for (int i = 0; i < precheckCands.length; i++) {
+            addUnique(checkClasses, precheckCands[i]);
+        }
+        if (!jarFiles.isEmpty()) {
+            for (int i = 0; i < jarFiles.size(); i++) {
+                File jf = (File) jarFiles.get(i);
+                Map rep = inspectJar(jf, checkClasses, jvmMajor);
+                List svcs = (List) rep.get("services");
+                Map majors = (Map) rep.get("class_majors");
+                if (majors != null) {
+                    for (int k = 0; k < checkClasses.size(); k++) {
+                        String ck = (String) checkClasses.get(k);
+                        if (majors.containsKey(ck)) {
+                            int drvMajor = ((Integer) majors.get(ck)).intValue();
+                            if (drvMajor > jvmMajor) {
+                                emitError(out, nativeTypes, "driver_jvm_incompatible",
+                                    "driver " + ck + " requires classfile major " + drvMajor
+                                        + " (JDK " + majorToJdk(drvMajor) + "), target JVM supports up to "
+                                        + jvmMajor + " (" + System.getProperty("java.version", "") + "); jar=" + jf.getAbsolutePath(),
+                                    null, null);
+                                return null;
+                            }
+                        }
+                    }
+                }
+                if (svcs != null) {
+                    for (int j = 0; j < svcs.size(); j++) {
+                        String svc = (String) svcs.get(j);
+                        if (majors != null && majors.containsKey(svc)) {
+                            int svcMajor = ((Integer) majors.get(svc)).intValue();
+                            if (svcMajor > jvmMajor) {
+                                emitError(out, nativeTypes, "driver_jvm_incompatible",
+                                    "driver " + svc + " requires classfile major " + svcMajor
+                                        + " (JDK " + majorToJdk(svcMajor) + "), target JVM supports up to "
+                                        + jvmMajor + " (" + System.getProperty("java.version", "") + "); jar=" + jf.getAbsolutePath(),
+                                    null, null);
+                                return null;
+                            }
+                        }
+                        addUnique(serviceDrivers, svc);
+                    }
+                }
+            }
+            try {
+                libsLoader = getOrCreateClassLoader(jarFiles);
+            } catch (Throwable t) {
+                emitError(out, nativeTypes, "driver_load_failed", "failed to initialize URLClassLoader: " + formatThrowable(t), null, null);
+                return null;
+            }
+        }
+
+        List orderedDrivers = new ArrayList();
+        if (explicitDriver.length() > 0) {
+            addUnique(orderedDrivers, explicitDriver);
+        }
+        for (int i = 0; i < serviceDrivers.size(); i++) {
+            addUnique(orderedDrivers, (String) serviceDrivers.get(i));
+        }
+        String[] engCands = engineDriverCandidates(engine);
+        for (int i = 0; i < engCands.length; i++) {
+            addUnique(orderedDrivers, engCands[i]);
+        }
+
+        Connection conn = null;
+        String matchedDriverName = "";
+        ClassLoader matchedLoader = null;
+        Throwable loadFailure = null;
+        Throwable connectFailure = null;
+        boolean foundAnyDriver = false;
+
+        for (int i = 0; i < orderedDrivers.size(); i++) {
+            String drvClass = (String) orderedDrivers.get(i);
+            Object[] loadedDrv = loadDriverInstance(drvClass, libsLoader, rawLibs.isEmpty());
+            if (loadedDrv[1] != null) {
+                Throwable lt = (Throwable) loadedDrv[1];
+                if (isJvmIncompatibleError(lt)) {
+                    emitError(out, nativeTypes, "driver_jvm_incompatible",
+                        "driver " + drvClass + " incompatible with JVM " + System.getProperty("java.version", "") + ": " + formatThrowable(lt),
+                        null, null);
+                    return null;
+                }
+                if (isNativeLinkError(lt)) {
+                    emitError(out, nativeTypes, mapNativeLinkCode(lt), formatThrowable(lt), null, null);
+                    return null;
+                }
+                if (explicitDriver.equals(drvClass) && loadFailure == null) {
+                    loadFailure = lt;
+                }
+                continue;
+            }
+            Driver drv = (Driver) loadedDrv[0];
+            if (drv == null) {
+                continue;
+            }
+            foundAnyDriver = true;
+            try {
+                Connection candidateConn = drv.connect(url, props);
+                if (candidateConn != null) {
+                    conn = candidateConn;
+                    matchedDriverName = drvClass;
+                    matchedLoader = (ClassLoader) loadedDrv[2];
+                    break;
+                }
+            } catch (Throwable ct) {
+                if (isJvmIncompatibleError(ct)) {
+                    emitError(out, nativeTypes, "driver_jvm_incompatible", formatThrowable(ct), extractSqlState(ct), extractVendorCode(ct));
+                    return null;
+                }
+                if (isNativeLinkError(ct)) {
+                    emitError(out, nativeTypes, mapNativeLinkCode(ct), formatThrowable(ct), null, null);
+                    return null;
+                }
+                connectFailure = ct;
+                if (explicitDriver.equals(drvClass)) {
+                    break;
+                }
+            }
+        }
+
+        if (conn == null && connectFailure == null) {
+            try {
+                try { DriverManager.setLoginTimeout(loginTimeoutSec); } catch (Throwable ignored) {}
+                conn = DriverManager.getConnection(url, props);
+                if (conn != null) {
+                    foundAnyDriver = true;
+                    matchedDriverName = "DriverManager";
+                }
+            } catch (Throwable dmt) {
+                String msg = String.valueOf(dmt.getMessage());
+                if (msg.indexOf("No suitable driver") >= 0) {
+                    if (loadFailure != null) {
+                        emitError(out, nativeTypes, "driver_load_failed",
+                            "failed to load driver " + explicitDriver + ": " + formatThrowable(loadFailure), null, null);
+                        return null;
+                    }
+                    if (!foundAnyDriver) {
+                        emitError(out, nativeTypes, "driver_missing",
+                            "no JDBC driver found for engine=" + engine + " url=" + url + " candidates=" + orderedDrivers,
+                            extractSqlState(dmt), extractVendorCode(dmt));
+                        return null;
+                    }
+                }
+                connectFailure = dmt;
+            }
+        }
+
+        if (conn == null) {
+            if (connectFailure != null) {
+                emitError(out, nativeTypes, mapThrowableCode(connectFailure, true), formatThrowable(connectFailure),
+                    extractSqlState(connectFailure), extractVendorCode(connectFailure));
+            } else if (loadFailure != null) {
+                emitError(out, nativeTypes, "driver_load_failed", formatThrowable(loadFailure), null, null);
+            } else {
+                emitError(out, nativeTypes, "driver_missing", "no suitable JDBC driver accepted URL: " + url, null, null);
+            }
+            return null;
+        }
+
+        List warnings = new ArrayList();
+        boolean roApplied = false;
+        if (reqRo) {
+            try {
+                conn.setReadOnly(true);
+                roApplied = true;
+            } catch (Throwable t) {
+                warnings.add("setReadOnly(true) unsupported: " + formatThrowable(t));
+            }
+        }
+
+        List afterSqls = argStringList(c, "after");
+        if (!afterSqls.isEmpty()) {
+            for (int i = 0; i < afterSqls.size(); i++) {
+                String initSql = ((String) afterSqls.get(i)).trim();
+                if (initSql.length() == 0) {
+                    continue;
+                }
+                Statement st = null;
+                try {
+                    st = conn.createStatement();
+                    st.execute(initSql);
+                } catch (Throwable it) {
+                    warnings.add("init SQL ignored (" + initSql + "): " + formatThrowable(it));
+                } finally {
+                    quietCloseStmt(st);
+                }
+            }
+        }
+
+        Map server = new LinkedHashMap();
+        boolean supportsTx = true;
+        try {
+            DatabaseMetaData md = conn.getMetaData();
+            server.put("product", safeMetaStr(md.getDatabaseProductName()));
+            server.put("version", safeMetaStr(md.getDatabaseProductVersion()));
+            server.put("driver", matchedDriverName.length() > 0 && !"DriverManager".equals(matchedDriverName)
+                ? matchedDriverName : safeMetaStr(md.getDriverName()));
+            server.put("driver_version", safeMetaStr(md.getDriverVersion()));
+            server.put("backend", "jdbc");
+            try {
+                supportsTx = md.supportsTransactions();
+            } catch (Throwable ignored) {
+                supportsTx = true;
+            }
+        } catch (Throwable ignored) {
+            server.put("product", engine);
+            server.put("version", "");
+            server.put("driver", matchedDriverName);
+            server.put("driver_version", "");
+            server.put("backend", "jdbc");
+        }
+
+        Map caps = defaultCapabilities(supportsTx);
+        if (reqRo && !roApplied && !"sqlite".equals(engine)) {
+            caps.put("read_only_session", Boolean.FALSE);
+        }
+
+        return new Object[]{conn, server, caps, warnings, Boolean.valueOf(roApplied || (reqRo && "sqlite".equals(engine))), matchedDriverName, matchedLoader};
+    }
+
+    private static Object[] loadDriverInstance(String className, ClassLoader libsLoader, boolean preferContainer) {
+        ClassLoader[] loaders;
+        ClassLoader tccl = Thread.currentThread().getContextClassLoader();
+        ClassLoader self = DbManagerPlugin.class.getClassLoader();
+        ClassLoader sys = ClassLoader.getSystemClassLoader();
+        if (preferContainer || libsLoader == null) {
+            loaders = new ClassLoader[]{tccl, self, sys, libsLoader};
+        } else {
+            loaders = new ClassLoader[]{libsLoader, tccl, self, sys};
+        }
+
+        Throwable firstErr = null;
+        for (int i = 0; i < loaders.length; i++) {
+            ClassLoader cl = loaders[i];
+            if (cl == null) {
+                continue;
+            }
+            String cacheKey = System.identityHashCode(cl) + ":" + className;
+            synchronized (STATE_LOCK) {
+                Object cached = DRIVER_CACHE.get(cacheKey);
+                if (cached instanceof Driver) {
+                    return new Object[]{cached, null, cl};
+                }
+            }
+            try {
+                Class cls = Class.forName(className, true, cl);
+                if (!Driver.class.isAssignableFrom(cls)) {
+                    continue;
+                }
+                Driver drv = (Driver) cls.newInstance();
+                synchronized (STATE_LOCK) {
+                    DRIVER_CACHE.put(cacheKey, drv);
+                }
+                return new Object[]{drv, null, cl};
+            } catch (ClassNotFoundException cnfe) {
+                if (firstErr == null) {
+                    firstErr = cnfe;
+                }
+            } catch (Throwable t) {
+                return new Object[]{null, t, cl};
+            }
+        }
+        return new Object[]{null, firstErr, null};
+    }
+
+    private static List collectJarFiles(List rawLibs) {
+        List out = new ArrayList();
+        Map seen = new HashMap();
+        for (int i = 0; i < rawLibs.size(); i++) {
+            String raw = ((String) rawLibs.get(i)).trim();
+            if (raw.length() == 0) {
+                continue;
+            }
+            File f = new File(raw);
+            if (!f.exists()) {
+                continue;
+            }
+            if (f.isDirectory()) {
+                addJarsFromDir(f, out, seen);
+            } else if (f.isFile()) {
+                if (raw.toLowerCase(Locale.ENGLISH).endsWith(".jar")) {
+                    addJarFile(f, out, seen);
+                    File parent = f.getParentFile();
+                    if (parent != null && parent.isDirectory()) {
+                        addJarsFromDir(parent, out, seen);
+                    }
+                }
+            }
+        }
+        List sortedPaths = new ArrayList();
+        Map byPath = new HashMap();
+        for (int i = 0; i < out.size(); i++) {
+            File jf = (File) out.get(i);
+            String cp = canonicalPath(jf);
+            sortedPaths.add(cp);
+            byPath.put(cp, jf);
+        }
+        Collections.sort(sortedPaths);
+        List sorted = new ArrayList(sortedPaths.size());
+        for (int i = 0; i < sortedPaths.size(); i++) {
+            sorted.add(byPath.get(sortedPaths.get(i)));
+        }
+        return sorted;
+    }
+
+    private static void addJarsFromDir(File dir, List out, Map seen) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (int i = 0; i < files.length; i++) {
+            File child = files[i];
+            if (child.isFile() && child.getName().toLowerCase(Locale.ENGLISH).endsWith(".jar")) {
+                addJarFile(child, out, seen);
+            }
+        }
+    }
+
+    private static void addJarFile(File f, List out, Map seen) {
+        String cp = canonicalPath(f);
+        if (!seen.containsKey(cp)) {
+            seen.put(cp, Boolean.TRUE);
+            out.add(f);
+        }
+    }
+
+    private static String canonicalPath(File f) {
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return f.getAbsolutePath();
+        }
+    }
+
+    private static URLClassLoader getOrCreateClassLoader(List jarFiles) throws Exception {
+        StringBuilder fp = new StringBuilder(256);
+        URL[] urls = new URL[jarFiles.size()];
+        List paths = new ArrayList(jarFiles.size());
+        for (int i = 0; i < jarFiles.size(); i++) {
+            File f = (File) jarFiles.get(i);
+            String cp = canonicalPath(f);
+            paths.add(cp);
+            if (i > 0) {
+                fp.append('|');
+            }
+            fp.append(cp).append(':').append(f.length()).append(':').append(f.lastModified());
+            urls[i] = f.toURI().toURL();
+        }
+        String key = fp.toString();
+        synchronized (STATE_LOCK) {
+            Object[] entry = (Object[]) LOADER_CACHE.get(key);
+            if (entry != null) {
+                return (URLClassLoader) entry[0];
+            }
+            ClassLoader parent = Thread.currentThread().getContextClassLoader();
+            if (parent == null) {
+                parent = DbManagerPlugin.class.getClassLoader();
+            }
+            URLClassLoader ucl = new URLClassLoader(urls, parent);
+            LOADER_CACHE.put(key, new Object[]{ucl, paths});
+            return ucl;
+        }
+    }
+
+    private static Map inspectJar(File jarFile, List extraClasses, int jvmMajor) {
+        Map rep = new LinkedHashMap();
+        rep.put("path", canonicalPath(jarFile));
+        rep.put("size", new Long(jarFile.length()));
+        String manifestVer = "";
+        List services = new ArrayList();
+        Map classMajors = new LinkedHashMap();
+        List errors = new ArrayList();
+        boolean compatible = true;
+
+        ZipFile zf = null;
+        try {
+            zf = new ZipFile(jarFile);
+            ZipEntry mfEntry = zf.getEntry("META-INF/MANIFEST.MF");
+            if (mfEntry != null) {
+                InputStream mfIn = null;
+                try {
+                    mfIn = zf.getInputStream(mfEntry);
+                    Manifest mf = new Manifest(mfIn);
+                    Attributes attr = mf.getMainAttributes();
+                    if (attr != null) {
+                        manifestVer = firstNonEmpty(
+                            attr.getValue("Implementation-Version"),
+                            attr.getValue("Bundle-Version"),
+                            attr.getValue("Specification-Version"));
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    quietCloseStream(mfIn);
+                }
+            }
+
+            ZipEntry svcEntry = zf.getEntry("META-INF/services/java.sql.Driver");
+            if (svcEntry != null) {
+                BufferedReader br = null;
+                try {
+                    br = new BufferedReader(new InputStreamReader(zf.getInputStream(svcEntry), "UTF-8"));
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        int hash = line.indexOf('#');
+                        if (hash >= 0) {
+                            line = line.substring(0, hash);
+                        }
+                        line = line.trim();
+                        if (line.length() > 0) {
+                            addUnique(services, line);
+                        }
+                    }
+                } catch (Throwable t) {
+                    errors.add("failed to read driver service file: " + formatThrowable(t));
+                } finally {
+                    quietCloseReader(br);
+                }
+            }
+
+            List toCheck = new ArrayList();
+            for (int i = 0; i < services.size(); i++) {
+                addUnique(toCheck, (String) services.get(i));
+            }
+            if (extraClasses != null) {
+                for (int i = 0; i < extraClasses.size(); i++) {
+                    addUnique(toCheck, (String) extraClasses.get(i));
+                }
+            }
+
+            for (int i = 0; i < toCheck.size(); i++) {
+                String clsName = (String) toCheck.get(i);
+                String entryName = clsName.replace('.', '/') + ".class";
+                if (entryName.startsWith("META-INF/versions/")) {
+                    continue;
+                }
+                ZipEntry ce = zf.getEntry(entryName);
+                if (ce != null && !ce.isDirectory()) {
+                    int maj = readClassMajorFromZip(zf, ce);
+                    if (maj > 0) {
+                        classMajors.put(clsName, new Integer(maj));
+                        if (maj > jvmMajor) {
+                            compatible = false;
+                            errors.add(clsName + " bytecode major " + maj + " > JVM " + jvmMajor);
+                        }
+                    }
+                }
+            }
+
+            if (classMajors.isEmpty()) {
+                Enumeration en = zf.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry ze = (ZipEntry) en.nextElement();
+                    String zn = ze.getName();
+                    if (ze.isDirectory() || !zn.endsWith(".class") || zn.startsWith("META-INF/versions/")
+                        || zn.endsWith("module-info.class") || zn.endsWith("package-info.class")) {
+                        continue;
+                    }
+                    int maj = readClassMajorFromZip(zf, ze);
+                    if (maj > 0) {
+                        String cname = zn.substring(0, zn.length() - 6).replace('/', '.');
+                        classMajors.put(cname, new Integer(maj));
+                        if (maj > jvmMajor) {
+                            compatible = false;
+                            errors.add(cname + " bytecode major " + maj + " > JVM " + jvmMajor);
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            compatible = false;
+            errors.add("failed to open jar: " + formatThrowable(t));
+        } finally {
+            if (zf != null) {
+                try { zf.close(); } catch (Throwable ignored) {}
+            }
+        }
+
+        rep.put("manifest_version", manifestVer);
+        rep.put("services", services);
+        rep.put("class_majors", classMajors);
+        rep.put("compatible", Boolean.valueOf(compatible));
+        rep.put("errors", errors);
+        return rep;
+    }
+
+    private static int readClassMajorFromZip(ZipFile zf, ZipEntry ce) {
+        InputStream in = null;
+        try {
+            in = zf.getInputStream(ce);
+            byte[] hdr = new byte[8];
+            int off = 0;
+            while (off < 8) {
+                int n = in.read(hdr, off, 8 - off);
+                if (n <= 0) {
+                    return -1;
+                }
+                off += n;
+            }
+            if ((hdr[0] & 0xFF) != 0xCA || (hdr[1] & 0xFF) != 0xFE
+                || (hdr[2] & 0xFF) != 0xBA || (hdr[3] & 0xFF) != 0xBE) {
+                return -1;
+            }
+            return ((hdr[6] & 0xFF) << 8) | (hdr[7] & 0xFF);
+        } catch (Throwable ignored) {
+            return -1;
+        } finally {
+            quietCloseStream(in);
+        }
+    }
+
+    private static int findDriverMajorInReports(List jarReports, String driverClass) {
+        for (int i = 0; i < jarReports.size(); i++) {
+            Map rep = (Map) jarReports.get(i);
+            Map cm = (Map) rep.get("class_majors");
+            if (cm != null && cm.containsKey(driverClass)) {
+                return ((Integer) cm.get(driverClass)).intValue();
+            }
+        }
+        return -1;
+    }
+
+    private static boolean canLoadClass(String name, ClassLoader cl) {
+        if (cl == null) {
+            return false;
+        }
+        try {
+            Class.forName(name, false, cl);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String[] engineDriverCandidates(String engine) {
+        if ("mysql".equals(engine) || "gaussdb_mysql".equals(engine)) {
+            return new String[]{"com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"};
+        }
+        if ("mariadb".equals(engine)) {
+            return new String[]{"org.mariadb.jdbc.Driver", "com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"};
+        }
+        if ("postgresql".equals(engine)) {
+            return new String[]{"org.postgresql.Driver"};
+        }
+        if ("oracle".equals(engine)) {
+            return new String[]{"oracle.jdbc.OracleDriver", "oracle.jdbc.driver.OracleDriver"};
+        }
+        if ("dm".equals(engine)) {
+            return new String[]{"dm.jdbc.driver.DmDriver"};
+        }
+        if ("opengauss".equals(engine)) {
+            return new String[]{"org.opengauss.Driver", "org.postgresql.Driver"};
+        }
+        if ("gaussdb".equals(engine)) {
+            return new String[]{"com.huawei.gaussdb.jdbc.Driver", "com.huawei.gauss200.jdbc.Driver", "org.opengauss.Driver", "org.postgresql.Driver"};
+        }
+        if ("sqlite".equals(engine)) {
+            return new String[]{"org.sqlite.JDBC"};
+        }
+        if ("kingbase".equals(engine)) {
+            return new String[]{"com.kingbase8.Driver", "com.kingbase.Driver"};
+        }
+        if ("sqlserver".equals(engine)) {
+            return new String[]{"com.microsoft.sqlserver.jdbc.SQLServerDriver"};
+        }
+        return new String[0];
+    }
+
+    private static String[] allKnownDrivers() {
+        return new String[]{
+            "com.mysql.cj.jdbc.Driver",
+            "com.mysql.jdbc.Driver",
+            "org.mariadb.jdbc.Driver",
+            "org.postgresql.Driver",
+            "oracle.jdbc.OracleDriver",
+            "oracle.jdbc.driver.OracleDriver",
+            "dm.jdbc.driver.DmDriver",
+            "org.opengauss.Driver",
+            "com.huawei.gaussdb.jdbc.Driver",
+            "com.huawei.gauss200.jdbc.Driver",
+            "org.sqlite.JDBC",
+            "com.kingbase8.Driver",
+            "com.kingbase.Driver",
+            "com.microsoft.sqlserver.jdbc.SQLServerDriver"
+        };
+    }
+
+    private static void configureStatement(Statement stmt, int timeoutMs, int maxRows, boolean statefulCursor) {
+        if (timeoutMs > 0) {
+            int sec = (timeoutMs + 999) / 1000;
+            try { stmt.setQueryTimeout(sec); } catch (Throwable ignored) {}
+        }
+        if (statefulCursor) {
+            try { stmt.setFetchSize(256); } catch (Throwable ignored) {}
+        } else if (maxRows > 0 && maxRows < MAX_MAX_ROWS) {
+            try { stmt.setMaxRows(maxRows + 1); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void bindParams(PreparedStatement ps, List params) throws Exception {
+        for (int i = 0; i < params.size(); i++) {
+            int idx = i + 1;
+            Object raw = params.get(i);
+            if (!(raw instanceof Map)) {
+                if (raw == null) {
+                    setNullSafe(ps, idx);
+                } else {
+                    ps.setString(idx, valToStr(raw));
+                }
+                continue;
+            }
+            Map pm = (Map) raw;
+            String kind = argStr(pm, "k", "text").trim().toLowerCase(Locale.ENGLISH);
+            Object val = pm.get("v");
+            if ("null".equals(kind) || val == null) {
+                setNullSafe(ps, idx);
+            } else if ("int".equals(kind)) {
+                String s = valToStr(val).trim();
+                try {
+                    ps.setLong(idx, Long.parseLong(s));
+                } catch (NumberFormatException nfe) {
+                    ps.setBigDecimal(idx, new BigDecimal(s));
+                }
+            } else if ("float".equals(kind)) {
+                ps.setDouble(idx, Double.parseDouble(valToStr(val).trim()));
+            } else if ("decimal".equals(kind)) {
+                ps.setBigDecimal(idx, new BigDecimal(valToStr(val).trim()));
+            } else if ("bool".equals(kind)) {
+                ps.setBoolean(idx, toBool(val, false));
+            } else if ("binary".equals(kind)) {
+                byte[] bytes;
+                if (val instanceof byte[]) {
+                    bytes = (byte[]) val;
+                } else if (val instanceof Map) {
+                    bytes = base64Decode(argStr((Map) val, "$bin", ""));
+                } else {
+                    bytes = base64Decode(valToStr(val));
+                }
+                ps.setBytes(idx, bytes);
+            } else if ("date".equals(kind)) {
+                String s = valToStr(val).trim();
+                try {
+                    ps.setDate(idx, Date.valueOf(s));
+                } catch (Throwable ignored) {
+                    ps.setString(idx, s);
+                }
+            } else if ("time".equals(kind)) {
+                String s = valToStr(val).trim();
+                try {
+                    ps.setTime(idx, Time.valueOf(s));
+                } catch (Throwable ignored) {
+                    ps.setString(idx, s);
+                }
+            } else if ("timestamp".equals(kind)) {
+                String s = valToStr(val).trim();
+                String norm = normalizeTimestampStr(s);
+                try {
+                    ps.setTimestamp(idx, Timestamp.valueOf(norm));
+                } catch (Throwable ignored) {
+                    ps.setString(idx, s);
+                }
+            } else {
+                ps.setString(idx, valToStr(val));
+            }
+        }
+    }
+
+    private static void setNullSafe(PreparedStatement ps, int idx) throws SQLException {
+        try {
+            ps.setNull(idx, Types.NULL);
+        } catch (Throwable ignored) {
+            try {
+                ps.setObject(idx, null);
+            } catch (Throwable ignored2) {
+                ps.setNull(idx, Types.VARCHAR);
+            }
+        }
+    }
+
+    private static String normalizeTimestampStr(String raw) {
+        String s = raw.replace('T', ' ');
+        if (s.endsWith("Z") || s.endsWith("z")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        int plus = s.indexOf('+', 10);
+        if (plus > 0) {
+            s = s.substring(0, plus);
+        }
+        return s.trim();
+    }
+
+    private static List readColumnMeta(ResultSetMetaData md) throws SQLException {
+        int count = md.getColumnCount();
+        List cols = new ArrayList(count);
+        for (int i = 1; i <= count; i++) {
+            Object[] col = new Object[COL_SIZE];
+            String name = "";
+            String label = "";
+            String nativeType = "";
+            int jdbcType = Types.OTHER;
+            int prec = 0;
+            int scale = 0;
+            boolean nullable = true;
+            String schema = "";
+            String table = "";
+            try { name = safeMetaStr(md.getColumnName(i)); } catch (Throwable ignored) {}
+            try { label = safeMetaStr(md.getColumnLabel(i)); } catch (Throwable ignored) {}
+            if (label.length() == 0) {
+                label = name;
+            }
+            if (name.length() == 0) {
+                name = label;
+            }
+            try { jdbcType = md.getColumnType(i); } catch (Throwable ignored) {}
+            try { nativeType = safeMetaStr(md.getColumnTypeName(i)); } catch (Throwable ignored) {}
+            try { prec = md.getPrecision(i); } catch (Throwable ignored) {}
+            try { scale = md.getScale(i); } catch (Throwable ignored) {}
+            try { nullable = md.isNullable(i) != ResultSetMetaData.columnNoNulls; } catch (Throwable ignored) {}
+            try { schema = safeMetaStr(md.getSchemaName(i)); } catch (Throwable ignored) {}
+            try { table = safeMetaStr(md.getTableName(i)); } catch (Throwable ignored) {}
+
+            col[COL_NAME] = name;
+            col[COL_LABEL] = label;
+            col[COL_KIND] = mapColumnKind(jdbcType, nativeType);
+            col[COL_NATIVE] = nativeType;
+            col[COL_JDBC_TYPE] = new Integer(jdbcType);
+            col[COL_PRECISION] = new Integer(prec);
+            col[COL_SCALE] = new Integer(scale);
+            col[COL_NULLABLE] = Boolean.valueOf(nullable);
+            col[COL_SCHEMA] = schema;
+            col[COL_TABLE] = table;
+            cols.add(col);
+        }
+        return cols;
+    }
+
+    private static String mapColumnKind(int jdbcType, String nativeType) {
+        String nt = nativeType != null ? nativeType.toLowerCase(Locale.ENGLISH) : "";
+        if (nt.indexOf("json") >= 0) {
+            return "json";
+        }
+        if (nt.indexOf("uuid") >= 0 || nt.indexOf("uniqueidentifier") >= 0) {
+            return "uuid";
+        }
+        if (nt.indexOf("geom") >= 0 || nt.indexOf("point") >= 0 || nt.indexOf("polygon") >= 0 || nt.indexOf("linestring") >= 0) {
+            return "geometry";
+        }
+        switch (jdbcType) {
+            case Types.TINYINT:
+            case Types.SMALLINT:
+            case Types.INTEGER:
+            case Types.BIGINT:
+                return "int";
+            case Types.FLOAT:
+            case Types.REAL:
+            case Types.DOUBLE:
+                return "float";
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                return "decimal";
+            case Types.BOOLEAN:
+            case Types.BIT:
+                return "bool";
+            case Types.DATE:
+                return "date";
+            case Types.TIME:
+            case JDBC_TYPE_TIME_TZ:
+                return "time";
+            case Types.TIMESTAMP:
+                if (nt.indexOf("with time zone") >= 0 || nt.indexOf("timestamptz") >= 0) {
+                    return "timestamp_tz";
+                }
+                return "timestamp";
+            case JDBC_TYPE_TIMESTAMP_TZ:
+                return "timestamp_tz";
+            case Types.BINARY:
+            case Types.VARBINARY:
+            case Types.LONGVARBINARY:
+            case Types.BLOB:
+                return "binary";
+            case Types.ARRAY:
+                return "array";
+            case Types.CHAR:
+            case Types.VARCHAR:
+            case Types.LONGVARCHAR:
+            case Types.CLOB:
+            case JDBC_TYPE_NCHAR:
+            case JDBC_TYPE_NVARCHAR:
+            case JDBC_TYPE_LONGNVARCHAR:
+            case JDBC_TYPE_NCLOB:
+            case JDBC_TYPE_SQLXML:
+            case JDBC_TYPE_ROWID:
+                return "text";
+            default:
+                if (nt.indexOf("int") >= 0) return "int";
+                if (nt.indexOf("bool") >= 0) return "bool";
+                if (nt.indexOf("blob") >= 0 || nt.indexOf("bytea") >= 0 || nt.indexOf("binary") >= 0 || nt.indexOf("raw") >= 0) return "binary";
+                if (nt.indexOf("char") >= 0 || nt.indexOf("text") >= 0 || nt.indexOf("clob") >= 0) return "text";
+                return "unknown";
+        }
+    }
+
+    private static Object[] readResultSetPage(
+        ResultSet rs, List cols, Object[] initialLookahead, boolean initialEof,
+        int maxRows, int byteBudget, int previewBytes
+    ) throws SQLException {
+        List rows = new ArrayList();
+        Object[] lookahead = initialLookahead;
+        boolean eof = initialEof;
+        boolean truncated = false;
+        boolean budgetExhausted = false;
+
+        if (maxRows <= 0) {
+            return new Object[]{
+                rows,
+                null,
+                Boolean.TRUE,
+                Boolean.FALSE,
+                Boolean.FALSE,
+                Boolean.FALSE
+            };
+        }
+
+        int effPreviewBytes = previewBytes;
+        int maxCellForBudget = (byteBudget - TAIL_RESERVE_BYTES) / 2;
+        if (maxCellForBudget < 64) {
+            maxCellForBudget = 64;
+        }
+        if (effPreviewBytes > maxCellForBudget) {
+            effPreviewBytes = maxCellForBudget;
+        }
+
+        StringBuilder colHeaderBuf = new StringBuilder(256);
+        appendColumnsJson(colHeaderBuf, cols);
+        int usedBytes = utf8ByteLength(colHeaderBuf.toString()) + 160;
+
+        while (rows.size() < maxRows) {
+            Object[] row;
+            if (lookahead != null) {
+                row = lookahead;
+                lookahead = null;
+            } else if (eof) {
+                break;
+            } else if (rs.next()) {
+                row = readCurrentRow(rs, cols, effPreviewBytes);
+            } else {
+                eof = true;
+                break;
+            }
+
+            if (rowHasTruncatedCell(row)) {
+                truncated = true;
+            }
+            int rowBytes = measureRowJsonUtf8Bytes(row) + (rows.isEmpty() ? 0 : 1);
+            if (usedBytes + rowBytes + TAIL_RESERVE_BYTES > byteBudget) {
+                if (rows.isEmpty()) {
+                    rows.add(row);
+                    usedBytes += rowBytes;
+                    truncated = true;
+                    budgetExhausted = true;
+                    break;
+                }
+                lookahead = row;
+                truncated = true;
+                budgetExhausted = true;
+                break;
+            }
+            rows.add(row);
+            usedBytes += rowBytes;
+        }
+
+        if (!eof && lookahead == null && !budgetExhausted) {
+            if (rs.next()) {
+                lookahead = readCurrentRow(rs, cols, effPreviewBytes);
+            } else {
+                eof = true;
+            }
+        }
+
+        boolean hasMore = (lookahead != null) || !eof;
+        return new Object[]{
+            rows,
+            lookahead,
+            Boolean.valueOf(eof),
+            Boolean.valueOf(hasMore),
+            Boolean.valueOf(truncated),
+            Boolean.valueOf(budgetExhausted)
+        };
+    }
+
+    private static Object[] readCurrentRow(ResultSet rs, List cols, int previewBytes) throws SQLException {
+        int colCount = cols.size();
+        Object[] row = new Object[colCount];
+        for (int i = 0; i < colCount; i++) {
+            Object[] col = (Object[]) cols.get(i);
+            int jdbcType = ((Integer) col[COL_JDBC_TYPE]).intValue();
+            String kind = (String) col[COL_KIND];
+            row[i] = readCellValue(rs, i + 1, jdbcType, kind, previewBytes);
+        }
+        return row;
+    }
+
+    private static Object readCellValue(ResultSet rs, int colIdx, int jdbcType, String kind, int previewBytes) throws SQLException {
+        if ("binary".equals(kind) || jdbcType == Types.BLOB || jdbcType == Types.BINARY
+            || jdbcType == Types.VARBINARY || jdbcType == Types.LONGVARBINARY) {
+            return readBinaryCell(rs, colIdx, jdbcType, previewBytes);
+        }
+        if (jdbcType == Types.CLOB || jdbcType == JDBC_TYPE_NCLOB
+            || jdbcType == Types.LONGVARCHAR || jdbcType == JDBC_TYPE_LONGNVARCHAR) {
+            return readClobCell(rs, colIdx, previewBytes);
+        }
+        if (jdbcType == Types.NUMERIC || jdbcType == Types.DECIMAL) {
+            try {
+                BigDecimal bd = rs.getBigDecimal(colIdx);
+                if (bd == null || rs.wasNull()) {
+                    return null;
+                }
+                return bd.toPlainString();
+            } catch (Throwable ignored) {
+                return readFallbackTextCell(rs, colIdx, previewBytes);
+            }
+        }
+        if (jdbcType == Types.BOOLEAN || jdbcType == Types.BIT) {
+            Object raw = rs.getObject(colIdx);
+            if (raw == null || rs.wasNull()) {
+                return null;
+            }
+            if (raw instanceof Boolean) {
+                return ((Boolean) raw).booleanValue() ? "true" : "false";
+            }
+            if (raw instanceof byte[]) {
+                byte[] b = (byte[]) raw;
+                if (b.length == 1) {
+                    return b[0] != 0 ? "1" : "0";
+                }
+                return makeBinCell(b, b.length, false, previewBytes);
+            }
+            return String.valueOf(raw);
+        }
+        if (jdbcType == Types.ARRAY) {
+            try {
+                Array arr = rs.getArray(colIdx);
+                if (arr == null || rs.wasNull()) {
+                    return null;
+                }
+                String s = String.valueOf(arr);
+                return clipTextCell(s, previewBytes);
+            } catch (Throwable ignored) {
+                return readFallbackTextCell(rs, colIdx, previewBytes);
+            }
+        }
+        if (jdbcType == Types.TIMESTAMP || jdbcType == JDBC_TYPE_TIMESTAMP_TZ
+            || jdbcType == Types.DATE || jdbcType == Types.TIME || jdbcType == JDBC_TYPE_TIME_TZ) {
+            try {
+                String s = rs.getString(colIdx);
+                if (s == null || rs.wasNull()) {
+                    return null;
+                }
+                return clipTextCell(s, previewBytes);
+            } catch (Throwable ignored) {
+                Object o = rs.getObject(colIdx);
+                return (o == null || rs.wasNull()) ? null : clipTextCell(String.valueOf(o), previewBytes);
+            }
+        }
+        return readFallbackTextCell(rs, colIdx, previewBytes);
+    }
+
+    private static Object readFallbackTextCell(ResultSet rs, int colIdx, int previewBytes) throws SQLException {
+        Object o;
+        try {
+            o = rs.getObject(colIdx);
+        } catch (Throwable ignored) {
+            String s = rs.getString(colIdx);
+            if (s == null || rs.wasNull()) {
+                return null;
+            }
+            return clipTextCell(s, previewBytes);
+        }
+        if (o == null || rs.wasNull()) {
+            return null;
+        }
+        if (o instanceof byte[]) {
+            byte[] b = (byte[]) o;
+            return makeBinCell(b, b.length, false, previewBytes);
+        }
+        if (o instanceof BigDecimal) {
+            return ((BigDecimal) o).toPlainString();
+        }
+        if (o instanceof Blob) {
+            return readBlobObject((Blob) o, previewBytes);
+        }
+        if (o instanceof Clob) {
+            return readClobObject((Clob) o, previewBytes);
+        }
+        return clipTextCell(String.valueOf(o), previewBytes);
+    }
+
+    private static Object readBinaryCell(ResultSet rs, int colIdx, int jdbcType, int previewBytes) throws SQLException {
+        if (jdbcType == Types.BLOB) {
+            try {
+                Blob blob = rs.getBlob(colIdx);
+                if (blob == null || rs.wasNull()) {
+                    return null;
+                }
+                return readBlobObject(blob, previewBytes);
+            } catch (Throwable ignored) {
+            }
+        }
+        InputStream in = null;
+        try {
+            in = rs.getBinaryStream(colIdx);
+            if (in == null || rs.wasNull()) {
+                return null;
+            }
+            return readBinaryStreamCapped(in, -1L, previewBytes);
+        } catch (Throwable ignored) {
+            byte[] raw = rs.getBytes(colIdx);
+            if (raw == null || rs.wasNull()) {
+                return null;
+            }
+            return makeBinCell(raw, raw.length, false, previewBytes);
+        } finally {
+            quietCloseStream(in);
+        }
+    }
+
+    private static Object readBlobObject(Blob blob, int previewBytes) {
+        long totalLen = -1L;
+        try { totalLen = blob.length(); } catch (Throwable ignored) {}
+        InputStream in = null;
+        try {
+            in = blob.getBinaryStream();
+            if (in == null) {
+                return makeBinCell(new byte[0], 0L, false, previewBytes);
+            }
+            return readBinaryStreamCapped(in, totalLen, previewBytes);
+        } catch (Throwable ignored) {
+            return makeBinCell(new byte[0], totalLen < 0L ? 0L : totalLen, totalLen > 0L, previewBytes);
+        } finally {
+            quietCloseStream(in);
+        }
+    }
+
+    private static Object readBinaryStreamCapped(InputStream in, long knownTotal, int previewBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(previewBytes < 4096 ? previewBytes : 4096);
+        byte[] buf = new byte[4096];
+        int totalRead = 0;
+        boolean trunc = false;
+        while (totalRead < previewBytes) {
+            int want = previewBytes - totalRead;
+            if (want > buf.length) {
+                want = buf.length;
+            }
+            int n = in.read(buf, 0, want);
+            if (n <= 0) {
+                break;
+            }
+            baos.write(buf, 0, n);
+            totalRead += n;
+        }
+        if (totalRead >= previewBytes) {
+            int extra = in.read();
+            if (extra >= 0) {
+                trunc = true;
+            }
+        }
+        long reportedSize = knownTotal >= 0L ? knownTotal : (long) totalRead;
+        if (knownTotal > (long) totalRead) {
+            trunc = true;
+        }
+        return new Object[]{"$bin", baos.toByteArray(), new Long(reportedSize), Boolean.valueOf(trunc)};
+    }
+
+    private static Object makeBinCell(byte[] raw, long totalSize, boolean alreadyTrunc, int previewBytes) {
+        if (raw.length <= previewBytes) {
+            return new Object[]{"$bin", raw, new Long(totalSize), Boolean.valueOf(alreadyTrunc)};
+        }
+        byte[] sliced = new byte[previewBytes];
+        System.arraycopy(raw, 0, sliced, 0, previewBytes);
+        return new Object[]{"$bin", sliced, new Long(totalSize), Boolean.TRUE};
+    }
+
+    private static Object readClobCell(ResultSet rs, int colIdx, int previewBytes) throws SQLException {
+        Reader r = null;
+        try {
+            r = rs.getCharacterStream(colIdx);
+            if (r == null || rs.wasNull()) {
+                return null;
+            }
+            return readReaderCapped(r, previewBytes);
+        } catch (Throwable ignored) {
+            String s = rs.getString(colIdx);
+            if (s == null || rs.wasNull()) {
+                return null;
+            }
+            return clipTextCell(s, previewBytes);
+        } finally {
+            quietCloseReader(r);
+        }
+    }
+
+    private static Object readClobObject(Clob clob, int previewBytes) {
+        Reader r = null;
+        try {
+            r = clob.getCharacterStream();
+            if (r == null) {
+                return "";
+            }
+            return readReaderCapped(r, previewBytes);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            quietCloseReader(r);
+        }
+    }
+
+    private static Object readReaderCapped(Reader r, int previewBytes) throws IOException {
+        StringBuilder sb = new StringBuilder(previewBytes < 4096 ? previewBytes : 4096);
+        char[] buf = new char[2048];
+        int totalChars = 0;
+        boolean trunc = false;
+        while (totalChars < previewBytes) {
+            int want = previewBytes - totalChars;
+            if (want > buf.length) {
+                want = buf.length;
+            }
+            int n = r.read(buf, 0, want);
+            if (n <= 0) {
+                break;
+            }
+            sb.append(buf, 0, n);
+            totalChars += n;
+        }
+        if (totalChars >= previewBytes) {
+            if (r.read() >= 0) {
+                trunc = true;
+            }
+        }
+        String text = sb.toString();
+        if (trunc) {
+            return new Object[]{"$trunc_text", text};
+        }
+        return clipTextCell(text, previewBytes);
+    }
+
+    private static Object clipTextCell(String s, int previewBytes) {
+        if (s == null) {
+            return null;
+        }
+        if (utf8ByteLength(s) <= previewBytes) {
+            return s;
+        }
+        StringBuilder sb = new StringBuilder(previewBytes);
+        int bytes = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int cb = charUtf8Bytes(c);
+            if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length()) {
+                char c2 = s.charAt(i + 1);
+                if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+                    if (bytes + 4 > previewBytes) {
+                        break;
+                    }
+                    sb.append(c).append(c2);
+                    bytes += 4;
+                    i++;
+                    continue;
+                }
+            }
+            if (bytes + cb > previewBytes) {
+                break;
+            }
+            sb.append(c);
+            bytes += cb;
+        }
+        return new Object[]{"$trunc_text", sb.toString()};
+    }
+
+    private static boolean rowHasTruncatedCell(Object[] row) {
+        for (int i = 0; i < row.length; i++) {
+            Object cell = row[i];
+            if (cell instanceof Object[]) {
+                Object[] arr = (Object[]) cell;
+                if ("$trunc_text".equals(arr[0])) {
+                    return true;
+                }
+                if ("$bin".equals(arr[0]) && Boolean.TRUE.equals(arr[3])) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int measureRowJsonUtf8Bytes(Object[] row) {
+        StringBuilder sb = new StringBuilder(128);
+        appendRowJson(sb, row);
+        return utf8ByteLength(sb.toString());
+    }
+
+    private static String buildRowsJson(
+        String kind, Map server, Object[] sess, Map caps, List cols, List rows,
+        boolean hasMore, String cursorId, boolean truncated, boolean budgetExhausted,
+        List warnings, long elapsedMs
+    ) {
+        StringBuilder sb = new StringBuilder(1024);
+        sb.append("{\"kind\":");
+        appendJsonStr(sb, kind);
+        if (server != null) {
+            sb.append(",\"server\":");
+            appendStringMapJson(sb, server);
+        }
+        if (sess != null) {
+            sb.append(",\"session\":");
+            appendSessionJson(sb, sess);
+        }
+        sb.append(",\"columns\":");
+        appendColumnsJson(sb, cols);
+        sb.append(",\"rows\":");
+        appendRowsArrayJson(sb, rows);
+        sb.append(",\"row_count\":").append(rows.size());
+        sb.append(",\"has_more\":").append(hasMore ? "true" : "false");
+        if (cursorId != null && cursorId.length() > 0) {
+            sb.append(",\"cursor_id\":");
+            appendJsonStr(sb, cursorId);
+        }
+        sb.append(",\"truncated\":").append(truncated ? "true" : "false");
+        sb.append(",\"budget_exhausted\":").append(budgetExhausted ? "true" : "false");
+        if (warnings != null && !warnings.isEmpty()) {
+            sb.append(",\"warnings\":");
+            appendJsonStringList(sb, warnings);
+        }
+        if (caps != null) {
+            sb.append(",\"capabilities\":");
+            appendCapabilitiesJson(sb, caps);
+        }
+        sb.append(",\"elapsed_ms\":").append(elapsedMs).append('}');
+        return sb.toString();
+    }
+
+    private static void appendColumnsJson(StringBuilder sb, List cols) {
+        sb.append('[');
+        for (int i = 0; i < cols.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            Object[] col = (Object[]) cols.get(i);
+            sb.append("{\"name\":");
+            appendJsonStr(sb, (String) col[COL_NAME]);
+            sb.append(",\"label\":");
+            appendJsonStr(sb, (String) col[COL_LABEL]);
+            sb.append(",\"kind\":");
+            appendJsonStr(sb, (String) col[COL_KIND]);
+            sb.append(",\"native_type\":");
+            appendJsonStr(sb, (String) col[COL_NATIVE]);
+            sb.append(",\"precision\":").append(col[COL_PRECISION]);
+            sb.append(",\"scale\":").append(col[COL_SCALE]);
+            sb.append(",\"nullable\":").append(Boolean.TRUE.equals(col[COL_NULLABLE]) ? "true" : "false");
+            String schema = (String) col[COL_SCHEMA];
+            if (schema != null && schema.length() > 0) {
+                sb.append(",\"schema\":");
+                appendJsonStr(sb, schema);
+            }
+            String table = (String) col[COL_TABLE];
+            if (table != null && table.length() > 0) {
+                sb.append(",\"table\":");
+                appendJsonStr(sb, table);
+            }
+            sb.append('}');
+        }
+        sb.append(']');
+    }
+
+    private static void appendRowsArrayJson(StringBuilder sb, List rows) {
+        sb.append('[');
+        for (int i = 0; i < rows.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            appendRowJson(sb, (Object[]) rows.get(i));
+        }
+        sb.append(']');
+    }
+
+    private static void appendRowJson(StringBuilder sb, Object[] row) {
+        sb.append('[');
+        for (int i = 0; i < row.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            Object cell = row[i];
+            if (cell == null) {
+                sb.append("null");
+            } else if (cell instanceof String) {
+                appendJsonStr(sb, (String) cell);
+            } else if (cell instanceof Object[]) {
+                Object[] arr = (Object[]) cell;
+                if ("$bin".equals(arr[0])) {
+                    byte[] raw = (byte[]) arr[1];
+                    Long sz = (Long) arr[2];
+                    Boolean tr = (Boolean) arr[3];
+                    sb.append("{\"$bin\":");
+                    appendJsonStr(sb, base64Encode(raw));
+                    sb.append(",\"size\":").append(sz.longValue());
+                    sb.append(",\"truncated\":").append(Boolean.TRUE.equals(tr) ? "true" : "false").append('}');
+                } else if ("$trunc_text".equals(arr[0])) {
+                    appendJsonStr(sb, (String) arr[1]);
+                } else {
+                    appendJsonStr(sb, String.valueOf(cell));
+                }
+            } else {
+                appendJsonStr(sb, String.valueOf(cell));
+            }
+        }
+        sb.append(']');
+    }
+
+    private static ResultSet invokeGetSchemas(DatabaseMetaData md, String catalog, String schemaPattern) throws SQLException {
+        if (catalog != null || schemaPattern != null) {
+            try {
+                Method m = DatabaseMetaData.class.getMethod("getSchemas", new Class[]{String.class, String.class});
+                return (ResultSet) m.invoke(md, new Object[]{catalog, schemaPattern});
+            } catch (Throwable ignored) {
+            }
+        }
+        return md.getSchemas();
+    }
+
+    private static boolean checkConnectionAlive(Connection conn, int timeoutSec) {
+        try {
+            if (conn.isClosed()) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+        try {
+            Method m = Connection.class.getMethod("isValid", new Class[]{Integer.TYPE});
+            Object res = m.invoke(conn, new Object[]{new Integer(timeoutSec)});
+            if (res instanceof Boolean) {
+                return ((Boolean) res).booleanValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        Statement st = null;
+        ResultSet rs = null;
+        try {
+            st = conn.createStatement();
+            try { st.setQueryTimeout(timeoutSec); } catch (Throwable ignored) {}
+            rs = st.executeQuery("SELECT 1");
+            return true;
+        } catch (Throwable ignored) {
+            try {
+                conn.getMetaData().getDatabaseProductVersion();
+                return true;
+            } catch (Throwable ignored2) {
+                return false;
+            }
+        } finally {
+            quietCloseRs(rs);
+            quietCloseStmt(st);
+        }
+    }
+
+    private static void rollbackGuard(Connection conn, boolean startedTempTx, Savepoint sp) {
+        if (sp != null) {
+            try { conn.rollback(sp); } catch (Throwable ignored) {}
+            try { conn.releaseSavepoint(sp); } catch (Throwable ignored) {}
+        } else if (startedTempTx) {
+            try { conn.rollback(); } catch (Throwable ignored) {}
+            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void commitGuard(Connection conn, boolean startedTempTx, Savepoint sp) throws SQLException {
+        if (sp != null) {
+            try { conn.releaseSavepoint(sp); } catch (Throwable ignored) {}
+        } else if (startedTempTx) {
+            conn.commit();
+            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static List collectWarnings(Statement stmt) {
+        List out = new ArrayList();
+        try {
+            SQLWarning w = stmt.getWarnings();
+            int count = 0;
+            while (w != null && count < 8) {
+                String msg = w.getMessage();
+                if (msg != null && msg.length() > 0) {
+                    out.add(msg);
+                }
+                w = w.getNextWarning();
+                count++;
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static Object[] lookupSession(String sid) {
+        if (sid == null || sid.length() == 0) {
+            return null;
+        }
+        Object[] expired = null;
+        Object[] found = null;
+        synchronized (STATE_LOCK) {
+            evictIdleSessionsLocked();
+            Object[] s = (Object[]) SESSIONS.get(sid);
+            if (s != null) {
+                long last = ((Long) s[SESS_LAST_USED]).longValue();
+                if (System.currentTimeMillis() - last > SESSION_IDLE_MS && !Boolean.TRUE.equals(s[SESS_BUSY])) {
+                    SESSIONS.remove(sid);
+                    expired = s;
+                } else {
+                    found = s;
+                }
+            }
+        }
+        if (expired != null) {
+            closeSessionResources(expired);
+        }
+        return found;
+    }
+
+    private static void touchSession(Object[] sess) {
+        synchronized (STATE_LOCK) {
+            sess[SESS_LAST_USED] = new Long(System.currentTimeMillis());
+        }
+    }
+
+    private static boolean acquireSessionBusy(Object[] sess) {
+        synchronized (sess[SESS_LOCK]) {
+            if (Boolean.TRUE.equals(sess[SESS_BUSY])) {
+                return false;
+            }
+            sess[SESS_BUSY] = Boolean.TRUE;
+            sess[SESS_CANCELLED] = Boolean.FALSE;
+            sess[SESS_ACTIVE_STMT] = null;
+            return true;
+        }
+    }
+
+    private static void setSessionActiveStmt(Object[] sess, Statement stmt) {
+        synchronized (sess[SESS_LOCK]) {
+            sess[SESS_ACTIVE_STMT] = stmt;
+        }
+    }
+
+    private static void clearSessionActiveStmt(Object[] sess) {
+        synchronized (sess[SESS_LOCK]) {
+            sess[SESS_ACTIVE_STMT] = null;
+        }
+    }
+
+    private static boolean isSessionCancelled(Object[] sess) {
+        synchronized (sess[SESS_LOCK]) {
+            return Boolean.TRUE.equals(sess[SESS_CANCELLED]);
+        }
+    }
+
+    private static void releaseSessionBusy(Object[] sess) {
+        synchronized (sess[SESS_LOCK]) {
+            sess[SESS_ACTIVE_STMT] = null;
+            sess[SESS_BUSY] = Boolean.FALSE;
+            sess[SESS_CANCELLED] = Boolean.FALSE;
+        }
+    }
+
+    private static String registerCursor(Object[] sess, Statement stmt, ResultSet rs, List cols, Object[] lookahead, boolean eof) {
+        Object[] evicted = null;
+        String qid;
+        synchronized (sess[SESS_LOCK]) {
+            Map cursors = (Map) sess[SESS_CURSORS];
+            evictIdleCursorsLocked(cursors);
+            if (cursors.size() >= MAX_CURSORS_PER_SESSION) {
+                Iterator it = cursors.entrySet().iterator();
+                if (it.hasNext()) {
+                    Map.Entry oldest = (Map.Entry) it.next();
+                    evicted = (Object[]) oldest.getValue();
+                    it.remove();
+                }
+            }
+            synchronized (STATE_LOCK) {
+                cursorSeq++;
+                qid = "c" + cursorSeq;
+            }
+            Object[] cur = new Object[CUR_SIZE];
+            cur[CUR_ID] = qid;
+            cur[CUR_STMT] = stmt;
+            cur[CUR_RS] = rs;
+            cur[CUR_COLS] = cols;
+            cur[CUR_LOOKAHEAD] = lookahead;
+            cur[CUR_EOF] = Boolean.valueOf(eof);
+            cur[CUR_LAST_USED] = new Long(System.currentTimeMillis());
+            cursors.put(qid, cur);
+        }
+        if (evicted != null) {
+            closeCursorResources(evicted);
+        }
+        return qid;
+    }
+
+    private static void evictIdleCursorsLocked(Map cursors) {
+        long now = System.currentTimeMillis();
+        List toClose = new ArrayList();
+        for (Iterator it = cursors.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            Object[] cur = (Object[]) e.getValue();
+            if (now - ((Long) cur[CUR_LAST_USED]).longValue() > CURSOR_IDLE_MS) {
+                toClose.add(cur);
+                it.remove();
+            }
+        }
+        for (int i = 0; i < toClose.size(); i++) {
+            closeCursorResources((Object[]) toClose.get(i));
+        }
+    }
+
+    private static void removeAndCloseCursor(Object[] sess, String qid) {
+        Object[] cur;
+        synchronized (sess[SESS_LOCK]) {
+            Map cursors = (Map) sess[SESS_CURSORS];
+            cur = (Object[]) cursors.remove(qid);
+        }
+        if (cur != null) {
+            closeCursorResources(cur);
+        }
+    }
+
+    private static void closeAllSessionCursors(Object[] sess) {
+        List toClose = new ArrayList();
+        synchronized (sess[SESS_LOCK]) {
+            Map cursors = (Map) sess[SESS_CURSORS];
+            for (Iterator it = cursors.values().iterator(); it.hasNext();) {
+                toClose.add(it.next());
+            }
+            cursors.clear();
+        }
+        for (int i = 0; i < toClose.size(); i++) {
+            closeCursorResources((Object[]) toClose.get(i));
+        }
+    }
+
+    private static void closeCursorResources(Object[] cur) {
+        if (cur == null) {
+            return;
+        }
+        quietCloseRs((ResultSet) cur[CUR_RS]);
+        quietCloseStmt((Statement) cur[CUR_STMT]);
+    }
+
+    private static void removeAndCloseSession(String sid) {
+        Object[] sess;
+        synchronized (STATE_LOCK) {
+            sess = (Object[]) SESSIONS.remove(sid);
+        }
+        if (sess != null) {
+            closeSessionResources(sess);
+        }
+    }
+
+    private static void evictIdleSessionsLocked() {
+        long now = System.currentTimeMillis();
+        List expired = new ArrayList();
+        for (Iterator it = SESSIONS.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            Object[] s = (Object[]) e.getValue();
+            if (!Boolean.TRUE.equals(s[SESS_BUSY]) && now - ((Long) s[SESS_LAST_USED]).longValue() > SESSION_IDLE_MS) {
+                expired.add(s);
+                it.remove();
+            }
+        }
+        for (int i = 0; i < expired.size(); i++) {
+            closeSessionResources((Object[]) expired.get(i));
+        }
+    }
+
+    private static Object[] evictOneSessionLocked() {
+        Object[] oldestNonTx = null;
+        String oldestNonTxKey = null;
+        long oldestTime = Long.MAX_VALUE;
+        for (Iterator it = SESSIONS.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            Object[] s = (Object[]) e.getValue();
+            if (Boolean.TRUE.equals(s[SESS_BUSY]) || Boolean.TRUE.equals(s[SESS_IN_TX])) {
+                continue;
+            }
+            long lu = ((Long) s[SESS_LAST_USED]).longValue();
+            if (lu < oldestTime) {
+                oldestTime = lu;
+                oldestNonTx = s;
+                oldestNonTxKey = (String) e.getKey();
+            }
+        }
+        if (oldestNonTxKey != null) {
+            SESSIONS.remove(oldestNonTxKey);
+            return oldestNonTx;
+        }
+        return null;
+    }
+
+    private static void closeSessionResources(Object[] sess) {
+        if (sess == null) {
+            return;
+        }
+        closeAllSessionCursors(sess);
+        Statement active;
+        synchronized (sess[SESS_LOCK]) {
+            active = (Statement) sess[SESS_ACTIVE_STMT];
+            sess[SESS_ACTIVE_STMT] = null;
+        }
+        if (active != null) {
+            try { active.cancel(); } catch (Throwable ignored) {}
+            quietCloseStmt(active);
+        }
+        Connection conn = (Connection) sess[SESS_CONN];
+        if (conn != null) {
+            if (Boolean.TRUE.equals(sess[SESS_IN_TX])) {
+                try { conn.rollback(); } catch (Throwable ignored) {}
+                sess[SESS_IN_TX] = Boolean.FALSE;
+            }
+            quietCloseConn(conn);
+        }
+    }
+
+    private static void closeAllResources() {
+        List sessionsToClose = new ArrayList();
+        List loadersToClose = new ArrayList();
+        synchronized (STATE_LOCK) {
+            for (Iterator it = SESSIONS.values().iterator(); it.hasNext();) {
+                sessionsToClose.add(it.next());
+            }
+            SESSIONS.clear();
+            for (Iterator it = LOADER_CACHE.values().iterator(); it.hasNext();) {
+                Object[] entry = (Object[]) it.next();
+                if (entry != null && entry[0] instanceof URLClassLoader) {
+                    loadersToClose.add(entry[0]);
+                }
+            }
+            LOADER_CACHE.clear();
+            DRIVER_CACHE.clear();
+        }
+        for (int i = 0; i < sessionsToClose.size(); i++) {
+            closeSessionResources((Object[]) sessionsToClose.get(i));
+        }
+        for (int i = 0; i < loadersToClose.size(); i++) {
+            URLClassLoader ucl = (URLClassLoader) loadersToClose.get(i);
+            shutdownOwnedDriverThreads(ucl);
+            try {
+                Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
+                closeMethod.invoke(ucl, new Object[0]);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void shutdownOwnedDriverThreads(URLClassLoader pluginLoader) {
+        String[] cleanupClasses = new String[]{
+            "com.mysql.cj.jdbc.AbandonedConnectionCleanupThread",
+            "com.mysql.jdbc.AbandonedConnectionCleanupThread"
+        };
+        for (int i = 0; i < cleanupClasses.length; i++) {
+            try {
+                Class cls = Class.forName(cleanupClasses[i], false, pluginLoader);
+                if (cls.getClassLoader() != pluginLoader) {
+                    continue;
+                }
+                if (tryInvokeStaticNoArg(cls, "checkedShutdown")) {
+                    continue;
+                }
+                if (tryInvokeStaticNoArg(cls, "uncheckedShutdown")) {
+                    continue;
+                }
+                tryInvokeStaticNoArg(cls, "shutdown");
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static boolean tryInvokeStaticNoArg(Class cls, String methodName) {
+        try {
+            Method m = cls.getMethod(methodName, new Class[0]);
+            m.invoke(null, new Object[0]);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Map defaultCapabilities(boolean supportsTx) {
+        Map caps = new LinkedHashMap();
+        caps.put("transactions_interactive", Boolean.valueOf(supportsTx));
+        caps.put("transactions_batch", Boolean.valueOf(supportsTx));
+        caps.put("cursors", Boolean.TRUE);
+        caps.put("cancel", Boolean.TRUE);
+        caps.put("ddl_extract", Boolean.TRUE);
+        caps.put("binary_cells", Boolean.TRUE);
+        caps.put("read_only_session", Boolean.TRUE);
+        caps.put("structured_mutate", Boolean.TRUE);
+        caps.put("meta_fallback", Boolean.TRUE);
+        return caps;
+    }
+
+    private static void appendRuntimeJson(StringBuilder sb) {
+        sb.append("{\"language\":\"java\",\"version\":");
+        appendJsonStr(sb, System.getProperty("java.version", "1.5"));
+        sb.append(",\"class_major\":").append(getJvmClassMajor()).append('}');
+    }
+
+    private static void appendSessionJson(StringBuilder sb, Object[] sess) {
+        boolean inTx = Boolean.TRUE.equals(sess[SESS_IN_TX]);
+        boolean ro = Boolean.TRUE.equals(sess[SESS_RO]);
+        sb.append("{\"mode\":\"stateful\",\"transaction\":\"")
+            .append(inTx ? "active" : "none")
+            .append("\",\"read_only\":").append(ro ? "true" : "false").append('}');
+    }
+
+    private static void appendCapabilitiesJson(StringBuilder sb, Map caps) {
+        sb.append('{');
+        int idx = 0;
+        for (Iterator it = caps.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            if (idx++ > 0) {
+                sb.append(',');
+            }
+            appendJsonStr(sb, String.valueOf(e.getKey()));
+            sb.append(':').append(Boolean.TRUE.equals(e.getValue()) ? "true" : "false");
+        }
+        sb.append('}');
+    }
+
+    private static void appendStringMapJson(StringBuilder sb, Map map) {
+        sb.append('{');
+        int idx = 0;
+        for (Iterator it = map.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            if (idx++ > 0) {
+                sb.append(',');
+            }
+            appendJsonStr(sb, String.valueOf(e.getKey()));
+            sb.append(':');
+            appendJsonStr(sb, e.getValue() != null ? String.valueOf(e.getValue()) : "");
+        }
+        sb.append('}');
+    }
+
+    private static void appendJsonStringList(StringBuilder sb, List list) {
+        sb.append('[');
+        if (list != null) {
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                appendJsonStr(sb, String.valueOf(list.get(i)));
+            }
+        }
+        sb.append(']');
+    }
+
+    private static void appendJsonStr(StringBuilder sb, String s) {
+        sb.append('"');
+        if (s != null) {
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '"') {
+                    sb.append("\\\"");
+                } else if (c == '\\') {
+                    sb.append("\\\\");
+                } else if (c == '\b') {
+                    sb.append("\\b");
+                } else if (c == '\f') {
+                    sb.append("\\f");
+                } else if (c == '\n') {
+                    sb.append("\\n");
+                } else if (c == '\r') {
+                    sb.append("\\r");
+                } else if (c == '\t') {
+                    sb.append("\\t");
+                } else if (c < 0x20) {
+                    sb.append("\\u00");
+                    sb.append(hexDigit((c >> 4) & 0xF));
+                    sb.append(hexDigit(c & 0xF));
+                } else {
+                    sb.append(c);
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    private static char hexDigit(int v) {
+        return (char) (v < 10 ? ('0' + v) : ('a' + v - 10));
+    }
+
+    private static int getJvmClassMajor() {
+        String prop = System.getProperty("java.class.version", "49.0");
+        try {
+            return (int) Double.parseDouble(prop);
+        } catch (Throwable ignored) {
+            return 49;
+        }
+    }
+
+    private static String majorToJdk(int major) {
+        if (major <= 49) return "5";
+        if (major == 50) return "6";
+        if (major == 51) return "7";
+        if (major == 52) return "8";
+        return String.valueOf(major - 44);
+    }
+
+    private static boolean isJvmIncompatibleError(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof UnsupportedClassVersionError) {
+                return true;
+            }
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String low = msg.toLowerCase(Locale.ENGLISH);
+                if (low.indexOf("not sequoia compliant") >= 0
+                    || low.indexOf("unsupported major.minor version") >= 0
+                    || low.indexOf("compiled by a more recent version of the java runtime") >= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNativeLinkError(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof UnsatisfiedLinkError) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String mapNativeLinkCode(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            String msg = cur.getMessage();
+            if (msg != null && msg.toLowerCase(Locale.ENGLISH).indexOf("already loaded in another classloader") >= 0) {
+                return "driver_native_already_loaded";
+            }
+        }
+        return "driver_native_load_failed";
+    }
+
+    private static String mapThrowableCode(Throwable t, boolean connecting) {
+        if (isJvmIncompatibleError(t)) {
+            return "driver_jvm_incompatible";
+        }
+        if (isNativeLinkError(t)) {
+            return mapNativeLinkCode(t);
+        }
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            String cname = cur.getClass().getName();
+            if (cname.indexOf("ClassNotFound") >= 0 || cname.indexOf("NoClassDefFound") >= 0 || cname.indexOf("LinkageError") >= 0) {
+                return "driver_load_failed";
+            }
+            if (cname.indexOf("Timeout") >= 0) {
+                return "timeout";
+            }
+            if (cname.indexOf("SSL") >= 0 || cname.indexOf("Cert") >= 0 || cname.indexOf("PKIX") >= 0) {
+                return "tls_failed";
+            }
+        }
+        String ss = extractSqlState(t);
+        String vc = extractVendorCode(t);
+        String msg = formatThrowable(t).toLowerCase(Locale.ENGLISH);
+        if ("57014".equals(ss) || "1013".equals(vc) || "1317".equals(vc) || msg.indexOf("cancel") >= 0 && msg.indexOf("query") >= 0) {
+            return "cancelled";
+        }
+        if (ss != null && ss.startsWith("28") || "1045".equals(vc) || "1017".equals(vc)
+            || msg.indexOf("access denied") >= 0 || msg.indexOf("authentication failed") >= 0 || msg.indexOf("invalid username/password") >= 0) {
+            return "auth_failed";
+        }
+        if (msg.indexOf("ssl") >= 0 || msg.indexOf("tls") >= 0 || msg.indexOf("certificate") >= 0 || msg.indexOf("pkix") >= 0) {
+            return "tls_failed";
+        }
+        if (ss != null && ss.startsWith("08")) {
+            return connecting ? "connect_failed" : "connection_lost";
+        }
+        if (ss != null && ss.startsWith("23") || msg.indexOf("constraint failed") >= 0 || msg.indexOf("duplicate entry") >= 0) {
+            return "constraint_violation";
+        }
+        if (ss != null && ss.startsWith("40") || "55P03".equals(ss) || "1213".equals(vc) || msg.indexOf("deadlock") >= 0) {
+            return "transaction_conflict";
+        }
+        if ("42501".equals(ss) || msg.indexOf("permission denied") >= 0 || msg.indexOf("insufficient privileges") >= 0) {
+            return "permission_denied";
+        }
+        if ("42P01".equals(ss) || "42S02".equals(ss) || "1146".equals(vc) || "942".equals(vc)
+            || msg.indexOf("no such table") >= 0 || msg.indexOf("doesn't exist") >= 0) {
+            return "object_not_found";
+        }
+        if (ss != null && ss.startsWith("42") || "1064".equals(vc) || msg.indexOf("syntax error") >= 0) {
+            return "sql_syntax_error";
+        }
+        if (msg.indexOf("timed out") >= 0 || msg.indexOf("timeout") >= 0) {
+            return "timeout";
+        }
+        return connecting ? "connect_failed" : "exec_failed";
+    }
+
+    private static String extractSqlState(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof SQLException) {
+                String ss = ((SQLException) cur).getSQLState();
+                if (ss != null && ss.length() > 0) {
+                    return ss;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String extractVendorCode(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof SQLException) {
+                int code = ((SQLException) cur).getErrorCode();
+                if (code != 0) {
+                    return String.valueOf(code);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String formatThrowable(Throwable t) {
+        if (t == null) {
+            return "unknown error";
+        }
+        String msg = t.getMessage();
+        if (msg != null && msg.length() > 0) {
+            return t.getClass().getSimpleName() + ": " + msg;
+        }
+        return t.getClass().getName();
+    }
+
+    private static void emitSuccess(Map out, boolean nativeTypes, String sid, String json) {
+        byte[] utf8;
+        try {
+            utf8 = json.getBytes("UTF-8");
+        } catch (Throwable ignored) {
+            utf8 = json.getBytes();
+        }
+        int origSize = utf8.length;
+        byte[] wire = utf8;
+        String z = "";
+        if (utf8.length > 512) {
+            byte[] gz = gzipBytes(utf8);
+            if (gz != null && gz.length < utf8.length) {
+                wire = gz;
+                z = "g";
+            }
+        }
+        putStr(out, nativeTypes, "ok", "1");
+        putStr(out, nativeTypes, "mode", "stateful");
+        putStr(out, nativeTypes, "sid", sid != null ? sid : "");
+        out.put("rj", wire);
+        if (z.length() > 0) {
+            putStr(out, nativeTypes, "z", z);
+        }
+        putStr(out, nativeTypes, "sz", String.valueOf(origSize));
+    }
+
+    private static void emitError(Map out, boolean nativeTypes, String code, String message, String sqlState, String vendorCode) {
+        putStr(out, nativeTypes, "ok", "0");
+        putStr(out, nativeTypes, "mode", "stateful");
+        putStr(out, nativeTypes, "error_code", code != null && code.length() > 0 ? code : "exec_failed");
+        putStr(out, nativeTypes, "error_message", message != null && message.length() > 0 ? message : code);
+        if (sqlState != null && sqlState.length() > 0) {
+            putStr(out, nativeTypes, "sql_state", sqlState);
+        }
+        if (vendorCode != null && vendorCode.length() > 0) {
+            putStr(out, nativeTypes, "vendor_code", vendorCode);
+        }
+    }
+
+    private static byte[] gzipBytes(byte[] src) {
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(src.length / 2);
+            GZIPOutputStream gz = new GZIPOutputStream(baos);
+            gz.write(src);
+            gz.close();
+            return baos.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String base64Encode(byte[] data) {
+        if (data == null || data.length == 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(((data.length + 2) / 3) * 4);
+        int i = 0;
+        while (i < data.length) {
+            int b0 = data[i++] & 0xFF;
+            int has1 = i < data.length ? 1 : 0;
+            int b1 = has1 == 1 ? (data[i++] & 0xFF) : 0;
+            int has2 = i < data.length ? 1 : 0;
+            int b2 = has2 == 1 ? (data[i++] & 0xFF) : 0;
+            int triple = (b0 << 16) | (b1 << 8) | b2;
+            sb.append(B64_CHARS[(triple >> 18) & 0x3F]);
+            sb.append(B64_CHARS[(triple >> 12) & 0x3F]);
+            sb.append(has1 == 1 ? B64_CHARS[(triple >> 6) & 0x3F] : '=');
+            sb.append(has2 == 1 ? B64_CHARS[triple & 0x3F] : '=');
+        }
+        return sb.toString();
+    }
+
+    private static byte[] base64Decode(String s) {
+        if (s == null || s.length() == 0) {
+            return new byte[0];
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream((s.length() * 3) / 4);
+        int buf = 0;
+        int bits = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '=') {
+                break;
+            }
+            if (c >= 128) {
+                continue;
+            }
+            int v = B64_DEC[c];
+            if (v < 0) {
+                continue;
+            }
+            buf = (buf << 6) | v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((buf >> bits) & 0xFF);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static int utf8ByteLength(String s) {
+        int len = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x7F) {
+                len += 1;
+            } else if (c <= 0x7FF) {
+                len += 2;
+            } else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length()) {
+                char c2 = s.charAt(i + 1);
+                if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+                    len += 4;
+                    i++;
+                } else {
+                    len += 3;
+                }
+            } else {
+                len += 3;
+            }
+        }
+        return len;
+    }
+
+    private static int charUtf8Bytes(char c) {
+        if (c <= 0x7F) return 1;
+        if (c <= 0x7FF) return 2;
+        return 3;
+    }
+
+    private static void addUnique(List list, String item) {
+        if (item != null && item.length() > 0 && !list.contains(item)) {
+            list.add(item);
+        }
+    }
+
+    private static String firstNonEmpty(String a, String b, String c) {
+        if (a != null && a.trim().length() > 0) return a.trim();
+        if (b != null && b.trim().length() > 0) return b.trim();
+        if (c != null && c.trim().length() > 0) return c.trim();
+        return "";
+    }
+
+    private static String safeMetaStr(String s) {
+        return s != null ? s : "";
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    private static void putStr(Map out, boolean nativeTypes, String key, String val) {
+        if (nativeTypes) {
+            out.put(key, val);
+            return;
+        }
+        try {
+            out.put(key, val.getBytes("UTF-8"));
+        } catch (Throwable ignored) {
+            out.put(key, val.getBytes());
+        }
+    }
+
+    private static String valToStr(Object v) {
+        if (v == null) {
+            return "";
+        }
+        if (v instanceof byte[]) {
+            byte[] b = (byte[]) v;
+            try {
+                return new String(b, "UTF-8");
+            } catch (Throwable ignored) {
+                return new String(b);
+            }
+        }
+        return String.valueOf(v);
+    }
+
+    private static String argStr(Map args, String key, String def) {
+        if (args == null) {
+            return def;
+        }
+        Object v = args.get(key);
+        if (v == null) {
+            return def;
+        }
+        String s = valToStr(v);
+        return s.length() > 0 ? s : def;
+    }
+
+    private static String nullableArgStr(Map args, String key) {
+        if (args == null) {
+            return null;
+        }
+        Object v = args.get(key);
+        if (v == null) {
+            return null;
+        }
+        String s = valToStr(v);
+        return s.length() > 0 ? s : null;
+    }
+
+    private static int argInt(Map args, String key, int def) {
+        if (args == null) {
+            return def;
+        }
+        Object v = args.get(key);
+        if (v instanceof Number) {
+            return ((Number) v).intValue();
+        }
+        String s = argStr(args, key, "").trim();
+        if (s.length() == 0) {
+            return def;
+        }
+        try {
+            return Integer.parseInt(s);
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static long argLong(Map args, String key, long def) {
+        if (args == null) {
+            return def;
+        }
+        Object v = args.get(key);
+        if (v instanceof Number) {
+            return ((Number) v).longValue();
+        }
+        String s = argStr(args, key, "").trim();
+        if (s.length() == 0) {
+            return def;
+        }
+        try {
+            return Long.parseLong(s);
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static boolean argBool(Map args, String key, boolean def) {
+        if (args == null) {
+            return def;
+        }
+        return toBool(args.get(key), def);
+    }
+
+    private static boolean toBool(Object v, boolean def) {
+        if (v == null) {
+            return def;
+        }
+        if (v instanceof Boolean) {
+            return ((Boolean) v).booleanValue();
+        }
+        if (v instanceof Number) {
+            return ((Number) v).intValue() != 0;
+        }
+        String s = valToStr(v).trim().toLowerCase(Locale.ENGLISH);
+        if ("1".equals(s) || "true".equals(s) || "yes".equals(s)) {
+            return true;
+        }
+        if ("0".equals(s) || "false".equals(s) || "no".equals(s)) {
+            return false;
+        }
+        return def;
+    }
+
+    private static Map argMap(Map args, String key) {
+        if (args == null) {
+            return null;
+        }
+        Object v = args.get(key);
+        return (v instanceof Map) ? (Map) v : null;
+    }
+
+    private static List argList(Map args, String key) {
+        if (args == null) {
+            return null;
+        }
+        Object v = args.get(key);
+        return (v instanceof List) ? (List) v : null;
+    }
+
+    private static List argStringList(Map args, String key) {
+        List out = new ArrayList();
+        if (args == null) {
+            return out;
+        }
+        Object v = args.get(key);
+        if (v instanceof List) {
+            List raw = (List) v;
+            for (int i = 0; i < raw.size(); i++) {
+                String s = valToStr(raw.get(i));
+                if (s.length() > 0) {
+                    out.add(s);
+                }
+            }
+        } else if (v instanceof String || v instanceof byte[]) {
+            String s = valToStr(v).trim();
+            if (s.length() > 0) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    private static void quietCloseRs(ResultSet rs) {
+        if (rs != null) {
+            try { rs.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void quietCloseStmt(Statement st) {
+        if (st != null) {
+            try { st.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void quietCloseConn(Connection c) {
+        if (c != null) {
+            try { c.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void quietCloseStream(InputStream s) {
+        if (s != null) {
+            try { s.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void quietCloseReader(Reader r) {
+        if (r != null) {
+            try { r.close(); } catch (Throwable ignored) {}
+        }
+    }
+}
