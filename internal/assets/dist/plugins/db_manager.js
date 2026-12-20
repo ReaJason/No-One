@@ -32,6 +32,8 @@ const HARD_BYTE_BUDGET = 524288;
 const DEFAULT_PREVIEW_BYTES = 16384;
 const HARD_PREVIEW_BYTES = 65536;
 const MAX_TIMEOUT_MS = 30000;
+const MYSQL_CURSOR_MAX_ROWS = 5000;
+const MYSQL_CURSOR_MAX_BYTES = 4 * 1024 * 1024;
 
 const sessions = new Map();
 let sessionSeq = 0;
@@ -148,12 +150,14 @@ function dbErr(code, message, sqlState, vendorCode, extra) {
 }
 
 function mapSqlError(err, fallbackCode) {
+  const failedIndex = (err && err.failedIndex !== undefined && err.failedIndex !== null) ? err.failedIndex : undefined;
   if (err && err.dbCode) {
     return {
       code: err.dbCode,
       message: err.message || err.dbCode,
       sqlState: err.sqlState || '',
       vendorCode: err.vendorCode || '',
+      failedIndex,
     };
   }
   const msg = (err && err.message) ? String(err.message) : String(err || 'unknown error');
@@ -193,7 +197,7 @@ function mapSqlError(err, fallbackCode) {
     else if (/ECONNREFUSED|EHOSTUNREACH|ENOTFOUND|ENETUNREACH/i.test(sysCode)) code = 'connect_failed';
     else if (/ECONNRESET|EPIPE|EOF|socket closed|connection closed/i.test(sysCode + ' ' + msg)) code = 'connection_lost';
   }
-  return { code, message: msg, sqlState, vendorCode: vendor };
+  return { code, message: msg, sqlState, vendorCode: vendor, failedIndex };
 }
 
 function packResult(mode, sid, payloadObj) {
@@ -221,7 +225,7 @@ function packResult(mode, sid, payloadObj) {
   };
 }
 
-function packError(mode, sid, code, message, sqlState, vendorCode) {
+function packError(mode, sid, code, message, sqlState, vendorCode, failedIndex) {
   const out = {
     ok: '0',
     mode: mode || 'stateless',
@@ -231,7 +235,21 @@ function packError(mode, sid, code, message, sqlState, vendorCode) {
   };
   if (sqlState) out.sql_state = String(sqlState);
   if (vendorCode) out.vendor_code = String(vendorCode);
+  if (failedIndex !== undefined && failedIndex !== null && Number.isFinite(Number(failedIndex))) {
+    out.failed_index = String(Math.trunc(Number(failedIndex)));
+  }
   return out;
+}
+
+function parseStBounds(args) {
+  const raw = argList(args, 'st_bounds');
+  return raw.map((item) => {
+    if (!item || typeof item !== 'object') return null;
+    const minAff = argOptInt(item, 'min_aff');
+    const maxAff = argOptInt(item, 'max_aff');
+    if (minAff === null && maxAff === null) return null;
+    return { minAff, maxAff };
+  });
 }
 
 function enforceBudgetOnRows(baseObj, rows, byteBudget) {
@@ -1088,7 +1106,7 @@ class MysqlWireConn {
     }
   }
 
-  async queryText(sql, maxRows, previewBytes, byteBudget, deadline) {
+  async queryText(sql, maxRows, previewBytes, byteBudget, deadline, bufferRemaining) {
     await this.writePacket(Buffer.concat([Buffer.from([0x03]), Buffer.from(sql, 'utf8')]), deadline, true);
     const first = await this.readPacket(deadline);
     if (first[0] === 0xff) throw this.parseErrPacket(first);
@@ -1117,11 +1135,16 @@ class MysqlWireConn {
       if (eof[0] === 0xff) throw this.parseErrPacket(eof);
     }
 
+    const colMetas = cols.map((c) => c.meta);
     const rows = [];
+    const bufferedRows = [];
+    let bufferedBytes = 0;
+    let bufferLimitHit = false;
     let hasMore = false;
     let truncated = false;
     let budgetExhausted = false;
-    let approxBytes = 512 + cols.length * 140;
+    let firstRowTooLarge = false;
+    let approxBytes = 640 + Buffer.byteLength(JSON.stringify(colMetas), 'utf8');
 
     while (true) {
       const rp = await this.readPacket(deadline);
@@ -1131,9 +1154,20 @@ class MysqlWireConn {
         else if (rp.length >= 5) this.statusFlags = rp.readUInt16LE(3);
         break;
       }
-      if (maxRows === 0 || rows.length >= maxRows || budgetExhausted) {
+      if (firstRowTooLarge) {
+        hasMore = true;
+        continue;
+      }
+      const overflowing = maxRows === 0 || rows.length >= maxRows || budgetExhausted;
+      if (overflowing && !bufferRemaining) {
         hasMore = true;
         continue; // drain remaining rows to keep TCP stream aligned
+      }
+      if (overflowing && bufferRemaining && (bufferedRows.length >= MYSQL_CURSOR_MAX_ROWS || bufferedBytes >= MYSQL_CURSOR_MAX_BYTES)) {
+        hasMore = true;
+        bufferLimitHit = true;
+        truncated = true;
+        continue;
       }
       let off = 0;
       const row = new Array(colCount);
@@ -1153,10 +1187,35 @@ class MysqlWireConn {
         }
       }
       const rb = Buffer.byteLength(JSON.stringify(row), 'utf8') + 2;
-      if (rows.length > 0 && approxBytes + rb > byteBudget) {
+      if (overflowing) {
+        hasMore = true;
+        if (bufferedRows.length < MYSQL_CURSOR_MAX_ROWS && bufferedBytes + rb <= MYSQL_CURSOR_MAX_BYTES) {
+          bufferedRows.push(row);
+          bufferedBytes += rb;
+        } else {
+          bufferLimitHit = true;
+          truncated = true;
+        }
+        continue;
+      }
+      if (approxBytes + rb > byteBudget) {
+        if (rows.length === 0) {
+          firstRowTooLarge = true;
+          hasMore = true;
+          budgetExhausted = true;
+          continue;
+        }
         hasMore = true;
         truncated = true;
         budgetExhausted = true;
+        if (bufferRemaining) {
+          if (bufferedRows.length < MYSQL_CURSOR_MAX_ROWS && bufferedBytes + rb <= MYSQL_CURSOR_MAX_BYTES) {
+            bufferedRows.push(row);
+            bufferedBytes += rb;
+          } else {
+            bufferLimitHit = true;
+          }
+        }
         continue;
       }
       rows.push(row);
@@ -1164,15 +1223,23 @@ class MysqlWireConn {
     }
 
     await this._drainMoreResults(deadline);
-    return {
+    if (firstRowTooLarge) {
+      throw dbErr('result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+    }
+    const out = {
       kind: 'rows',
-      columns: cols.map((c) => c.meta),
+      columns: colMetas,
       rows,
       row_count: rows.length,
       has_more: hasMore,
       truncated,
       budget_exhausted: budgetExhausted,
     };
+    if (bufferRemaining) {
+      out._bufferedRows = bufferedRows;
+      out._bufferLimitHit = bufferLimitHit;
+    }
+    return out;
   }
 
   _decodeBinaryField(buf, off, col, previewBytes) {
@@ -1241,7 +1308,7 @@ class MysqlWireConn {
     return { val: dec.text, off: raw.off, truncated: dec.truncated };
   }
 
-  async queryPrepared(sql, params, maxRows, previewBytes, byteBudget, deadline) {
+  async queryPrepared(sql, params, maxRows, previewBytes, byteBudget, deadline, bufferRemaining) {
     // 1. COM_STMT_PREPARE (0x16)
     await this.writePacket(Buffer.concat([Buffer.from([0x16]), Buffer.from(sql, 'utf8')]), deadline, true);
     const prep = await this.readPacket(deadline);
@@ -1344,11 +1411,16 @@ class MysqlWireConn {
         if (eof[0] === 0xff) throw this.parseErrPacket(eof);
       }
 
+      const colMetas = cols.map((c) => c.meta);
       const rows = [];
+      const bufferedRows = [];
+      let bufferedBytes = 0;
+      let bufferLimitHit = false;
       let hasMore = false;
       let truncated = false;
       let budgetExhausted = false;
-      let approxBytes = 512 + cols.length * 140;
+      let firstRowTooLarge = false;
+      let approxBytes = 640 + Buffer.byteLength(JSON.stringify(colMetas), 'utf8');
       const nullMapBytes = Math.floor((colCount + 7 + 2) / 8);
 
       while (true) {
@@ -1359,8 +1431,19 @@ class MysqlWireConn {
           else if (rp.length >= 5) this.statusFlags = rp.readUInt16LE(3);
           break;
         }
-        if (maxRows === 0 || rows.length >= maxRows || budgetExhausted) {
+        if (firstRowTooLarge) {
           hasMore = true;
+          continue;
+        }
+        const overflowing = maxRows === 0 || rows.length >= maxRows || budgetExhausted;
+        if (overflowing && !bufferRemaining) {
+          hasMore = true;
+          continue;
+        }
+        if (overflowing && bufferRemaining && (bufferedRows.length >= MYSQL_CURSOR_MAX_ROWS || bufferedBytes >= MYSQL_CURSOR_MAX_BYTES)) {
+          hasMore = true;
+          bufferLimitHit = true;
+          truncated = true;
           continue;
         }
         let off = 1 + nullMapBytes;
@@ -1378,25 +1461,58 @@ class MysqlWireConn {
           }
         }
         const rb = Buffer.byteLength(JSON.stringify(row), 'utf8') + 2;
-        if (rows.length > 0 && approxBytes + rb > byteBudget) {
+        if (overflowing) {
+          hasMore = true;
+          if (bufferedRows.length < MYSQL_CURSOR_MAX_ROWS && bufferedBytes + rb <= MYSQL_CURSOR_MAX_BYTES) {
+            bufferedRows.push(row);
+            bufferedBytes += rb;
+          } else {
+            bufferLimitHit = true;
+            truncated = true;
+          }
+          continue;
+        }
+        if (approxBytes + rb > byteBudget) {
+          if (rows.length === 0) {
+            firstRowTooLarge = true;
+            hasMore = true;
+            budgetExhausted = true;
+            continue;
+          }
           hasMore = true;
           truncated = true;
           budgetExhausted = true;
+          if (bufferRemaining) {
+            if (bufferedRows.length < MYSQL_CURSOR_MAX_ROWS && bufferedBytes + rb <= MYSQL_CURSOR_MAX_BYTES) {
+              bufferedRows.push(row);
+              bufferedBytes += rb;
+            } else {
+              bufferLimitHit = true;
+            }
+          }
           continue;
         }
         rows.push(row);
         approxBytes += rb;
       }
       await this._drainMoreResults(deadline);
-      return {
+      if (firstRowTooLarge) {
+        throw dbErr('result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+      }
+      const out = {
         kind: 'rows',
-        columns: cols.map((c) => c.meta),
+        columns: colMetas,
         rows,
         row_count: rows.length,
         has_more: hasMore,
         truncated,
         budget_exhausted: budgetExhausted,
       };
+      if (bufferRemaining) {
+        out._bufferedRows = bufferedRows;
+        out._bufferLimitHit = bufferLimitHit;
+      }
+      return out;
     } finally {
       // COM_STMT_CLOSE (0x19) has no server reply
       if (this.stream && !this.stream.closed) {
@@ -1435,7 +1551,7 @@ async function openMysqlConn(spec, deadline) {
       capabilities: {
         transactions_interactive: true,
         transactions_batch: true,
-        cursors: false,
+        cursors: true,
         cancel: true,
         ddl_extract: true,
         binary_cells: true,
@@ -1760,6 +1876,14 @@ class PgWireConn {
   }
 
   async _closeUnsyncedCursorIfAny(session, deadline) {
+    if (this.pendingClosePortals && this.pendingClosePortals.length > 0) {
+      const pending = this.pendingClosePortals.splice(0, this.pendingClosePortals.length);
+      for (let i = 0; i < pending.length; i++) {
+        try {
+          await this._closePortalAndSync(pending[i].portalName, pending[i].stmtName, deadline);
+        } catch (_) {}
+      }
+    }
     if (!this.unsyncedCursor) return;
     const cur = this.unsyncedCursor;
     this.unsyncedCursor = null;
@@ -1789,7 +1913,8 @@ class PgWireConn {
     let hasMore = false;
     let truncated = false;
     let budgetExhausted = false;
-    let approxBytes = 512;
+    let firstRowTooLarge = false;
+    let approxBytes = 640;
     let affected = 0;
     let hasRows = false;
     let queryErr = null;
@@ -1800,17 +1925,23 @@ class PgWireConn {
       if (m.type === 'T') {
         cols = this._parseRowDescription(m.body);
         hasRows = true;
-        approxBytes = 512 + cols.length * 140;
+        approxBytes = 640 + Buffer.byteLength(JSON.stringify(cols.map((c) => c.meta)), 'utf8');
       } else if (m.type === 'D') {
         if (!cols) continue;
-        if (maxRows === 0 || rows.length >= maxRows || budgetExhausted) {
+        if (firstRowTooLarge || maxRows === 0 || rows.length >= maxRows || budgetExhausted) {
           hasMore = true;
           continue;
         }
         const parsed = this._parseDataRow(m.body, cols, previewBytes);
         if (parsed.truncated) truncated = true;
         const rb = Buffer.byteLength(JSON.stringify(parsed.row), 'utf8') + 2;
-        if (rows.length > 0 && approxBytes + rb > byteBudget) {
+        if (approxBytes + rb > byteBudget) {
+          if (rows.length === 0) {
+            firstRowTooLarge = true;
+            hasMore = true;
+            budgetExhausted = true;
+            continue;
+          }
           hasMore = true;
           truncated = true;
           budgetExhausted = true;
@@ -1832,6 +1963,9 @@ class PgWireConn {
       }
     }
     if (queryErr) throw queryErr;
+    if (firstRowTooLarge) {
+      throw dbErr('result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+    }
     if (hasRows) {
       return {
         kind: 'rows',
@@ -2083,6 +2217,10 @@ class PgWireConn {
     }
 
     const budgeted = enforceBudgetOnRows(baseRes, pageRows, byteBudget);
+    if (pageRows.length > 0 && budgeted.rows.length === 0 && budgeted.budgetExhausted) {
+      await this._closePortalAndSync(portalName, stmtName, deadline);
+      throw dbErr('result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+    }
     const combinedOverflow = budgeted.overflow.concat(extraOverflow);
     const hasMore = suspended || combinedOverflow.length > 0 || (maxRows === 0 && rawRows.length > 0);
     if (budgeted.budgetExhausted) truncated = true;
@@ -2217,6 +2355,14 @@ class PgWireConn {
       budget_exhausted: false,
     };
     const budgeted = enforceBudgetOnRows(baseRes, collected, byteBudget);
+    if (collected.length > 0 && budgeted.rows.length === 0 && budgeted.budgetExhausted) {
+      session.cursors.delete(cur.qid);
+      if (this.unsyncedCursor === cur) this.unsyncedCursor = null;
+      if (!cur.portalExhausted) {
+        try { await this._closePortalAndSync(cur.portalName, cur.stmtName, deadline); } catch (_) {}
+      }
+      throw dbErr('result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+    }
     if (budgeted.overflow.length > 0) {
       cur.lookahead = budgeted.overflow.concat(cur.lookahead);
     }
@@ -2697,6 +2843,9 @@ function runSqliteCliSync(action, spec, args, t0) {
       capabilities,
     };
     const budgeted = enforceBudgetOnRows(baseObj, rows, byteBudget);
+    if (rows.length > 0 && budgeted.rows.length === 0 && budgeted.budgetExhausted) {
+      return packError('stateless', '', 'result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+    }
     baseObj.rows = budgeted.rows;
     baseObj.row_count = budgeted.rows.length;
     if (budgeted.budgetExhausted) {
@@ -2709,16 +2858,36 @@ function runSqliteCliSync(action, spec, args, t0) {
 
   if (action === 'exec') {
     const st = argList(args, 'st').map((s) => (Buffer.isBuffer(s) ? s.toString('utf8') : String(s)).trim()).filter(Boolean);
+    const stBounds = parseStBounds(args);
     const atomic = argBool(args, 'atomic', false);
     if (st.length > 0) {
+      const hasBounds = stBounds.some((b) => b !== null);
+      const wrapTx = atomic || hasBounds;
       const lines = [];
       if (afterSql) lines.push(afterSql);
-      if (atomic) lines.push('BEGIN IMMEDIATE;');
+      if (wrapTx) lines.push('BEGIN IMMEDIATE;');
       for (let i = 0; i < st.length; i++) {
-        lines.push(st[i].replace(/;+$/, '') + ';');
-        lines.push("SELECT '__NN_AFF__:' || changes();");
+        const b = i < stBounds.length ? stBounds[i] : null;
+        lines.push("SELECT '__NN_STEP__:" + String(i) + "';");
+        if (b) {
+          const conds = [];
+          if (b.minAff !== null) conds.push('v >= ' + String(b.minAff));
+          if (b.maxAff !== null) conds.push('v <= ' + String(b.maxAff));
+          const tbl = '_nn_aff_chk_' + String(i);
+          lines.push('CREATE TEMP TABLE ' + tbl + '(v INT CHECK(' + conds.join(' AND ') + '));');
+          lines.push(st[i].replace(/;+$/, '') + ';');
+          lines.push('INSERT INTO ' + tbl + ' VALUES (changes());');
+          lines.push("SELECT '__NN_AFF__:' || v FROM " + tbl + ';');
+          lines.push('DROP TABLE ' + tbl + ';');
+        } else {
+          lines.push(st[i].replace(/;+$/, '') + ';');
+          lines.push("SELECT '__NN_AFF__:' || changes();");
+        }
       }
-      if (atomic) lines.push('COMMIT;');
+      if (wrapTx) {
+        lines.push("SELECT '__NN_STEP__:-1';");
+        lines.push('COMMIT;');
+      }
       const res = childProcess.spawnSync(bin, baseCliArgs, {
         input: lines.join('\n') + '\n',
         encoding: 'utf8',
@@ -2730,8 +2899,15 @@ function runSqliteCliSync(action, spec, args, t0) {
         return packError('stateless', '', 'exec_failed', res.error.message);
       }
       if (res.status !== 0) {
+        let failedIdx = null;
+        for (const ln of (res.stdout || '').split(/\r?\n/)) {
+          if (ln.startsWith('__NN_STEP__:')) {
+            const parsedIdx = parseInt(ln.slice(12), 10);
+            failedIdx = Number.isFinite(parsedIdx) && parsedIdx >= 0 ? parsedIdx : null;
+          }
+        }
         const e = mapSqliteCliError(res.stderr);
-        return packError('stateless', '', e.dbCode, e.message);
+        return packError('stateless', '', e.dbCode, e.message, '', '', failedIdx);
       }
       const affs = [];
       for (const ln of (res.stdout || '').split(/\r?\n/)) {
@@ -2956,7 +3132,31 @@ async function runWireAction(action, spec, args, t0) {
       const deadline = t0 + Math.min(spec.connectTimeoutMs, 10000);
       if (session.backend === 'mysql_wire') await cancelMysqlQuery(session, deadline);
       else await cancelPgQuery(session, deadline);
+      const portalsToClose = [];
+      if (session.backend === 'pg_wire' && session.cursors) {
+        for (const cur of session.cursors.values()) {
+          if (cur && !cur.portalExhausted && (cur.portalName || cur.stmtName)) {
+            portalsToClose.push({ portalName: cur.portalName, stmtName: cur.stmtName });
+          }
+        }
+        if (session.conn) session.conn.unsyncedCursor = null;
+      }
       session.cursors.clear();
+      if (session.backend === 'pg_wire' && portalsToClose.length > 0 && session.conn) {
+        if (!session.busy) {
+          for (let i = 0; i < portalsToClose.length; i++) {
+            try {
+              await session.conn._closePortalAndSync(portalsToClose[i].portalName, portalsToClose[i].stmtName, deadline);
+            } catch (_) {}
+          }
+          session.txState = session.conn.txStateName();
+        } else {
+          if (!session.conn.pendingClosePortals) session.conn.pendingClosePortals = [];
+          for (let i = 0; i < portalsToClose.length; i++) {
+            session.conn.pendingClosePortals.push(portalsToClose[i]);
+          }
+        }
+      }
       return packResult('stateful', session.id, {
         kind: 'ok',
         server: session.server,
@@ -3020,6 +3220,9 @@ async function runWireAction(action, spec, args, t0) {
         if (op !== 'begin' && op !== 'commit' && op !== 'rollback') {
           return packError('stateful', session.id, 'invalid_argument', 'invalid tx op: ' + op);
         }
+        if (op === 'begin' && (session.txState === 'active' || session.txState === 'failed')) {
+          return packError('stateful', session.id, 'transaction_state_error', 'transaction is already active');
+        }
         if (session.backend === 'mysql_wire') {
           const sql = op === 'begin' ? (session.readOnly ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION') : (op === 'commit' ? 'COMMIT' : 'ROLLBACK');
           await session.conn.queryText(sql, 0, 256, 4096, deadline);
@@ -3043,11 +3246,57 @@ async function runWireAction(action, spec, args, t0) {
       if (action === 'fetch') {
         const qid = argStr(args, 'qid', '');
         if (!qid) return packError('stateful', session.id, 'invalid_argument', 'qid is required');
+        const cur = session.cursors.get(qid);
+        if (!cur) return packError('stateful', session.id, 'cursor_not_found', 'cursor not found: ' + qid);
+        if (session.backend === 'mysql_wire' && cur.kind === 'buffered') {
+          cur.lastUsed = Date.now();
+          const want = maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS;
+          const slice = cur.rows.slice(cur.offset, cur.offset + want);
+          const warnings = [];
+          const baseRes = {
+            kind: 'rows',
+            columns: cur.columns,
+            rows: [],
+            row_count: 0,
+            has_more: false,
+            truncated: false,
+            budget_exhausted: false,
+            warnings,
+          };
+          const budgeted = enforceBudgetOnRows(baseRes, slice, byteBudget);
+          if (slice.length > 0 && budgeted.rows.length === 0 && budgeted.budgetExhausted) {
+            session.cursors.delete(qid);
+            return packError('stateful', session.id, 'result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+          }
+          cur.offset += budgeted.rows.length;
+          const hasMore = cur.offset < cur.rows.length;
+          let truncated = budgeted.budgetExhausted;
+          if (!hasMore) {
+            session.cursors.delete(qid);
+            if (cur.bufferTruncated) {
+              truncated = true;
+              warnings.push('MySQL buffered cursor reached limit (' + MYSQL_CURSOR_MAX_ROWS + ' rows / 4 MiB); remaining rows were truncated');
+            }
+          }
+          return packResult('stateful', session.id, {
+            kind: 'rows',
+            columns: cur.columns,
+            rows: budgeted.rows,
+            row_count: budgeted.rows.length,
+            has_more: hasMore,
+            cursor_id: hasMore ? qid : undefined,
+            truncated,
+            budget_exhausted: budgeted.budgetExhausted,
+            warnings: warnings.length > 0 ? warnings : undefined,
+            server: session.server,
+            session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+            capabilities: session.capabilities,
+            elapsed_ms: Date.now() - t0,
+          });
+        }
         if (session.backend !== 'pg_wire') {
           return packError('stateful', session.id, 'capability_unsupported', 'cursors are not supported on ' + session.backend);
         }
-        const cur = session.cursors.get(qid);
-        if (!cur) return packError('stateful', session.id, 'cursor_not_found', 'cursor not found: ' + qid);
         const res = await session.conn.fetchCursor(session, cur, maxRows, byteBudget, deadline);
         session.txState = session.conn.txStateName();
         return packResult('stateful', session.id, Object.assign(res, {
@@ -3086,10 +3335,40 @@ async function runWireAction(action, spec, args, t0) {
         const params = argList(args, 'p');
         let res;
         if (session.backend === 'mysql_wire') {
+          const allowBufferedCursor = !ephemeral && maxRows > 0;
           res = params.length > 0
-            ? await session.conn.queryPrepared(q, params, maxRows, previewBytes, byteBudget, deadline)
-            : await session.conn.queryText(q, maxRows, previewBytes, byteBudget, deadline);
+            ? await session.conn.queryPrepared(q, params, maxRows, previewBytes, byteBudget, deadline, allowBufferedCursor)
+            : await session.conn.queryText(q, maxRows, previewBytes, byteBudget, deadline, allowBufferedCursor);
           session.txState = (session.conn.statusFlags & MY_SERVER_STATUS_IN_TRANS) ? 'active' : session.txState;
+          if (res && res._bufferedRows) {
+            const bufferedRows = res._bufferedRows;
+            const bufferLimitHit = Boolean(res._bufferLimitHit);
+            delete res._bufferedRows;
+            delete res._bufferLimitHit;
+            if (allowBufferedCursor && bufferedRows.length > 0) {
+              while (session.cursors.size >= MAX_CURSORS_PER_SESSION) {
+                const oldestKey = session.cursors.keys().next().value;
+                session.cursors.delete(oldestKey);
+              }
+              const qid = 'c' + (++cursorSeq);
+              session.cursors.set(qid, {
+                qid,
+                kind: 'buffered',
+                columns: res.columns,
+                rows: bufferedRows,
+                offset: 0,
+                bufferTruncated: bufferLimitHit,
+                lastUsed: Date.now(),
+              });
+              res.cursor_id = qid;
+              res.has_more = true;
+            }
+            if (bufferLimitHit) {
+              res.truncated = true;
+              if (!Array.isArray(res.warnings)) res.warnings = [];
+              res.warnings.push('MySQL buffered cursor reached limit (' + MYSQL_CURSOR_MAX_ROWS + ' rows / 4 MiB); remaining rows were truncated');
+            }
+          }
         } else {
           res = await session.conn.extendedQuery(session, q, params, maxRows, previewBytes, byteBudget, !ephemeral, deadline);
           session.txState = session.conn.txStateName();
@@ -3104,10 +3383,13 @@ async function runWireAction(action, spec, args, t0) {
 
       if (action === 'exec') {
         const st = argList(args, 'st').map((s) => (Buffer.isBuffer(s) ? s.toString('utf8') : String(s)).trim()).filter(Boolean);
+        const stBounds = parseStBounds(args);
         const atomic = argBool(args, 'atomic', false);
         if (st.length > 0) {
-          const startedTx = atomic && session.txState !== 'active';
-          const useSavepoint = atomic && session.txState === 'active';
+          const hasBounds = stBounds.some((b) => b !== null);
+          const needTx = atomic || hasBounds;
+          const startedTx = needTx && session.txState !== 'active';
+          const useSavepoint = needTx && session.txState === 'active';
           if (startedTx) {
             if (session.backend === 'mysql_wire') await session.conn.queryText('START TRANSACTION', 0, 256, 4096, deadline);
             else await session.conn.simpleQuery('BEGIN', 0, 256, 4096, deadline);
@@ -3117,15 +3399,22 @@ async function runWireAction(action, spec, args, t0) {
           }
           const results = [];
           let totalAff = 0;
+          let currentIdx = -1;
           try {
             for (let i = 0; i < st.length; i++) {
+              currentIdx = i;
               const r = session.backend === 'mysql_wire'
                 ? await session.conn.queryText(st[i], maxRows, previewBytes, byteBudget, deadline)
                 : await session.conn.simpleQuery(st[i], maxRows, previewBytes, byteBudget, deadline);
-              const aff = typeof r.affected_rows === 'number' ? r.affected_rows : 0;
+              const aff = typeof r.affected_rows === 'number' ? r.affected_rows : (typeof r.row_count === 'number' ? r.row_count : 0);
+              const b = i < stBounds.length ? stBounds[i] : null;
+              if (b && ((b.minAff !== null && aff < b.minAff) || (b.maxAff !== null && aff > b.maxAff))) {
+                throw dbErr('constraint_violation', 'statement ' + i + ' affected rows ' + aff + ' outside expected bounds [' + (b.minAff !== null ? b.minAff : '-inf') + ', ' + (b.maxAff !== null ? b.maxAff : '+inf') + ']', '', '', { failedIndex: i });
+              }
               totalAff += aff;
               results.push(Object.assign({ index: i }, r));
             }
+            currentIdx = -1;
             if (startedTx) {
               if (session.backend === 'mysql_wire') await session.conn.queryText('COMMIT', 0, 256, 4096, deadline);
               else await session.conn.simpleQuery('COMMIT', 0, 256, 4096, deadline);
@@ -3134,6 +3423,9 @@ async function runWireAction(action, spec, args, t0) {
               else await session.conn.simpleQuery('RELEASE SAVEPOINT noone_batch', 0, 256, 4096, deadline);
             }
           } catch (batchErr) {
+            if (batchErr && batchErr.failedIndex === undefined && currentIdx >= 0) {
+              batchErr.failedIndex = currentIdx;
+            }
             if (startedTx) {
               try {
                 if (session.backend === 'mysql_wire') await session.conn.queryText('ROLLBACK', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
@@ -3230,7 +3522,7 @@ async function runWireAction(action, spec, args, t0) {
         if (!ephemeral && session.id) destroySession(session.id);
         else session.conn.destroy();
       }
-      return packError('stateful', ephemeral ? '' : session.id, mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode);
+      return packError('stateful', ephemeral ? '' : session.id, mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode, mapped.failedIndex);
     } finally {
       session.busy = false;
       session.lastUsed = Date.now();
@@ -3238,7 +3530,7 @@ async function runWireAction(action, spec, args, t0) {
     }
   } catch (err) {
     const mapped = mapSqlError(err);
-    return packError('stateful', sid, mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode);
+    return packError('stateful', sid, mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode, mapped.failedIndex);
   }
 }
 
@@ -3363,6 +3655,9 @@ module.exports = {
     const sid = argStr(args, 'sid', '');
     const existing = sid ? sessions.get(sid) : null;
     const rawC = argMap(args, 'c');
+    if (sid && !existing && action !== 'open' && action !== 'test') {
+      return packError('stateful', sid, 'session_not_found', 'database session not found: ' + sid);
+    }
     const spec = existing && Object.keys(rawC).length === 0 ? existing.spec : parseConnSpec(rawC, args);
 
     if (action === 'fetch' || action === 'close_cursor' || action === 'tx' || action === 'cancel') {

@@ -271,7 +271,7 @@ function mapBool(m, k, d) {
     return valToBool(mapGet(m, k), d);
 }
 
-function fail(code, msg, sqlState, vendorCode) {
+function fail(code, msg, sqlState, vendorCode, failedIndex) {
     ctx.put("ok", "0");
     ctx.put("mode", "stateless");
     ctx.put("sid", "");
@@ -279,6 +279,9 @@ function fail(code, msg, sqlState, vendorCode) {
     ctx.put("error_message", msg || code || "exec_failed");
     if (sqlState && sqlState.length > 0) { ctx.put("sql_state", String(sqlState)); }
     if (vendorCode && vendorCode.length > 0) { ctx.put("vendor_code", String(vendorCode)); }
+    if (typeof failedIndex === "number" && isFinite(failedIndex) && failedIndex >= 0) {
+        ctx.put("failed_index", String(Math.floor(failedIndex)));
+    }
     return true;
 }
 
@@ -412,12 +415,15 @@ function comBinToBytes(val, maxBytes) {
             if (pos < out.length) { out.length = pos; }
             return { bytes: out, size: sz, truncated: sz > maxBytes };
         } catch (e) {
-            return { bytes: [], size: 0, truncated: false };
+            throw {
+                _nooneCode: "exec_failed",
+                message: "binary stream conversion failed: " + String((e && (e.message || e.description)) ? (e.message || e.description) : e)
+            };
         } finally {
             try { if (stm) { stm.Close(); } } catch (ce) {}
         }
     }
-    return { bytes: [], size: 0, truncated: false };
+    throw { _nooneCode: "exec_failed", message: "ADODB.Stream unavailable for binary conversion" };
 }
 
 function bytesToComBin(arr) {
@@ -649,12 +655,32 @@ var afterList = mapGet(c, "after");
 var q = trimStr(argStr("q", ""));
 var pList = ctx.get("p");
 var stList = ctx.get("st");
+var stBoundsRaw = ctx.get("st_bounds");
+var stBounds = [];
+var hasStBounds = false;
+if (isList(stBoundsRaw)) {
+    var sbi, sbItem, sbMin, sbMax;
+    for (sbi = 0; sbi < stBoundsRaw.length; sbi++) {
+        sbItem = stBoundsRaw[sbi];
+        if (sbItem && typeof sbItem === "object") {
+            sbMin = valToOptInt(mapGet(sbItem, "min_aff"));
+            sbMax = valToOptInt(mapGet(sbItem, "max_aff"));
+            if (sbMin !== null || sbMax !== null) {
+                stBounds.push({ minAff: sbMin, maxAff: sbMax });
+                hasStBounds = true;
+                continue;
+            }
+        }
+        stBounds.push(null);
+    }
+}
 var atomic = argBool("atomic", false);
 var minAff = argOptInt("min_aff");
 var maxAff = argOptInt("max_aff");
 
 var conn = null;
 var inTrans = false;
+var currentBatchIdx = -1;
 
 try {
     conn = Server.CreateObject("ADODB.Connection");
@@ -752,80 +778,76 @@ try {
             }
         }
 
-        var affBox = 0;
+        var affBox = -1;
         var rs = null;
-        // Pass a dummy options value when executing via ADODB.Command
         try {
             rs = cmd.Execute();
-        } catch (execEx) {
-            throw execEx;
-        }
 
-        var isOpen = false;
-        try { isOpen = (rs && rs.State === 1); } catch (stErr) { isOpen = false; }
+            var isOpen = false;
+            try { isOpen = (rs && rs.State === 1); } catch (stErr) { isOpen = false; }
 
-        if (!isOpen) {
-            try { if (rs && typeof rs.Close === "function") { rs.Close(); } } catch (rcErr) {}
-            var rcSql = "SELECT @@ROWCOUNT";
-            if (engine === "sqlite") { rcSql = "SELECT changes()"; }
-            else if (engine === "mysql" || engine === "mariadb" || engine === "gaussdb_mysql") { rcSql = "SELECT ROW_COUNT()"; }
-            try {
-                var affRs = conn.Execute(rcSql);
-                if (affRs && affRs.State === 1 && !affRs.EOF) {
-                    var av = affRs.Fields.Item(0).Value;
-                    if (typeof av === "number" && isFinite(av)) { affBox = Math.floor(av); }
+            if (!isOpen) {
+                var rcSql = "SELECT @@ROWCOUNT";
+                if (engine === "sqlite") { rcSql = "SELECT changes()"; }
+                else if (engine === "mysql" || engine === "mariadb" || engine === "gaussdb_mysql") { rcSql = "SELECT ROW_COUNT()"; }
+                var affRs = null;
+                try {
+                    affRs = conn.Execute(rcSql);
+                    if (affRs && affRs.State === 1 && !affRs.EOF) {
+                        var av = affRs.Fields.Item(0).Value;
+                        if (typeof av === "number" && isFinite(av)) { affBox = Math.floor(av); }
+                    }
+                } catch (affErr) {
+                    affBox = -1;
+                } finally {
+                    try { if (affRs) { affRs.Close(); } } catch (ceAff) {}
                 }
-                if (affRs) { affRs.Close(); }
-            } catch (affErr) {
-                affBox = -1;
+                return { kind: "update", affected_rows: affBox };
             }
-            return { kind: "update", affected_rows: affBox };
-        }
 
-        var colCount = rs.Fields.Count;
-        var columns = [];
-        var colInfo = [];
-        var fi, fld, fType, mapped, attrs;
-        for (fi = 0; fi < colCount; fi++) {
-            fld = rs.Fields.Item(fi);
-            fType = fld.Type;
-            mapped = mapAdoType(fType);
-            attrs = 0;
-            try { attrs = fld.Attributes || 0; } catch (ae) {}
-            colInfo.push({ isBin: mapped.isBin, adoType: fType });
-            columns.push({
-                name: String(fld.Name || ("col_" + fi)),
-                label: String(fld.Name || ("col_" + fi)),
-                kind: mapped.kind,
-                native_type: mapped.nativeType,
-                precision: (function (f) { try { return Number(f.Precision) || 0; } catch (e) { return 0; } })(fld),
-                scale: (function (f) { try { return Number(f.NumericScale) || 0; } catch (e) { return 0; } })(fld),
-                nullable: (attrs & 0x20) !== 0,
-                schema: "",
-                table: ""
-            });
-        }
+            var colCount = rs.Fields.Count;
+            var columns = [];
+            var colInfo = [];
+            var fi, fld, fType, mapped, attrs;
+            for (fi = 0; fi < colCount; fi++) {
+                fld = rs.Fields.Item(fi);
+                fType = fld.Type;
+                mapped = mapAdoType(fType);
+                attrs = 0;
+                try { attrs = fld.Attributes || 0; } catch (ae) {}
+                colInfo.push({ isBin: mapped.isBin, adoType: fType });
+                columns.push({
+                    name: String(fld.Name || ("col_" + fi)),
+                    label: String(fld.Name || ("col_" + fi)),
+                    kind: mapped.kind,
+                    native_type: mapped.nativeType,
+                    precision: (function (f) { try { return Number(f.Precision) || 0; } catch (e) { return 0; } })(fld),
+                    scale: (function (f) { try { return Number(f.NumericScale) || 0; } catch (e) { return 0; } })(fld),
+                    nullable: (attrs & 0x20) !== 0,
+                    schema: "",
+                    table: ""
+                });
+            }
 
-        var baseShell = {
-            kind: "rows",
-            server: serverInfo,
-            session: sessionInfo,
-            columns: columns,
-            rows: [],
-            row_count: 0,
-            has_more: false,
-            truncated: false,
-            budget_exhausted: false,
-            elapsed_ms: 0,
-            capabilities: baseCaps
-        };
-        var usedBytes = utf8ByteLen(jsonEncode(baseShell)) + 64;
-        var rows = [];
-        var hasMore = false;
-        var truncated = false;
-        var budgetExhausted = false;
+            var baseShell = {
+                kind: "rows",
+                server: serverInfo,
+                session: sessionInfo,
+                columns: columns,
+                rows: [],
+                row_count: 0,
+                has_more: false,
+                truncated: false,
+                budget_exhausted: false,
+                elapsed_ms: 0,
+                capabilities: baseCaps
+            };
+            var usedBytes = utf8ByteLen(jsonEncode(baseShell)) + 64;
+            var rows = [];
+            var hasMore = false;
+            var truncated = false;
+            var budgetExhausted = false;
 
-        try {
             while (!rs.EOF) {
                 if (maxRows === 0 || rows.length >= maxRows) {
                     hasMore = true;
@@ -840,7 +862,14 @@ try {
                     try { actSize = fld.ActualSize; } catch (asErr) {}
                     if (colInfo[fi].isBin) {
                         if (actSize === -1) {
-                            try { rawVal = fld.Value; } catch (ve1) { rawVal = null; }
+                            try {
+                                rawVal = fld.Value;
+                            } catch (ve1) {
+                                throw {
+                                    _nooneCode: "exec_failed",
+                                    message: "failed to read binary column " + columns[fi].name + ": " + String((ve1 && (ve1.message || ve1.description)) ? (ve1.message || ve1.description) : ve1)
+                                };
+                            }
                             if (rawVal === null || typeof rawVal === "undefined") { isNullVal = true; }
                         } else if (actSize === 0) {
                             rawVal = [];
@@ -849,7 +878,14 @@ try {
                                 var wantBin = actSize > previewBytes ? previewBytes : actSize;
                                 rawVal = fld.GetChunk(wantBin);
                             } catch (gcErr) {
-                                try { rawVal = fld.Value; } catch (ve2) { rawVal = null; }
+                                try {
+                                    rawVal = fld.Value;
+                                } catch (ve2) {
+                                    throw {
+                                        _nooneCode: "exec_failed",
+                                        message: "failed to read binary column " + columns[fi].name + ": " + String((ve2 && (ve2.message || ve2.description)) ? (ve2.message || ve2.description) : ve2)
+                                    };
+                                }
                             }
                             if (rawVal === null || typeof rawVal === "undefined") { isNullVal = true; }
                         }
@@ -899,7 +935,13 @@ try {
                     }
                 }
                 var rowBytes = utf8ByteLen(jsonEncode(outRow)) + (rows.length > 0 ? 1 : 0);
-                if (rows.length > 0 && usedBytes + rowBytes > byteBudget) {
+                if (usedBytes + rowBytes > byteBudget) {
+                    if (rows.length === 0) {
+                        throw {
+                            _nooneCode: "result_too_large",
+                            message: "single row exceeds response byte budget (" + byteBudget + " bytes)"
+                        };
+                    }
                     hasMore = true;
                     truncated = true;
                     budgetExhausted = true;
@@ -909,39 +951,62 @@ try {
                 usedBytes += rowBytes;
                 rs.MoveNext();
             }
-        } finally {
-            try { rs.Close(); } catch (rc2) {}
-        }
 
-        return {
-            kind: "rows",
-            columns: columns,
-            rows: rows,
-            row_count: rows.length,
-            has_more: hasMore,
-            truncated: truncated,
-            budget_exhausted: budgetExhausted
-        };
+            return {
+                kind: "rows",
+                columns: columns,
+                rows: rows,
+                row_count: rows.length,
+                has_more: hasMore,
+                truncated: truncated,
+                budget_exhausted: budgetExhausted
+            };
+        } finally {
+            try { if (rs) { rs.Close(); } } catch (rc2) {}
+        }
     }
 
     if (subAction === "exec" && isList(stList) && stList.length > 0) {
-        if (atomic) {
+        var needBatchTx = atomic || hasStBounds;
+        if (needBatchTx) {
             conn.BeginTrans();
             inTrans = true;
         }
         var results = [];
         var totalAff = 0;
-        var si;
+        var si, bnd, stAff;
         for (si = 0; si < stList.length; si++) {
             var stmtSql = trimStr(valToStr(stList[si], ""));
             if (stmtSql.length === 0) { continue; }
+            currentBatchIdx = si;
             var sr = executeOne(stmtSql, null);
+            bnd = (si < stBounds.length) ? stBounds[si] : null;
+            if (bnd !== null) {
+                if (sr.kind === "update" && (typeof sr.affected_rows !== "number" || sr.affected_rows < 0)) {
+                    if (inTrans) {
+                        try { conn.RollbackTrans(); } catch (rbB1) {}
+                        inTrans = false;
+                    }
+                    try { conn.Close(); } catch (ceB1) {}
+                    return fail("capability_unsupported", "statement #" + si + ": affected row count unavailable from ADODB provider", "", "", si);
+                }
+                stAff = (sr.kind === "rows") ? sr.row_count : sr.affected_rows;
+                if ((bnd.minAff !== null && stAff < bnd.minAff) || (bnd.maxAff !== null && stAff > bnd.maxAff)) {
+                    if (inTrans) {
+                        try { conn.RollbackTrans(); } catch (rbB2) {}
+                        inTrans = false;
+                    }
+                    try { conn.Close(); } catch (ceB2) {}
+                    return fail("constraint_violation", "statement #" + si + ": affected rows " + stAff + " outside expected bounds", "", "", si);
+                }
+            }
             sr.index = si;
             if (typeof sr.affected_rows === "number" && sr.affected_rows > 0) {
                 totalAff += sr.affected_rows;
             }
             results.push(sr);
         }
+        currentBatchIdx = -1;
         if (inTrans) {
             conn.CommitTrans();
             inTrans = false;
@@ -971,7 +1036,15 @@ try {
 
     var res = executeOne(q, pList);
     if (checkBounds) {
-        var aff = (typeof res.affected_rows === "number" && res.affected_rows >= 0) ? res.affected_rows : 0;
+        if (res.kind === "update" && (typeof res.affected_rows !== "number" || res.affected_rows < 0)) {
+            if (inTrans) {
+                try { conn.RollbackTrans(); } catch (rbErr0) {}
+                inTrans = false;
+            }
+            try { conn.Close(); } catch (ce30) {}
+            return fail("capability_unsupported", "affected row count unavailable from ADODB provider; cannot enforce min_aff/max_aff guard");
+        }
+        var aff = (res.kind === "rows") ? res.row_count : res.affected_rows;
         if ((minAff !== null && aff < minAff) || (maxAff !== null && aff > maxAff)) {
             if (inTrans) {
                 try { conn.RollbackTrans(); } catch (rbErr) {}
@@ -996,7 +1069,12 @@ try {
     if (inTrans && conn) {
         try { conn.RollbackTrans(); } catch (rb2) {}
     }
+    var failIdx = currentBatchIdx >= 0 ? currentBatchIdx : null;
+    if (ex && ex._nooneCode) {
+        try { if (conn) { conn.Close(); } } catch (ce5a) {}
+        return fail(ex._nooneCode, ex.message || ex._nooneCode, "", "", failIdx);
+    }
     var mapped = extractAdoError(conn, ex, "exec_failed");
     try { if (conn) { conn.Close(); } } catch (ce5) {}
-    return fail(mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode);
+    return fail(mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode, failIdx);
 }

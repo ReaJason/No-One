@@ -311,7 +311,7 @@ return function ($action, $args) {
         );
     };
 
-    $packError = function ($code, $msg, $sqlState = '', $vendorCode = '') use ($sanitizeUtf8) {
+    $packError = function ($code, $msg, $sqlState = '', $vendorCode = '', $failedIndex = null) use ($sanitizeUtf8) {
         $out = array(
             'ok' => '0',
             'mode' => 'stateless',
@@ -324,6 +324,9 @@ return function ($action, $args) {
         }
         if ($vendorCode !== '') {
             $out['vendor_code'] = (string) $vendorCode;
+        }
+        if ($failedIndex !== null) {
+            $out['failed_index'] = (string) ((int) $failedIndex);
         }
         return $out;
     };
@@ -676,6 +679,30 @@ return function ($action, $args) {
     $q = trim($mapStr($args, 'q', ''));
     $params = $mapList($args, 'p');
     $stList = $mapList($args, 'st');
+    $stBoundsRaw = $mapList($args, 'st_bounds');
+    $stBounds = array();
+    $hasStBounds = false;
+    $sbLen = count($stBoundsRaw);
+    for ($sbi = 0; $sbi < $sbLen; $sbi++) {
+        $sbItem = $unwrapVal($stBoundsRaw[$sbi]);
+        if (is_array($sbItem)) {
+            $bMin = $mapOptInt($sbItem, 'min_aff');
+            $bMax = $mapOptInt($sbItem, 'max_aff');
+            if ($bMin !== null || $bMax !== null) {
+                $stBounds[$sbi] = array('min_aff' => $bMin, 'max_aff' => $bMax);
+                $hasStBounds = true;
+                continue;
+            }
+        }
+        $stBounds[$sbi] = null;
+    }
+    $checkStmtBound = function ($idx, $item) use ($stBounds, $checkAffBounds) {
+        if (!isset($stBounds[$idx]) || !is_array($stBounds[$idx])) {
+            return '';
+        }
+        $aff = isset($item['affected_rows']) ? (int) $item['affected_rows'] : (isset($item['row_count']) ? (int) $item['row_count'] : 0);
+        return $checkAffBounds($aff, $stBounds[$idx]['min_aff'], $stBounds[$idx]['max_aff']);
+    };
     $atomic = $mapBool($args, 'atomic', false);
     $minAff = $mapOptInt($args, 'min_aff');
     $maxAff = $mapOptInt($args, 'max_aff');
@@ -751,7 +778,7 @@ return function ($action, $args) {
 
     $runPdo = function () use (
         $backend, $engine, $family, $subAction, $buildPdoDsn, $user, $pass, $connectTimeoutMs, $queryTimeoutMs,
-        $readOnly, $after, $q, $params, $stList, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
+        $readOnly, $after, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell,
         $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $database
     ) {
@@ -976,6 +1003,9 @@ return function ($action, $args) {
                 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($res, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('_error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)'));
+            }
             $res['rows'] = $budgeted['rows'];
             $res['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -989,9 +1019,14 @@ return function ($action, $args) {
         if ($subAction === 'exec' && count($stList) > 0) {
             $results = array();
             $totalAff = 0;
-            if ($atomic) {
-                $pdo->beginTransaction();
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if ($pdo->beginTransaction() === false) {
+                    $pdo = null;
+                    return $packError('transaction_state_error', 'PDO beginTransaction failed');
+                }
             }
+            $currentIdx = null;
             try {
                 $n = count($stList);
                 for ($i = 0; $i < $n; $i++) {
@@ -999,27 +1034,64 @@ return function ($action, $args) {
                     if ($sql === '') {
                         continue;
                     }
+                    $currentIdx = $i;
                     $stmt = $pdo->prepare($sql);
                     $stmt->execute();
                     $r = $readPdoResult($stmt);
+                    if (isset($r['_error'])) {
+                        if ($inTx && $pdo->inTransaction()) {
+                            try {
+                                $pdo->rollBack();
+                            } catch (Exception $ignored) {
+                            }
+                        }
+                        $pdo = null;
+                        return $packError($r['_error']['code'], $r['_error']['msg'], '', '', $i);
+                    }
+                    $boundErr = $checkStmtBound($i, $r);
+                    if ($boundErr !== '') {
+                        if ($inTx && $pdo->inTransaction()) {
+                            try {
+                                $pdo->rollBack();
+                            } catch (Exception $ignored) {
+                            }
+                        }
+                        $pdo = null;
+                        return $packError('constraint_violation', $boundErr, '', '', $i);
+                    }
                     $r['index'] = $i;
                     if (isset($r['affected_rows'])) {
                         $totalAff += (int) $r['affected_rows'];
                     }
                     $results[] = $r;
                 }
-                if ($atomic && $pdo->inTransaction()) {
-                    $pdo->commit();
+                $currentIdx = null;
+                if ($inTx && $pdo->inTransaction()) {
+                    if ($pdo->commit() === false) {
+                        try {
+                            $pdo->rollBack();
+                        } catch (Exception $ignored) {
+                        }
+                        $pdo = null;
+                        return $packError('transaction_conflict', 'PDO commit failed');
+                    }
                 }
             } catch (Exception $e) {
-                if ($atomic && $pdo->inTransaction()) {
+                if ($inTx && $pdo->inTransaction()) {
                     try {
                         $pdo->rollBack();
                     } catch (Exception $ignored) {
                     }
                 }
                 $pdo = null;
-                throw $e;
+                $ss = '';
+                $vc = '';
+                if ($e instanceof PDOException && isset($e->errorInfo) && is_array($e->errorInfo)) {
+                    $ss = isset($e->errorInfo[0]) ? (string) $e->errorInfo[0] : '';
+                    $vc = isset($e->errorInfo[1]) ? (string) $e->errorInfo[1] : '';
+                }
+                $msg = $e->getMessage();
+                return $packError($classifyError($msg, $ss, $vc), $msg, $ss, $vc, $currentIdx);
             }
             $pdo = null;
             return $packResult(array(
@@ -1040,13 +1112,26 @@ return function ($action, $args) {
 
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            $pdo->beginTransaction();
+            if ($pdo->beginTransaction() === false) {
+                $pdo = null;
+                return $packError('transaction_state_error', 'PDO beginTransaction failed');
+            }
         }
         try {
             $stmt = $pdo->prepare($q);
             $bindPdoParams($stmt, $params);
             $stmt->execute();
             $res = $readPdoResult($stmt);
+            if (isset($res['_error'])) {
+                if ($checkBounds && $pdo->inTransaction()) {
+                    try {
+                        $pdo->rollBack();
+                    } catch (Exception $ignored) {
+                    }
+                }
+                $pdo = null;
+                return $packError($res['_error']['code'], $res['_error']['msg']);
+            }
             if ($checkBounds) {
                 $aff = isset($res['affected_rows']) ? (int) $res['affected_rows'] : (isset($res['row_count']) ? (int) $res['row_count'] : 0);
                 $boundErr = $checkAffBounds($aff, $minAff, $maxAff);
@@ -1058,7 +1143,14 @@ return function ($action, $args) {
                     return $packError('constraint_violation', $boundErr);
                 }
                 if ($pdo->inTransaction()) {
-                    $pdo->commit();
+                    if ($pdo->commit() === false) {
+                        try {
+                            $pdo->rollBack();
+                        } catch (Exception $ignored) {
+                        }
+                        $pdo = null;
+                        return $packError('transaction_conflict', 'PDO commit failed');
+                    }
                 }
             }
         } catch (Exception $e) {
@@ -1080,7 +1172,7 @@ return function ($action, $args) {
     };
 
     $runSqlite3Native = function () use (
-        $database, $readOnly, $queryTimeoutMs, $after, $subAction, $q, $params, $stList, $atomic,
+        $database, $readOnly, $queryTimeoutMs, $after, $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell, $enforceBudgetOnRows,
         $checkAffBounds, $packResult, $packError, $classifyError
@@ -1219,15 +1311,28 @@ return function ($action, $args) {
                         }
                         $outRow[] = (string) $val;
                     } else {
-                        if ($columns[$i]['kind'] === 'unknown') {
-                            $columns[$i]['kind'] = 'text';
-                            $columns[$i]['native_type'] = 'TEXT';
+                        $sval = (string) $val;
+                        if (strpos($sval, "\x00") !== false || preg_match('//u', $sval) !== 1) {
+                            if ($columns[$i]['kind'] === 'unknown') {
+                                $columns[$i]['kind'] = 'binary';
+                                $columns[$i]['native_type'] = 'BLOB';
+                            }
+                            $enc = $encodeBinaryCell($sval, $previewBytes);
+                            if ($enc['truncated']) {
+                                $truncated = true;
+                            }
+                            $outRow[] = $enc;
+                        } else {
+                            if ($columns[$i]['kind'] === 'unknown') {
+                                $columns[$i]['kind'] = 'text';
+                                $columns[$i]['native_type'] = 'TEXT';
+                            }
+                            $dec = $truncateUtf8($sval, $previewBytes);
+                            if ($dec['truncated']) {
+                                $truncated = true;
+                            }
+                            $outRow[] = $dec['text'];
                         }
-                        $dec = $truncateUtf8((string) $val, $previewBytes);
-                        if ($dec['truncated']) {
-                            $truncated = true;
-                        }
-                        $outRow[] = $dec['text'];
                     }
                 }
                 $rows[] = $outRow;
@@ -1244,6 +1349,9 @@ return function ($action, $args) {
                 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'vendor' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -1255,8 +1363,14 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
-            if ($atomic) {
-                $db->exec('BEGIN IMMEDIATE');
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if (!@$db->exec('BEGIN IMMEDIATE')) {
+                    $code = $db->lastErrorCode();
+                    $msg = $db->lastErrorMsg();
+                    $db->close();
+                    return $packError($classifyError($msg, '', (string) $code), $msg !== '' ? $msg : 'BEGIN IMMEDIATE failed', '', (string) $code);
+                }
             }
             $results = array();
             $totalAff = 0;
@@ -1268,21 +1382,35 @@ return function ($action, $args) {
                 }
                 $r = $execOne($sql, array());
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @$db->exec('ROLLBACK');
                     }
                     $db->close();
-                    return $packError($r['error']['code'], $r['error']['msg'], '', $r['error']['vendor']);
+                    return $packError($r['error']['code'], $r['error']['msg'], '', $r['error']['vendor'], $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @$db->exec('ROLLBACK');
+                    }
+                    $db->close();
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                $db->exec('COMMIT');
+            if ($inTx) {
+                if (!@$db->exec('COMMIT')) {
+                    $code = $db->lastErrorCode();
+                    $msg = $db->lastErrorMsg();
+                    @$db->exec('ROLLBACK');
+                    $db->close();
+                    return $packError($classifyError($msg, '', (string) $code), $msg !== '' ? $msg : 'COMMIT failed', '', (string) $code);
+                }
             }
             $db->close();
             return $packResult(array(
@@ -1302,7 +1430,12 @@ return function ($action, $args) {
         }
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            $db->exec('BEGIN IMMEDIATE');
+            if (!@$db->exec('BEGIN IMMEDIATE')) {
+                $code = $db->lastErrorCode();
+                $msg = $db->lastErrorMsg();
+                $db->close();
+                return $packError($classifyError($msg, '', (string) $code), $msg !== '' ? $msg : 'BEGIN IMMEDIATE failed', '', (string) $code);
+            }
         }
         $r = $execOne($q, $params);
         if (isset($r['error'])) {
@@ -1321,7 +1454,13 @@ return function ($action, $args) {
                 $db->close();
                 return $packError('constraint_violation', $boundErr);
             }
-            $db->exec('COMMIT');
+            if (!@$db->exec('COMMIT')) {
+                $code = $db->lastErrorCode();
+                $msg = $db->lastErrorMsg();
+                @$db->exec('ROLLBACK');
+                $db->close();
+                return $packError($classifyError($msg, '', (string) $code), $msg !== '' ? $msg : 'COMMIT failed', '', (string) $code);
+            }
         }
         $db->close();
         $res['server'] = $server;
@@ -1333,7 +1472,7 @@ return function ($action, $args) {
 
     $runMysqli = function () use (
         $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $readOnly, $after,
-        $subAction, $q, $params, $stList, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
+        $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
     ) {
@@ -1557,6 +1696,9 @@ return function ($action, $args) {
                     'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
                 );
                 $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+                if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                    return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'ss' => '', 'vendor' => ''));
+                }
                 $out['rows'] = $budgeted['rows'];
                 $out['row_count'] = count($budgeted['rows']);
                 if ($budgeted['budget_exhausted']) {
@@ -1635,6 +1777,9 @@ return function ($action, $args) {
                 'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'ss' => '', 'vendor' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -1644,8 +1789,15 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
-            if ($atomic) {
-                @mysqli_query($mysqli, 'START TRANSACTION');
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if (!@mysqli_query($mysqli, 'START TRANSACTION')) {
+                    $errno = mysqli_errno($mysqli);
+                    $ss = (string) mysqli_sqlstate($mysqli);
+                    $err = mysqli_error($mysqli);
+                    @mysqli_close($mysqli);
+                    return $packError($classifyError($err, $ss, (string) $errno), $err !== '' ? $err : 'START TRANSACTION failed', $ss, (string) $errno);
+                }
             }
             $results = array();
             $totalAff = 0;
@@ -1657,21 +1809,36 @@ return function ($action, $args) {
                 }
                 $r = $execMysqliOne($sql, array());
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @mysqli_query($mysqli, 'ROLLBACK');
                     }
                     @mysqli_close($mysqli);
-                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss'], $r['error']['vendor']);
+                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss'], $r['error']['vendor'], $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @mysqli_query($mysqli, 'ROLLBACK');
+                    }
+                    @mysqli_close($mysqli);
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                @mysqli_query($mysqli, 'COMMIT');
+            if ($inTx) {
+                if (!@mysqli_query($mysqli, 'COMMIT')) {
+                    $errno = mysqli_errno($mysqli);
+                    $ss = (string) mysqli_sqlstate($mysqli);
+                    $err = mysqli_error($mysqli);
+                    @mysqli_query($mysqli, 'ROLLBACK');
+                    @mysqli_close($mysqli);
+                    return $packError($classifyError($err, $ss, (string) $errno), $err !== '' ? $err : 'COMMIT failed', $ss, (string) $errno);
+                }
             }
             @mysqli_close($mysqli);
             return $packResult(array(
@@ -1688,7 +1855,13 @@ return function ($action, $args) {
         }
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            @mysqli_query($mysqli, 'START TRANSACTION');
+            if (!@mysqli_query($mysqli, 'START TRANSACTION')) {
+                $errno = mysqli_errno($mysqli);
+                $ss = (string) mysqli_sqlstate($mysqli);
+                $err = mysqli_error($mysqli);
+                @mysqli_close($mysqli);
+                return $packError($classifyError($err, $ss, (string) $errno), $err !== '' ? $err : 'START TRANSACTION failed', $ss, (string) $errno);
+            }
         }
         $r = $execMysqliOne($q, $params);
         if (isset($r['error'])) {
@@ -1707,7 +1880,14 @@ return function ($action, $args) {
                 @mysqli_close($mysqli);
                 return $packError('constraint_violation', $boundErr);
             }
-            @mysqli_query($mysqli, 'COMMIT');
+            if (!@mysqli_query($mysqli, 'COMMIT')) {
+                $errno = mysqli_errno($mysqli);
+                $ss = (string) mysqli_sqlstate($mysqli);
+                $err = mysqli_error($mysqli);
+                @mysqli_query($mysqli, 'ROLLBACK');
+                @mysqli_close($mysqli);
+                return $packError($classifyError($err, $ss, (string) $errno), $err !== '' ? $err : 'COMMIT failed', $ss, (string) $errno);
+            }
         }
         @mysqli_close($mysqli);
         $res['server'] = $server;
@@ -1719,7 +1899,7 @@ return function ($action, $args) {
 
     $runPgsqlNative = function () use (
         $host, $port, $database, $schema, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $readOnly, $after,
-        $subAction, $q, $params, $stList, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
+        $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
     ) {
@@ -1865,6 +2045,9 @@ return function ($action, $args) {
                 'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'ss' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -1874,8 +2057,13 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
-            if ($atomic) {
-                @pg_query($conn, 'BEGIN');
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if (@pg_query($conn, 'BEGIN') === false) {
+                    $msg = (string) pg_last_error($conn);
+                    @pg_close($conn);
+                    return $packError($classifyError($msg), $msg !== '' ? $msg : 'BEGIN failed');
+                }
             }
             $results = array();
             $totalAff = 0;
@@ -1887,21 +2075,34 @@ return function ($action, $args) {
                 }
                 $r = $execPgOne($sql, array());
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @pg_query($conn, 'ROLLBACK');
                     }
                     @pg_close($conn);
-                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss']);
+                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss'], '', $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @pg_query($conn, 'ROLLBACK');
+                    }
+                    @pg_close($conn);
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                @pg_query($conn, 'COMMIT');
+            if ($inTx) {
+                if (@pg_query($conn, 'COMMIT') === false) {
+                    $msg = (string) pg_last_error($conn);
+                    @pg_query($conn, 'ROLLBACK');
+                    @pg_close($conn);
+                    return $packError($classifyError($msg), $msg !== '' ? $msg : 'COMMIT failed');
+                }
             }
             @pg_close($conn);
             return $packResult(array(
@@ -1918,7 +2119,11 @@ return function ($action, $args) {
         }
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            @pg_query($conn, 'BEGIN');
+            if (@pg_query($conn, 'BEGIN') === false) {
+                $msg = (string) pg_last_error($conn);
+                @pg_close($conn);
+                return $packError($classifyError($msg), $msg !== '' ? $msg : 'BEGIN failed');
+            }
         }
         $r = $execPgOne($q, $params);
         if (isset($r['error'])) {
@@ -1937,7 +2142,12 @@ return function ($action, $args) {
                 @pg_close($conn);
                 return $packError('constraint_violation', $boundErr);
             }
-            @pg_query($conn, 'COMMIT');
+            if (@pg_query($conn, 'COMMIT') === false) {
+                $msg = (string) pg_last_error($conn);
+                @pg_query($conn, 'ROLLBACK');
+                @pg_close($conn);
+                return $packError($classifyError($msg), $msg !== '' ? $msg : 'COMMIT failed');
+            }
         }
         @pg_close($conn);
         $res['server'] = $server;
@@ -1949,7 +2159,7 @@ return function ($action, $args) {
 
     $runOci8 = function () use (
         $host, $port, $database, $user, $pass, $props, $dsn, $queryTimeoutMs, $after,
-        $subAction, $q, $params, $stList, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
+        $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
     ) {
@@ -2096,6 +2306,9 @@ return function ($action, $args) {
                 'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'vendor' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -2105,6 +2318,7 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
+            $inTx = $atomic || $hasStBounds;
             $results = array();
             $totalAff = 0;
             $n = count($stList);
@@ -2113,23 +2327,38 @@ return function ($action, $args) {
                 if ($sql === '') {
                     continue;
                 }
-                $r = $execOciOne($sql, array(), $atomic);
+                $r = $execOciOne($sql, array(), $inTx);
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @oci_rollback($conn);
                     }
                     @oci_close($conn);
-                    return $packError($r['error']['code'], $r['error']['msg'], '', $r['error']['vendor']);
+                    return $packError($r['error']['code'], $r['error']['msg'], '', $r['error']['vendor'], $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @oci_rollback($conn);
+                    }
+                    @oci_close($conn);
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                @oci_commit($conn);
+            if ($inTx) {
+                if (!@oci_commit($conn)) {
+                    $e = oci_error($conn);
+                    $msg = is_array($e) && isset($e['message']) ? $e['message'] : 'oci_commit failed';
+                    $vc = is_array($e) && isset($e['code']) ? (string) $e['code'] : '';
+                    @oci_rollback($conn);
+                    @oci_close($conn);
+                    return $packError($classifyError($msg, '', $vc), $msg, '', $vc);
+                }
             }
             @oci_close($conn);
             return $packResult(array(
@@ -2162,7 +2391,14 @@ return function ($action, $args) {
                 @oci_close($conn);
                 return $packError('constraint_violation', $boundErr);
             }
-            @oci_commit($conn);
+            if (!@oci_commit($conn)) {
+                $e = oci_error($conn);
+                $msg = is_array($e) && isset($e['message']) ? $e['message'] : 'oci_commit failed';
+                $vc = is_array($e) && isset($e['code']) ? (string) $e['code'] : '';
+                @oci_rollback($conn);
+                @oci_close($conn);
+                return $packError($classifyError($msg, '', $vc), $msg, '', $vc);
+            }
         }
         @oci_close($conn);
         $res['server'] = $server;
@@ -2174,7 +2410,7 @@ return function ($action, $args) {
 
     $runSqlsrv = function () use (
         $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $after,
-        $subAction, $q, $params, $stList, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
+        $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
     ) {
@@ -2322,6 +2558,9 @@ return function ($action, $args) {
                 'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'ss' => '', 'vendor' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -2331,8 +2570,17 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
-            if ($atomic) {
-                @sqlsrv_begin_transaction($conn);
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if (!@sqlsrv_begin_transaction($conn)) {
+                    $errs = sqlsrv_errors();
+                    $e0 = is_array($errs) && isset($errs[0]) ? $errs[0] : array();
+                    $msg = isset($e0['message']) ? $e0['message'] : 'sqlsrv_begin_transaction failed';
+                    $ss = isset($e0['SQLSTATE']) ? (string) $e0['SQLSTATE'] : '';
+                    $vc = isset($e0['code']) ? (string) $e0['code'] : '';
+                    @sqlsrv_close($conn);
+                    return $packError($classifyError($msg, $ss, $vc), $msg, $ss, $vc);
+                }
             }
             $results = array();
             $totalAff = 0;
@@ -2344,21 +2592,38 @@ return function ($action, $args) {
                 }
                 $r = $execSqlsrvOne($sql, array());
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @sqlsrv_rollback($conn);
                     }
                     @sqlsrv_close($conn);
-                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss'], $r['error']['vendor']);
+                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss'], $r['error']['vendor'], $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @sqlsrv_rollback($conn);
+                    }
+                    @sqlsrv_close($conn);
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                @sqlsrv_commit($conn);
+            if ($inTx) {
+                if (!@sqlsrv_commit($conn)) {
+                    $errs = sqlsrv_errors();
+                    $e0 = is_array($errs) && isset($errs[0]) ? $errs[0] : array();
+                    $msg = isset($e0['message']) ? $e0['message'] : 'sqlsrv_commit failed';
+                    $ss = isset($e0['SQLSTATE']) ? (string) $e0['SQLSTATE'] : '';
+                    $vc = isset($e0['code']) ? (string) $e0['code'] : '';
+                    @sqlsrv_rollback($conn);
+                    @sqlsrv_close($conn);
+                    return $packError($classifyError($msg, $ss, $vc), $msg, $ss, $vc);
+                }
             }
             @sqlsrv_close($conn);
             return $packResult(array(
@@ -2374,7 +2639,15 @@ return function ($action, $args) {
         }
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            @sqlsrv_begin_transaction($conn);
+            if (!@sqlsrv_begin_transaction($conn)) {
+                $errs = sqlsrv_errors();
+                $e0 = is_array($errs) && isset($errs[0]) ? $errs[0] : array();
+                $msg = isset($e0['message']) ? $e0['message'] : 'sqlsrv_begin_transaction failed';
+                $ss = isset($e0['SQLSTATE']) ? (string) $e0['SQLSTATE'] : '';
+                $vc = isset($e0['code']) ? (string) $e0['code'] : '';
+                @sqlsrv_close($conn);
+                return $packError($classifyError($msg, $ss, $vc), $msg, $ss, $vc);
+            }
         }
         $r = $execSqlsrvOne($q, $params);
         if (isset($r['error'])) {
@@ -2393,7 +2666,16 @@ return function ($action, $args) {
                 @sqlsrv_close($conn);
                 return $packError('constraint_violation', $boundErr);
             }
-            @sqlsrv_commit($conn);
+            if (!@sqlsrv_commit($conn)) {
+                $errs = sqlsrv_errors();
+                $e0 = is_array($errs) && isset($errs[0]) ? $errs[0] : array();
+                $msg = isset($e0['message']) ? $e0['message'] : 'sqlsrv_commit failed';
+                $ss = isset($e0['SQLSTATE']) ? (string) $e0['SQLSTATE'] : '';
+                $vc = isset($e0['code']) ? (string) $e0['code'] : '';
+                @sqlsrv_rollback($conn);
+                @sqlsrv_close($conn);
+                return $packError($classifyError($msg, $ss, $vc), $msg, $ss, $vc);
+            }
         }
         @sqlsrv_close($conn);
         $res['server'] = $server;
@@ -2404,7 +2686,7 @@ return function ($action, $args) {
     };
 
     $runOdbcNative = function () use (
-        $engine, $dsn, $connstr, $user, $pass, $after, $subAction, $q, $params, $stList, $atomic,
+        $engine, $dsn, $connstr, $user, $pass, $after, $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell, $mapKindByTypeName,
         $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
@@ -2528,6 +2810,9 @@ return function ($action, $args) {
                 'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'ss' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -2537,8 +2822,14 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
-            if ($atomic) {
-                @odbc_autocommit($conn, false);
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if (!@odbc_autocommit($conn, false)) {
+                    $ss = (string) @odbc_error($conn);
+                    $msg = (string) @odbc_errormsg($conn);
+                    @odbc_close($conn);
+                    return $packError($classifyError($msg, $ss), $msg !== '' ? $msg : 'odbc_autocommit(false) failed', $ss);
+                }
             }
             $results = array();
             $totalAff = 0;
@@ -2550,21 +2841,35 @@ return function ($action, $args) {
                 }
                 $r = $execOdbcOne($sql, array());
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @odbc_rollback($conn);
                     }
                     @odbc_close($conn);
-                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss']);
+                    return $packError($r['error']['code'], $r['error']['msg'], $r['error']['ss'], '', $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @odbc_rollback($conn);
+                    }
+                    @odbc_close($conn);
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                @odbc_commit($conn);
+            if ($inTx) {
+                if (!@odbc_commit($conn)) {
+                    $ss = (string) @odbc_error($conn);
+                    $msg = (string) @odbc_errormsg($conn);
+                    @odbc_rollback($conn);
+                    @odbc_close($conn);
+                    return $packError($classifyError($msg, $ss), $msg !== '' ? $msg : 'odbc_commit failed', $ss);
+                }
             }
             @odbc_close($conn);
             return $packResult(array(
@@ -2580,7 +2885,12 @@ return function ($action, $args) {
         }
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            @odbc_autocommit($conn, false);
+            if (!@odbc_autocommit($conn, false)) {
+                $ss = (string) @odbc_error($conn);
+                $msg = (string) @odbc_errormsg($conn);
+                @odbc_close($conn);
+                return $packError($classifyError($msg, $ss), $msg !== '' ? $msg : 'odbc_autocommit(false) failed', $ss);
+            }
         }
         $r = $execOdbcOne($q, $params);
         if (isset($r['error'])) {
@@ -2599,7 +2909,13 @@ return function ($action, $args) {
                 @odbc_close($conn);
                 return $packError('constraint_violation', $boundErr);
             }
-            @odbc_commit($conn);
+            if (!@odbc_commit($conn)) {
+                $ss = (string) @odbc_error($conn);
+                $msg = (string) @odbc_errormsg($conn);
+                @odbc_rollback($conn);
+                @odbc_close($conn);
+                return $packError($classifyError($msg, $ss), $msg !== '' ? $msg : 'odbc_commit failed', $ss);
+            }
         }
         @odbc_close($conn);
         $res['server'] = $server;
@@ -2610,7 +2926,7 @@ return function ($action, $args) {
     };
 
     $runMysqlLegacy = function () use (
-        $host, $port, $database, $user, $pass, $after, $subAction, $q, $stList, $atomic,
+        $host, $port, $database, $user, $pass, $after, $subAction, $q, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $truncateUtf8, $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows,
         $checkAffBounds, $packResult, $packError, $classifyError
@@ -2711,6 +3027,9 @@ return function ($action, $args) {
                 'has_more' => $hasMore, 'truncated' => $truncated, 'budget_exhausted' => false,
             );
             $budgeted = $enforceBudgetOnRows($out, $rows, $byteBudget);
+            if (count($rows) > 0 && count($budgeted['rows']) === 0 && $budgeted['budget_exhausted']) {
+                return array('error' => array('code' => 'result_too_large', 'msg' => 'single row exceeds response byte budget (' . $byteBudget . ' bytes)', 'vendor' => ''));
+            }
             $out['rows'] = $budgeted['rows'];
             $out['row_count'] = count($budgeted['rows']);
             if ($budgeted['budget_exhausted']) {
@@ -2720,8 +3039,14 @@ return function ($action, $args) {
         };
 
         if ($subAction === 'exec' && count($stList) > 0) {
-            if ($atomic) {
-                @mysql_query('START TRANSACTION', $conn);
+            $inTx = $atomic || $hasStBounds;
+            if ($inTx) {
+                if (!@mysql_query('START TRANSACTION', $conn)) {
+                    $errno = @mysql_errno($conn);
+                    $msg = (string) @mysql_error($conn);
+                    @mysql_close($conn);
+                    return $packError($classifyError($msg, '', (string) $errno), $msg !== '' ? $msg : 'START TRANSACTION failed', '', (string) $errno);
+                }
             }
             $results = array();
             $totalAff = 0;
@@ -2733,21 +3058,35 @@ return function ($action, $args) {
                 }
                 $r = $execLegacyOne($sql);
                 if (isset($r['error'])) {
-                    if ($atomic) {
+                    if ($inTx) {
                         @mysql_query('ROLLBACK', $conn);
                     }
                     @mysql_close($conn);
-                    return $packError($r['error']['code'], $r['error']['msg'], '', $r['error']['vendor']);
+                    return $packError($r['error']['code'], $r['error']['msg'], '', $r['error']['vendor'], $i);
                 }
                 $item = $r['result'];
+                $boundErr = $checkStmtBound($i, $item);
+                if ($boundErr !== '') {
+                    if ($inTx) {
+                        @mysql_query('ROLLBACK', $conn);
+                    }
+                    @mysql_close($conn);
+                    return $packError('constraint_violation', $boundErr, '', '', $i);
+                }
                 $item['index'] = $i;
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
                 $results[] = $item;
             }
-            if ($atomic) {
-                @mysql_query('COMMIT', $conn);
+            if ($inTx) {
+                if (!@mysql_query('COMMIT', $conn)) {
+                    $errno = @mysql_errno($conn);
+                    $msg = (string) @mysql_error($conn);
+                    @mysql_query('ROLLBACK', $conn);
+                    @mysql_close($conn);
+                    return $packError($classifyError($msg, '', (string) $errno), $msg !== '' ? $msg : 'COMMIT failed', '', (string) $errno);
+                }
             }
             @mysql_close($conn);
             return $packResult(array(
@@ -2763,7 +3102,12 @@ return function ($action, $args) {
         }
         $checkBounds = ($subAction === 'exec') && ($minAff !== null || $maxAff !== null);
         if ($checkBounds) {
-            @mysql_query('START TRANSACTION', $conn);
+            if (!@mysql_query('START TRANSACTION', $conn)) {
+                $errno = @mysql_errno($conn);
+                $msg = (string) @mysql_error($conn);
+                @mysql_close($conn);
+                return $packError($classifyError($msg, '', (string) $errno), $msg !== '' ? $msg : 'START TRANSACTION failed', '', (string) $errno);
+            }
         }
         $r = $execLegacyOne($q);
         if (isset($r['error'])) {
@@ -2782,7 +3126,13 @@ return function ($action, $args) {
                 @mysql_close($conn);
                 return $packError('constraint_violation', $boundErr);
             }
-            @mysql_query('COMMIT', $conn);
+            if (!@mysql_query('COMMIT', $conn)) {
+                $errno = @mysql_errno($conn);
+                $msg = (string) @mysql_error($conn);
+                @mysql_query('ROLLBACK', $conn);
+                @mysql_close($conn);
+                return $packError($classifyError($msg, '', (string) $errno), $msg !== '' ? $msg : 'COMMIT failed', '', (string) $errno);
+            }
         }
         @mysql_close($conn);
         $res['server'] = $server;
