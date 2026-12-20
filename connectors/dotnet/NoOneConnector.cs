@@ -27,6 +27,8 @@ public sealed class NoOneConnector
     private const int CapabilityReactive = 1;
     private const int CapabilityWebSocket = 2;
     private const int CapabilityHTTPDuplex = 4;
+    private const int CapabilityWebForms = 8;
+    private const int CapabilityASMX = 16;
     private const int MaxNTLVDepth = 16;
     private const int MaxNTLVElements = 16384;
     private const int ReplaySlots = 256;
@@ -288,7 +290,9 @@ public sealed class NoOneConnector
         if (op == "plugin_list") return HandlePluginList();
         if (op == "plugin_unload")
         {
-            return Success(Map().A("unloaded", UnloadPlugins(GetString(req, "plugin_id"))));
+            string pluginId = GetString(req, "plugin_id");
+            if (IsInternalPluginId(pluginId)) return Error("internal_plugin", "priv.core cannot be unloaded through generic plugin APIs");
+            return Success(Map().A("unloaded", UnloadPlugins(pluginId)));
         }
         return Error("unknown_op", "unsupported");
     }
@@ -447,7 +451,16 @@ public sealed class NoOneConnector
     private Dictionary<string, object> Capabilities()
     {
         bool webSocket = (_runtimeFlags & CapabilityWebSocket) != 0 && _hostHook != null;
-        return Map().A("memory_resident", true).A("local_cache_store", AlcType != null ? "collectible_alc" : "appdomain_mem").A("websocket_upgrade", webSocket).A("http2_trailers", webSocket).A("chunked_streaming", (_runtimeFlags & CapabilityHTTPDuplex) != 0).A("reverse_outbound", false).A("stream_staged", _muxEngine != null).A("host_track", _runtimeFlags == 0 ? "" : ((_runtimeFlags & CapabilityReactive) != 0 ? "dotnet_aspnetcore" : "dotnet_ashx"));
+        return Map().A("memory_resident", true).A("local_cache_store", AlcType != null ? "collectible_alc" : "appdomain_mem").A("websocket_upgrade", webSocket).A("http2_trailers", webSocket).A("chunked_streaming", (_runtimeFlags & CapabilityHTTPDuplex) != 0).A("reverse_outbound", false).A("stream_staged", _muxEngine != null).A("host_track", HostTrack());
+    }
+
+    private string HostTrack()
+    {
+        if ((_runtimeFlags & CapabilityReactive) != 0) return "dotnet_aspnetcore";
+        if ((_runtimeFlags & CapabilityHTTPDuplex) != 0) return "dotnet_ashx";
+        if ((_runtimeFlags & CapabilityWebForms) != 0) return "dotnet_webforms";
+        if ((_runtimeFlags & CapabilityASMX) != 0) return "dotnet_asmx";
+        return "";
     }
 
     private Dictionary<string, object> RuntimeInfo()
@@ -717,6 +730,8 @@ public sealed class NoOneConnector
     {
         string id = GetString(req, "plugin_id");
         string ver = GetString(req, "plugin_ver");
+        if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
+            return Error("internal_plugin", "priv.core cannot be loaded through generic plugin APIs");
         byte[] payload = GetBytes(req, "payload");
         if (IsValidId(id) && IsValidIdentifier(ver, 32) && payload != null && payload.Length > 0 && payload.Length <= MaxPayloadBytes)
         {
@@ -738,6 +753,8 @@ public sealed class NoOneConnector
     {
         string id = GetString(req, "plugin_id");
         if (!IsValidId(id)) return Error("invalid_plugin_id", "invalid plugin_id");
+        if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
+            return Error("internal_plugin", "priv.core cannot be invoked through generic plugin APIs");
         string ver = GetString(req, "plugin_ver");
         PluginEntry entry = LookupPlugin(id, ver);
         bool ephemeral = false;
@@ -827,7 +844,13 @@ public sealed class NoOneConnector
         entry.Sha256Hex = HexEncode(sha);
         if (!cache) return null;
         List<PluginEntry> dispose = new List<PluginEntry>();
-        lock (_cacheLock) PutPlugin(entry, dispose);
+        bool stored;
+        lock (_cacheLock) stored = PutPlugin(entry, dispose);
+        if (!stored)
+        {
+            DisposeEntry(entry);
+            return "plugin cache is full";
+        }
         DisposeEntries(dispose);
         return null;
     }
@@ -839,8 +862,14 @@ public sealed class NoOneConnector
         {
             if (id == "*")
             {
-                foreach (PluginEntry e in _cache.Values) dispose.Add(e);
-                _cache.Clear(); _lru.Clear(); _cacheBytes = 0;
+                List<string> keys = new List<string>(_cache.Keys);
+                foreach (string key in keys)
+                {
+                    PluginEntry removed = _cache[key];
+                    if (removed != null && string.Equals(removed.Id, "priv.core", StringComparison.OrdinalIgnoreCase)) continue;
+                    dispose.Add(removed);
+                    RemoveEntry(key, removed);
+                }
             }
             else
             {
@@ -876,24 +905,38 @@ public sealed class NoOneConnector
         _cacheBytes -= entry.SizeBytes;
     }
 
-    private void PutPlugin(PluginEntry entry, List<PluginEntry> dispose)
+    private bool PutPlugin(PluginEntry entry, List<PluginEntry> dispose)
     {
         string key = entry.Id + "@" + entry.Version;
         PluginEntry previous;
-        if (_cache.TryGetValue(key, out previous))
+        bool replacing = _cache.TryGetValue(key, out previous);
+        int projectedCount = _cache.Count - (replacing ? 1 : 0);
+        int projectedBytes = _cacheBytes - (replacing ? previous.SizeBytes : 0);
+        List<string> evictions = new List<string>();
+        foreach (string candidate in _lru)
+        {
+            if (candidate == key) continue;
+            PluginEntry removed;
+            if (!_cache.TryGetValue(candidate, out removed) || IsInternalPluginId(removed.Id)) continue;
+            if (projectedCount + 1 <= MaxCachedPlugins && projectedBytes + entry.SizeBytes <= MaxCacheBytes) break;
+            evictions.Add(candidate);
+            projectedCount--;
+            projectedBytes -= removed.SizeBytes;
+        }
+        if (projectedCount + 1 > MaxCachedPlugins || projectedBytes + entry.SizeBytes > MaxCacheBytes) return false;
+        if (replacing)
         {
             RemoveEntry(key, previous);
             dispose.Add(previous);
         }
-        while (_cache.Count >= MaxCachedPlugins || _cacheBytes + entry.SizeBytes > MaxCacheBytes)
+        for (int i = 0; i < evictions.Count; i++)
         {
-            LinkedListNode<string> oldest = _lru.First;
-            if (oldest == null) break;
-            PluginEntry removed = _cache[oldest.Value];
-            RemoveEntry(oldest.Value, removed);
+            PluginEntry removed = _cache[evictions[i]];
+            RemoveEntry(evictions[i], removed);
             dispose.Add(removed);
         }
         entry.LruNode = _lru.AddLast(key); _cache[key] = entry; _cacheBytes += entry.SizeBytes;
+        return true;
     }
 
     private static PluginEntry InstantiatePlugin(string id, string ver, byte[] payload, string entryName)
@@ -975,6 +1018,11 @@ public sealed class NoOneConnector
     private static bool GetBool(Dictionary<string, object> map, string key, bool fallback)
     { object v; if (!map.TryGetValue(key, out v) || v == null) return fallback; if (v is bool) return (bool)v; string s = GetString(map, key); return s == "1" || s == "true"; }
     private static bool IsValidId(string s) { return IsValidIdentifier(s, 64); }
+    private static bool IsInternalPluginId(string id)
+    {
+        return string.Equals(id, "priv.core", StringComparison.OrdinalIgnoreCase)
+            || (id != null && id.StartsWith("priv.core@", StringComparison.OrdinalIgnoreCase));
+    }
     private static bool IsValidIdentifier(string s, int max)
     {
         if (string.IsNullOrEmpty(s) || s.Length > max) return false;

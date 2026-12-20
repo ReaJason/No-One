@@ -7,8 +7,10 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 /// <summary>
 /// NoOne Thin Diagnostic Collector Plugin (diag.sys_info v1.0.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
@@ -67,6 +69,7 @@ public sealed class NoOnePlugin
         bool isCore = fwDesc != null && (fwDesc.IndexOf(".NET Core", StringComparison.OrdinalIgnoreCase) >= 0
             || (fwDesc.StartsWith(".NET ") && fwDesc.IndexOf("Framework", StringComparison.OrdinalIgnoreCase) < 0));
         bool alc = HasCollectibleAlc();
+        bool isWindows = Path.DirectorySeparatorChar == '\\';
         bool isLinux = osDesc.IndexOf("Linux", StringComparison.OrdinalIgnoreCase) >= 0;
         if (!isLinux && Path.DirectorySeparatorChar == '/')
         {
@@ -92,7 +95,18 @@ public sealed class NoOnePlugin
         }
 
         string tmpDir = Path.GetTempPath();
-        bool tmpW = Directory.Exists(tmpDir);
+        bool tmpW = ProbeTempWritable(tmpDir);
+        string osVersion = Environment.OSVersion.Version.ToString();
+        string kernelVersion = isLinux ? ReadSmall("/proc/sys/kernel/osrelease", 128) : null;
+        if (isWindows)
+        {
+            WindowsVersionInfo versionInfo;
+            if (TryGetWindowsVersion(out versionInfo))
+            {
+                osVersion = versionInfo.Major + "." + versionInfo.Minor + "." + versionInfo.Build;
+                kernelVersion = versionInfo.Build.ToString();
+            }
+        }
         Process curProc = null;
         try { curProc = Process.GetCurrentProcess(); } catch { warnings.Add("process:unavailable"); }
 
@@ -132,7 +146,8 @@ public sealed class NoOnePlugin
         sb.Append(",\"host\":{");
         Kv(sb, "hostname", Environment.MachineName ?? "", false);
         Kv(sb, "os_name", osDesc, true);
-        Kv(sb, "os_version", Environment.OSVersion.Version.ToString(), true);
+        Kv(sb, "os_version", osVersion, true);
+        if (!string.IsNullOrEmpty(kernelVersion)) Kv(sb, "kernel_version", kernelVersion, true);
         Kv(sb, "arch", osArch, true);
         if (!isHs) sb.Append(",\"cpu_cores\":").Append(Environment.ProcessorCount);
         sb.Append('}');
@@ -224,7 +239,14 @@ public sealed class NoOnePlugin
             sb.Append('}');
         }
 
-        if (incSec) sb.Append(",\"security_context\":{\"sandbox_restrictions\":[]}");
+        if (incSec)
+        {
+            bool tokenPrivilegesKnown = false;
+            List<string> tokenPrivileges = isWindows ? CollectTokenPrivileges(out tokenPrivilegesKnown) : new List<string>();
+            sb.Append(",\"security_context\":{\"sandbox_restrictions\":[],\"token_privileges\":");
+            JArr(sb, tokenPrivileges);
+            sb.Append(",\"token_privileges_known\":").Append(B(tokenPrivilegesKnown)).Append('}');
+        }
 
         if (isLinux && !isHs)
         {
@@ -305,6 +327,187 @@ public sealed class NoOnePlugin
     {
         Type t = Type.GetType("System.Runtime.Loader.AssemblyLoadContext") ?? Type.GetType("System.Runtime.Loader.AssemblyLoadContext, System.Runtime.Loader");
         return t != null && t.GetConstructor(new Type[] { typeof(string), typeof(bool) }) != null;
+    }
+
+    private static bool ProbeTempWritable(string directory)
+    {
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return false;
+        string probe = Path.Combine(directory, "noone-diag-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (FileStream stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.WriteByte(0x4e);
+                stream.Flush();
+            }
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            try { if (File.Exists(probe)) File.Delete(probe); } catch { }
+            return false;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct OsVersionInfoEx
+    {
+        public int Size;
+        public int Major;
+        public int Minor;
+        public int Build;
+        public int PlatformId;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string ServicePack;
+        public ushort ServicePackMajor;
+        public ushort ServicePackMinor;
+        public ushort SuiteMask;
+        public byte ProductType;
+        public byte Reserved;
+    }
+
+    private struct WindowsVersionInfo
+    {
+        public int Major;
+        public int Minor;
+        public int Build;
+    }
+
+    [DllImport("ntdll.dll", CharSet = CharSet.Unicode)]
+    private static extern int RtlGetVersion(ref OsVersionInfoEx versionInfo);
+
+    private static bool TryGetWindowsVersion(out WindowsVersionInfo version)
+    {
+        version = new WindowsVersionInfo();
+        try
+        {
+            OsVersionInfoEx info = new OsVersionInfoEx();
+            info.Size = Marshal.SizeOf(typeof(OsVersionInfoEx));
+            if (RtlGetVersion(ref info) == 0 && info.Build > 0)
+            {
+                version.Major = info.Major;
+                version.Minor = info.Minor;
+                version.Build = info.Build;
+                return true;
+            }
+        }
+        catch { }
+        try
+        {
+            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+            {
+                if (key != null)
+                {
+                    object major = key.GetValue("CurrentMajorVersionNumber");
+                    object minor = key.GetValue("CurrentMinorVersionNumber");
+                    object currentVersion = key.GetValue("CurrentVersion");
+                    object build = key.GetValue("CurrentBuildNumber");
+                    int parsedBuild;
+                    if (build != null && int.TryParse(build.ToString(), out parsedBuild) && parsedBuild > 0)
+                    {
+                        version.Build = parsedBuild;
+                        int parsedMajor;
+                        int parsedMinor;
+                        if (major != null && int.TryParse(major.ToString(), out parsedMajor))
+                        {
+                            version.Major = parsedMajor;
+                            version.Minor = minor != null && int.TryParse(minor.ToString(), out parsedMinor) ? parsedMinor : 0;
+                            return true;
+                        }
+                        if (currentVersion != null)
+                        {
+                            string[] parts = currentVersion.ToString().Trim().Split('.');
+                            if (parts.Length >= 2
+                                && int.TryParse(parts[0], out parsedMajor)
+                                && int.TryParse(parts[1], out parsedMinor))
+                            {
+                                version.Major = parsedMajor;
+                                version.Minor = parsedMinor;
+                                return true;
+                            }
+                        }
+                        version.Major = 10;
+                        version.Minor = 0;
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int informationClass, IntPtr information, int length, out int returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool LookupPrivilegeName(string systemName, ref Luid luid, StringBuilder name, ref int nameLength);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private static List<string> CollectTokenPrivileges(out bool collected)
+    {
+        List<string> privilegeNames = new List<string>();
+        collected = false;
+        IntPtr token = IntPtr.Zero;
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out token)) return privilegeNames;
+            int needed;
+            GetTokenInformation(token, 3, IntPtr.Zero, 0, out needed);
+            if (needed <= 0) return privilegeNames;
+            buffer = Marshal.AllocHGlobal(needed);
+            if (!GetTokenInformation(token, 3, buffer, needed, out needed)) return privilegeNames;
+            int count = Marshal.ReadInt32(buffer);
+            if (count < 0 || count > 256) return privilegeNames;
+            int offset = 4;
+            bool allLookedUp = true;
+            for (int i = 0; i < count; i++)
+            {
+                Luid luid = new Luid();
+                luid.LowPart = (uint)Marshal.ReadInt32(buffer, offset);
+                luid.HighPart = Marshal.ReadInt32(buffer, offset + 4);
+                StringBuilder name = new StringBuilder(256);
+                int nameLength = name.Capacity;
+                if (LookupPrivilegeName(null, ref luid, name, ref nameLength))
+                {
+                    string value = name.ToString();
+                    if (value.Length > 0 && !privilegeNames.Contains(value)) privilegeNames.Add(value);
+                }
+                else
+                {
+                    allLookedUp = false;
+                }
+                offset += 12;
+            }
+            collected = allLookedUp;
+            privilegeNames.Sort(StringComparer.Ordinal);
+            return privilegeNames;
+        }
+        catch
+        {
+            return privilegeNames;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            if (token != IntPtr.Zero) CloseHandle(token);
+        }
     }
 
     private static string ProbeRtInfo(string prop)

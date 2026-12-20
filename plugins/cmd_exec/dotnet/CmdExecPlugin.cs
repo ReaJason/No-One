@@ -20,6 +20,7 @@ public sealed class NoOnePlugin
     {
         private readonly Stream _src;
         private readonly MemoryStream _dst = new MemoryStream();
+        private readonly object _gate = new object();
         private readonly int _cap;
         public volatile bool Truncated;
 
@@ -37,16 +38,19 @@ public sealed class NoOnePlugin
                 int n;
                 while ((n = _src.Read(buf, 0, buf.Length)) > 0)
                 {
-                    int rem = _cap - (int)_dst.Length;
-                    if (rem > 0)
+                    lock (_gate)
                     {
-                        int w = n <= rem ? n : rem;
-                        _dst.Write(buf, 0, w);
-                        if (n > rem) Truncated = true;
-                    }
-                    else
-                    {
-                        Truncated = true;
+                        int rem = _cap - (int)_dst.Length;
+                        if (rem > 0)
+                        {
+                            int w = n <= rem ? n : rem;
+                            _dst.Write(buf, 0, w);
+                            if (n > rem) Truncated = true;
+                        }
+                        else
+                        {
+                            Truncated = true;
+                        }
                     }
                 }
             }
@@ -55,7 +59,10 @@ public sealed class NoOnePlugin
 
         public byte[] ToArray()
         {
-            return _dst.ToArray();
+            lock (_gate)
+            {
+                return _dst.ToArray();
+            }
         }
     }
 
@@ -225,10 +232,7 @@ public sealed class NoOnePlugin
             {
                 try { proc.Kill(); } catch { }
                 try { proc.WaitForExit(1000); } catch { }
-                try { proc.StandardOutput.Close(); } catch { }
-                try { proc.StandardError.Close(); } catch { }
-                tOut.Join(200);
-                tErr.Join(200);
+                CompleteDrains(proc, tOut, tErr, 300, 700);
                 PutStr(output, "ok", "0");
                 PutStr(output, "error_code", "exec_timeout");
                 PutStr(output, "error_message", "command exceeded timeout (" + timeoutMs + " ms)");
@@ -242,8 +246,7 @@ public sealed class NoOnePlugin
                 return;
             }
             proc.WaitForExit();
-            tOut.Join(500);
-            tErr.Join(500);
+            CompleteDrains(proc, tOut, tErr, 1000, 1000);
 
             PutStr(output, "ok", "1");
             PutStr(output, "exit_code", proc.ExitCode.ToString());
@@ -264,6 +267,25 @@ public sealed class NoOnePlugin
         {
             if (proc != null) { try { proc.Dispose(); } catch { } }
         }
+    }
+
+    private static bool WaitForDrains(Thread tOut, Thread tErr, int timeoutMs)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (!tOut.IsAlive && !tErr.IsAlive) return true;
+            Thread.Sleep(20);
+        }
+        return !tOut.IsAlive && !tErr.IsAlive;
+    }
+
+    private static void CompleteDrains(Process proc, Thread tOut, Thread tErr, int waitBeforeCloseMs, int waitAfterCloseMs)
+    {
+        if (WaitForDrains(tOut, tErr, waitBeforeCloseMs)) return;
+        try { proc.StandardOutput.Close(); } catch { }
+        try { proc.StandardError.Close(); } catch { }
+        WaitForDrains(tOut, tErr, waitAfterCloseMs);
     }
 
     private static bool IsStandaloneCd(string cmd)

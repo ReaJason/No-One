@@ -9,10 +9,61 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 public sealed class NoOnePlugin
 {
+    private sealed class DrainState
+    {
+        private readonly MemoryStream _buffer = new MemoryStream();
+        private readonly object _gate = new object();
+        private readonly int _maxBytes;
+        private bool _truncated;
+
+        public DrainState(int maxBytes)
+        {
+            _maxBytes = maxBytes;
+        }
+
+        public bool Truncated
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _truncated;
+                }
+            }
+        }
+
+        public void Append(byte[] buf, int count)
+        {
+            lock (_gate)
+            {
+                int remaining = _maxBytes - (int)_buffer.Length;
+                if (remaining > 0)
+                {
+                    int toWrite = count <= remaining ? count : remaining;
+                    _buffer.Write(buf, 0, toWrite);
+                    if (count > remaining) _truncated = true;
+                }
+                else
+                {
+                    _truncated = true;
+                }
+            }
+        }
+
+        public byte[] Snapshot()
+        {
+            lock (_gate)
+            {
+                return _buffer.ToArray();
+            }
+        }
+    }
+
     public override bool Equals(object obj)
     {
         if (object.ReferenceEquals(this, obj)) return true;
@@ -143,11 +194,20 @@ public sealed class NoOnePlugin
                 return;
             }
 
-            using MemoryStream outMs = new MemoryStream();
-            using MemoryStream errMs = new MemoryStream();
-            Func<object, bool> drain = DrainStreamState;
-            Task<bool> outTask = Task.Factory.StartNew(drain, new object[] { proc.StandardOutput.BaseStream, outMs, 256 * 1024 });
-            Task<bool> errTask = Task.Factory.StartNew(drain, new object[] { proc.StandardError.BaseStream, errMs, 128 * 1024 });
+            DrainState outDrain = new DrainState(256 * 1024);
+            DrainState errDrain = new DrainState(128 * 1024);
+            Task outTask = Task.Factory.StartNew(
+                DrainStreamState,
+                new object[] { proc.StandardOutput.BaseStream, outDrain },
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+            Task errTask = Task.Factory.StartNew(
+                DrainStreamState,
+                new object[] { proc.StandardError.BaseStream, errDrain },
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
 
             bool exited = proc.WaitForExit(timeoutMs);
             if (!exited)
@@ -157,14 +217,8 @@ public sealed class NoOnePlugin
             }
 
             Task[] tasks = new Task[] { outTask, errTask };
-            if (!Task.WaitAll(tasks, 500))
-            {
-                try { proc.StandardOutput.Close(); } catch { }
-                try { proc.StandardError.Close(); } catch { }
-                try { Task.WaitAll(tasks, 200); } catch { }
-            }
-            bool trunc = (outTask.Status == TaskStatus.RanToCompletion && outTask.Result)
-                || (errTask.Status == TaskStatus.RanToCompletion && errTask.Result);
+            CompleteDrains(proc, tasks, exited ? 1000 : 300, exited ? 1000 : 700);
+            bool trunc = outDrain.Truncated || errDrain.Truncated;
 
             if (!exited)
             {
@@ -175,8 +229,8 @@ public sealed class NoOnePlugin
                 PutStr(output, "ok", "1");
                 PutStr(output, "exit_code", proc.ExitCode.ToString(CultureInfo.InvariantCulture));
             }
-            output["stdout"] = outMs.ToArray();
-            output["stderr"] = errMs.ToArray();
+            output["stdout"] = outDrain.Snapshot();
+            output["stderr"] = errDrain.Snapshot();
             PutStr(output, "cwd", cwd);
             PutStr(output, "backend", "Diagnostics.Process");
             PutStr(output, "duration_ms", Math.Max(0, Environment.TickCount64 - t0).ToString(CultureInfo.InvariantCulture));
@@ -189,34 +243,41 @@ public sealed class NoOnePlugin
         }
     }
 
-    private static bool DrainStreamState(object state)
+    private static bool WaitForDrains(Task[] tasks, int timeoutMs)
+    {
+        try
+        {
+            return Task.WaitAll(tasks, timeoutMs);
+        }
+        catch (AggregateException)
+        {
+            return true;
+        }
+    }
+
+    private static void CompleteDrains(Process proc, Task[] tasks, int waitBeforeCloseMs, int waitAfterCloseMs)
+    {
+        if (WaitForDrains(tasks, waitBeforeCloseMs)) return;
+        try { proc.StandardOutput.Close(); } catch { }
+        try { proc.StandardError.Close(); } catch { }
+        WaitForDrains(tasks, waitAfterCloseMs);
+    }
+
+    private static void DrainStreamState(object state)
     {
         object[] s = (object[])state;
         Stream stream = (Stream)s[0];
-        MemoryStream dst = (MemoryStream)s[1];
-        int maxBytes = (int)s[2];
+        DrainState dst = (DrainState)s[1];
         byte[] buf = new byte[8192];
-        bool truncated = false;
         try
         {
             int n;
             while ((n = stream.Read(buf, 0, buf.Length)) > 0)
             {
-                int rem = maxBytes - (int)dst.Length;
-                if (rem > 0)
-                {
-                    int toWrite = n <= rem ? n : rem;
-                    dst.Write(buf, 0, toWrite);
-                    if (n > rem) truncated = true;
-                }
-                else
-                {
-                    truncated = true;
-                }
+                dst.Append(buf, n);
             }
         }
         catch { }
-        return truncated;
     }
 
     private static bool IsStandaloneCd(string cmd)

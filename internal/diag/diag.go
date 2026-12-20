@@ -395,8 +395,10 @@ type ExtensionsInfo struct {
 }
 
 type SecurityContext struct {
-	SandboxRestrictions []string          `json:"sandbox_restrictions,omitempty"`
-	SuggestedEnvHints   map[string]string `json:"suggested_env_hints,omitempty"`
+	SandboxRestrictions  []string          `json:"sandbox_restrictions,omitempty"`
+	TokenPrivileges      []string          `json:"token_privileges,omitempty"`
+	TokenPrivilegesKnown bool              `json:"token_privileges_known,omitempty"`
+	SuggestedEnvHints    map[string]string `json:"suggested_env_hints,omitempty"`
 }
 
 // ParseDiagOptions passes control-plane metadata (scope, connector duration, observed time) into normalization.
@@ -1362,6 +1364,8 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	}
 	if snap.SecurityContext != nil {
 		sanitizeSlice(snap.SecurityContext.SandboxRestrictions)
+		sanitizeSlice(snap.SecurityContext.TokenPrivileges)
+		snap.SecurityContext.TokenPrivileges = dedupSort(snap.SecurityContext.TokenPrivileges)
 		for k, v := range snap.SecurityContext.SuggestedEnvHints {
 			switch k {
 			case "runtime_env", "k8s_namespace":

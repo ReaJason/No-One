@@ -77,7 +77,7 @@ func assertJavaClass(t *testing.T, payload []byte, name, suffix string, major ui
 }
 
 func TestStreamExtensionRejectsStatelessTracks(t *testing.T) {
-	for _, track := range []string{"", "php", "asp", "unknown"} {
+	for _, track := range []string{"", "php", "asp", "dotnet_webforms", "dotnet_asmx", "unknown"} {
 		if _, err := assets.StreamExtensionForTrack(track); err == nil {
 			t.Fatalf("track %q unexpectedly resolved a stream extension", track)
 		}

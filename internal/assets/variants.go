@@ -15,6 +15,7 @@ const (
 	PluginIDPortScan     = "net.port_scan"
 	PluginIDProcNet      = "sys.proc_net"
 	PluginIDHttpRepeater = "net.http_repeater"
+	PluginIDPrivCore     = "priv.core"
 )
 
 const (
@@ -157,6 +158,10 @@ func readDigitsInt(s string, start int) (int, int) {
 }
 
 var builtinPluginVariants = []PluginVariantSpec{
+	// ==================== priv.core (internal privilege runtime) ====================
+	{VariantID: "net35-universal", PluginID: PluginIDPrivCore, Runtime: "dotnet", OSFamilies: []string{OSWindows}, DistPath: "dist/priv/PrivCorePlugin.dll", SourcePath: "plugins/priv_core/dotnet/PrivCorePlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-windows", PluginID: PluginIDPrivCore, Runtime: "dotnet", MinMajor: 8, RequireCore: true, OSFamilies: []string{OSWindows}, DistPath: "dist/priv/PrivCorePlugin_net8_win.dll", SourcePath: "plugins/priv_core/dotnet/PrivCorePlugin.cs", Entry: "NoOnePlugin"},
+
 	// ==================== diag.sys_info (always minimum-version universal baseline) ====================
 	{VariantID: "java5-universal", PluginID: PluginIDDiagSysInfo, Runtime: "java", DistPath: "dist/plugins/DiagSysInfoPlugin.class", SourcePath: "plugins/diag_sys_info/java/DiagSysInfoPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "net35-universal", PluginID: PluginIDDiagSysInfo, Runtime: "dotnet", DistPath: "dist/plugins/DiagSysInfoPlugin.dll", SourcePath: "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.cs", Entry: "NoOnePlugin", Baseline: true},

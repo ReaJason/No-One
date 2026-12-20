@@ -49,6 +49,7 @@ type PluginExecRequest struct {
 	RequiredCapabilities []string
 	ForceInline          bool
 	ForceUnary           bool
+	Internal             bool
 }
 
 type PluginExecResponse struct {
@@ -71,6 +72,7 @@ type PluginLoadRequest struct {
 	Payload   []byte
 	SHA256    []byte
 	Entry     string
+	Internal  bool
 }
 
 type PluginLoadResponse struct {
@@ -215,6 +217,7 @@ func (s *endpointSession) replaceStalePlugin(ctx context.Context, req PluginExec
 		Payload:   req.Payload,
 		SHA256:    expectedSHA,
 		Entry:     req.Entry,
+		Internal:  req.Internal,
 	}, req.ForceUnary)
 	if err == nil {
 		return staleReplaceLoaded, nil
@@ -298,6 +301,9 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 	if req.TimeoutMS > 0 {
 		reqMap["timeout_ms"] = int64(req.TimeoutMS)
 	}
+	if req.Internal {
+		reqMap["internal"] = true
+	}
 
 	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, flags, reqMap, req.ForceUnary && s.unary != nil)
 	if err != nil {
@@ -375,6 +381,9 @@ func (s *endpointSession) pluginLoadWithCarrier(ctx context.Context, req PluginL
 	}
 	if req.Entry != "" {
 		reqMap["entry"] = req.Entry
+	}
+	if req.Internal {
+		reqMap["internal"] = true
 	}
 	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, 0, reqMap, forceUnary && s.unary != nil)
 	if err != nil {

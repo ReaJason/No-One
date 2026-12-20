@@ -187,6 +187,18 @@ public static class BuiltinApiHarness
             result = CallRequest(new Dictionary<string, object> { { "ver", 2 } }, 1);
             capabilities = (Dictionary<string, object>)result["capabilities"];
             Require((bool)capabilities["websocket_upgrade"] && (bool)capabilities["http2_trailers"] && (bool)capabilities["chunked_streaming"] && (string)capabilities["host_track"] == "dotnet_aspnetcore" && !runtime.ContainsKey("stream_staged") && !runtime.ContainsKey("host_track"), "configured host capabilities");
+            foreach (var host in new[] { new { Flags = 8, Track = "dotnet_webforms" }, new { Flags = 16, Track = "dotnet_asmx" } })
+            {
+                connector = Activator.CreateInstance(connector.GetType(), new object[] { new byte[32], null, host.Flags, null });
+                result = CallRequest(new Dictionary<string, object> { { "ver", 2 } }, 1);
+                runtime = (Dictionary<string, object>)result["runtime"];
+                capabilities = (Dictionary<string, object>)result["capabilities"];
+                Require(!(bool)runtime["reactive"], host.Track + " reactive capability");
+                Require(!(bool)capabilities["websocket_upgrade"] && !(bool)capabilities["http2_trailers"] && !(bool)capabilities["chunked_streaming"] && !(bool)capabilities["stream_staged"], host.Track + " stream capabilities");
+                Require((string)capabilities["host_track"] == host.Track, host.Track + " host track");
+                result = CallRequest(new Dictionary<string, object> { { "op", "transport_stage" } }, 0);
+                Require((string)result["status"] == "error" && (string)result["error_code"] == "capability_unsupported", host.Track + " transport staging");
+            }
             result = CallRequest(new Dictionary<string, object> { { "ver", 1 } }, 1);
             Require((string)result["status"] == "error" && (string)result["error_code"] == "unsupported_version", "handshake version validation");
             Console.WriteLine("Verified declarative filesystem, log offset, path boundary, environment APIs, handshake and host capabilities");

@@ -41,7 +41,8 @@ trap 'rm -rf "$work_dir"' EXIT
 
 dist_dir="internal/assets/dist"
 rm -rf "$dist_dir/plugins"
-mkdir -p "$dist_dir/plugins" "$dist_dir/mux"
+rm -rf "$dist_dir/priv"
+mkdir -p "$dist_dir/plugins" "$dist_dir/priv" "$dist_dir/mux"
 
 compile_java_single() {
   local compiler="$1"
@@ -158,6 +159,29 @@ build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNe
 build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
 build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
 
+# 2c. Internal privilege runtime and Windows token-returning chain DLLs
+build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
+build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
+build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
+build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
+build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
+
+check_asset_size() {
+  local path="$1"
+  local limit="$2"
+  local size
+  size="$(wc -c < "$path" | tr -d ' ')"
+  if (( size > limit )); then
+    echo "$path is $size bytes, exceeds the $limit byte limit." >&2
+    exit 1
+  fi
+}
+check_asset_size "$dist_dir/priv/PrivCorePlugin.dll" 131072
+check_asset_size "$dist_dir/priv/PrivCorePlugin_net8_win.dll" 131072
+check_asset_size "$dist_dir/priv/PrivChainEfs.dll" 49152
+check_asset_size "$dist_dir/priv/PrivChainPrint.dll" 49152
+check_asset_size "$dist_dir/priv/PrivChainAppx.dll" 49152
+
 # 3. Stage script connectors & all PHP / Node.js / Classic ASP plugin variants into internal/assets/dist/
 cp connectors/dotnet/NoOneConnector.ashx "$dist_dir/NoOneConnector.ashx"
 cp connectors/php/NoOneConnector.php "$dist_dir/NoOneConnector.php"
@@ -204,8 +228,9 @@ do
 done
 
 # 4. Record deterministic SHA-256 manifest of all connector, bridge & plugin sources for guardrail verification
-LC_ALL=C find connectors plugins javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' \) \
+LC_ALL=C find connectors plugins javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' -o -name '*.py' -o -name '*.sh' \) \
   ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs shasum -a 256 > "$dist_dir/sources.sha256"
 LC_ALL=C find "$dist_dir/mux" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
+LC_ALL=C find "$dist_dir/priv" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
 
 echo "Built connectors & multi-variant plugins into $dist_dir/"

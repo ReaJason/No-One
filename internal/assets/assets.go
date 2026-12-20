@@ -8,7 +8,7 @@ import (
 	"noone/internal/javaclass"
 )
 
-//go:embed dist/* dist/plugins/* dist/mux/*
+//go:embed dist/* dist/plugins/* dist/priv/* dist/mux/*
 var distFS embed.FS
 
 type cachedFile struct {
