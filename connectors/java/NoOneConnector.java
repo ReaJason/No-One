@@ -575,22 +575,23 @@ public final class NoOneConnector extends ClassLoader {
             String text = stringValue(cacheValue);
             cache = "1".equals(text) || "true".equalsIgnoreCase(text);
         }
+        boolean hasPayload = payload != null && payload.length > 0;
         Object[] entry = null;
-        boolean ephemeral = payload != null && payload.length > 0 && !cache;
-        if (cache) {
+        boolean ephemeral = hasPayload && !cache;
+        if (!ephemeral) {
             synchronized (pluginCache) {
                 entry = (Object[]) pluginCache.remove(id);
                 if (entry != null) pluginCache.put(id, entry);
             }
         }
         if (entry != null) {
-            byte[] wantSha = (payload != null && payload.length > 0) ? sha256(payload) : (expectedSha != null && expectedSha.length == 32 ? expectedSha : null);
-            if (wantSha != null && !constantTimeEquals((byte[]) entry[2], wantSha)) {
-                if (payload != null && payload.length > 0) entry = null;
+            byte[] wantSha = hasPayload ? sha256(payload) : (expectedSha != null && expectedSha.length == 32 ? expectedSha : null);
+            if ((wantSha != null && !constantTimeEquals((byte[]) entry[2], wantSha)) || (hasPayload && ver.length() > 0 && !ver.equals(entry[1]))) {
+                if (hasPayload) entry = null;
                 else return errorResp("plugin_version_mismatch", "cached digest differs");
             }
         }
-        if (entry == null && payload != null && payload.length > 0) {
+        if (entry == null && hasPayload) {
             Map invalid = validatePlugin(id, ver, payload, req);
             if (invalid != null) return invalid;
             try {

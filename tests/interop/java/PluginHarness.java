@@ -124,6 +124,22 @@ public final class PluginHarness extends ClassLoader {
                 || String.valueOf(detail.get("sha256")).length() != 64) {
             throw new RuntimeException("plugin_list detail entry mismatch: " + detail);
         }
+        Map cachedFalseReq = new java.util.LinkedHashMap();
+        cachedFalseReq.put("op", "plugin_exec");
+        cachedFalseReq.put("plugin_id", "test.kv_echo");
+        cachedFalseReq.put("plugin_ver", "1.0");
+        cachedFalseReq.put("cache", Boolean.FALSE);
+        cachedFalseReq.put("args", arguments);
+        byte[] cachedFalsePlain = (byte[]) encode.invoke(null, new Object[]{cachedFalseReq});
+        byte[] cachedFalseWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), cachedFalsePlain);
+        if (!connector.equals((Object) new Object[]{"frame", cachedFalseWire, holder, new Integer(0)})) throw new RuntimeException("cached plugin_exec with cache=false rejected");
+        Map cachedFalseResp = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+        if (!"ok".equals(cachedFalseResp.get("status"))
+                || !Boolean.TRUE.equals(cachedFalseResp.get("cache_hit"))
+                || !(cachedFalseResp.get("data") instanceof Map)
+                || !java.util.Arrays.equals(new byte[]{0, 1, 2, (byte) 255}, (byte[]) ((Map) cachedFalseResp.get("data")).get("echo_msg"))) {
+            throw new RuntimeException("cached plugin_exec with cache=false failed: " + cachedFalseResp);
+        }
         System.out.println("Verified dynamic single-class plugin loading and nested plugin NTLV ABI");
         Map invalidCall = new java.util.LinkedHashMap();
         invalidCall.put("op", "invalid.test");

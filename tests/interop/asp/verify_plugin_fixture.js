@@ -107,6 +107,8 @@ assert(snapshot.runtime.language === 'asp' && snapshot.meta === undefined, 'diag
 assert(snapshot.env.APP_ENV === 'lab-isolated' && snapshot.env.TEST_DB_SECRET === 'super-secret-password-999' && snapshot.env.OTHER_OPERATIONAL_FLAG === 'enabled', 'diagnostic environment mismatch');
 const second = call({ op: 'plugin_exec', plugin_id: 'diag.sys_info', plugin_ver: '1.0.0', args: { scope: 'custom', sections: ['process', 'memory'], nested: { flag: true } } }, 'diag_cached_nested');
 assert(host.nnepGetStr(second, 'cache_hit') === '1', 'cached execution missed');
+const secondCacheFalse = call({ op: 'plugin_exec', plugin_id: 'diag.sys_info', plugin_ver: '1.0.0', cache: false, args: { scope: 'custom', sections: ['process', 'memory'], nested: { flag: true } } }, 'diag_cached_false');
+assert(host.nnepGetStr(secondCacheFalse, 'cache_hit') === '1', 'cached execution with cache=false missed');
 const custom = JSON.parse(host.nnepGetStr(host.nnepGet(second, 'data'), 'data'));
 assert(custom.process && custom.memory && !custom.env, 'custom scope failed');
 const env = call({ op: 'api.call', method: 'sys.env_probe', args: { detail: { names: ['APP_ENV'], deep: [1, 2, 3] } } }, 'env_probe');

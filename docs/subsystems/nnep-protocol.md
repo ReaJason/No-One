@@ -57,7 +57,7 @@ PHP 按四级策略驻留核心：Swoole/OpenSwoole/RoadRunner 进程静态变�
 | --- | --- |
 | 握手 | `{"ver": 2}`，返回运行时、能力、限额、`boot_instance_id`、已装载插件与声明式 API 列表 |
 | `api.call` | `method` 为 `sys.env_probe`、`fs.stat_read` 或 `log.tail`，`args` 为多维 NTLV Map |
-| `plugin_exec` | 携带 `plugin_id`、`plugin_ver`、`args` 和可选 `payload`；`cache` 决定暂存策略，`FlagInlinePayload` 表示无状态内联执行 |
+| `plugin_exec` | 携带 `plugin_id`、`plugin_ver`、`args` 和可选 `payload`；携带 `payload` 时由 `cache` 决定写入缓存或无状态内联执行（`FlagInlinePayload`），省略 `payload` 时直接从远端插件缓存查找执行 |
 | `plugin_load`、`plugin_list`、`plugin_unload` | 管理连接器插件生命周期，响应包含状态和错误字段 |
 | `transport_stage` | 校验 `mux_payload` 及可选 `bridge_payload` 的原始 SHA-256，在独立加载器或上下文中原子装载流扩展；重复调用幂等返回当前能力，失败时回滚已安装引用；`host_track=dotnet_webforms`、`dotnet_asmx` 以及 PHP、Classic ASP 返回 `capability_unsupported` |
 | `transport_unstage` | 关闭目标端全部流会话，卸载宿主桥接器与流引擎并返回 `stream_staged=false`；PHP 与 Classic ASP 返回 `capability_unsupported` |

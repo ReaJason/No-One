@@ -63,6 +63,8 @@ $fullSnapshot = json_decode($fullDiag['data']['data'], true);
 assertPlugin(isset($fullSnapshot['host']['load_avg']) && is_float($fullSnapshot['host']['load_avg'][0]), 'diagnostic load_avg must be numeric');
 $cached = callPlugin($node, array('_name' => 'diag_cached', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'args' => array('scope' => 'basic')), $now, $counter);
 assertPlugin($cached['cache_hit'] === '1', 'diag cache miss');
+$cachedFalse = callPlugin($node, array('_name' => 'diag_cached_false', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'cache' => false, 'args' => array('scope' => 'basic')), $now, $counter);
+assertPlugin($cachedFalse['status'] === 'ok' && $cachedFalse['cache_hit'] === '1', 'diag cached exec with cache=false failed');
 $openSrv = stream_socket_server('tcp://127.0.0.1:0', $psEn, $psEs);
 $openName = stream_socket_get_name($openSrv, false);
 $openPort = (int) substr($openName, strrpos($openName, ':') + 1);

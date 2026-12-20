@@ -136,6 +136,17 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			}, nil
 		case session.OpPluginExec:
 			id := string(req["plugin_id"])
+			if len(req["payload"]) == 0 {
+				if cacheFlag, ok := req["cache"]; ok && (string(cacheFlag) == "false" || string(cacheFlag) == "0") {
+					return map[string][]byte{
+						"status":       []byte("error"),
+						"error_code":   []byte(session.ErrCodePluginNotStaged),
+						"error_detail": []byte("cached exec must not send cache=false"),
+						"runtime":      []byte("node"),
+						"cache_mode":   []byte(session.CacheModeVMContext),
+					}, nil
+				}
+			}
 			p, ok := staged[id]
 			if !ok {
 				return map[string][]byte{
@@ -215,7 +226,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 		"plugin_ver": "1.0.0",
 		"args":       map[string]string{"msg": "ping-plugin"},
 	})
-	if execRec.Code != http.StatusOK || !strings.Contains(execRec.Body.String(), "ping-plugin") {
+	if execRec.Code != http.StatusOK || !strings.Contains(execRec.Body.String(), "ping-plugin") || !strings.Contains(execRec.Body.String(), `"cache_hit":true`) {
 		t.Fatalf("POST /plugins/exec = %d body=%s", execRec.Code, execRec.Body.String())
 	}
 

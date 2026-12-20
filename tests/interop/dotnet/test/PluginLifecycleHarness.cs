@@ -87,12 +87,14 @@ public static class PluginLifecycleHarness
             return 6;
         }
         exec["plugin_ver"] = "1.0.0";
+        exec["cache"] = false;
         result = RoundTrip(exec);
         if ((int)((Dictionary<string, object>)result["data"])["invocations"] != 2)
         {
             Console.Error.WriteLine("LRU hit did not preserve the v1 plugin instance: " + ((Dictionary<string, object>)result["data"])["invocations"]);
             return 12;
         }
+        exec.Remove("cache");
         for (int i = 0; i < 14; i++)
         {
             var fillerLoad = new Dictionary<string, object>();

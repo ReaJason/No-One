@@ -219,6 +219,16 @@ func TestPluginLifecycleMetadataAndInlineExecution(t *testing.T) {
 		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "nodejs/22.0.0",
 		"plugin_id": "diag.sys_info", "plugin_ver": "2.0.0", "data": map[string]any{"inline": true},
 	})
+	srv.respond("plugin_exec", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "nodejs/22.0.0",
+		"plugin_id": "fs.manager", "plugin_ver": "2.0.0", "cache_hit": true,
+		"data": map[string]any{"cached_force_inline": true},
+	})
+	srv.respond("plugin_exec", map[string]any{
+		"status": "ok", "boot_instance_id": "boot-plugin", "runtime": "nodejs/22.0.0",
+		"plugin_id": "fs.manager", "plugin_ver": "2.0.0", "cache_hit": true,
+		"data": map[string]any{"sha_preserved": true},
+	})
 	sess := srv.session(t)
 	ctx := context.Background()
 	loaded, err := sess.PluginLoad(ctx, PluginLoadRequest{
@@ -279,6 +289,27 @@ func TestPluginLifecycleMetadataAndInlineExecution(t *testing.T) {
 	request := srv.request(t, 5)
 	if request.flags&envelope.FlagInlinePayload == 0 || request.cache != false || !bytes.Equal(request.payload, []byte("inline-payload")) || request.timeoutMS != 1500 {
 		t.Fatalf("invalid inline request: %+v", request)
+	}
+
+	cachedNoPayload, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID: "fs.manager", PluginVer: "2.0.0", ForceInline: true,
+	})
+	if err != nil || !cachedNoPayload.OK || !cachedNoPayload.CacheHit || cachedNoPayload.Data["cached_force_inline"] != true {
+		t.Fatalf("unexpected cached exec with ForceInline and nil payload: %+v %v", cachedNoPayload, err)
+	}
+	noPayloadReq := srv.request(t, 6)
+	if noPayloadReq.flags&envelope.FlagInlinePayload != 0 || noPayloadReq.cache != nil || len(noPayloadReq.payload) != 0 {
+		t.Fatalf("cached exec with nil payload must omit inline flag and cache=false: %+v", noPayloadReq)
+	}
+
+	afterNoPayload, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID: "fs.manager", PluginVer: "2.0.0", Payload: []byte("payload"),
+	})
+	if err != nil || !afterNoPayload.OK || !afterNoPayload.CacheHit || afterNoPayload.Data["sha_preserved"] != true {
+		t.Fatalf("expected verified SHA256Hex preserved after nil-payload exec: %+v %v", afterNoPayload, err)
+	}
+	if req := srv.request(t, 7); len(req.payload) != 0 {
+		t.Fatalf("nil-payload exec cleared verified SHA256Hex and forced re-upload: %+v", req)
 	}
 }
 

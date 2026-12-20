@@ -4709,12 +4709,14 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			return nil, fmt.Errorf("%w: invalid payload_base64", ErrInvalidInput)
 		}
 	}
+	hasInlinePayload := len(payload) > 0
+	effectiveCache := in.Cache || !hasInlinePayload
 	execParams := map[string]any{
 		"plugin_id":     pid,
 		"plugin_ver":    strings.TrimSpace(in.PluginVer),
 		"arg_keys":      sortedMapKeys(in.Args),
 		"payload_bytes": len(payload),
-		"cache":         in.Cache,
+		"cache":         effectiveCache,
 		"timeout_ms":    in.TimeoutMS,
 	}
 	timeoutMS := in.TimeoutMS
@@ -4750,7 +4752,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		"plugin_id":  pid,
 		"plugin_ver": strings.TrimSpace(in.PluginVer),
 		"args":       in.Args,
-		"cache":      in.Cache,
+		"cache":      effectiveCache,
 		"timeout_ms": timeoutMS,
 	}
 	execStarted := time.Now()
@@ -4758,7 +4760,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		PluginID:    pid,
 		PluginVer:   strings.TrimSpace(in.PluginVer),
 		Payload:     payload,
-		ForceInline: !in.Cache,
+		ForceInline: hasInlinePayload && !in.Cache,
 		Entry:       strings.TrimSpace(in.Entry),
 		Args:        args,
 		TimeoutMS:   timeoutMS,

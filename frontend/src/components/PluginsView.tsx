@@ -581,6 +581,7 @@ export const PluginsView: React.FC<Props> = ({
       const res = await api.execSitePlugin(site.id, {
         plugin_id: invokeTarget.id,
         plugin_ver: invokeTarget.ver,
+        cache: true,
         args: argsMap,
         ...(invokeTimeoutById[invokeTarget.id]
           ? { timeout_ms: invokeTimeoutById[invokeTarget.id] }
