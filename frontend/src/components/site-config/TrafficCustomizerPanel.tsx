@@ -46,10 +46,18 @@ function randomSpecFrom(profile: TrafficProfile) {
 export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onChangeProfile }) => {
   const { t } = useI18n();
   const isWS = profile.protocol === 'ws';
-  const requestLocation: RequestLocation =
-    profile.request.carrier.type === 'header' ? 'header' : 'query';
-  const responseLocation: ResponseLocation =
-    profile.response.carrier.type === 'header' ? 'header' : 'body';
+  const requestLocation: RequestLocation | null =
+    profile.request.carrier.type === 'query'
+      ? 'query'
+      : profile.request.carrier.type === 'header'
+        ? 'header'
+        : null;
+  const responseLocation: ResponseLocation | null =
+    profile.response.carrier.type === 'header'
+      ? 'header'
+      : profile.response.carrier.type === 'raw_body'
+        ? 'body'
+        : null;
   const random = randomSpecFrom(profile);
 
   function patchRequest(patch: Partial<TrafficProfile['request']>) {
@@ -109,7 +117,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
           </span>
           <SegmentedControl
             size="xs"
-            value={requestLocation}
+            value={requestLocation ?? ''}
             onValueChange={(next) => {
               if (!readOnly) applyRequestLocation(next === 'header' ? 'header' : 'query');
             }}
@@ -136,9 +144,10 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
               size="sm"
               className="font-mono"
               data-testid="tp-custom-req-field"
-              readOnly={readOnly}
+              readOnly={readOnly || !requestLocation}
               value={profile.request.carrier.field_name || ''}
               onChange={(e) => {
+                if (!requestLocation) return;
                 const field = e.target.value;
                 patchRequest({
                   carrier: { ...profile.request.carrier, field_name: field },
@@ -159,7 +168,10 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
               value={profile.request.encoding}
               onChange={(e) => patchRequest({ encoding: e.target.value as TrafficEncoding })}
             >
-              {allowedRequestEncodings(requestLocation).map((encoding) => (
+              {(requestLocation
+                ? allowedRequestEncodings(requestLocation)
+                : [profile.request.encoding]
+              ).map((encoding) => (
                 <NativeSelectOption key={encoding} value={encoding}>
                   {t(`tp.custom_encoding_${encoding}`)}
                 </NativeSelectOption>
@@ -174,7 +186,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
           </span>
           <SegmentedControl
             size="xs"
-            value={responseLocation}
+            value={responseLocation ?? ''}
             onValueChange={(next) => {
               if (!readOnly) applyResponseLocation(next === 'header' ? 'header' : 'body');
             }}
@@ -222,7 +234,10 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
               value={profile.response.encoding}
               onChange={(e) => patchResponse({ encoding: e.target.value as TrafficEncoding })}
             >
-              {allowedResponseEncodings(responseLocation).map((encoding) => (
+              {(responseLocation
+                ? allowedResponseEncodings(responseLocation)
+                : [profile.response.encoding]
+              ).map((encoding) => (
                 <NativeSelectOption key={encoding} value={encoding}>
                   {t(`tp.custom_encoding_${encoding}`)}
                 </NativeSelectOption>
