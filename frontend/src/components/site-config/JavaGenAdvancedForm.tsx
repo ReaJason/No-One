@@ -951,7 +951,10 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
       });
   }, [javaGenServers, shellTool]);
 
-  const availableComponents = componentsByContainer[javaOpts.container] || [];
+  const availableComponents = useMemo(
+    () => componentsByContainer[javaOpts.container] || [],
+    [componentsByContainer, javaOpts.container]
+  );
 
   useEffect(() => {
     if (!javaGenAvailable || javaGenMode !== 'advanced') return;

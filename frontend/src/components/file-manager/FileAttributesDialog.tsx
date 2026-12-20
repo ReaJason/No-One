@@ -145,7 +145,7 @@ export const FileAttributesDialog: React.FC<Props> = ({
                           onCheckedChange={(checked) =>
                             onModeChange(
                               formatPermissionOctal(
-                                togglePermissionBit(effectiveMode, bit.mask, checked === true)
+                                togglePermissionBit(effectiveMode, bit.mask, checked)
                               )
                             )
                           }
