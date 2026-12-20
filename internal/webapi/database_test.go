@@ -131,6 +131,35 @@ func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
 		t.Fatalf("read-only error_code = %q, want read_only_violation", errBody.ErrorCode)
 	}
 
+	// 4b. Read-only query rejects MySQL executable comment (/*!50000 ...*/).
+	execCommentRec := reqJSON(http.MethodPost, "/api/sites/"+site.ID+"/database/connections/"+connID+"/query", map[string]any{
+		"sql":       "SELECT 1 /*!50000 FOR UPDATE */",
+		"read_only": true,
+	})
+	if execCommentRec.Code != http.StatusForbidden {
+		t.Fatalf("read-only MySQL executable comment status = %d, want 403 (%s)", execCommentRec.Code, execCommentRec.Body.String())
+	}
+	if errBody := decodeAPIError(t, execCommentRec); errBody.ErrorCode != "read_only_violation" {
+		t.Fatalf("exec comment error_code = %q, want read_only_violation", errBody.ErrorCode)
+	}
+
+	// 4c. Mutate rejects cross-table batch before remote execution.
+	crossTableRec := reqJSON(http.MethodPost, "/api/sites/"+site.ID+"/database/connections/"+connID+"/mutate", map[string]any{
+		"schema": "app",
+		"table":  "users",
+		"operations": []map[string]any{
+			{"op": "insert", "table": "users", "values": map[string]any{"id": 1}},
+			{"op": "insert", "table": "orders", "values": map[string]any{"id": 2}},
+		},
+		"preview_sql": true,
+	})
+	if crossTableRec.Code != http.StatusBadRequest {
+		t.Fatalf("cross-table mutate status = %d, want 400 (%s)", crossTableRec.Code, crossTableRec.Body.String())
+	}
+	if errBody := decodeAPIError(t, crossTableRec); errBody.ErrorCode != "invalid_argument" {
+		t.Fatalf("cross-table mutate error_code = %q, want invalid_argument", errBody.ErrorCode)
+	}
+
 	// 5. Saved queries CRUD.
 	sqCreate := reqJSON(http.MethodPost, "/api/sites/"+site.ID+"/database/saved-queries", map[string]any{
 		"connection_id": connID,

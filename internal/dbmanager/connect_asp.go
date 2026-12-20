@@ -71,8 +71,9 @@ func buildASPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 			if targetPath == "" {
 				targetPath = cfg.Database
 			}
+			busyTimeoutMS := max(cfg.ConnectTimeoutMS, queryTimeoutMS)
 			connStr = fmt.Sprintf("Driver={%s};Database=%s;", provider, targetPath)
-			after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", cfg.ConnectTimeoutMS))
+			after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeoutMS))
 
 		case EngineDM:
 			connStr = fmt.Sprintf("Driver={%s};Server=%s;Port=%d;Uid=%s;Pwd=%s;",

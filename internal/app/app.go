@@ -880,7 +880,8 @@ func (s *Service) Close() error {
 		s.privileges.CleanupAll(context.Background())
 	}
 	if s.dbMgr != nil {
-		s.dbMgr.Close()
+		dropped := s.dbMgr.CloseWithSessions()
+		s.bestEffortCloseRemoteDBSessionsMultiSite(context.Background(), dropped)
 	}
 	if s.transfers != nil {
 		s.transfers.close()
@@ -1398,7 +1399,7 @@ func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, 
 		return nil, err
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_archived")
-	s.cleanupSiteDatabase(ctx, site.ID, false)
+	s.cleanupSiteDatabase(ctx, site.ID)
 	now := nowRFC3339()
 	if err := s.store.SetSiteArchivedAt(ctx, site.ID, &now); err != nil {
 		return nil, err
@@ -1433,9 +1434,12 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 		return err
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
-	s.cleanupSiteDatabase(ctx, site.ID, true)
+	s.cleanupSiteDatabase(ctx, site.ID)
 	if err := s.store.DeleteSite(ctx, site.ID); err != nil {
 		return err
+	}
+	if site.ID != "" {
+		_ = os.RemoveAll(filepath.Join(s.workspaceDir, "exports", "database", site.ID))
 	}
 
 	s.mu.Lock()
@@ -2239,7 +2243,7 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 		return nil, wrapScriptGenError(err)
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_key_rotated")
-	s.cleanupSiteDatabase(ctx, site.ID, false)
+	s.cleanupSiteDatabase(ctx, site.ID)
 	if err := s.store.UpdateSitePSKHex(ctx, site.ID, newPSKHex); err != nil {
 		return nil, err
 	}
@@ -4663,12 +4667,16 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	defer call.cancel()
 	reqCtx, site, pc := call.ctx, call.site, call.sess
 
+	if pid == dbmanager.PluginID || pid == "*" {
+		s.closeRemoteSiteDatabaseSessions(ctx, site.ID)
+	}
+
 	unloadStarted := time.Now()
 	resp, err := pc.PluginUnload(reqCtx, pid)
 	unloadDurMS := time.Since(unloadStarted).Milliseconds()
 	if err == nil {
 		if pid == dbmanager.PluginID || pid == "*" {
-			s.cleanupSiteDatabase(ctx, site.ID, false)
+			s.cleanupSiteDatabaseLocal(site.ID)
 		}
 		if pid == javacontainer.PluginID {
 			for _, auxID := range javacontainer.AllInternalPluginIDs {

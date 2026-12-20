@@ -83,8 +83,9 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 			if cfg.ReadOnly {
 				modePart = ";Mode=ReadOnly"
 			}
-			connStr = fmt.Sprintf("Data Source=%s;Default Timeout=%d%s", targetPath, connectSec, modePart)
-			after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", cfg.ConnectTimeoutMS))
+			busyTimeoutMS := max(cfg.ConnectTimeoutMS, cfg.QueryTimeoutMS)
+			connStr = fmt.Sprintf("Data Source=%s;Default Timeout=%d%s", targetPath, max(1, (busyTimeoutMS+999)/1000), modePart)
+			after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeoutMS))
 
 		case EngineDM:
 			connStr = fmt.Sprintf("Server=%s;Port=%d;User Id=%s;Password=%s;Connection Timeout=%d",

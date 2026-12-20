@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -13,25 +14,31 @@ import (
 	"noone/internal/comm/traffic"
 )
 
+type AffBounds struct {
+	MinAff *int64
+	MaxAff *int64
+}
+
 type ActionParams struct {
-	Action       string
-	SID          string
-	ConnSpec     *PluginConnectionSpec
-	SQL          string
-	Params       []BindParam
-	Statements   []string
-	Atomic       bool
-	MinAff       *int64
-	MaxAff       *int64
-	MaxRows      int
-	MaxBytes     int
-	PreviewBytes int
-	CursorID     string
-	Op           string
-	Cat          map[string]any
-	Libs         []string
-	TimeoutMS    int
-	ReadOnly     bool
+	Action          string
+	SID             string
+	ConnSpec        *PluginConnectionSpec
+	SQL             string
+	Params          []BindParam
+	Statements      []string
+	StatementBounds []AffBounds
+	Atomic          bool
+	MinAff          *int64
+	MaxAff          *int64
+	MaxRows         int
+	MaxBytes        int
+	PreviewBytes    int
+	CursorID        string
+	Op              string
+	Cat             map[string]any
+	Libs            []string
+	TimeoutMS       int
+	ReadOnly        bool
 }
 
 func BuildPluginArgs(p ActionParams) map[string]any {
@@ -52,7 +59,7 @@ func BuildPluginArgs(p ActionParams) map[string]any {
 		for i, bp := range p.Params {
 			item := map[string]any{"k": bp.Kind}
 			if bp.Value != nil {
-				item["v"] = bp.Value
+				item["v"] = normalizeNTLVBindValue(bp.Value)
 			}
 			list[i] = item
 		}
@@ -64,6 +71,20 @@ func BuildPluginArgs(p ActionParams) map[string]any {
 			st[i] = s
 		}
 		args["st"] = st
+	}
+	if len(p.StatementBounds) > 0 {
+		bounds := make([]any, len(p.StatementBounds))
+		for i, b := range p.StatementBounds {
+			entry := map[string]any{}
+			if b.MinAff != nil {
+				entry["min_aff"] = *b.MinAff
+			}
+			if b.MaxAff != nil {
+				entry["max_aff"] = *b.MaxAff
+			}
+			bounds[i] = entry
+		}
+		args["st_bounds"] = bounds
 	}
 	if p.Atomic {
 		args["atomic"] = true
@@ -214,7 +235,11 @@ func DecodePluginResponse(data map[string]any) (*DecodedPluginResponse, error) {
 			errCode = CodeExecFailed
 			errMsg = "database plugin returned ok=" + okStr
 		}
-		return nil, ClassifyError(errCode, errMsg, sqlState, vendorCode)
+		dbErr := ClassifyError(errCode, errMsg, sqlState, vendorCode)
+		if fi, ok := asInt(data["failed_index"]); ok && fi >= 0 {
+			dbErr.FailedIndex = &fi
+		}
+		return nil, dbErr
 	}
 
 	var rjBytes []byte
@@ -350,6 +375,41 @@ func normalizeCell(v any) any {
 	}
 }
 
+func normalizeNTLVBindValue(v any) any {
+	switch x := v.(type) {
+	case nil, bool, int, int32, int64, uint32, string, []byte:
+		return x
+	case uint64:
+		if x <= math.MaxInt64 {
+			return int64(x)
+		}
+		return strconv.FormatUint(x, 10)
+	case json.Number:
+		if iv, err := x.Int64(); err == nil {
+			return iv
+		}
+		return x.String()
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(x), 'f', -1, 32)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = normalizeNTLVBindValue(elem)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = normalizeNTLVBindValue(val)
+		}
+		return out
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
 func asInt(v any) (int, bool) {
 	switch x := v.(type) {
 	case int:
@@ -364,6 +424,9 @@ func asInt(v any) (int, bool) {
 		return int(x), true
 	case float64:
 		return int(x), true
+	case json.Number:
+		n, err := x.Int64()
+		return int(n), err == nil
 	case string:
 		n, err := strconv.Atoi(strings.TrimSpace(x))
 		return n, err == nil

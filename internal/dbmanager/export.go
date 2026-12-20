@@ -9,20 +9,44 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"noone/internal/store"
 )
 
-const exportProgressFlushInterval = 1500 * time.Millisecond
+const (
+	exportProgressFlushInterval = 1500 * time.Millisecond
+	maxJSSafeInt                = int64((1 << 53) - 1)
+	minJSSafeInt                = -maxJSSafeInt
+)
 
 type activeExportState struct {
 	job         ExportJob
+	runCtx      context.Context
 	cancel      context.CancelFunc
+	done        chan struct{}
+	doneClosed  bool
+	started     bool
 	siteCtxFunc func(ctx context.Context) (*SiteContext, error)
+	dbMu        sync.Mutex
+}
+
+func (s *activeExportState) markDoneLocked() {
+	if s != nil && !s.doneClosed && s.done != nil {
+		s.doneClosed = true
+		close(s.done)
+	}
+}
+
+func isTerminalExportStatus(status string) bool {
+	return status == "succeeded" || status == "failed" || status == "cancelled"
 }
 
 func exportExtension(format string) string {
@@ -219,26 +243,35 @@ func (m *Manager) StartExport(
 	runCtx, cancel := context.WithCancel(context.Background())
 	state := &activeExportState{
 		job:    job,
+		runCtx: runCtx,
 		cancel: cancel,
+		done:   make(chan struct{}),
 	}
 
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		cancel()
+		nowClosed := nowTimestamp()
+		job.Status = "cancelled"
+		job.ErrorCode = CodeExportCancelled
+		job.ErrorMessage = "database manager is closing"
+		job.UpdatedAt = nowClosed
+		job.FinishedAt = &nowClosed
+		m.persistExportSnapshot(state, job)
 		return nil, NewError(CodeExportCancelled, "database manager is closing")
 	}
 	m.exports[jobID] = state
 	m.exportQueues[siteCtx.SiteID] = append(m.exportQueues[siteCtx.SiteID], jobID)
 	connCopy := *conn
 	siteCopy := *siteCtx
-	m.startNextExportLocked(runCtx, siteCtx.SiteID, &siteCopy, &connCopy)
+	m.startNextExportLocked(siteCtx.SiteID, &siteCopy, &connCopy)
 	m.mu.Unlock()
 
 	return &job, nil
 }
 
-func (m *Manager) startNextExportLocked(runCtx context.Context, siteID string, siteCtx *SiteContext, conn *Connection) {
+func (m *Manager) startNextExportLocked(siteID string, siteCtx *SiteContext, conn *Connection) {
 	if m.runningExportBySite[siteID] != "" {
 		// Store runner closure on the queued job so it starts when the active job finishes.
 		q := m.exportQueues[siteID]
@@ -257,23 +290,31 @@ func (m *Manager) startNextExportLocked(runCtx context.Context, siteID string, s
 	jobID := m.exportQueues[siteID][0]
 	m.exportQueues[siteID] = m.exportQueues[siteID][1:]
 	st := m.exports[jobID]
-	if st == nil {
+	if st == nil || isTerminalExportStatus(st.job.Status) {
 		return
 	}
+	st.started = true
 	m.runningExportBySite[siteID] = jobID
 	m.exportWG.Add(1)
-	go m.runExportJob(runCtx, st, siteCtx, conn)
+	go m.runExportJob(st.runCtx, st, siteCtx, conn)
 }
 
 func (m *Manager) advanceExportQueue(siteID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.runningExportBySite, siteID)
+	if m.closed {
+		return
+	}
 	for len(m.exportQueues[siteID]) > 0 {
 		nextID := m.exportQueues[siteID][0]
 		m.exportQueues[siteID] = m.exportQueues[siteID][1:]
 		st := m.exports[nextID]
-		if st == nil || st.job.Status == "cancelled" {
+		if st == nil || isTerminalExportStatus(st.job.Status) || (st.runCtx != nil && st.runCtx.Err() != nil) {
+			if st != nil {
+				st.markDoneLocked()
+				delete(m.exports, nextID)
+			}
 			delete(m.exportConnByJob, nextID)
 			continue
 		}
@@ -284,27 +325,47 @@ func (m *Manager) advanceExportQueue(siteID string) {
 			siteCtx, _ = st.siteCtxFunc(context.Background())
 		}
 		if siteCtx == nil || conn == nil {
+			st.markDoneLocked()
+			delete(m.exports, nextID)
 			continue
 		}
-		runCtx, cancel := context.WithCancel(context.Background())
-		st.cancel = cancel
+		st.started = true
 		m.runningExportBySite[siteID] = nextID
 		m.exportWG.Add(1)
-		go m.runExportJob(runCtx, st, siteCtx, conn)
+		go m.runExportJob(st.runCtx, st, siteCtx, conn)
 		return
 	}
 }
 
 func (m *Manager) runExportJob(ctx context.Context, state *activeExportState, siteCtx *SiteContext, conn *Connection) {
 	defer m.exportWG.Done()
-	defer m.advanceExportQueue(siteCtx.SiteID)
+	defer func() {
+		m.mu.Lock()
+		state.markDoneLocked()
+		delete(m.exports, state.job.ID)
+		m.mu.Unlock()
+		m.advanceExportQueue(siteCtx.SiteID)
+	}()
 
-	m.updateExportState(state, "running", 0, 0, 0, "", "", true)
+	if !m.updateExportState(state, "running", 0, 0, 0, "", "", true) {
+		return
+	}
 
 	err := m.executeExportPipeline(ctx, state, siteCtx, conn)
+
+	m.mu.Lock()
+	rows := state.job.RowsWritten
+	bytesWritten := state.job.BytesWritten
+	truncated := state.job.TruncatedCells
+	artifactPath := state.job.ArtifactPath
+	alreadyTerminal := isTerminalExportStatus(state.job.Status)
+	m.mu.Unlock()
+
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			m.updateExportState(state, "cancelled", state.job.RowsWritten, state.job.BytesWritten, state.job.TruncatedCells, CodeExportCancelled, "export cancelled", true)
+			if !m.updateExportState(state, "cancelled", rows, bytesWritten, truncated, CodeExportCancelled, "export cancelled", true) {
+				m.persistExportSnapshot(state, state.job)
+			}
 		} else {
 			code := CodeExportFailed
 			msg := err.Error()
@@ -312,20 +373,75 @@ func (m *Manager) runExportJob(ctx context.Context, state *activeExportState, si
 				code = dbErr.Code
 				msg = dbErr.Message
 			}
-			m.updateExportState(state, "failed", state.job.RowsWritten, state.job.BytesWritten, state.job.TruncatedCells, code, msg, true)
+			if !m.updateExportState(state, "failed", rows, bytesWritten, truncated, code, msg, true) {
+				m.persistExportSnapshot(state, state.job)
+			}
 		}
-	} else {
-		m.updateExportState(state, "succeeded", state.job.RowsWritten, state.job.BytesWritten, state.job.TruncatedCells, "", "", true)
+		if artifactPath != "" {
+			_ = os.Remove(artifactPath)
+		}
+		return
 	}
 
-	m.mu.Lock()
-	delete(m.exports, state.job.ID)
-	m.mu.Unlock()
+	if alreadyTerminal || ctx.Err() != nil {
+		if artifactPath != "" {
+			_ = os.Remove(artifactPath)
+		}
+		if !m.updateExportState(state, "cancelled", rows, bytesWritten, truncated, CodeExportCancelled, "export cancelled", true) {
+			m.persistExportSnapshot(state, state.job)
+		}
+		return
+	}
+
+	if !m.updateExportState(state, "succeeded", rows, bytesWritten, truncated, "", "", true) {
+		if artifactPath != "" {
+			_ = os.Remove(artifactPath)
+		}
+		m.persistExportSnapshot(state, state.job)
+	}
 }
 
-func (m *Manager) updateExportState(state *activeExportState, status string, rows, bytesWritten, truncated int64, errCode, errMsg string, flushDB bool) {
+func (m *Manager) persistExportSnapshot(state *activeExportState, fallback ExportJob) {
+	if m.store == nil {
+		return
+	}
+	if state != nil {
+		state.dbMu.Lock()
+		defer state.dbMu.Unlock()
+	}
+	snapshot := fallback
+	if state != nil {
+		m.mu.Lock()
+		snapshot = state.job
+		m.mu.Unlock()
+	}
+	rec := exportRecordFromJob(snapshot)
+	attempts := 1
+	if isTerminalExportStatus(snapshot.Status) {
+		attempts = 3
+	}
+	var lastErr error
+	for i := range attempts {
+		dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		lastErr = m.store.UpdateDatabaseExportJob(dbCtx, rec)
+		cancel()
+		if lastErr == nil || errors.Is(lastErr, store.ErrNotFound) {
+			return
+		}
+		if i+1 < attempts {
+			time.Sleep(time.Duration(i+1) * 50 * time.Millisecond)
+		}
+	}
+	log.Printf("dbmanager: failed to persist export job %s status=%s: %v", snapshot.ID, snapshot.Status, lastErr)
+}
+
+func (m *Manager) updateExportState(state *activeExportState, status string, rows, bytesWritten, truncated int64, errCode, errMsg string, flushDB bool) bool {
 	now := nowTimestamp()
 	m.mu.Lock()
+	if isTerminalExportStatus(state.job.Status) {
+		m.mu.Unlock()
+		return false
+	}
 	state.job.Status = status
 	state.job.RowsWritten = rows
 	state.job.BytesWritten = bytesWritten
@@ -333,34 +449,51 @@ func (m *Manager) updateExportState(state *activeExportState, status string, row
 	state.job.ErrorCode = errCode
 	state.job.ErrorMessage = errMsg
 	state.job.UpdatedAt = now
-	if status == "succeeded" || status == "failed" || status == "cancelled" {
+	if isTerminalExportStatus(status) {
 		fin := now
 		state.job.FinishedAt = &fin
 	}
 	snapshot := state.job
 	m.mu.Unlock()
 
-	if flushDB && m.store != nil {
-		_ = m.store.UpdateDatabaseExportJob(context.Background(), exportRecordFromJob(snapshot))
+	if flushDB {
+		m.persistExportSnapshot(state, snapshot)
 	}
+	return true
 }
 
 func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExportState, siteCtx *SiteContext, conn *Connection) error {
-	f, err := os.OpenFile(state.job.ArtifactPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	partPath := state.job.ArtifactPath + ".partial"
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return NewError(CodeExportFailed, "open export artifact: "+err.Error())
 	}
-	defer f.Close()
+	fileClosed := false
+	committed := false
+	defer func() {
+		if !fileClosed {
+			_ = f.Close()
+		}
+		if !committed {
+			_ = os.Remove(partPath)
+		}
+	}()
 
 	bw := bufio.NewWriterSize(f, 64*1024)
 	cw := &countingWriter{w: bw}
 	flushBuf := bw.Flush
 
+	var exportDB, exportSchema string
+	if state.job.TableRef != nil {
+		exportDB = strings.TrimSpace(state.job.TableRef.Database)
+		exportSchema = strings.TrimSpace(state.job.TableRef.Schema)
+	}
+
 	if state.job.Format == "ddl" {
 		catRes, err := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
 			Action:   "ddl",
-			Database: state.job.TableRef.Database,
-			Schema:   state.job.TableRef.Schema,
+			Database: exportDB,
+			Schema:   exportSchema,
 			Table:    state.job.TableRef.Table,
 			Refresh:  true,
 		})
@@ -373,6 +506,14 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 		if err := flushBuf(); err != nil {
 			return err
 		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		fileClosed = true
+		if err := m.commitExportArtifact(ctx, state, partPath); err != nil {
+			return err
+		}
+		committed = true
 		m.updateExportState(state, "running", 1, cw.n, 0, "", "", false)
 		return nil
 	}
@@ -394,6 +535,7 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 	}
 
 	family := FamilyForEngine(conn.Engine)
+	flavor := conn.Engine
 	writer, err := newExportFormatter(state.job.Format, family, state.job.TableRef, opts, cw)
 	if err != nil {
 		return err
@@ -412,8 +554,23 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 	// Determine whether we can use stateful cursor pagination or stateless SQL pagination.
 	useCursor := false
 	if sessionID != "" {
-		if sess := m.getSession(sessionID); sess != nil && sess.Mode == "stateful" && sess.Capabilities.Cursors {
-			useCursor = true
+		if sess := m.getSession(sessionID); sess != nil &&
+			sess.SiteID == siteCtx.SiteID &&
+			sess.ConnectionID == conn.ID &&
+			(sess.ConfigHash == "" || sess.ConfigHash == conn.ConfigHash()) {
+			if sess.Flavor != "" {
+				flavor = sess.Flavor
+			}
+			dbMatch := exportDB == "" || conn.Engine == EngineSQLite || strings.EqualFold(exportDB, sess.Database)
+			if dbMatch && sess.Mode == "stateful" && sess.Capabilities.Cursors {
+				useCursor = true
+			} else if !dbMatch {
+				sessionID = ""
+				cursorID = ""
+			}
+		} else {
+			sessionID = ""
+			cursorID = ""
 		}
 	}
 
@@ -444,6 +601,8 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 		case useCursor && offset == 0:
 			qr, err = m.Query(ctx, siteCtx, conn, QueryRequest{
 				SessionID:    sessionID,
+				Database:     exportDB,
+				Schema:       exportSchema,
 				SQL:          state.job.SourceSQL,
 				MaxRows:      pageSize,
 				MaxBytes:     MaxBytesLimit,
@@ -455,9 +614,11 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 				cursorID = qr.CursorID
 			}
 		default:
-			pagedSQL := WrapPagination(family, "", state.job.SourceSQL, pageSize, offset)
+			pagedSQL := WrapPagination(family, flavor, state.job.SourceSQL, pageSize, offset)
 			qr, err = m.Query(ctx, siteCtx, conn, QueryRequest{
 				SessionID:    sessionID,
+				Database:     exportDB,
+				Schema:       exportSchema,
 				SQL:          pagedSQL,
 				MaxRows:      pageSize,
 				MaxBytes:     MaxBytesLimit,
@@ -470,14 +631,20 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 			return err
 		}
 
+		cols, rows := stripPaginationHelperColumn(family, qr.Columns, qr.Rows)
+
+		if len(rows) == 0 && (qr.HasMore || qr.BudgetExhausted) {
+			return NewError(CodeResultTooLarge, "export row exceeds maximum response byte budget and made zero progress")
+		}
+
 		if !wroteHeader {
-			if err := writer.WriteHeader(qr.Columns); err != nil {
+			if err := writer.WriteHeader(cols); err != nil {
 				return err
 			}
 			wroteHeader = true
 		}
 
-		for _, row := range qr.Rows {
+		for _, row := range rows {
 			if opts.MaxRows > 0 && totalRows >= opts.MaxRows {
 				break
 			}
@@ -488,7 +655,7 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 					}
 				}
 			}
-			if err := writer.WriteRow(qr.Columns, row); err != nil {
+			if err := writer.WriteRow(cols, row); err != nil {
 				return err
 			}
 			totalRows++
@@ -505,15 +672,21 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 			break
 		}
 		if useCursor {
-			if !qr.HasMore || qr.CursorID == "" {
+			if !qr.HasMore {
 				break
+			}
+			if qr.CursorID == "" {
+				return NewError(CodeExportFailed, "server reported more rows without a continuation cursor")
 			}
 			cursorID = qr.CursorID
 		} else {
-			if len(qr.Rows) < pageSize {
+			if len(rows) == 0 {
 				break
 			}
-			offset += len(qr.Rows)
+			offset += len(rows)
+			if len(rows) < pageSize && !qr.HasMore && !qr.BudgetExhausted {
+				break
+			}
 		}
 	}
 
@@ -523,8 +696,58 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 	if err := flushBuf(); err != nil {
 		return err
 	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fileClosed = true
+
+	if err := m.commitExportArtifact(ctx, state, partPath); err != nil {
+		return err
+	}
+	committed = true
 	m.updateExportState(state, "running", totalRows, cw.n, truncatedCells, "", "", false)
 	return nil
+}
+
+func (m *Manager) commitExportArtifact(ctx context.Context, state *activeExportState, partPath string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	m.mu.Lock()
+	cancelled := isTerminalExportStatus(state.job.Status)
+	destPath := state.job.ArtifactPath
+	m.mu.Unlock()
+	if cancelled {
+		return context.Canceled
+	}
+	if err := os.Rename(partPath, destPath); err != nil {
+		return NewError(CodeExportFailed, "finalize export artifact: "+err.Error())
+	}
+	return nil
+}
+
+func stripPaginationHelperColumn(family string, cols []ColumnMeta, rows [][]any) ([]ColumnMeta, [][]any) {
+	if family != FamilyOracle || len(cols) == 0 {
+		return cols, rows
+	}
+	last := len(cols) - 1
+	name := strings.ToLower(strings.TrimSpace(cols[last].Label))
+	if name == "" {
+		name = strings.ToLower(strings.TrimSpace(cols[last].Name))
+	}
+	if name != "noone_rn" {
+		return cols, rows
+	}
+	trimmedCols := cols[:last]
+	trimmedRows := make([][]any, len(rows))
+	for i, r := range rows {
+		if len(r) > last {
+			trimmedRows[i] = r[:last]
+		} else {
+			trimmedRows[i] = r
+		}
+	}
+	return trimmedCols, trimmedRows
 }
 
 func buildTableSelectSQL(family string, ref *ExportTableRef) string {
@@ -585,10 +808,25 @@ func (m *Manager) GetExport(ctx context.Context, siteID, jobID string) (*ExportJ
 	return &job, nil
 }
 
+func removeFromQueue(queue []string, target string) []string {
+	out := queue[:0]
+	for _, id := range queue {
+		if id != target {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func (m *Manager) CancelExport(ctx context.Context, siteID, jobID string) (*ExportJob, error) {
 	m.mu.Lock()
 	st, ok := m.exports[jobID]
 	if ok && st.job.SiteID == siteID {
+		if isTerminalExportStatus(st.job.Status) {
+			cp := st.job
+			m.mu.Unlock()
+			return &cp, nil
+		}
 		cancelFn := st.cancel
 		st.job.Status = "cancelled"
 		st.job.ErrorCode = CodeExportCancelled
@@ -596,12 +834,18 @@ func (m *Manager) CancelExport(ctx context.Context, siteID, jobID string) (*Expo
 		now := nowTimestamp()
 		st.job.UpdatedAt = now
 		st.job.FinishedAt = &now
+		if !st.started {
+			m.exportQueues[siteID] = removeFromQueue(m.exportQueues[siteID], jobID)
+			delete(m.exportConnByJob, jobID)
+			delete(m.exports, jobID)
+			st.markDoneLocked()
+		}
 		cp := st.job
 		m.mu.Unlock()
 		if cancelFn != nil {
 			cancelFn()
 		}
-		_ = m.store.UpdateDatabaseExportJob(ctx, exportRecordFromJob(cp))
+		m.persistExportSnapshot(st, cp)
 		return &cp, nil
 	}
 	m.mu.Unlock()
@@ -611,7 +855,7 @@ func (m *Manager) CancelExport(ctx context.Context, siteID, jobID string) (*Expo
 		return nil, err
 	}
 	job := exportJobFromRecord(*rec)
-	if job.Status == "queued" || job.Status == "running" {
+	if !isTerminalExportStatus(job.Status) {
 		job.Status = "cancelled"
 		job.ErrorCode = CodeExportCancelled
 		job.ErrorMessage = "export cancelled by user"
@@ -624,43 +868,123 @@ func (m *Manager) CancelExport(ctx context.Context, siteID, jobID string) (*Expo
 }
 
 func (m *Manager) DeleteExport(ctx context.Context, siteID, jobID string) error {
+	m.mu.Lock()
+	var doneCh chan struct{}
+	if st, ok := m.exports[jobID]; ok && st.job.SiteID == siteID {
+		doneCh = st.done
+	}
+	m.mu.Unlock()
+
 	_, _ = m.CancelExport(ctx, siteID, jobID)
+
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
 	rec, err := m.store.GetDatabaseExportJob(ctx, siteID, jobID)
 	if err != nil {
 		return err
 	}
 	if rec.ArtifactPath != "" {
-		_ = os.Remove(rec.ArtifactPath)
+		if rmErr := os.Remove(rec.ArtifactPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return NewError(CodeExportFailed, "remove export artifact: "+rmErr.Error())
+		}
+		_ = os.Remove(rec.ArtifactPath + ".partial")
 	}
 	return m.store.DeleteDatabaseExportJob(ctx, siteID, jobID)
 }
 
 func (m *Manager) CancelExportsForConnection(siteID, connID string) {
+	now := nowTimestamp()
 	m.mu.Lock()
 	var cancels []context.CancelFunc
-	for _, st := range m.exports {
-		if st.job.SiteID == siteID && st.job.ConnectionID == connID && st.cancel != nil {
+	var queuedToPersist []*activeExportState
+	var removedQueued map[string]bool
+	for id, st := range m.exports {
+		if st.job.SiteID != siteID || st.job.ConnectionID != connID {
+			continue
+		}
+		if !isTerminalExportStatus(st.job.Status) {
+			st.job.Status = "cancelled"
+			st.job.ErrorCode = CodeExportCancelled
+			st.job.ErrorMessage = "export cancelled because connection was updated or deleted"
+			st.job.UpdatedAt = now
+			fin := now
+			st.job.FinishedAt = &fin
+		}
+		if st.cancel != nil {
 			cancels = append(cancels, st.cancel)
 		}
+		if !st.started {
+			if removedQueued == nil {
+				removedQueued = make(map[string]bool)
+			}
+			removedQueued[id] = true
+			delete(m.exportConnByJob, id)
+			delete(m.exports, id)
+			st.markDoneLocked()
+			queuedToPersist = append(queuedToPersist, st)
+		}
+	}
+	if len(removedQueued) > 0 {
+		q := m.exportQueues[siteID]
+		filtered := q[:0]
+		for _, id := range q {
+			if !removedQueued[id] {
+				filtered = append(filtered, id)
+			}
+		}
+		m.exportQueues[siteID] = filtered
 	}
 	m.mu.Unlock()
+
 	for _, fn := range cancels {
 		fn()
+	}
+	for _, st := range queuedToPersist {
+		m.persistExportSnapshot(st, st.job)
 	}
 }
 
 func (m *Manager) CancelExportsForSite(siteID string) {
+	now := nowTimestamp()
 	m.mu.Lock()
 	var cancels []context.CancelFunc
-	for _, st := range m.exports {
-		if st.job.SiteID == siteID && st.cancel != nil {
+	var queuedToPersist []*activeExportState
+	for id, st := range m.exports {
+		if st.job.SiteID != siteID {
+			continue
+		}
+		if !isTerminalExportStatus(st.job.Status) {
+			st.job.Status = "cancelled"
+			st.job.ErrorCode = CodeExportCancelled
+			st.job.ErrorMessage = "export cancelled because site was cleaned up"
+			st.job.UpdatedAt = now
+			fin := now
+			st.job.FinishedAt = &fin
+		}
+		if st.cancel != nil {
 			cancels = append(cancels, st.cancel)
+		}
+		if !st.started {
+			delete(m.exportConnByJob, id)
+			delete(m.exports, id)
+			st.markDoneLocked()
+			queuedToPersist = append(queuedToPersist, st)
 		}
 	}
 	delete(m.exportQueues, siteID)
 	m.mu.Unlock()
+
 	for _, fn := range cancels {
 		fn()
+	}
+	for _, st := range queuedToPersist {
+		m.persistExportSnapshot(st, st.job)
 	}
 }
 
@@ -779,13 +1103,159 @@ func (f *jsonExportFormatter) WriteHeader(cols []ColumnMeta) error {
 	return err
 }
 
-func (f *jsonExportFormatter) WriteRow(_ []ColumnMeta, row []any) error {
+func formatCellJSON(col ColumnMeta, cell any) any {
+	if cell == nil {
+		return nil
+	}
+	switch v := cell.(type) {
+	case bool:
+		return v
+	case map[string]any:
+		return v
+	case string:
+		trimmed := strings.TrimSpace(v)
+		switch col.Kind {
+		case "bool":
+			lower := strings.ToLower(trimmed)
+			if lower == "true" || lower == "t" || lower == "1" {
+				return true
+			}
+			if lower == "false" || lower == "f" || lower == "0" {
+				return false
+			}
+		case "int":
+			if iv, err := strconv.ParseInt(trimmed, 10, 64); err == nil && iv >= minJSSafeInt && iv <= maxJSSafeInt {
+				return iv
+			}
+		case "float":
+			if fv, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+				return fv
+			}
+		case "decimal":
+			if isValidJSONNumber(trimmed) && countSignificantDigits(trimmed) <= 15 {
+				if fv, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+					return json.Number(trimmed)
+				}
+			}
+		}
+		return v
+	default:
+		return v
+	}
+}
+
+func isValidJSONNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '-' {
+		i++
+		if i >= len(s) {
+			return false
+		}
+	}
+	switch {
+	case s[i] == '0':
+		i++
+		if i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			return false
+		}
+	case s[i] >= '1' && s[i] <= '9':
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	default:
+		return false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		if i >= len(s) || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if i >= len(s) || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	return i == len(s)
+}
+
+func countSignificantDigits(s string) int {
+	digits := 0
+	started := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == 'e' || c == 'E' {
+			break
+		}
+		if c >= '0' && c <= '9' {
+			if c != '0' || started {
+				started = true
+				digits++
+			}
+		}
+	}
+	return digits
+}
+
+func dedupeColumnKeys(cols []ColumnMeta) []string {
+	used := make(map[string]int, len(cols))
+	keys := make([]string, len(cols))
+	for i, c := range cols {
+		base := c.Label
+		if base == "" {
+			base = c.Name
+		}
+		if base == "" {
+			base = fmt.Sprintf("col_%d", i+1)
+		}
+		if used[base] == 0 {
+			used[base] = 1
+			keys[i] = base
+			continue
+		}
+		n := used[base] + 1
+		for {
+			cand := fmt.Sprintf("%s_%d", base, n)
+			if used[cand] == 0 {
+				used[base] = n
+				used[cand] = 1
+				keys[i] = cand
+				break
+			}
+			n++
+		}
+	}
+	return keys
+}
+
+func (f *jsonExportFormatter) WriteRow(cols []ColumnMeta, row []any) error {
 	if f.rowIdx > 0 {
 		if _, err := io.WriteString(f.w, ","); err != nil {
 			return err
 		}
 	}
-	b, err := json.Marshal(row)
+	typed := make([]any, len(row))
+	for i, cell := range row {
+		if i < len(cols) {
+			typed[i] = formatCellJSON(cols[i], cell)
+		} else {
+			typed[i] = cell
+		}
+	}
+	b, err := json.Marshal(typed)
 	if err != nil {
 		return err
 	}
@@ -804,22 +1274,26 @@ func (f *jsonExportFormatter) Close() error {
 }
 
 type jsonlExportFormatter struct {
-	w io.Writer
+	w    io.Writer
+	keys []string
 }
 
-func (f *jsonlExportFormatter) WriteHeader(_ []ColumnMeta) error { return nil }
+func (f *jsonlExportFormatter) WriteHeader(cols []ColumnMeta) error {
+	f.keys = dedupeColumnKeys(cols)
+	return nil
+}
 
 func (f *jsonlExportFormatter) WriteRow(cols []ColumnMeta, row []any) error {
+	keys := f.keys
+	if len(keys) != len(cols) {
+		keys = dedupeColumnKeys(cols)
+	}
 	obj := make(map[string]any, len(cols))
 	for i, c := range cols {
-		key := c.Label
-		if key == "" {
-			key = c.Name
-		}
 		if i < len(row) {
-			obj[key] = row[i]
+			obj[keys[i]] = formatCellJSON(c, row[i])
 		} else {
-			obj[key] = nil
+			obj[keys[i]] = nil
 		}
 	}
 	b, err := json.Marshal(obj)

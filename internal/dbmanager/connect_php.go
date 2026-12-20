@@ -78,7 +78,8 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 					targetPath = cfg.Database
 				}
 				dsn = "sqlite:" + targetPath
-				after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", cfg.ConnectTimeoutMS))
+				busyTimeoutMS := max(cfg.ConnectTimeoutMS, cfg.QueryTimeoutMS)
+				after = append(after, fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeoutMS))
 			case EngineDM:
 				drv := "DM8 ODBC DRIVER"
 				dsn = fmt.Sprintf("odbc:Driver={%s};Server=%s;Port=%d;", drv, cfg.Host, cfg.Port)

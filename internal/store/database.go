@@ -165,10 +165,20 @@ func (s *Store) migrateDatabaseTables() error {
 		`CREATE INDEX IF NOT EXISTS idx_database_export_jobs_site_created
 			ON database_export_jobs(site_id, created_at DESC, id DESC);`,
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin database tables migration: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
 	for _, stmt := range stmts {
-		if _, err := s.db.Exec(stmt); err != nil {
+		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate database tables failed on %q: %w", stmt[:min(48, len(stmt))], err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit database tables migration: %w", err)
 	}
 	return nil
 }

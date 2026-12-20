@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -53,14 +53,46 @@ func dbErrorResultDetails(err error) map[string]any {
 	return out
 }
 
-func (s *Service) cleanupSiteDatabase(ctx context.Context, siteID string, removeArtifacts bool) {
+func (s *Service) cleanupSiteDatabase(ctx context.Context, siteID string) {
 	if s.dbMgr == nil || strings.TrimSpace(siteID) == "" {
 		return
 	}
 	dropped := s.dbMgr.CleanupSite(siteID)
 	s.bestEffortCloseRemoteDBSessions(ctx, siteID, dropped)
-	if removeArtifacts {
-		_ = os.RemoveAll(filepath.Join(s.workspaceDir, "exports", "database", siteID))
+}
+
+func (s *Service) cleanupSiteDatabaseLocal(siteID string) {
+	if s.dbMgr == nil || strings.TrimSpace(siteID) == "" {
+		return
+	}
+	_ = s.dbMgr.CleanupSite(siteID)
+}
+
+func (s *Service) closeRemoteSiteDatabaseSessions(ctx context.Context, siteID string) {
+	if s.dbMgr == nil || strings.TrimSpace(siteID) == "" {
+		return
+	}
+	dropped := s.dbMgr.CleanupSite(siteID)
+	s.bestEffortCloseRemoteDBSessions(ctx, siteID, dropped)
+}
+
+func (s *Service) bestEffortCloseRemoteDBSessionsMultiSite(ctx context.Context, dropped []dbmanager.ActiveSession) {
+	if len(dropped) == 0 {
+		return
+	}
+	bySite := make(map[string][]dbmanager.ActiveSession)
+	for _, d := range dropped {
+		if d.Mode == "stateful" && d.RemoteSID != "" && d.SiteID != "" {
+			bySite[d.SiteID] = append(bySite[d.SiteID], d)
+		}
+	}
+	if len(bySite) == 0 {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for siteID, list := range bySite {
+		s.bestEffortCloseRemoteDBSessions(closeCtx, siteID, list)
 	}
 }
 
@@ -208,8 +240,9 @@ func (s *Service) buildPersistentDBSiteContext(ctx context.Context, siteID strin
 	}, nil
 }
 
-// checkDBConnectionAllowedRoots enforces MCP allowed_roots against SQLite database path and target driver/CLI paths.
-func checkDBConnectionAllowedRoots(conn *dbmanager.Connection, allowedRoots []string) error {
+// checkDBConnectionAllowedRoots enforces MCP allowed_roots against SQLite database paths
+// (including URL/connection-string overrides and compiled PluginConnectionSpec) and driver/CLI paths.
+func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, allowedRoots []string) error {
 	if len(allowedRoots) == 0 || conn == nil {
 		return nil
 	}
@@ -223,15 +256,75 @@ func checkDBConnectionAllowedRoots(conn *dbmanager.Connection, allowedRoots []st
 		}
 		return nil
 	}
-	if conn.Engine == dbmanager.EngineSQLite {
-		target := conn.Path
-		if target == "" {
-			target = conn.Database
+	checkSQLiteOverride := func(raw, label string, strict bool) error {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil
 		}
-		if err := checkPath(target, "sqlite path"); err != nil {
+		paths, ok := extractSQLitePathsFromOverride(trimmed)
+		if !ok {
+			if strict || looksLikeSQLiteOverride(trimmed) {
+				return dbmanager.NewError(
+					dbmanager.CodePathOutsideAllowedRoots,
+					fmt.Sprintf("%s cannot be reliably resolved to a SQLite file path while allowed_roots is configured", label),
+				)
+			}
+			return nil
+		}
+		for _, p := range paths {
+			if err := checkPath(p, label); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	isSQLite := conn.Engine == dbmanager.EngineSQLite
+	if isSQLite {
+		if err := checkPath(conn.Path, "sqlite path"); err != nil {
+			return err
+		}
+		if err := checkPath(conn.Database, "sqlite database"); err != nil {
 			return err
 		}
 	}
+	if isSQLite || conn.Engine == dbmanager.EngineGeneric {
+		if err := checkSQLiteOverride(conn.URLOverride, "sqlite url_override", isSQLite); err != nil {
+			return err
+		}
+		if err := checkSQLiteOverride(conn.ConnectionStringOverride, "sqlite connection_string_override", isSQLite); err != nil {
+			return err
+		}
+		if conn.ASP != nil {
+			if err := checkSQLiteOverride(conn.ASP.ConnectionStringOverride, "sqlite asp.connection_string_override", isSQLite); err != nil {
+				return err
+			}
+		}
+		if conn.PHP != nil {
+			if err := checkSQLiteOverride(conn.PHP.ODBCDSN, "sqlite php.odbc_dsn", isSQLite); err != nil {
+				return err
+			}
+		}
+		if strings.TrimSpace(runtime) != "" {
+			if spec, err := dbmanager.BuildConnectionSpec(runtime, conn.ConnectionConfig); err == nil && spec != nil {
+				if isSQLite {
+					if err := checkPath(spec.Database, "sqlite spec.database"); err != nil {
+						return err
+					}
+				}
+				if err := checkSQLiteOverride(spec.URL, "sqlite spec.url", isSQLite); err != nil {
+					return err
+				}
+				if err := checkSQLiteOverride(spec.DSN, "sqlite spec.dsn", isSQLite); err != nil {
+					return err
+				}
+				if err := checkSQLiteOverride(spec.ConnStr, "sqlite spec.connstr", isSQLite); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	if conn.Java != nil {
 		for _, lib := range conn.Java.DriverLibs {
 			if err := checkPath(lib, "java driver_lib"); err != nil {
@@ -252,6 +345,204 @@ func checkDBConnectionAllowedRoots(conn *dbmanager.Connection, allowedRoots []st
 		}
 	}
 	return nil
+}
+
+func looksLikeSQLiteOverride(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "jdbc:sqlite:") ||
+		strings.HasPrefix(lower, "sqlite:") ||
+		strings.HasPrefix(lower, "sqlite3:") ||
+		strings.Contains(lower, "sqlite")
+}
+
+func extractSQLitePathsFromOverride(raw string) ([]string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, true
+	}
+	lower := strings.ToLower(trimmed)
+
+	// JDBC SQLite URL: jdbc:sqlite:...
+	if strings.HasPrefix(lower, "jdbc:sqlite:") {
+		rest := strings.TrimSpace(trimmed[len("jdbc:sqlite:"):])
+		return extractSQLiteTargetValue(rest)
+	}
+	// PHP PDO / URI style: sqlite:... or sqlite3:...
+	if strings.HasPrefix(lower, "sqlite:") {
+		rest := strings.TrimSpace(trimmed[len("sqlite:"):])
+		return extractSQLiteTargetValue(rest)
+	}
+	if strings.HasPrefix(lower, "sqlite3:") {
+		rest := strings.TrimSpace(trimmed[len("sqlite3:"):])
+		return extractSQLiteTargetValue(rest)
+	}
+	// ODBC prefix: odbc:Driver=...;Database=... (named DSNs like odbc:MyDSN cannot be resolved -> reject)
+	if strings.HasPrefix(lower, "odbc:") {
+		trimmed = strings.TrimSpace(trimmed[len("odbc:"):])
+		if !strings.Contains(trimmed, "=") {
+			return nil, false
+		}
+	}
+	// File URI directly: file:/path/to.db?mode=ro
+	if strings.HasPrefix(lower, "file:") {
+		return extractSQLiteTargetValue(trimmed)
+	}
+
+	// Semicolon-delimited connection string (.NET / ASP / ODBC).
+	if strings.Contains(trimmed, "=") {
+		pairs := parseConnStringPairs(trimmed)
+		var paths []string
+		foundKey := false
+		for _, kv := range pairs {
+			key := strings.ToLower(strings.Join(strings.Fields(kv[0]), " "))
+			switch key {
+			case "data source", "datasource", "database", "dbq", "uri", "filename", "attachdbfilename":
+				foundKey = true
+				extracted, ok := extractSQLiteTargetValue(kv[1])
+				if !ok {
+					return nil, false
+				}
+				paths = append(paths, extracted...)
+			}
+		}
+		if !foundKey {
+			return nil, false
+		}
+		return paths, true
+	}
+
+	return nil, false
+}
+
+func extractSQLiteTargetValue(raw string) ([]string, bool) {
+	val := strings.TrimSpace(raw)
+	if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+		val = strings.TrimSpace(val[1 : len(val)-1])
+	}
+	if val == "" {
+		return nil, false
+	}
+	lower := strings.ToLower(val)
+	if lower == ":memory:" {
+		return nil, true
+	}
+	// jdbc:sqlite::resource:... cannot be safely mapped to an allowed_roots file path.
+	if strings.HasPrefix(lower, ":resource:") {
+		return nil, false
+	}
+	if strings.HasPrefix(lower, "file:") {
+		u, err := url.Parse(val)
+		if err != nil {
+			return nil, false
+		}
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return nil, false
+		}
+		// Reject query param mode=memory? No, mode=memory is in-memory only when path is empty/:memory:,
+		// otherwise a file path may still be opened or shared. Always check the path if non-empty.
+		target := u.Path
+		if target == "" {
+			target = u.Opaque
+		}
+		target = strings.TrimSpace(target)
+		if strings.EqualFold(target, ":memory:") {
+			return nil, true
+		}
+		if target == "" {
+			if strings.EqualFold(u.Query().Get("mode"), "memory") {
+				return nil, true
+			}
+			return nil, false
+		}
+		// Normalize file:///C:/foo.db -> C:/foo.db
+		if len(target) >= 3 && target[0] == '/' && ((target[1] >= 'A' && target[1] <= 'Z') || (target[1] >= 'a' && target[1] <= 'z')) && target[2] == ':' {
+			target = target[1:]
+		}
+		return []string{target}, true
+	}
+	if qIdx := strings.IndexByte(val, '?'); qIdx >= 0 {
+		val = strings.TrimSpace(val[:qIdx])
+	}
+	if strings.EqualFold(val, ":memory:") {
+		return nil, true
+	}
+	if val == "" {
+		return nil, false
+	}
+	return []string{val}, true
+}
+
+func parseConnStringPairs(raw string) [][2]string {
+	var out [][2]string
+	n := len(raw)
+	for i := 0; i < n; {
+		for i < n && (raw[i] == ';' || raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		eqIdx := -1
+		for j := i; j < n; j++ {
+			if raw[j] == ';' {
+				break
+			}
+			if raw[j] == '=' {
+				eqIdx = j
+				break
+			}
+		}
+		if eqIdx < 0 {
+			for i < n && raw[i] != ';' {
+				i++
+			}
+			continue
+		}
+		key := strings.TrimSpace(raw[i:eqIdx])
+		vStart := eqIdx + 1
+		for vStart < n && (raw[vStart] == ' ' || raw[vStart] == '\t') {
+			vStart++
+		}
+		var val string
+		if vStart < n && (raw[vStart] == '"' || raw[vStart] == '\'' || raw[vStart] == '{') {
+			openCh := raw[vStart]
+			closeCh := openCh
+			if openCh == '{' {
+				closeCh = '}'
+			}
+			j := vStart + 1
+			var b strings.Builder
+			for j < n {
+				if raw[j] == closeCh {
+					if closeCh != '}' && j+1 < n && raw[j+1] == closeCh {
+						b.WriteByte(closeCh)
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				b.WriteByte(raw[j])
+				j++
+			}
+			val = b.String()
+			for j < n && raw[j] != ';' {
+				j++
+			}
+			i = j
+		} else {
+			j := vStart
+			for j < n && raw[j] != ';' {
+				j++
+			}
+			val = strings.TrimSpace(raw[vStart:j])
+			i = j
+		}
+		if key != "" {
+			out = append(out, [2]string{key, val})
+		}
+	}
+	return out
 }
 
 // ==================== Connection CRUD ====================
@@ -312,7 +603,7 @@ func (s *Service) UpdateDatabaseConnection(ctx context.Context, actor Actor, sit
 		s.logActivity(ctx, actor, "database.connection.update", siteID, connID, "deny", errorCodeOf(err))
 		return nil, err
 	}
-	conn, err := s.dbMgr.UpdateConnection(ctx, siteID, connID, cfg)
+	conn, dropped, err := s.dbMgr.UpdateConnectionWithDropped(ctx, siteID, connID, cfg)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.connection.update", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Failed to update database connection",
@@ -321,6 +612,7 @@ func (s *Service) UpdateDatabaseConnection(ctx context.Context, actor Actor, sit
 		})
 		return nil, err
 	}
+	s.bestEffortCloseRemoteDBSessions(ctx, siteID, dropped)
 	s.logActivityWithDetails(ctx, actor, "database.connection.update", siteID, conn.ID, "allow", "ok", &store.ActivityDetails{
 		Summary: "Updated database connection",
 		Params:  map[string]any{"connection_id": conn.ID, "name": conn.Name, "engine": conn.Engine},
@@ -387,7 +679,7 @@ func (s *Service) TestDatabaseConnection(ctx context.Context, actor Actor, siteI
 	return res, nil
 }
 
-func (s *Service) OpenDatabaseSession(ctx context.Context, actor Actor, siteID, connID string, readOnly bool) (*dbmanager.SessionResult, error) {
+func (s *Service) OpenDatabaseSession(ctx context.Context, actor Actor, siteID, connID string, readOnly bool, opts ...dbmanager.OpenSessionOptions) (*dbmanager.SessionResult, error) {
 	conn, err := s.GetDatabaseConnection(ctx, siteID, connID)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.open", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -406,7 +698,7 @@ func (s *Service) OpenDatabaseSession(ctx context.Context, actor Actor, siteID, 
 	}
 	defer cleanup()
 
-	res, err := s.dbMgr.OpenSession(ctx, siteCtx, conn, readOnly)
+	res, err := s.dbMgr.OpenSession(ctx, siteCtx, conn, readOnly, opts...)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.open", siteID, connID, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database session open returned error",
@@ -429,11 +721,24 @@ func (s *Service) CloseDatabaseSession(ctx context.Context, actor Actor, siteID,
 		return err
 	}
 	if strings.TrimSpace(sessionID) != "" {
-		if siteCtx, cleanup, err := s.buildDBSiteContext(ctx, siteID, 5*time.Second); err == nil {
-			defer cleanup()
-			_ = s.dbMgr.CloseSession(ctx, siteCtx, sessionID)
-		} else {
-			s.dbMgr.CloseConnectionSessions(siteID, connID)
+		siteCtx, cleanup, err := s.buildDBSiteContext(ctx, siteID, 5*time.Second)
+		if err != nil {
+			s.dbMgr.DropLocalSession(siteID, connID, sessionID)
+			s.logActivityWithDetails(ctx, actor, "database.close", siteID, connID, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary: "Failed to close remote database session; dropped local state",
+				Params:  map[string]any{"connection_id": connID, "session_id": sessionID},
+				Result:  dbErrorResultDetails(err),
+			})
+			return err
+		}
+		defer cleanup()
+		if closeErr := s.dbMgr.CloseSessionForConnection(ctx, siteCtx, siteID, connID, sessionID); closeErr != nil {
+			s.logActivityWithDetails(ctx, actor, "database.close", siteID, connID, "allow", errorCodeOf(closeErr), &store.ActivityDetails{
+				Summary: "Close remote database session returned error",
+				Params:  map[string]any{"connection_id": connID, "session_id": sessionID},
+				Result:  dbErrorResultDetails(closeErr),
+			})
+			return closeErr
 		}
 	}
 	s.logActivityWithDetails(ctx, actor, "database.close", siteID, connID, "allow", "ok", &store.ActivityDetails{
@@ -452,7 +757,7 @@ func (s *Service) MCPInspectDatabase(ctx context.Context, actor Actor, siteID, c
 }
 
 func (s *Service) loadDatabaseCatalogInternal(ctx context.Context, actor Actor, siteID, connID string, req dbmanager.CatalogRequest, allowedRoots []string, auditAction string) (*dbmanager.CatalogResult, error) {
-	conn, err := s.GetDatabaseConnection(ctx, siteID, connID)
+	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database catalog load failed",
@@ -460,7 +765,15 @@ func (s *Service) loadDatabaseCatalogInternal(ctx context.Context, actor Actor, 
 		})
 		return nil, err
 	}
-	if err := checkDBConnectionAllowedRoots(conn, allowedRoots); err != nil {
+	conn, err := s.dbMgr.GetConnection(ctx, siteID, connID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary: "Database catalog load failed",
+			Result:  dbErrorResultDetails(err),
+		})
+		return nil, err
+	}
+	if err := checkDBConnectionAllowedRoots(site.Runtime, conn, allowedRoots); err != nil {
 		s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database connection path outside allowed_roots",
 			Result:  dbErrorResultDetails(err),
@@ -504,7 +817,7 @@ func (s *Service) MCPQueryDatabase(ctx context.Context, actor Actor, siteID, con
 }
 
 func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID, connID string, req dbmanager.QueryRequest, allowedRoots []string, enforceReadOnly bool) (*dbmanager.QueryResult, error) {
-	conn, err := s.GetDatabaseConnection(ctx, siteID, connID)
+	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database query failed",
@@ -513,7 +826,16 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 		})
 		return nil, err
 	}
-	if err := checkDBConnectionAllowedRoots(conn, allowedRoots); err != nil {
+	conn, err := s.dbMgr.GetConnection(ctx, siteID, connID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary: "Database query failed",
+			Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
+			Result:  dbErrorResultDetails(err),
+		})
+		return nil, err
+	}
+	if err := checkDBConnectionAllowedRoots(site.Runtime, conn, allowedRoots); err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database connection path outside allowed_roots",
 			Result:  dbErrorResultDetails(err),
@@ -547,14 +869,36 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 	}
 	defer cleanup()
 
-	// MCP db_query opens a read-only session for stateful runtimes if no session_id is supplied,
-	// and enforces the strict no-function-call fallback when capabilities.read_only_session == false.
-	if enforceReadOnly && strings.TrimSpace(req.SessionID) == "" && strings.TrimSpace(req.CursorID) == "" {
-		if opened, openErr := s.dbMgr.OpenSession(ctx, siteCtx, conn, true); openErr == nil && opened != nil {
+	var autoOpenedSessionID string
+	defer func() {
+		if autoOpenedSessionID != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = s.dbMgr.CloseSession(closeCtx, siteCtx, autoOpenedSessionID)
+			cancel()
+		}
+	}()
+
+	// MCP db_query enforces a real read-only session (or rejects function calls when unsupported)
+	// and never falls through if opening or validating that session fails.
+	if enforceReadOnly {
+		if strings.TrimSpace(req.SessionID) == "" && strings.TrimSpace(req.CursorID) == "" {
+			opened, openErr := s.dbMgr.OpenSession(ctx, siteCtx, conn, true, dbmanager.OpenSessionOptions{
+				Database: req.Database,
+				Schema:   req.Schema,
+			})
+			if openErr != nil {
+				s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "allow", errorCodeOf(openErr), &store.ActivityDetails{
+					Summary: "MCP read-only session open failed",
+					Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
+					Result:  dbErrorResultDetails(openErr),
+				})
+				return nil, openErr
+			}
+			if opened.SessionID != "" {
+				autoOpenedSessionID = opened.SessionID
+				req.SessionID = opened.SessionID
+			}
 			if !opened.Capabilities.ReadOnlySession && roClass.HasFunctionCalls {
-				if opened.SessionID != "" {
-					_ = s.dbMgr.CloseSession(ctx, siteCtx, opened.SessionID)
-				}
 				roErr := dbmanager.NewError(dbmanager.CodeReadOnlyViolation, "target backend lacks read_only_session enforcement; queries with function calls require db_execute")
 				s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
 					Summary: "MCP read-only fallback rejected function call",
@@ -563,8 +907,35 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 				})
 				return nil, roErr
 			}
-			if opened.SessionID != "" {
-				req.SessionID = opened.SessionID
+		} else if strings.TrimSpace(req.SessionID) != "" {
+			sess, inspectErr := s.dbMgr.InspectSessionForReadOnly(siteID, conn.ID, conn.ConfigHash(), req.SessionID)
+			if inspectErr != nil {
+				s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(inspectErr), &store.ActivityDetails{
+					Summary: "MCP read-only session validation failed",
+					Params:  map[string]any{"connection_id": connID, "session_id": req.SessionID},
+					Result:  dbErrorResultDetails(inspectErr),
+				})
+				return nil, inspectErr
+			}
+			if sess.Mode == "stateful" {
+				if !sess.ReadOnly && !sess.TxReadOnly {
+					roErr := dbmanager.NewError(dbmanager.CodeReadOnlyViolation, "MCP db_query requires a read-only session; omit session_id or open a read-only session")
+					s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
+						Summary: "MCP db_query rejected non-read-only session",
+						Params:  map[string]any{"connection_id": connID, "session_id": req.SessionID},
+						Result:  dbErrorResultDetails(roErr),
+					})
+					return nil, roErr
+				}
+				if !sess.Capabilities.ReadOnlySession && roClass.HasFunctionCalls {
+					roErr := dbmanager.NewError(dbmanager.CodeReadOnlyViolation, "target backend lacks read_only_session enforcement; queries with function calls require db_execute")
+					s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
+						Summary: "MCP read-only fallback rejected function call on reused session",
+						Params:  map[string]any{"connection_id": connID, "session_id": req.SessionID, "sql": req.SQL},
+						Result:  dbErrorResultDetails(roErr),
+					})
+					return nil, roErr
+				}
 			}
 		}
 	}
@@ -577,6 +948,15 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 			Result:  dbErrorResultDetails(err),
 		})
 		return nil, err
+	}
+	if autoOpenedSessionID != "" {
+		if res.CursorID != "" && res.HasMore {
+			// Keep ephemeral session alive until cursor drains or closes.
+			s.dbMgr.MarkSessionEphemeral(autoOpenedSessionID)
+			autoOpenedSessionID = ""
+		} else {
+			res.SessionID = ""
+		}
 	}
 	s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "allow", "ok", &store.ActivityDetails{
 		Summary: "Executed database query",
@@ -595,7 +975,7 @@ func (s *Service) MCPExecuteDatabase(ctx context.Context, actor Actor, siteID, c
 }
 
 func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, siteID, connID string, req dbmanager.ExecuteRequest, allowedRoots []string) (*dbmanager.QueryResult, error) {
-	conn, err := s.GetDatabaseConnection(ctx, siteID, connID)
+	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:  "Database execute failed",
@@ -605,7 +985,17 @@ func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, site
 		})
 		return nil, err
 	}
-	if err := checkDBConnectionAllowedRoots(conn, allowedRoots); err != nil {
+	conn, err := s.dbMgr.GetConnection(ctx, siteID, connID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:  "Database execute failed",
+			Params:   map[string]any{"connection_id": connID, "sql": req.SQL, "atomic": req.Atomic},
+			Result:   dbErrorResultDetails(err),
+			HighRisk: true,
+		})
+		return nil, err
+	}
+	if err := checkDBConnectionAllowedRoots(site.Runtime, conn, allowedRoots); err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:  "Database connection path outside allowed_roots",
 			Result:   dbErrorResultDetails(err),
@@ -694,7 +1084,8 @@ func (s *Service) CloseDatabaseCursor(ctx context.Context, siteID, connID, sessi
 }
 
 func (s *Service) CancelDatabaseQuery(ctx context.Context, actor Actor, siteID, connID, sessionID string) (bool, error) {
-	if _, err := s.GetDatabaseConnection(ctx, siteID, connID); err != nil {
+	conn, err := s.GetDatabaseConnection(ctx, siteID, connID)
+	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.cancel", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database cancel failed",
 			Result:  dbErrorResultDetails(err),
@@ -711,7 +1102,7 @@ func (s *Service) CancelDatabaseQuery(ctx context.Context, actor Actor, siteID, 
 	}
 	defer cleanup()
 
-	ok, err := s.dbMgr.CancelQuery(ctx, siteCtx, sessionID)
+	ok, err := s.dbMgr.CancelQuery(ctx, siteCtx, conn, sessionID)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.cancel", siteID, connID, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database cancel returned error",
@@ -780,7 +1171,8 @@ func (s *Service) MutateDatabaseRows(ctx context.Context, actor Actor, siteID, c
 }
 
 func (s *Service) DatabaseTransaction(ctx context.Context, actor Actor, siteID, connID string, req dbmanager.TransactionRequest) (*dbmanager.SessionState, error) {
-	if _, err := s.GetDatabaseConnection(ctx, siteID, connID); err != nil {
+	conn, err := s.GetDatabaseConnection(ctx, siteID, connID)
+	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.transaction", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:  "Database transaction failed",
 			Result:   dbErrorResultDetails(err),
@@ -799,7 +1191,7 @@ func (s *Service) DatabaseTransaction(ctx context.Context, actor Actor, siteID, 
 	}
 	defer cleanup()
 
-	st, err := s.dbMgr.Transaction(ctx, siteCtx, req)
+	st, err := s.dbMgr.Transaction(ctx, siteCtx, conn, req)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.transaction", siteID, connID, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:  "Database transaction returned error",
@@ -1054,6 +1446,13 @@ func (s *Service) DeleteDatabaseExport(ctx context.Context, actor Actor, siteID,
 func (s *Service) GetDatabaseExportArtifact(ctx context.Context, actor Actor, siteID, jobID string, recordAudit bool) (*DatabaseExportArtifact, error) {
 	job, err := s.GetDatabaseExport(ctx, siteID, jobID)
 	if err != nil {
+		if recordAudit {
+			s.logActivity(ctx, actor, "database.export.download", siteID, jobID, "deny", errorCodeOf(err))
+		}
+		return nil, err
+	}
+	if job.Status != "succeeded" {
+		err := dbmanager.NewError(dbmanager.CodeInvalidArgument, fmt.Sprintf("export job %s is not ready for download (status: %s)", job.ID, job.Status))
 		if recordAudit {
 			s.logActivity(ctx, actor, "database.export.download", siteID, jobID, "deny", errorCodeOf(err))
 		}

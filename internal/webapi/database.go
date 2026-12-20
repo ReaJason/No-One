@@ -91,13 +91,18 @@ func (s *Server) handleTestDatabaseConnection(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handleOpenDatabaseSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ReadOnly bool `json:"read_only"`
+		ReadOnly bool   `json:"read_only"`
+		Database string `json:"database"`
+		Schema   string `json:"schema"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
-	res, err := s.app.OpenDatabaseSession(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("connId"), body.ReadOnly)
+	res, err := s.app.OpenDatabaseSession(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("connId"), body.ReadOnly, dbmanager.OpenSessionOptions{
+		Database: body.Database,
+		Schema:   body.Schema,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return

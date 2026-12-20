@@ -25,6 +25,7 @@ const (
 	tokString
 	tokIdent
 	tokPunct
+	tokExecutableComment
 )
 
 type sqlToken struct {
@@ -400,9 +401,16 @@ func ClassifyReadOnly(family, rawSQL string) ReadOnlyClassification {
 		return ReadOnlyClassification{Allowed: false, Reason: "empty SQL statement"}
 	}
 
-	// Scan for forbidden functions, locking clauses, SELECT INTO / OUTFILE / DUMPFILE, and track function calls.
+	// Scan for MySQL executable comments, forbidden functions, locking clauses, SELECT INTO / OUTFILE / DUMPFILE, and track function calls.
 	hasFuncCalls := false
 	for idx, tok := range tokens {
+		if tok.kind == tokExecutableComment {
+			return ReadOnlyClassification{
+				Allowed:          false,
+				Reason:           "MySQL executable comments (/*!...*/) are forbidden in read-only mode",
+				HasFunctionCalls: hasFuncCalls,
+			}
+		}
 		if (tok.kind == tokWord || tok.kind == tokIdent) && idx+1 < len(tokens) && tokens[idx+1].kind == tokPunct && tokens[idx+1].text == "(" {
 			lowerName := strings.ToLower(unquoteIdent(tok.text))
 			if forbiddenReadOnlyFunctions[lowerName] {
@@ -471,8 +479,9 @@ func ClassifyReadOnly(family, rawSQL string) ReadOnlyClassification {
 		return ReadOnlyClassification{Allowed: true, PrimaryKeyword: primary, HasFunctionCalls: hasFuncCalls}
 
 	case "EXPLAIN":
-		for _, tok := range tokens[pos+1:] {
-			if tok.kind == tokWord && (tok.upper == "ANALYZE" || dmlKeywords[tok.upper]) {
+		for idx := pos + 1; idx < len(tokens); idx++ {
+			tok := tokens[idx]
+			if tok.kind == tokWord && (tok.upper == "ANALYZE" || isDMLKeywordAt(tokens, idx)) {
 				return ReadOnlyClassification{
 					Allowed:          false,
 					PrimaryKeyword:   primary,
@@ -514,8 +523,9 @@ func ClassifyReadOnly(family, rawSQL string) ReadOnlyClassification {
 
 	case "WITH":
 		// Reject any write/DML keyword inside CTEs or main query.
-		for _, tok := range tokens[pos+1:] {
-			if tok.kind == tokWord && dmlKeywords[tok.upper] {
+		for idx := pos + 1; idx < len(tokens); idx++ {
+			tok := tokens[idx]
+			if isDMLKeywordAt(tokens, idx) {
 				return ReadOnlyClassification{
 					Allowed:          false,
 					PrimaryKeyword:   primary,
@@ -564,6 +574,18 @@ func findWithMainKeyword(tokens []sqlToken) string {
 		}
 	}
 	return ""
+}
+
+func isDMLKeywordAt(tokens []sqlToken, idx int) bool {
+	tok := tokens[idx]
+	if tok.kind != tokWord || !dmlKeywords[tok.upper] {
+		return false
+	}
+	// Distinguish the SQL string function REPLACE(...) from the DML statement REPLACE INTO.
+	if tok.upper == "REPLACE" && idx+1 < len(tokens) && tokens[idx+1].kind == tokPunct && tokens[idx+1].text == "(" {
+		return false
+	}
+	return true
 }
 
 func isSQLKeywordBeforeParen(upper string) bool {
@@ -679,6 +701,9 @@ func tokenizeSQL(family, src string) ([]sqlToken, error) {
 			continue
 		}
 		if c == '/' && i+1 < n && src[i+1] == '*' {
+			start := i
+			isMySQLExecComment := family == FamilyMySQL && ((i+2 < n && src[i+2] == '!') ||
+				(i+3 < n && (src[i+2] == 'M' || src[i+2] == 'm') && src[i+3] == '!'))
 			depth := 1
 			i += 2
 			for i < n && depth > 0 {
@@ -696,6 +721,9 @@ func tokenizeSQL(family, src string) ([]sqlToken, error) {
 			}
 			if depth != 0 {
 				return nil, NewError(CodeSQLSyntaxError, "unterminated block comment")
+			}
+			if isMySQLExecComment {
+				out = append(out, sqlToken{kind: tokExecutableComment, text: src[start:i], start: start, end: i})
 			}
 			continue
 		}

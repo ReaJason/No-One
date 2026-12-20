@@ -313,6 +313,11 @@ type ServerInfo struct {
 	QuoteString   string `json:"quote_string,omitempty"`
 }
 
+type OpenSessionOptions struct {
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+}
+
 type SessionState struct {
 	SessionID   string `json:"session_id,omitempty"`
 	Mode        string `json:"mode,omitempty"`        // stateful | stateless

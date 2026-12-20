@@ -165,8 +165,9 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		if cfg.ReadOnly {
 			setDefaultProp(props, "open_mode", "1")
 		}
-		setDefaultProp(props, "busy_timeout", strconv.Itoa(cfg.ConnectTimeoutMS))
-		out.After = append(out.After, fmt.Sprintf("PRAGMA busy_timeout = %d", cfg.ConnectTimeoutMS))
+		busyTimeoutMS := max(cfg.ConnectTimeoutMS, cfg.QueryTimeoutMS)
+		setDefaultProp(props, "busy_timeout", strconv.Itoa(busyTimeoutMS))
+		out.After = append(out.After, fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeoutMS))
 
 	case EngineSQLServer:
 		if cfg.URLOverride != "" {

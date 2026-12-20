@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"noone/internal/store"
 )
@@ -27,25 +29,35 @@ func BuildResultPreviewJSON(res *QueryResult) json.RawMessage {
 	if res == nil {
 		return nil
 	}
+	var copiedResults []StatementResult
+	if len(res.Results) > 0 {
+		copiedResults = make([]StatementResult, len(res.Results))
+		copy(copiedResults, res.Results)
+	}
 	preview := struct {
-		Kind         string            `json:"kind"`
-		Columns      []ColumnMeta      `json:"columns,omitempty"`
-		Rows         [][]any           `json:"rows,omitempty"`
-		RowCount     int               `json:"row_count"`
-		AffectedRows int64             `json:"affected_rows"`
-		Truncated    bool              `json:"truncated,omitempty"`
-		ElapsedMS    int64             `json:"elapsed_ms"`
-		RawText      string            `json:"raw_text,omitempty"`
-		Results      []StatementResult `json:"results,omitempty"`
+		Kind            string            `json:"kind"`
+		Columns         []ColumnMeta      `json:"columns,omitempty"`
+		Rows            [][]any           `json:"rows,omitempty"`
+		RowCount        int               `json:"row_count"`
+		AffectedRows    int64             `json:"affected_rows"`
+		HasMore         bool              `json:"has_more,omitempty"`
+		Truncated       bool              `json:"truncated,omitempty"`
+		BudgetExhausted bool              `json:"budget_exhausted,omitempty"`
+		ElapsedMS       int64             `json:"elapsed_ms"`
+		RawText         string            `json:"raw_text,omitempty"`
+		Results         []StatementResult `json:"results,omitempty"`
 	}{
-		Kind:         res.Kind,
-		Columns:      res.Columns,
-		Rows:         res.Rows,
-		RowCount:     res.RowCount,
-		AffectedRows: res.AffectedRows,
-		Truncated:    res.Truncated,
-		ElapsedMS:    res.ElapsedMS,
-		RawText:      res.RawText,
+		Kind:            res.Kind,
+		Columns:         res.Columns,
+		Rows:            res.Rows,
+		RowCount:        res.RowCount,
+		AffectedRows:    res.AffectedRows,
+		HasMore:         res.HasMore,
+		Truncated:       res.Truncated,
+		BudgetExhausted: res.BudgetExhausted,
+		ElapsedMS:       res.ElapsedMS,
+		RawText:         res.RawText,
+		Results:         copiedResults,
 	}
 
 	raw, err := json.Marshal(preview)
@@ -53,7 +65,7 @@ func BuildResultPreviewJSON(res *QueryResult) json.RawMessage {
 		return json.RawMessage(raw)
 	}
 
-	// Trim rows until preview fits within 256 KiB.
+	// Trim top-level rows until preview fits within 256 KiB.
 	if len(preview.Rows) > 0 {
 		lo, hi := 0, len(preview.Rows)
 		for lo < hi {
@@ -75,6 +87,49 @@ func BuildResultPreviewJSON(res *QueryResult) json.RawMessage {
 		}
 	}
 
+	// Trim rows across multi-statement sub-results so each statement keeps a fair bounded slice.
+	if len(preview.Results) > 0 {
+		maxSubRows := 0
+		for _, sub := range preview.Results {
+			if len(sub.Rows) > maxSubRows {
+				maxSubRows = len(sub.Rows)
+			}
+		}
+		if maxSubRows > 0 {
+			lo, hi := 0, maxSubRows
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				candidate := preview
+				candResults := make([]StatementResult, len(preview.Results))
+				for i, sub := range preview.Results {
+					candResults[i] = sub
+					if len(sub.Rows) > mid {
+						candResults[i].Rows = sub.Rows[:mid]
+						candResults[i].Truncated = true
+					}
+				}
+				candidate.Results = candResults
+				candidate.Truncated = true
+				b, mErr := json.Marshal(candidate)
+				if mErr == nil && len(b) <= store.MaxDatabasePreviewBytes {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			for i := range preview.Results {
+				if len(preview.Results[i].Rows) > lo {
+					preview.Results[i].Rows = preview.Results[i].Rows[:lo]
+					preview.Results[i].Truncated = true
+				}
+			}
+			preview.Truncated = true
+			if b, mErr := json.Marshal(preview); mErr == nil && len(b) <= store.MaxDatabasePreviewBytes {
+				return json.RawMessage(b)
+			}
+		}
+	}
+
 	// Trim raw text if needed.
 	if len(preview.RawText) > 32768 {
 		preview.RawText = preview.RawText[:32768]
@@ -84,10 +139,18 @@ func BuildResultPreviewJSON(res *QueryResult) json.RawMessage {
 		}
 	}
 
-	// Final fallback: metadata-only preview.
+	// Final fallback: metadata-only preview (keep sub-result metadata without rows if it fits).
 	preview.Rows = nil
 	preview.RawText = ""
 	preview.Truncated = true
+	for i := range preview.Results {
+		preview.Results[i].Rows = nil
+		preview.Results[i].Truncated = true
+	}
+	if b, mErr := json.Marshal(preview); mErr == nil && len(b) <= store.MaxDatabasePreviewBytes {
+		return json.RawMessage(b)
+	}
+	preview.Results = nil
 	if b, mErr := json.Marshal(preview); mErr == nil && len(b) <= store.MaxDatabasePreviewBytes {
 		return json.RawMessage(b)
 	}
@@ -95,7 +158,6 @@ func BuildResultPreviewJSON(res *QueryResult) json.RawMessage {
 }
 
 func (m *Manager) recordQueryHistory(
-	ctx context.Context,
 	siteID string,
 	conn *Connection,
 	sqlText string,
@@ -145,8 +207,11 @@ func (m *Manager) recordQueryHistory(
 			entry.ErrorMessage = execErr.Error()
 		}
 	}
-	saved, err := m.store.AppendDatabaseQueryHistory(ctx, entry, store.DefaultDatabaseHistoryLimit)
+	histCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	saved, err := m.store.AppendDatabaseQueryHistory(histCtx, entry, store.DefaultDatabaseHistoryLimit)
 	if err != nil {
+		log.Printf("dbmanager: append query history failed (site=%s conn=%s): %v", siteID, entry.ConnectionID, err)
 		return ""
 	}
 	return saved.ID
@@ -164,6 +229,8 @@ func (m *Manager) ClearHistory(ctx context.Context, siteID string) (int64, error
 	return m.store.ClearDatabaseQueryHistory(ctx, siteID)
 }
 
+const maxExportFileNameSegmentBytes = 64
+
 func sanitizeExportFileName(name string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(name) {
@@ -175,6 +242,14 @@ func sanitizeExportFileName(name string) string {
 		}
 	}
 	out := strings.Trim(b.String(), " ._")
+	if len(out) > maxExportFileNameSegmentBytes {
+		// Truncate on a valid UTF-8 rune boundary so downloaded filenames remain within OS byte limits.
+		cut := maxExportFileNameSegmentBytes
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		out = strings.Trim(out[:cut], " ._")
+	}
 	if out == "" {
 		return "export"
 	}

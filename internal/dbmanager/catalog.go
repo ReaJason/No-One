@@ -170,6 +170,7 @@ func isSQLiteAttachedDB(database string) bool {
 
 func catalogObjectsSQL(family, act, database, schema, pattern string, limit int) []string {
 	patFilter := ""
+	oracleViewPatFilter := ""
 	if strings.TrimSpace(pattern) != "" {
 		likeLit := QuoteStringLiteral(family, "%"+pattern+"%")
 		switch family {
@@ -179,10 +180,11 @@ func catalogObjectsSQL(family, act, database, schema, pattern string, limit int)
 			patFilter = " AND table_name LIKE " + likeLit
 		case FamilyOracle:
 			patFilter = " AND TABLE_NAME LIKE " + likeLit
+			oracleViewPatFilter = " AND VIEW_NAME LIKE " + likeLit
 		case FamilySQLite:
 			patFilter = " AND name LIKE " + likeLit
 		case FamilySQLServer:
-			patFilter = " AND t.name LIKE " + likeLit
+			patFilter = " AND o.name LIKE " + likeLit
 		}
 	}
 
@@ -224,7 +226,7 @@ func catalogObjectsSQL(family, act, database, schema, pattern string, limit int)
 		}
 		if act == "views" {
 			return []string{
-				fmt.Sprintf(`SELECT VIEW_NAME AS name, 'VIEW' AS type, OWNER AS schema_name FROM ALL_VIEWS WHERE OWNER = %s ORDER BY VIEW_NAME`, ownerExpr),
+				fmt.Sprintf(`SELECT VIEW_NAME AS name, 'VIEW' AS type, OWNER AS schema_name FROM ALL_VIEWS WHERE OWNER = %s%s ORDER BY VIEW_NAME`, ownerExpr, oracleViewPatFilter),
 			}
 		}
 		if act == "tables" {
@@ -233,7 +235,7 @@ func catalogObjectsSQL(family, act, database, schema, pattern string, limit int)
 			}
 		}
 		return []string{
-			fmt.Sprintf(`SELECT TABLE_NAME AS name, 'BASE TABLE' AS type, OWNER AS schema_name FROM ALL_TABLES WHERE OWNER = %s UNION ALL SELECT VIEW_NAME AS name, 'VIEW' AS type, OWNER AS schema_name FROM ALL_VIEWS WHERE OWNER = %s ORDER BY 2, 1`, ownerExpr, ownerExpr),
+			fmt.Sprintf(`SELECT TABLE_NAME AS name, 'BASE TABLE' AS type, OWNER AS schema_name FROM ALL_TABLES WHERE OWNER = %s%s UNION ALL SELECT VIEW_NAME AS name, 'VIEW' AS type, OWNER AS schema_name FROM ALL_VIEWS WHERE OWNER = %s%s ORDER BY 2, 1`, ownerExpr, patFilter, ownerExpr, oracleViewPatFilter),
 		}
 
 	case FamilySQLite:
@@ -249,7 +251,7 @@ func catalogObjectsSQL(family, act, database, schema, pattern string, limit int)
 			master = QuoteIdent(family, database) + ".sqlite_master"
 		}
 		return []string{
-			fmt.Sprintf(`SELECT name, type, COALESCE(sql, '') AS definition FROM %s WHERE %s AND name NOT LIKE 'sqlite_%%'%s ORDER BY type, name LIMIT %d`,
+			fmt.Sprintf(`SELECT name, type, COALESCE(sql, '') AS definition FROM %s WHERE %s AND name NOT LIKE 'sqlite\_%%' ESCAPE '\'%s ORDER BY type, name LIMIT %d`,
 				master, typeCond, patFilter, limit),
 		}
 
@@ -262,8 +264,8 @@ func catalogObjectsSQL(family, act, database, schema, pattern string, limit int)
 			typeCond = "o.type = 'V'"
 		}
 		return []string{
-			fmt.Sprintf(`SELECT TOP %d o.name AS name, CASE o.type WHEN 'V' THEN 'VIEW' ELSE 'BASE TABLE' END AS type, s.name AS schema_name FROM sys.objects o JOIN sys.schemas s ON o.schema_id = s.schema_id WHERE %s AND s.name = %s ORDER BY o.type, o.name`,
-				limit, typeCond, QuoteStringLiteral(family, schema)),
+			fmt.Sprintf(`SELECT TOP %d o.name AS name, CASE o.type WHEN 'V' THEN 'VIEW' ELSE 'BASE TABLE' END AS type, s.name AS schema_name FROM sys.objects o JOIN sys.schemas s ON o.schema_id = s.schema_id WHERE %s AND s.name = %s%s ORDER BY o.type, o.name`,
+				limit, typeCond, QuoteStringLiteral(family, schema), patFilter),
 		}
 	}
 	return nil
@@ -282,11 +284,12 @@ func catalogColumnsSQL(family, database, schema, table string) []string {
 				schemaCond, tblLit),
 		}
 	case FamilyPostgreSQL:
+		schemaLit := QuoteStringLiteral(family, schema)
 		return []string{
-			fmt.Sprintf(`SELECT c.column_name AS name, c.udt_name AS native_type, c.is_nullable AS is_nullable, c.column_default AS default_value, c.numeric_precision AS precision, c.numeric_scale AS scale, COALESCE(pgd.description, '') AS comment FROM information_schema.columns c LEFT JOIN pg_catalog.pg_statio_all_tables st ON st.schemaname = c.table_schema AND st.relname = c.table_name LEFT JOIN pg_catalog.pg_description pgd ON pgd.objoid = st.relid AND pgd.objsubid = c.ordinal_position WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`,
-				QuoteStringLiteral(family, schema), tblLit),
-			fmt.Sprintf(`SELECT column_name AS name, data_type AS native_type, is_nullable AS is_nullable, column_default AS default_value FROM information_schema.columns WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position`,
-				QuoteStringLiteral(family, schema), tblLit),
+			fmt.Sprintf(`SELECT c.column_name AS name, c.udt_name AS native_type, c.is_nullable AS is_nullable, c.column_default AS default_value, CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_index pk JOIN pg_catalog.pg_attribute att ON att.attrelid = pk.indrelid AND att.attnum = ANY(pk.indkey) WHERE pk.indrelid = cls.oid AND pk.indisprimary AND att.attname = c.column_name) THEN 'PRI' ELSE '' END AS column_key, c.numeric_precision AS precision, c.numeric_scale AS scale, COALESCE(pgd.description, '') AS comment FROM information_schema.columns c LEFT JOIN pg_catalog.pg_namespace nsp ON nsp.nspname = c.table_schema LEFT JOIN pg_catalog.pg_class cls ON cls.relnamespace = nsp.oid AND cls.relname = c.table_name LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = cls.oid AND a.attname = c.column_name AND NOT a.attisdropped LEFT JOIN pg_catalog.pg_description pgd ON pgd.objoid = cls.oid AND pgd.objsubid = a.attnum WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`,
+				schemaLit, tblLit),
+			fmt.Sprintf(`SELECT c.column_name AS name, c.data_type AS native_type, c.is_nullable AS is_nullable, c.column_default AS default_value, CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_schema = kcu.constraint_schema AND tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY' AND kcu.column_name = c.column_name) THEN 'PRI' ELSE '' END AS column_key FROM information_schema.columns c WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`,
+				schemaLit, tblLit),
 		}
 	case FamilyOracle:
 		ownerExpr := "USER"
@@ -328,9 +331,14 @@ func catalogIndexesSQL(family, database, schema, table string) []string {
 				schemaCond, tblLit),
 		}
 	case FamilyPostgreSQL:
+		schemaLit := QuoteStringLiteral(family, schema)
 		return []string{
+			fmt.Sprintf(`SELECT i.relname AS name, COALESCE(a.attname, '') AS column_name, CASE WHEN ix.indisunique THEN 1 ELSE 0 END AS is_unique, CASE WHEN ix.indisprimary THEN 1 ELSE 0 END AS is_primary, pg_catalog.pg_get_indexdef(ix.indexrelid) AS ddl FROM pg_catalog.pg_index ix JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid LEFT JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = %s AND t.relname = %s ORDER BY i.relname, k.ord`,
+				schemaLit, tblLit),
+			fmt.Sprintf(`SELECT i.relname AS name, COALESCE(a.attname, '') AS column_name, CASE WHEN ix.indisunique THEN 1 ELSE 0 END AS is_unique, CASE WHEN ix.indisprimary THEN 1 ELSE 0 END AS is_primary, pg_catalog.pg_get_indexdef(ix.indexrelid) AS ddl FROM pg_catalog.pg_index ix JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey) WHERE n.nspname = %s AND t.relname = %s ORDER BY i.relname, a.attnum`,
+				schemaLit, tblLit),
 			fmt.Sprintf(`SELECT indexname AS name, indexdef AS ddl FROM pg_indexes WHERE schemaname = %s AND tablename = %s ORDER BY indexname`,
-				QuoteStringLiteral(family, schema), tblLit),
+				schemaLit, tblLit),
 		}
 	case FamilyOracle:
 		ownerExpr := "USER"
@@ -535,8 +543,11 @@ func catalogDDLSQL(family, flavor, database, schema, table string) []string {
 			fmt.Sprintf(`SELECT OBJECT_DEFINITION(OBJECT_ID(%s)) AS ddl`, QuoteStringLiteral(family, QualifyTable(family, schema, table))),
 		}
 	default:
-		// PostgreSQL family assembles table DDL from columns/constraints/indexes, or pg_get_viewdef for views.
+		// PostgreSQL family returns view definitions directly for views/materialized views and empty string for regular tables
+		// so LoadCatalog cleanly assembles table DDL from columns, constraints, and indexes without erroring in active transactions.
 		return []string{
+			fmt.Sprintf(`SELECT CASE WHEN c.relkind IN ('v', 'm') THEN pg_catalog.pg_get_viewdef(c.oid, true) ELSE '' END AS ddl FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s`,
+				QuoteStringLiteral(family, schema), QuoteStringLiteral(family, table)),
 			fmt.Sprintf(`SELECT pg_get_viewdef(%s::regclass, true) AS ddl`, QuoteStringLiteral(family, QualifyTable(family, schema, table))),
 		}
 	}
@@ -576,7 +587,19 @@ func AssembleTableDDL(family, schema, table string, cols []ColumnMeta, indexes [
 			pkCols = append(pkCols, QuoteIdent(family, col.Name))
 		}
 	}
-	if len(pkCols) > 0 {
+	hasPKConstraint := false
+	constraintIndexNames := make(map[string]bool, len(constraints))
+	for _, con := range constraints {
+		if con.Definition != "" {
+			if strings.EqualFold(strings.TrimSpace(con.Type), "PRIMARY KEY") || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(con.Definition)), "PRIMARY KEY") {
+				hasPKConstraint = true
+			}
+			if name := strings.ToLower(strings.TrimSpace(con.Name)); name != "" {
+				constraintIndexNames[name] = true
+			}
+		}
+	}
+	if len(pkCols) > 0 && !hasPKConstraint {
 		b.WriteString(",\n  PRIMARY KEY (")
 		b.WriteString(strings.Join(pkCols, ", "))
 		b.WriteByte(')')
@@ -590,13 +613,21 @@ func AssembleTableDDL(family, schema, table string, cols []ColumnMeta, indexes [
 		}
 	}
 	b.WriteString("\n);")
+	pkEmitted := hasPKConstraint || len(pkCols) > 0
 	for _, idx := range indexes {
-		if idx.DDL != "" {
-			b.WriteString("\n")
-			b.WriteString(idx.DDL)
-			if !strings.HasSuffix(strings.TrimSpace(idx.DDL), ";") {
-				b.WriteByte(';')
-			}
+		if idx.DDL == "" {
+			continue
+		}
+		if pkEmitted && idx.Primary {
+			continue
+		}
+		if constraintIndexNames[strings.ToLower(strings.TrimSpace(idx.Name))] {
+			continue
+		}
+		b.WriteString("\n")
+		b.WriteString(idx.DDL)
+		if !strings.HasSuffix(strings.TrimSpace(idx.DDL), ";") {
+			b.WriteByte(';')
 		}
 	}
 	return b.String()
@@ -827,10 +858,10 @@ func parseCatalogIndexes(qr *QueryResult, family string) []IndexMeta {
 				Definition: ddl,
 				Primary:    strings.EqualFold(name, "PRIMARY"),
 			}
-			if u := rowCellByKey(row, idx, "unique", "is_unique"); u == "1" || strings.EqualFold(u, "true") {
+			if u := rowCellByKey(row, idx, "unique", "is_unique"); u == "1" || strings.EqualFold(u, "true") || strings.EqualFold(u, "t") {
 				entry.Unique = true
 			}
-			if nu := rowCellByKey(row, idx, "non_unique"); nu == "0" || strings.EqualFold(nu, "false") {
+			if nu := rowCellByKey(row, idx, "non_unique"); nu == "0" || strings.EqualFold(nu, "false") || strings.EqualFold(nu, "f") {
 				entry.Unique = true
 			}
 			if strings.EqualFold(rowCellByKey(row, idx, "uniqueness"), "UNIQUE") {
@@ -839,8 +870,18 @@ func parseCatalogIndexes(qr *QueryResult, family string) []IndexMeta {
 			if strings.Contains(strings.ToUpper(entry.DDL), "UNIQUE INDEX") {
 				entry.Unique = true
 			}
-			if p := rowCellByKey(row, idx, "is_primary"); p == "1" || strings.EqualFold(p, "true") {
+			if p := rowCellByKey(row, idx, "is_primary"); p == "1" || strings.EqualFold(p, "true") || strings.EqualFold(p, "t") {
 				entry.Primary = true
+			}
+			if family == FamilySQLite {
+				origin := rowCellByKey(row, idx, "origin")
+				if origin == "" && len(row) > 3 {
+					origin = cellStr(row[3])
+				}
+				if strings.EqualFold(origin, "pk") {
+					entry.Primary = true
+					entry.Unique = true
+				}
 			}
 			byName[name] = entry
 			order = append(order, name)
@@ -851,9 +892,60 @@ func parseCatalogIndexes(qr *QueryResult, family string) []IndexMeta {
 	}
 	out := make([]IndexMeta, 0, len(order))
 	for _, name := range order {
-		out = append(out, *byName[name])
+		entry := byName[name]
+		if len(entry.Columns) == 0 && entry.DDL != "" && family == FamilyPostgreSQL {
+			entry.Columns = extractPGIndexColumnsFromDDL(entry.DDL)
+		}
+		out = append(out, *entry)
 	}
 	return out
+}
+
+func extractPGIndexColumnsFromDDL(ddl string) []string {
+	openIdx := strings.IndexByte(ddl, '(')
+	if openIdx < 0 {
+		return nil
+	}
+	depth := 0
+	closeIdx := -1
+	for i := openIdx; i < len(ddl); i++ {
+		switch ddl[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				closeIdx = i
+			}
+		}
+		if closeIdx >= 0 {
+			break
+		}
+	}
+	if closeIdx <= openIdx+1 {
+		return nil
+	}
+	inner := ddl[openIdx+1 : closeIdx]
+	var cols []string
+	for part := range strings.SplitSeq(inner, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" || strings.Contains(part, "(") {
+			continue
+		}
+		// Strip trailing sort/nulls modifiers (e.g. "col DESC NULLS LAST").
+		if part[0] == '"' {
+			endQ := strings.IndexByte(part[1:], '"')
+			if endQ >= 0 {
+				cols = append(cols, strings.ReplaceAll(part[1:1+endQ], `""`, `"`))
+				continue
+			}
+		}
+		fields := strings.Fields(part)
+		if len(fields) > 0 {
+			cols = append(cols, strings.Trim(fields[0], `"`))
+		}
+	}
+	return cols
 }
 
 func parseCatalogConstraints(qr *QueryResult, family string) []ConstraintMeta {

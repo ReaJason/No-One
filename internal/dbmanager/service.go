@@ -40,6 +40,11 @@ type SiteContext struct {
 	Invoke          func(ctx context.Context, args map[string]any, opts InvokeOptions) (*InvokeResponse, error)
 }
 
+const (
+	defaultSessionExecWaitTimeout = 5 * time.Second
+	defaultCatalogLimit           = 500
+)
+
 type ActiveSession struct {
 	SessionID      string
 	SiteID         string
@@ -51,6 +56,8 @@ type ActiveSession struct {
 	BootInstanceID string
 	Transaction    string // none | active | failed
 	ReadOnly       bool
+	TxReadOnly     bool
+	Ephemeral      bool
 	Database       string
 	Schema         string
 	Flavor         string
@@ -60,6 +67,10 @@ type ActiveSession struct {
 	Cursors        map[string]time.Time
 	CreatedAt      time.Time
 	LastUsedAt     time.Time
+
+	execSem  chan struct{}
+	closedCh chan struct{}
+	closed   bool
 }
 
 type CachedProbe struct {
@@ -77,8 +88,12 @@ type Manager struct {
 	store        *store.Store
 	workspaceDir string
 
+	sessionExecWaitTimeout time.Duration
+
 	mu                  sync.Mutex
 	closed              bool
+	siteGen             map[string]uint64
+	connGen             map[string]uint64
 	sessions            map[string]*ActiveSession
 	probeCache          map[string]*CachedProbe
 	exports             map[string]*activeExportState
@@ -90,36 +105,84 @@ type Manager struct {
 
 func NewManager(st *store.Store, workspaceDir string) *Manager {
 	return &Manager{
-		store:               st,
-		workspaceDir:        workspaceDir,
-		sessions:            make(map[string]*ActiveSession),
-		probeCache:          make(map[string]*CachedProbe),
-		exports:             make(map[string]*activeExportState),
-		exportQueues:        make(map[string][]string),
-		runningExportBySite: make(map[string]string),
-		exportConnByJob:     make(map[string]*Connection),
+		store:                  st,
+		workspaceDir:           workspaceDir,
+		sessionExecWaitTimeout: defaultSessionExecWaitTimeout,
+		siteGen:                make(map[string]uint64),
+		connGen:                make(map[string]uint64),
+		sessions:               make(map[string]*ActiveSession),
+		probeCache:             make(map[string]*CachedProbe),
+		exports:                make(map[string]*activeExportState),
+		exportQueues:           make(map[string][]string),
+		runningExportBySite:    make(map[string]string),
+		exportConnByJob:        make(map[string]*Connection),
+	}
+}
+
+func connGenKey(siteID, connID string) string {
+	return siteID + "|" + connID
+}
+
+func closeSessionClosedChLocked(sess *ActiveSession) {
+	if sess != nil && !sess.closed && sess.closedCh != nil {
+		sess.closed = true
+		close(sess.closedCh)
 	}
 }
 
 // Close cancels all running export goroutines, clears sessions, and waits for exports to drain.
 func (m *Manager) Close() {
+	_ = m.CloseWithSessions()
+}
+
+// CloseWithSessions cancels all active/queued exports, drains workers, clears local sessions,
+// and returns the previously active sessions so the caller can perform bounded remote closes.
+func (m *Manager) CloseWithSessions() []ActiveSession {
 	m.mu.Lock()
 	m.closed = true
 	var cancels []context.CancelFunc
-	for _, st := range m.exports {
+	var queuedToPersist []*activeExportState
+	now := nowTimestamp()
+	for id, st := range m.exports {
 		if st.cancel != nil {
 			cancels = append(cancels, st.cancel)
 		}
+		if !st.started {
+			if !isTerminalExportStatus(st.job.Status) {
+				st.job.Status = "cancelled"
+				st.job.ErrorCode = CodeExportCancelled
+				st.job.ErrorMessage = "database manager is closing"
+				st.job.UpdatedAt = now
+				fin := now
+				st.job.FinishedAt = &fin
+			}
+			st.markDoneLocked()
+			delete(m.exports, id)
+			delete(m.exportConnByJob, id)
+			queuedToPersist = append(queuedToPersist, st)
+		}
 	}
 	clear(m.exportQueues)
-	clear(m.sessions)
-	clear(m.probeCache)
 	m.mu.Unlock()
 
 	for _, fn := range cancels {
 		fn()
 	}
+	for _, st := range queuedToPersist {
+		m.persistExportSnapshot(st, st.job)
+	}
 	m.exportWG.Wait()
+
+	m.mu.Lock()
+	var dropped []ActiveSession
+	for _, sess := range m.sessions {
+		dropped = append(dropped, *sess)
+		closeSessionClosedChLocked(sess)
+	}
+	clear(m.sessions)
+	clear(m.probeCache)
+	m.mu.Unlock()
+	return dropped
 }
 
 // CleanupSite cancels active exports, drops sessions, and invalidates cached probes for one site.
@@ -127,10 +190,12 @@ func (m *Manager) CleanupSite(siteID string) []ActiveSession {
 	m.CancelExportsForSite(siteID)
 
 	m.mu.Lock()
+	m.siteGen[siteID]++
 	var dropped []ActiveSession
 	for id, sess := range m.sessions {
 		if sess.SiteID == siteID {
 			dropped = append(dropped, *sess)
+			closeSessionClosedChLocked(sess)
 			delete(m.sessions, id)
 		}
 	}
@@ -158,15 +223,44 @@ func (m *Manager) CloseConnectionSessions(siteID, connID string) []ActiveSession
 	m.InvalidateConnectionCache(siteID, connID)
 
 	m.mu.Lock()
+	m.connGen[connGenKey(siteID, connID)]++
 	var dropped []ActiveSession
 	for id, sess := range m.sessions {
 		if sess.SiteID == siteID && sess.ConnectionID == connID {
 			dropped = append(dropped, *sess)
+			closeSessionClosedChLocked(sess)
 			delete(m.sessions, id)
 		}
 	}
 	m.mu.Unlock()
 	return dropped
+}
+
+// DropLocalSession removes only the specified session from local memory when it matches (siteID, connID).
+func (m *Manager) DropLocalSession(siteID, connID, sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	m.mu.Lock()
+	if sess, ok := m.sessions[sessionID]; ok {
+		if (siteID == "" || sess.SiteID == siteID) && (connID == "" || sess.ConnectionID == connID) {
+			closeSessionClosedChLocked(sess)
+			delete(m.sessions, sessionID)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) evictSession(sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	m.mu.Lock()
+	if sess, ok := m.sessions[sessionID]; ok {
+		closeSessionClosedChLocked(sess)
+		delete(m.sessions, sessionID)
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) getSession(sessionID string) *ActiveSession {
@@ -179,37 +273,153 @@ func (m *Manager) getSession(sessionID string) *ActiveSession {
 	return nil
 }
 
-func (m *Manager) acquireSessionExec(sessionID string) (*ActiveSession, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, nil
-	}
+// InspectSessionForReadOnly validates that a session belongs to (siteID, connID, configHash)
+// and returns a copy so callers (such as MCP db_query) can enforce read-only session policies.
+func (m *Manager) InspectSessionForReadOnly(siteID, connID, configHash, sessionID string) (*ActiveSession, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sess, ok := m.sessions[sessionID]
 	if !ok {
 		return nil, NewError(CodeSessionNotFound, "database session not found: "+sessionID)
 	}
-	if sess.Mode == "stateful" && sess.ActiveBusy {
-		return nil, NewError(CodeTransactionStateError, "concurrent statement execution on the same stateful session is not allowed")
+	if siteID != "" && sess.SiteID != siteID {
+		return nil, NewError(CodeSessionNotFound, "database session does not belong to site "+siteID)
 	}
-	if sess.Mode == "stateful" {
-		sess.ActiveBusy = true
+	if connID != "" && sess.ConnectionID != connID {
+		return nil, NewError(CodeSessionNotFound, "database session does not belong to connection "+connID)
 	}
-	sess.LastUsedAt = time.Now()
+	if configHash != "" && sess.ConfigHash != "" && sess.ConfigHash != configHash {
+		return nil, NewError(CodeSessionExpired, "database connection configuration changed; reopen the session")
+	}
 	cp := *sess
 	return &cp, nil
 }
 
-func (m *Manager) releaseSessionExec(sessionID string) {
+// MarkSessionEphemeral marks an auto-opened session so it is closed automatically once its cursors drain.
+func (m *Manager) MarkSessionEphemeral(sessionID string) {
 	if strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	m.mu.Lock()
 	if sess, ok := m.sessions[sessionID]; ok {
-		sess.ActiveBusy = false
-		sess.LastUsedAt = time.Now()
+		sess.Ephemeral = true
 	}
 	m.mu.Unlock()
+}
+
+func validateSessionOwnershipLocked(sess *ActiveSession, siteID string, conn *Connection) error {
+	if siteID != "" && sess.SiteID != siteID {
+		return NewError(CodeSessionNotFound, "database session does not belong to site "+siteID)
+	}
+	if conn != nil {
+		if sess.ConnectionID != conn.ID {
+			return NewError(CodeSessionNotFound, "database session does not belong to connection "+conn.ID)
+		}
+		if sess.ConfigHash != "" && sess.ConfigHash != conn.ConfigHash() {
+			return NewError(CodeSessionExpired, "database connection configuration changed; reopen the session")
+		}
+	}
+	return nil
+}
+
+func validateSessionDatabaseContext(sess *ActiveSession, engine, reqDatabase string) error {
+	if sess == nil || sess.Mode != "stateful" || engine == EngineSQLite {
+		return nil
+	}
+	reqDB := strings.TrimSpace(reqDatabase)
+	if reqDB == "" {
+		return nil
+	}
+	if !strings.EqualFold(reqDB, strings.TrimSpace(sess.Database)) {
+		return NewError(
+			CodeTransactionStateError,
+			fmt.Sprintf("stateful session %s is bound to database %q, not %q; reopen the session for the target database", sess.SessionID, sess.Database, reqDB),
+		)
+	}
+	return nil
+}
+
+func (m *Manager) acquireSessionExec(ctx context.Context, siteID string, conn *Connection, sessionID string) (*ActiveSession, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	m.mu.Lock()
+	sess, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		return nil, NewError(CodeSessionNotFound, "database session not found: "+sessionID)
+	}
+	if err := validateSessionOwnershipLocked(sess, siteID, conn); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	if sess.Mode != "stateful" {
+		sess.LastUsedAt = time.Now()
+		cp := *sess
+		m.mu.Unlock()
+		return &cp, nil
+	}
+	sem := sess.execSem
+	closedCh := sess.closedCh
+	waitLimit := m.sessionExecWaitTimeout
+	if waitLimit <= 0 {
+		waitLimit = defaultSessionExecWaitTimeout
+	}
+	m.mu.Unlock()
+
+	if sem != nil {
+		timer := time.NewTimer(waitLimit)
+		defer timer.Stop()
+		select {
+		case sem <- struct{}{}:
+		case <-closedCh:
+			return nil, NewError(CodeSessionNotFound, "database session was closed: "+sessionID)
+		case <-ctx.Done():
+			return nil, NewError(CodeCancelled, "cancelled while waiting for database session: "+ctx.Err().Error())
+		case <-timer.C:
+			return nil, NewError(CodeTransactionStateError, "concurrent statement execution on the same stateful session timed out waiting for previous statement")
+		}
+	}
+
+	m.mu.Lock()
+	live, ok := m.sessions[sessionID]
+	if !ok || live != sess {
+		m.mu.Unlock()
+		if sem != nil {
+			<-sem
+		}
+		return nil, NewError(CodeSessionNotFound, "database session not found: "+sessionID)
+	}
+	if err := validateSessionOwnershipLocked(live, siteID, conn); err != nil {
+		m.mu.Unlock()
+		if sem != nil {
+			<-sem
+		}
+		return nil, err
+	}
+	live.ActiveBusy = true
+	live.LastUsedAt = time.Now()
+	cp := *live
+	m.mu.Unlock()
+	return &cp, nil
+}
+
+func (m *Manager) releaseSessionExec(sess *ActiveSession) {
+	if sess == nil || sess.Mode != "stateful" {
+		return
+	}
+	m.mu.Lock()
+	if live, ok := m.sessions[sess.SessionID]; ok {
+		live.ActiveBusy = false
+		live.LastUsedAt = time.Now()
+	}
+	m.mu.Unlock()
+	if sess.execSem != nil {
+		select {
+		case <-sess.execSem:
+		default:
+		}
+	}
 }
 
 func (m *Manager) checkWorkerAffinity(sess *ActiveSession, resp *InvokeResponse) error {
@@ -223,9 +433,7 @@ func (m *Manager) checkWorkerAffinity(sess *ActiveSession, resp *InvokeResponse)
 		resp.BootInstanceID != "" &&
 		sess.BootInstanceID != resp.BootInstanceID
 	if epMismatch || bootMismatch {
-		m.mu.Lock()
-		delete(m.sessions, sess.SessionID)
-		m.mu.Unlock()
+		m.evictSession(sess.SessionID)
 		return NewError(
 			CodeWorkerAffinityLost,
 			"stateful database session routed to a different target worker instance; switch to atomic batch mode or upgrade to a persistent stream",
@@ -302,13 +510,18 @@ func (m *Manager) CreateConnection(ctx context.Context, siteID string, cfg Conne
 }
 
 func (m *Manager) UpdateConnection(ctx context.Context, siteID, connID string, cfg ConnectionConfig) (*Connection, error) {
+	conn, _, err := m.UpdateConnectionWithDropped(ctx, siteID, connID, cfg)
+	return conn, err
+}
+
+func (m *Manager) UpdateConnectionWithDropped(ctx context.Context, siteID, connID string, cfg ConnectionConfig) (*Connection, []ActiveSession, error) {
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	norm := cfg.Normalized()
 	raw, err := json.Marshal(norm)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rec, err := m.store.UpdateDatabaseConnection(ctx, store.DatabaseConnectionRecord{
 		ID:         connID,
@@ -319,12 +532,16 @@ func (m *Manager) UpdateConnection(ctx context.Context, siteID, connID string, c
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, NewError(CodeConnectionNotFound, "database connection not found: "+connID)
+			return nil, nil, NewError(CodeConnectionNotFound, "database connection not found: "+connID)
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	m.InvalidateConnectionCache(siteID, connID)
-	return connectionFromRecord(*rec)
+	dropped := m.CloseConnectionSessions(siteID, connID)
+	conn, err := connectionFromRecord(*rec)
+	if err != nil {
+		return nil, dropped, err
+	}
+	return conn, dropped, nil
 }
 
 func (m *Manager) DeleteConnection(ctx context.Context, siteID, connID string) error {
@@ -364,15 +581,37 @@ func (m *Manager) invokePlugin(
 		TimeoutMS:  timeoutMS,
 	})
 	if err != nil {
+		if sess != nil && sess.Mode == "stateful" && sess.RemoteSID != "" {
+			if ctx.Err() != nil && params.Action != "cancel" && params.Action != "close" && !siteCtx.NativeWebSocket {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _ = siteCtx.Invoke(cancelCtx, BuildPluginArgs(ActionParams{
+					Action:    "cancel",
+					SID:       sess.RemoteSID,
+					TimeoutMS: 3000,
+				}), InvokeOptions{ForceUnary: true, TimeoutMS: 3000})
+				cancel()
+			}
+			if dbErr, ok := errors.AsType[*Error](err); ok {
+				if dbErr.Code == CodeConnectionLost || dbErr.Code == CodeSessionNotFound || dbErr.Code == CodeSessionExpired {
+					m.evictSession(sess.SessionID)
+				}
+			}
+		}
 		return nil, rawResp, err
 	}
 
 	decoded, decErr := DecodePluginResponse(rawResp.Data)
 	if decErr != nil {
-		// Check if session_not_found is actually worker_affinity_lost due to endpoint/boot drift.
-		if dbErr, ok := errors.AsType[*Error](decErr); ok && dbErr.Code == CodeSessionNotFound {
-			if affErr := m.checkWorkerAffinity(sess, rawResp); affErr != nil {
-				return nil, rawResp, affErr
+		if dbErr, ok := errors.AsType[*Error](decErr); ok {
+			// Check if session_not_found is actually worker_affinity_lost due to endpoint/boot drift.
+			if dbErr.Code == CodeSessionNotFound {
+				if affErr := m.checkWorkerAffinity(sess, rawResp); affErr != nil {
+					return nil, rawResp, affErr
+				}
+			}
+			if sess != nil && sess.Mode == "stateful" &&
+				(dbErr.Code == CodeConnectionLost || dbErr.Code == CodeSessionNotFound || dbErr.Code == CodeSessionExpired) {
+				m.evictSession(sess.SessionID)
 			}
 		}
 		return nil, rawResp, decErr
@@ -410,8 +649,16 @@ func (m *Manager) TestConnection(ctx context.Context, siteCtx *SiteContext, conn
 	return res, nil
 }
 
-func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *Connection, readOnly bool) (*SessionResult, error) {
+func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *Connection, readOnly bool, opts ...OpenSessionOptions) (*SessionResult, error) {
 	cfg := conn.ConnectionConfig
+	if len(opts) > 0 {
+		if db := strings.TrimSpace(opts[0].Database); db != "" && cfg.Engine != EngineSQLite {
+			cfg.Database = db
+		}
+		if sch := strings.TrimSpace(opts[0].Schema); sch != "" {
+			cfg.Schema = sch
+		}
+	}
 	if readOnly {
 		cfg.ReadOnly = true
 	}
@@ -419,6 +666,17 @@ func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *C
 	if err != nil {
 		return nil, err
 	}
+
+	cKey := connGenKey(siteCtx.SiteID, conn.ID)
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, NewError(CodeSessionExpired, "database manager is closing")
+	}
+	startSiteGen := m.siteGen[siteCtx.SiteID]
+	startConnGen := m.connGen[cKey]
+	m.mu.Unlock()
+
 	started := time.Now()
 	decoded, rawResp, err := m.invokePlugin(ctx, siteCtx, ActionParams{
 		Action:    "open",
@@ -442,6 +700,32 @@ func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *C
 	}
 	res.Mode = mode
 
+	effectiveDB := cfg.Database
+	if effectiveDB == "" && decoded.Result != nil && decoded.Result.Session != nil {
+		effectiveDB = decoded.Result.Session.Database
+	}
+	effectiveSchema := cfg.Schema
+	if effectiveSchema == "" && decoded.Result != nil && decoded.Result.Session != nil {
+		effectiveSchema = decoded.Result.Session.Schema
+	}
+
+	cacheKey := m.probeCacheKey(siteCtx, conn, rawResp.EndpointID, rawResp.BootInstanceID)
+
+	m.mu.Lock()
+	if m.closed || m.siteGen[siteCtx.SiteID] != startSiteGen || m.connGen[cKey] != startConnGen {
+		m.mu.Unlock()
+		if mode == "stateful" && decoded.SID != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _, _ = m.invokePlugin(closeCtx, siteCtx, ActionParams{
+				Action:    "close",
+				SID:       decoded.SID,
+				TimeoutMS: 3000,
+			}, true, nil)
+			cancel()
+		}
+		return nil, NewError(CodeSessionExpired, "database connection or site changed while opening session")
+	}
+
 	if mode == "stateful" && decoded.SID != "" {
 		localID := newDBID("dbsess")
 		sess := &ActiveSession{
@@ -455,26 +739,26 @@ func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *C
 			BootInstanceID: rawResp.BootInstanceID,
 			Transaction:    "none",
 			ReadOnly:       cfg.ReadOnly,
-			Database:       conn.Database,
-			Schema:         conn.Schema,
+			Database:       effectiveDB,
+			Schema:         effectiveSchema,
 			Flavor:         res.Flavor,
 			Server:         res.Server,
 			Capabilities:   res.Capabilities,
 			Cursors:        make(map[string]time.Time),
 			CreatedAt:      time.Now(),
 			LastUsedAt:     time.Now(),
+			execSem:        make(chan struct{}, 1),
+			closedCh:       make(chan struct{}),
 		}
-		m.mu.Lock()
 		m.sessions[localID] = sess
-		m.mu.Unlock()
 		res.SessionID = localID
 		res.Session = &SessionState{
 			SessionID:   localID,
 			Mode:        "stateful",
 			Transaction: "none",
 			ReadOnly:    cfg.ReadOnly,
-			Database:    conn.Database,
-			Schema:      conn.Schema,
+			Database:    effectiveDB,
+			Schema:      effectiveSchema,
 		}
 	} else {
 		res.SessionID = ""
@@ -482,14 +766,12 @@ func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *C
 			Mode:        "stateless",
 			Transaction: "none",
 			ReadOnly:    cfg.ReadOnly,
-			Database:    conn.Database,
-			Schema:      conn.Schema,
+			Database:    effectiveDB,
+			Schema:      effectiveSchema,
 		}
 	}
 
 	// Cache probe metadata keyed by site+conn+hash+runtime+variant+pluginVer+endpoint+boot.
-	cacheKey := m.probeCacheKey(siteCtx, conn, rawResp.EndpointID, rawResp.BootInstanceID)
-	m.mu.Lock()
 	m.probeCache[cacheKey] = &CachedProbe{
 		Key:          cacheKey,
 		SiteID:       siteCtx.SiteID,
@@ -506,21 +788,38 @@ func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *C
 }
 
 func (m *Manager) CloseSession(ctx context.Context, siteCtx *SiteContext, sessionID string) error {
+	return m.CloseSessionForConnection(ctx, siteCtx, "", "", sessionID)
+}
+
+func (m *Manager) CloseSessionForConnection(ctx context.Context, siteCtx *SiteContext, siteID, connID, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
 	m.mu.Lock()
 	sess, ok := m.sessions[sessionID]
-	delete(m.sessions, sessionID)
+	if ok {
+		if (siteID != "" && sess.SiteID != siteID) || (connID != "" && sess.ConnectionID != connID) {
+			m.mu.Unlock()
+			return NewError(CodeSessionNotFound, "database session does not belong to this connection")
+		}
+		closeSessionClosedChLocked(sess)
+		delete(m.sessions, sessionID)
+	}
 	m.mu.Unlock()
 	if !ok || sess.Mode != "stateful" || sess.RemoteSID == "" {
 		return nil
 	}
-	_, _, _ = m.invokePlugin(ctx, siteCtx, ActionParams{
+	_, _, err := m.invokePlugin(ctx, siteCtx, ActionParams{
 		Action:    "close",
 		SID:       sess.RemoteSID,
 		TimeoutMS: 5000,
 	}, true, nil)
+	if err != nil {
+		if dbErr, ok := errors.AsType[*Error](err); ok && (dbErr.Code == CodeSessionNotFound || dbErr.Code == CodeSessionExpired) {
+			return nil
+		}
+		return err
+	}
 	return nil
 }
 
@@ -543,11 +842,15 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 		})
 	}
 
-	sess, err := m.acquireSessionExec(req.SessionID)
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer m.releaseSessionExec(req.SessionID)
+	defer m.releaseSessionExec(sess)
+
+	if err := validateSessionDatabaseContext(sess, conn.Engine, req.Database); err != nil {
+		return nil, err
+	}
 
 	cfg := conn.ConnectionConfig
 	if req.Database != "" && cfg.Engine != EngineSQLite {
@@ -585,7 +888,7 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 	elapsed := time.Since(started).Milliseconds()
 	if err != nil {
 		if !req.SkipHistory {
-			m.recordQueryHistory(ctx, siteCtx.SiteID, conn, req.SQL, "query", nil, err, elapsed)
+			m.recordQueryHistory(siteCtx.SiteID, conn, req.SQL, "query", nil, err, elapsed)
 		}
 		return nil, err
 	}
@@ -605,7 +908,7 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 		}
 	}
 	if !req.SkipHistory {
-		qr.HistoryID = m.recordQueryHistory(ctx, siteCtx.SiteID, conn, req.SQL, qr.Kind, qr, nil, qr.ElapsedMS)
+		qr.HistoryID = m.recordQueryHistory(siteCtx.SiteID, conn, req.SQL, qr.Kind, qr, nil, qr.ElapsedMS)
 	}
 	return qr, nil
 }
@@ -642,11 +945,15 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 		}
 	}
 
-	sess, err := m.acquireSessionExec(req.SessionID)
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer m.releaseSessionExec(req.SessionID)
+	defer m.releaseSessionExec(sess)
+
+	if err := validateSessionDatabaseContext(sess, conn.Engine, req.Database); err != nil {
+		return nil, err
+	}
 
 	cfg := conn.ConnectionConfig
 	if req.Database != "" && cfg.Engine != EngineSQLite {
@@ -688,7 +995,7 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 	decoded, _, err := m.invokePlugin(ctx, siteCtx, params, true, sess)
 	elapsed := time.Since(started).Milliseconds()
 	if err != nil {
-		m.recordQueryHistory(ctx, siteCtx.SiteID, conn, rawSQLForHist, "exec", nil, err, elapsed)
+		m.recordQueryHistory(siteCtx.SiteID, conn, rawSQLForHist, "exec", nil, err, elapsed)
 		return nil, err
 	}
 
@@ -699,7 +1006,7 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 	if sess != nil {
 		qr.SessionID = sess.SessionID
 	}
-	qr.HistoryID = m.recordQueryHistory(ctx, siteCtx.SiteID, conn, rawSQLForHist, qr.Kind, qr, nil, qr.ElapsedMS)
+	qr.HistoryID = m.recordQueryHistory(siteCtx.SiteID, conn, rawSQLForHist, qr.Kind, qr, nil, qr.ElapsedMS)
 	return qr, nil
 }
 
@@ -707,11 +1014,19 @@ func (m *Manager) FetchCursor(ctx context.Context, siteCtx *SiteContext, conn *C
 	if strings.TrimSpace(req.CursorID) == "" {
 		return nil, NewError(CodeInvalidArgument, "cursor_id is required")
 	}
-	sess, err := m.acquireSessionExec(req.SessionID)
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer m.releaseSessionExec(req.SessionID)
+	autoCloseSessionID := ""
+	defer func() {
+		m.releaseSessionExec(sess)
+		if autoCloseSessionID != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = m.CloseSession(closeCtx, siteCtx, autoCloseSessionID)
+			cancel()
+		}
+	}()
 
 	if sess == nil || sess.Mode != "stateful" {
 		return nil, NewError(CodeCapabilityUnsupported, "cursors require an active stateful session")
@@ -734,46 +1049,86 @@ func (m *Manager) FetchCursor(ctx context.Context, siteCtx *SiteContext, conn *C
 		m.mu.Lock()
 		if live := m.sessions[sess.SessionID]; live != nil {
 			delete(live.Cursors, req.CursorID)
+			if live.Ephemeral && len(live.Cursors) == 0 {
+				autoCloseSessionID = live.SessionID
+			}
 		}
 		m.mu.Unlock()
+		if autoCloseSessionID != "" {
+			qr.SessionID = ""
+		}
 	}
 	return qr, nil
 }
 
-func (m *Manager) CloseCursor(ctx context.Context, siteCtx *SiteContext, _ *Connection, sessionID, cursorID string) error {
+func (m *Manager) CloseCursor(ctx context.Context, siteCtx *SiteContext, conn *Connection, sessionID, cursorID string) error {
 	if strings.TrimSpace(cursorID) == "" || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	sess := m.getSession(sessionID)
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, sessionID)
+	if err != nil {
+		if dbErr, ok := errors.AsType[*Error](err); ok && (dbErr.Code == CodeSessionNotFound || dbErr.Code == CodeSessionExpired) {
+			return nil
+		}
+		return err
+	}
+	autoCloseSessionID := ""
+	defer func() {
+		m.releaseSessionExec(sess)
+		if autoCloseSessionID != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = m.CloseSession(closeCtx, siteCtx, autoCloseSessionID)
+			cancel()
+		}
+	}()
 	if sess == nil || sess.Mode != "stateful" {
 		return nil
 	}
-	m.mu.Lock()
-	if live := m.sessions[sessionID]; live != nil {
-		delete(live.Cursors, cursorID)
-	}
-	m.mu.Unlock()
 
-	_, _, _ = m.invokePlugin(ctx, siteCtx, ActionParams{
+	_, _, closeErr := m.invokePlugin(ctx, siteCtx, ActionParams{
 		Action:    "close_cursor",
 		SID:       sess.RemoteSID,
 		CursorID:  cursorID,
 		TimeoutMS: 5000,
-	}, true, nil)
+	}, true, sess)
+	if closeErr != nil {
+		dbErr, ok := errors.AsType[*Error](closeErr)
+		if !ok || (dbErr.Code != CodeCursorNotFound && dbErr.Code != CodeCursorExpired && dbErr.Code != CodeSessionNotFound && dbErr.Code != CodeSessionExpired) {
+			return closeErr
+		}
+	}
+
+	m.mu.Lock()
+	if live := m.sessions[sessionID]; live != nil {
+		delete(live.Cursors, cursorID)
+		if live.Ephemeral && len(live.Cursors) == 0 {
+			autoCloseSessionID = live.SessionID
+		}
+	}
+	m.mu.Unlock()
 	return nil
 }
 
-func (m *Manager) CancelQuery(ctx context.Context, siteCtx *SiteContext, sessionID string) (bool, error) {
+func (m *Manager) CancelQuery(ctx context.Context, siteCtx *SiteContext, conn *Connection, sessionID string) (bool, error) {
 	if siteCtx.NativeWebSocket {
 		return false, NewError(CodeCapabilityUnsupported, "concurrent cancel is unsupported over native WebSocket endpoint")
 	}
 	if strings.TrimSpace(sessionID) == "" {
 		return false, NewError(CodeCapabilityUnsupported, "cancel requires an active stateful session")
 	}
-	sess := m.getSession(sessionID)
-	if sess == nil {
+	m.mu.Lock()
+	live, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
 		return false, NewError(CodeSessionNotFound, "database session not found: "+sessionID)
 	}
+	if err := validateSessionOwnershipLocked(live, siteCtx.SiteID, conn); err != nil {
+		m.mu.Unlock()
+		return false, err
+	}
+	sess := *live
+	m.mu.Unlock()
+
 	if sess.Mode != "stateful" {
 		return false, NewError(CodeCapabilityUnsupported, "stateless runtime does not support concurrent query cancel")
 	}
@@ -781,26 +1136,34 @@ func (m *Manager) CancelQuery(ctx context.Context, siteCtx *SiteContext, session
 		Action:    "cancel",
 		SID:       sess.RemoteSID,
 		TimeoutMS: 5000,
-	}, true, sess)
+	}, true, &sess)
 	if err != nil {
 		return false, err
 	}
+	m.mu.Lock()
+	if current := m.sessions[sessionID]; current != nil {
+		clear(current.Cursors)
+	}
+	m.mu.Unlock()
 	return true, nil
 }
 
-func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, req TransactionRequest) (*SessionState, error) {
+func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, conn *Connection, req TransactionRequest) (*SessionState, error) {
 	op := strings.ToLower(strings.TrimSpace(req.Op))
 	if op != "begin" && op != "commit" && op != "rollback" {
 		return nil, NewError(CodeInvalidArgument, "transaction op must be begin, commit, or rollback")
 	}
-	sess, err := m.acquireSessionExec(req.SessionID)
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer m.releaseSessionExec(req.SessionID)
+	defer m.releaseSessionExec(sess)
 
 	if sess == nil || sess.Mode != "stateful" {
 		return nil, NewError(CodeCapabilityUnsupported, "interactive transactions require an active stateful session")
+	}
+	if op == "begin" && sess.Transaction == "active" {
+		return nil, NewError(CodeTransactionStateError, "a transaction is already active on this session")
 	}
 	decoded, _, err := m.invokePlugin(ctx, siteCtx, ActionParams{
 		Action:    "tx",
@@ -821,12 +1184,16 @@ func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, req Tra
 		nextTx = decoded.Result.Session.Transaction
 	}
 
+	effectiveRO := sess.ReadOnly
 	m.mu.Lock()
 	if live := m.sessions[sess.SessionID]; live != nil {
 		live.Transaction = nextTx
-		if req.ReadOnly && op == "begin" {
-			live.ReadOnly = true
+		if op == "begin" && nextTx == "active" {
+			live.TxReadOnly = req.ReadOnly
+		} else if nextTx == "none" || op == "commit" || op == "rollback" {
+			live.TxReadOnly = false
 		}
+		effectiveRO = live.ReadOnly || live.TxReadOnly
 	}
 	m.mu.Unlock()
 
@@ -834,7 +1201,7 @@ func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, req Tra
 		SessionID:   sess.SessionID,
 		Mode:        sess.Mode,
 		Transaction: nextTx,
-		ReadOnly:    sess.ReadOnly || (req.ReadOnly && op == "begin"),
+		ReadOnly:    effectiveRO,
 		Database:    sess.Database,
 		Schema:      sess.Schema,
 	}, nil
@@ -851,14 +1218,24 @@ type PlannedMutation struct {
 }
 
 func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperation) ([]PlannedMutation, error) {
-	if strings.TrimSpace(table) == "" {
+	topSchema := strings.TrimSpace(schema)
+	topTable := strings.TrimSpace(table)
+	if topTable == "" {
 		return nil, NewError(CodeInvalidArgument, "table is required for mutate")
 	}
 	if len(ops) == 0 {
 		return nil, NewError(CodeInvalidArgument, "at least one mutation operation is required")
 	}
+	for idx, op := range ops {
+		if opTable := strings.TrimSpace(op.Table); opTable != "" && opTable != topTable {
+			return nil, NewError(CodeInvalidArgument, fmt.Sprintf("operations[%d]: target table %q does not match batch table %q", idx, opTable, topTable))
+		}
+		if opSchema := strings.TrimSpace(op.Schema); opSchema != "" && opSchema != topSchema {
+			return nil, NewError(CodeInvalidArgument, fmt.Sprintf("operations[%d]: target schema %q does not match batch schema %q", idx, opSchema, topSchema))
+		}
+	}
 	family := FamilyForEngine(engine)
-	qualified := QualifyTable(family, schema, table)
+	qualified := QualifyTable(family, topSchema, topTable)
 	plan := make([]PlannedMutation, 0, len(ops))
 
 	for idx, op := range ops {
@@ -962,6 +1339,31 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 	return plan, nil
 }
 
+func savepointSQL(family, name string) (createSQL, rollbackSQL, releaseSQL string) {
+	switch family {
+	case FamilySQLServer:
+		return "SAVE TRANSACTION " + name, "ROLLBACK TRANSACTION " + name, ""
+	case FamilyOracle:
+		return "SAVEPOINT " + name, "ROLLBACK TO SAVEPOINT " + name, ""
+	default:
+		return "SAVEPOINT " + name, "ROLLBACK TO SAVEPOINT " + name, "RELEASE SAVEPOINT " + name
+	}
+}
+
+func (m *Manager) evictAndBestEffortClose(ctx context.Context, siteCtx *SiteContext, sess *ActiveSession) {
+	if sess == nil {
+		return
+	}
+	m.evictSession(sess.SessionID)
+	if sess.Mode == "stateful" && sess.RemoteSID != "" {
+		_, _, _ = m.invokePlugin(ctx, siteCtx, ActionParams{
+			Action:    "close",
+			SID:       sess.RemoteSID,
+			TimeoutMS: 3000,
+		}, true, nil)
+	}
+}
+
 func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Connection, req MutateRequest) (*MutateResult, error) {
 	if strings.TrimSpace(req.Table) == "" && len(req.Operations) > 0 {
 		req.Table = strings.TrimSpace(req.Operations[0].Table)
@@ -994,16 +1396,35 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		cfg.Schema = req.Schema
 	}
 
-	sess, err := m.acquireSessionExec(req.SessionID)
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer m.releaseSessionExec(req.SessionID)
+	defer m.releaseSessionExec(sess)
 
-	// Stateful session: run parameterized statements inside a transaction.
+	if err := validateSessionDatabaseContext(sess, conn.Engine, req.Database); err != nil {
+		return nil, err
+	}
+
+	// Stateful session: run parameterized statements inside a transaction (or savepoint when already in an active tx).
 	if sess != nil && sess.Mode == "stateful" {
+		family := FamilyForEngine(conn.Engine)
 		startedTx := false
-		if sess.Transaction != "active" {
+		usedSavepoint := false
+		const spName = "noone_mutate_batch"
+		spCreateSQL, spRollbackSQL, spReleaseSQL := savepointSQL(family, spName)
+
+		if sess.Transaction == "active" {
+			if _, _, spErr := m.invokePlugin(ctx, siteCtx, ActionParams{
+				Action:    "exec",
+				SID:       sess.RemoteSID,
+				SQL:       spCreateSQL,
+				TimeoutMS: 5000,
+			}, true, sess); spErr != nil {
+				return nil, spErr
+			}
+			usedSavepoint = true
+		} else {
 			if _, _, txErr := m.invokePlugin(ctx, siteCtx, ActionParams{
 				Action:    "tx",
 				SID:       sess.RemoteSID,
@@ -1028,24 +1449,63 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 				TimeoutMS: req.TimeoutMS,
 			}, true, sess)
 			if execErr != nil {
+				rolledBack := false
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				if startedTx {
-					_, _, _ = m.invokePlugin(ctx, siteCtx, ActionParams{
+					if _, _, rbErr := m.invokePlugin(cleanCtx, siteCtx, ActionParams{
 						Action:    "tx",
 						SID:       sess.RemoteSID,
 						Op:        "rollback",
 						TimeoutMS: 5000,
-					}, true, sess)
+					}, true, sess); rbErr == nil {
+						rolledBack = true
+					} else {
+						m.evictAndBestEffortClose(cleanCtx, siteCtx, sess)
+					}
+				} else if usedSavepoint {
+					if _, _, rbErr := m.invokePlugin(cleanCtx, siteCtx, ActionParams{
+						Action:    "exec",
+						SID:       sess.RemoteSID,
+						SQL:       spRollbackSQL,
+						TimeoutMS: 5000,
+					}, true, sess); rbErr == nil {
+						rolledBack = true
+						if spReleaseSQL != "" {
+							_, _, _ = m.invokePlugin(cleanCtx, siteCtx, ActionParams{
+								Action:    "exec",
+								SID:       sess.RemoteSID,
+								SQL:       spReleaseSQL,
+								TimeoutMS: 5000,
+							}, true, sess)
+						}
+					} else {
+						m.evictAndBestEffortClose(cleanCtx, siteCtx, sess)
+					}
 				}
+				cleanCancel()
+
 				failedIdx := i
 				dbErr, ok := errors.AsType[*Error](execErr)
 				if !ok {
 					dbErr = NewError(CodeExecFailed, execErr.Error())
 				}
 				dbErr.FailedIndex = &failedIdx
+				reportedAff := totalAff
+				reportedApplied := i
+				if rolledBack {
+					reportedAff = 0
+					reportedApplied = 0
+				} else {
+					if dbErr.Details == nil {
+						dbErr.Details = map[string]any{}
+					}
+					dbErr.Details["rollback_failed"] = true
+				}
+				m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, time.Since(started).Milliseconds())
 				return &MutateResult{
 					OK:           false,
-					AffectedRows: totalAff,
-					Applied:      i,
+					AffectedRows: reportedAff,
+					Applied:      reportedApplied,
 					FailedIndex:  &failedIdx,
 					ErrorCode:    dbErr.Code,
 					ErrorMessage: dbErr.Message,
@@ -1074,12 +1534,30 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 				Op:        "commit",
 				TimeoutMS: 10000,
 			}, true, sess); commitErr != nil {
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, _, _ = m.invokePlugin(cleanCtx, siteCtx, ActionParams{
+					Action:    "tx",
+					SID:       sess.RemoteSID,
+					Op:        "rollback",
+					TimeoutMS: 5000,
+				}, true, sess)
+				m.evictAndBestEffortClose(cleanCtx, siteCtx, sess)
+				cleanCancel()
 				return nil, commitErr
+			}
+		} else if usedSavepoint && spReleaseSQL != "" {
+			if _, _, relErr := m.invokePlugin(ctx, siteCtx, ActionParams{
+				Action:    "exec",
+				SID:       sess.RemoteSID,
+				SQL:       spReleaseSQL,
+				TimeoutMS: 5000,
+			}, true, sess); relErr != nil {
+				return nil, relErr
 			}
 		}
 
 		elapsed := time.Since(started).Milliseconds()
-		m.recordQueryHistory(ctx, siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", &QueryResult{
+		m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", &QueryResult{
 			Kind:         "update",
 			AffectedRows: totalAff,
 			ElapsedMS:    elapsed,
@@ -1096,7 +1574,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 	}
 
 	// Stateless path: single operation uses parameterized exec with min_aff/max_aff;
-	// multi-operation uses atomic batch exec with dialect-escaped statements.
+	// multi-operation uses atomic batch exec with dialect-escaped statements and per-statement bounds.
 	spec, err := BuildConnectionSpec(siteCtx.Runtime, cfg)
 	if err != nil {
 		return nil, err
@@ -1113,26 +1591,29 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 			TimeoutMS: req.TimeoutMS,
 		}, true, nil)
 	} else {
+		bounds := make([]AffBounds, len(plan))
+		for i, pm := range plan {
+			bounds[i] = AffBounds{MinAff: pm.MinAff, MaxAff: pm.MaxAff}
+		}
 		decoded, _, err = m.invokePlugin(ctx, siteCtx, ActionParams{
-			Action:     "exec",
-			ConnSpec:   spec,
-			Statements: previewSQLs,
-			Atomic:     true,
-			TimeoutMS:  req.TimeoutMS,
+			Action:          "exec",
+			ConnSpec:        spec,
+			Statements:      previewSQLs,
+			StatementBounds: bounds,
+			Atomic:          true,
+			TimeoutMS:       req.TimeoutMS,
 		}, true, nil)
 	}
 	elapsed := time.Since(started).Milliseconds()
 	if err != nil {
-		failedIdx := 0
 		dbErr, ok := errors.AsType[*Error](err)
 		if !ok {
 			dbErr = NewError(CodeExecFailed, err.Error())
 		}
-		dbErr.FailedIndex = &failedIdx
-		m.recordQueryHistory(ctx, siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
+		m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
 		return &MutateResult{
 			OK:           false,
-			FailedIndex:  &failedIdx,
+			FailedIndex:  dbErr.FailedIndex,
 			ErrorCode:    dbErr.Code,
 			ErrorMessage: dbErr.Message,
 			SQLState:     dbErr.SQLState,
@@ -1148,7 +1629,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 			totalAff += r.AffectedRows
 		}
 	}
-	m.recordQueryHistory(ctx, siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", &QueryResult{
+	m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", &QueryResult{
 		Kind:         "update",
 		AffectedRows: totalAff,
 		ElapsedMS:    elapsed,
@@ -1262,13 +1743,25 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 
 	family := FamilyForEngine(conn.Engine)
 	flavor := conn.Engine
-	if sess := m.getSession(req.SessionID); sess != nil && sess.Flavor != "" {
-		flavor = sess.Flavor
+	var epID [envelope.EndpointIDSize]byte
+	var bootID string
+	if sess := m.getSession(req.SessionID); sess != nil {
+		if sess.Flavor != "" {
+			flavor = sess.Flavor
+		}
+		epID = sess.EndpointID
+		bootID = sess.BootInstanceID
 	}
 
-	cacheSubKey := fmt.Sprintf("%s|%s|%s|%s|%s|%d", action, req.Database, req.Schema, req.Table, req.NamePattern, req.Limit)
+	effectiveLimit := req.Limit
+	if effectiveLimit <= 0 || effectiveLimit > MaxRowsLimit {
+		effectiveLimit = defaultCatalogLimit
+	}
+
+	probeKey := m.probeCacheKey(siteCtx, conn, epID, bootID)
+	cacheSubKey := fmt.Sprintf("%s|%s|%s|%s|%s|%d", action, req.Database, req.Schema, req.Table, req.NamePattern, effectiveLimit)
 	if !req.Refresh {
-		if cached := m.lookupCatalogCache(siteCtx.SiteID, conn.ID, cacheSubKey); cached != nil {
+		if cached := m.lookupCatalogCache(probeKey, cacheSubKey); cached != nil {
 			cp := *cached
 			cp.Cached = true
 			cp.Source = "cache"
@@ -1276,47 +1769,57 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		}
 	}
 
-	queries, err := CatalogQueries(family, flavor, action, req.Database, req.Schema, req.Table, req.NamePattern, req.Limit)
+	queries, err := CatalogQueries(family, flavor, action, req.Database, req.Schema, req.Table, req.NamePattern, effectiveLimit)
 	if err != nil {
 		return nil, err
 	}
 
+	closeCatalogCursor := func(res *QueryResult) {
+		if res != nil && res.CursorID != "" && req.SessionID != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = m.CloseCursor(closeCtx, siteCtx, conn, req.SessionID, res.CursorID)
+			cancel()
+		}
+	}
+
 	var (
-		qr        *QueryResult
-		lastErr   error
-		attempted []string
+		qr      *QueryResult
+		lastErr error
 	)
 	for _, sqlText := range queries {
-		attempted = append(attempted, sqlText)
 		qr, lastErr = m.Query(ctx, siteCtx, conn, QueryRequest{
 			SessionID:   req.SessionID,
 			Database:    req.Database,
 			Schema:      req.Schema,
 			SQL:         sqlText,
-			MaxRows:     max(req.Limit, DefaultMaxRows),
+			MaxRows:     effectiveLimit,
 			TimeoutMS:   conn.QueryTimeoutMS,
 			ReadOnly:    true,
 			SkipHistory: true,
 		})
 		if lastErr == nil && qr != nil {
+			closeCatalogCursor(qr)
 			break
+		}
+		if lastErr != nil && !isCatalogFallbackEligibleError(lastErr) {
+			return nil, lastErr
 		}
 	}
 
-	// Fallback to native driver metadata on Java & .NET if all SQL catalog queries failed.
+	// Fallback to native driver metadata on Java & .NET only for eligible catalog SQL errors.
+	// For action=="ddl", degrade smoothly to AssembleTableDDL instead of failing when viewdef errors on a table.
 	source := "sql"
 	if lastErr != nil && len(queries) > 0 {
-		fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action)
 		switch {
-		case fbErr == nil && fbRes != nil:
+		case action == "ddl" && isCatalogFallbackEligibleError(lastErr):
+			qr = nil
+		case isCatalogFallbackEligibleError(lastErr) && (siteCtx.Runtime == "java" || siteCtx.Runtime == "dotnet"):
+			fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action)
+			if fbErr != nil || fbRes == nil {
+				return nil, lastErr
+			}
 			qr = fbRes
 			source = "meta_fallback"
-		case siteCtx.Runtime != "java" && siteCtx.Runtime != "dotnet":
-			return nil, &Error{
-				Code:    CodeCapabilityUnsupported,
-				Message: fmt.Sprintf("catalog %q failed on %s: %v", action, siteCtx.Runtime, lastErr),
-				Details: map[string]any{"attempted_queries": attempted},
-			}
 		default:
 			return nil, lastErr
 		}
@@ -1353,18 +1856,19 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		catRes.Items = items
 		catRes.Objects = items
 		if family != FamilySQLite {
-			if routineQueries := catalogRoutinesSQL(family, req.Schema, max(req.Limit, DefaultMaxRows)); len(routineQueries) > 0 {
+			if routineQueries := catalogRoutinesSQL(family, req.Schema, effectiveLimit); len(routineQueries) > 0 {
 				for _, rSQL := range routineQueries {
 					if rQR, rErr := m.Query(ctx, siteCtx, conn, QueryRequest{
 						SessionID:   req.SessionID,
 						Database:    req.Database,
 						Schema:      req.Schema,
 						SQL:         rSQL,
-						MaxRows:     max(req.Limit, DefaultMaxRows),
+						MaxRows:     effectiveLimit,
 						TimeoutMS:   conn.QueryTimeoutMS,
 						ReadOnly:    true,
 						SkipHistory: true,
 					}); rErr == nil && rQR != nil {
+						closeCatalogCursor(rQR)
 						catRes.Routines = parseCatalogRoutines(rQR)
 						break
 					}
@@ -1384,7 +1888,42 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 	case "columns":
 		catRes.Columns = parseCatalogColumns(qr, family, req.Schema, req.Table)
 	case "indexes":
-		catRes.Indexes = parseCatalogIndexes(qr, family)
+		idxs := parseCatalogIndexes(qr, family)
+		if family == FamilySQLite && len(idxs) > 0 {
+			prefix := ""
+			if isSQLiteAttachedDB(req.Database) {
+				prefix = QuoteIdent(family, req.Database) + "."
+			}
+			for i := range idxs {
+				if len(idxs[i].Columns) > 0 || idxs[i].Name == "" {
+					continue
+				}
+				infoSQL := fmt.Sprintf(`PRAGMA %sindex_info(%s)`, prefix, QuoteStringLiteral(family, idxs[i].Name))
+				if infoQR, infoErr := m.Query(ctx, siteCtx, conn, QueryRequest{
+					SessionID:   req.SessionID,
+					Database:    req.Database,
+					Schema:      req.Schema,
+					SQL:         infoSQL,
+					MaxRows:     effectiveLimit,
+					TimeoutMS:   conn.QueryTimeoutMS,
+					ReadOnly:    true,
+					SkipHistory: true,
+				}); infoErr == nil && infoQR != nil {
+					closeCatalogCursor(infoQR)
+					infoIdx := colIndexMap(infoQR.Columns)
+					for _, row := range infoQR.Rows {
+						colName := rowCellByKey(row, infoIdx, "name")
+						if colName == "" && len(row) > 2 {
+							colName = cellStr(row[2])
+						}
+						if colName != "" {
+							idxs[i].Columns = append(idxs[i].Columns, colName)
+						}
+					}
+				}
+			}
+		}
+		catRes.Indexes = idxs
 	case "constraints":
 		catRes.Constraints = parseCatalogConstraints(qr, family)
 	case "foreign_keys":
@@ -1406,34 +1945,64 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 			}
 		}
 		if strings.TrimSpace(ddlText) == "" {
-			colsRes, _ := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
-				SessionID: req.SessionID, Action: "columns", Database: req.Database, Schema: req.Schema, Table: req.Table,
+			colsRes, colsErr := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+				SessionID: req.SessionID, Action: "columns", Database: req.Database, Schema: req.Schema, Table: req.Table, Refresh: req.Refresh,
 			})
-			idxRes, _ := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
-				SessionID: req.SessionID, Action: "indexes", Database: req.Database, Schema: req.Schema, Table: req.Table,
+			if colsErr != nil {
+				return nil, colsErr
+			}
+			if colsRes == nil || len(colsRes.Columns) == 0 {
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, NewError(CodeObjectNotFound, fmt.Sprintf("table %q not found or has no columns", req.Table))
+			}
+			idxRes, idxErr := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+				SessionID: req.SessionID, Action: "indexes", Database: req.Database, Schema: req.Schema, Table: req.Table, Refresh: req.Refresh,
 			})
-			conRes, _ := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
-				SessionID: req.SessionID, Action: "constraints", Database: req.Database, Schema: req.Schema, Table: req.Table,
+			if idxErr != nil && !isCatalogFallbackEligibleError(idxErr) {
+				return nil, idxErr
+			}
+			conRes, conErr := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+				SessionID: req.SessionID, Action: "constraints", Database: req.Database, Schema: req.Schema, Table: req.Table, Refresh: req.Refresh,
 			})
-			var cols []ColumnMeta
+			if conErr != nil && !isCatalogFallbackEligibleError(conErr) {
+				return nil, conErr
+			}
 			var idxs []IndexMeta
 			var cons []ConstraintMeta
-			if colsRes != nil {
-				cols = colsRes.Columns
-			}
 			if idxRes != nil {
 				idxs = idxRes.Indexes
 			}
 			if conRes != nil {
 				cons = conRes.Constraints
 			}
-			ddlText = AssembleTableDDL(family, req.Schema, req.Table, cols, idxs, cons)
+			ddlText = AssembleTableDDL(family, req.Schema, req.Table, colsRes.Columns, idxs, cons)
 		}
 		catRes.DDL = ddlText
 	}
 
-	m.storeCatalogCache(siteCtx.SiteID, conn.ID, cacheSubKey, catRes)
+	m.storeCatalogCache(probeKey, siteCtx.SiteID, conn.ID, cacheSubKey, catRes)
 	return catRes, nil
+}
+
+func isCatalogFallbackEligibleError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	dbErr, ok := errors.AsType[*Error](err)
+	if !ok {
+		return false
+	}
+	switch dbErr.Code {
+	case CodeSQLSyntaxError, CodeObjectNotFound, CodePermissionDenied, CodeCapabilityUnsupported, CodeExecFailed:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, conn *Connection, req CatalogRequest, action string) (*QueryResult, error) {
@@ -1449,6 +2018,12 @@ func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, con
 	default:
 		return nil, NewError(CodeCapabilityUnsupported, "meta_fallback unsupported for "+action)
 	}
+	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer m.releaseSessionExec(sess)
+
 	catFilter := map[string]any{
 		"catalog": req.Database,
 		"schema":  req.Schema,
@@ -1466,11 +2041,17 @@ func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, con
 		Cat:       catFilter,
 		TimeoutMS: conn.QueryTimeoutMS,
 	}
-	sess := m.getSession(req.SessionID)
 	if sess != nil && sess.Mode == "stateful" {
 		params.SID = sess.RemoteSID
 	} else {
-		spec, err := BuildConnectionSpec(siteCtx.Runtime, conn.ConnectionConfig)
+		cfg := conn.ConnectionConfig
+		if req.Database != "" && cfg.Engine != EngineSQLite {
+			cfg.Database = req.Database
+		}
+		if req.Schema != "" {
+			cfg.Schema = req.Schema
+		}
+		spec, err := BuildConnectionSpec(siteCtx.Runtime, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -1488,42 +2069,32 @@ func (m *Manager) probeCacheKey(siteCtx *SiteContext, conn *Connection, epID [en
 		siteCtx.SiteID, conn.ID, conn.ConfigHash(), siteCtx.Runtime, siteCtx.VariantID, siteCtx.PluginVer, epID, bootID)
 }
 
-func (m *Manager) lookupCatalogCache(siteID, connID, subKey string) *CatalogResult {
+func (m *Manager) lookupCatalogCache(probeKey, subKey string) *CatalogResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, p := range m.probeCache {
-		if p.SiteID == siteID && p.ConnectionID == connID {
-			if res, ok := p.Catalogs[subKey]; ok {
-				return res
-			}
+	if p, ok := m.probeCache[probeKey]; ok {
+		if res, exists := p.Catalogs[subKey]; exists {
+			return res
 		}
 	}
 	return nil
 }
 
-func (m *Manager) storeCatalogCache(siteID, connID, subKey string, res *CatalogResult) {
+func (m *Manager) storeCatalogCache(probeKey, siteID, connID, subKey string, res *CatalogResult) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, p := range m.probeCache {
-		if p.SiteID == siteID && p.ConnectionID == connID {
-			if p.Catalogs == nil {
-				p.Catalogs = make(map[string]*CatalogResult)
-			}
-			cp := *res
-			p.Catalogs[subKey] = &cp
-			return
-		}
-	}
-	fallbackKey := siteID + "|" + connID
-	p, ok := m.probeCache[fallbackKey]
+	p, ok := m.probeCache[probeKey]
 	if !ok {
 		p = &CachedProbe{
-			Key:          fallbackKey,
+			Key:          probeKey,
 			SiteID:       siteID,
 			ConnectionID: connID,
 			Catalogs:     make(map[string]*CatalogResult),
 		}
-		m.probeCache[fallbackKey] = p
+		m.probeCache[probeKey] = p
+	}
+	if p.Catalogs == nil {
+		p.Catalogs = make(map[string]*CatalogResult)
 	}
 	cp := *res
 	p.Catalogs[subKey] = &cp
@@ -1593,7 +2164,8 @@ func valueToBindParam(family string, v any) (BindParam, string) {
 		if float64(int64(x)) == x {
 			return BindParam{Kind: "int", Value: int64(x)}, strconv.FormatInt(int64(x), 10)
 		}
-		return BindParam{Kind: "float", Value: x}, strconv.FormatFloat(x, 'f', -1, 64)
+		s := strconv.FormatFloat(x, 'f', -1, 64)
+		return BindParam{Kind: "float", Value: s}, s
 	case json.Number:
 		s := x.String()
 		if _, err := strconv.ParseInt(s, 10, 64); err == nil {
