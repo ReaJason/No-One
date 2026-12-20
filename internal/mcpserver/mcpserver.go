@@ -458,6 +458,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	allowFiles := false
 	allowTransport := false
 	allowPrivilege := false
+	allowJava := false
 
 	if siteID != "" {
 		site, err := s.app.GetSite(ctx, siteID)
@@ -465,6 +466,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			allowFiles = site.Runtime != "asp"
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
 			allowPrivilege = site.Runtime == "dotnet"
+			allowJava = site.Runtime == "java"
 		}
 	} else {
 		sites, err := s.app.ListSites(ctx, false)
@@ -481,6 +483,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			if st.Runtime == "dotnet" {
 				allowPrivilege = true
 			}
+			if st.Runtime == "java" {
+				allowJava = true
+			}
 		}
 	}
 
@@ -493,6 +498,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			continue
 		}
 		if spec.Category == "privilege" && !allowPrivilege {
+			continue
+		}
+		if spec.Category == "target_toolkit" && !allowJava {
 			continue
 		}
 		filtered = append(filtered, spec)
@@ -669,7 +677,7 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "exec_command")
 	}
 	if st.Runtime == "java" {
-		tools = append(tools, "list_java_components", "remove_java_component")
+		tools = append(tools, "list_java_components", "remove_java_component", "run_target_toolkit")
 	}
 	if st.Runtime == "dotnet" {
 		tools = append(tools, "get_site_privilege_status", "elevate_site", "unelevate_site")
