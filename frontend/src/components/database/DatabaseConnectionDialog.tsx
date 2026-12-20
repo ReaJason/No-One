@@ -8,6 +8,7 @@ import {
   FlashIcon,
   Link01Icon,
   Plug01Icon,
+  Radar01Icon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons';
 
@@ -56,6 +57,7 @@ interface Props {
   onSaved: (conn: DatabaseConnection) => void;
   onDeleted?: (connId: string) => void;
   onJumpDriverDiagnostics?: () => void;
+  onOpenSiteInspector?: () => void;
 }
 
 export const DatabaseConnectionDialog: React.FC<Props> = ({
@@ -69,6 +71,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   onSaved,
   onDeleted,
   onJumpDriverDiagnostics,
+  onOpenSiteInspector,
 }) => {
   const { t, locale } = useI18n();
 
@@ -135,12 +138,23 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setTestResult(null);
     setTestError(null);
     setFormError('');
-    setAdvancedOpen(false);
     setParsedProperties(undefined);
-
     const src = editing ?? initialDraft ?? null;
     const eng: DatabaseEngine = src?.engine ?? 'mysql';
     const meta = getEngineMeta(eng);
+    const hasAdvancedValues = Boolean(
+      src?.url_override ||
+      src?.connection_string_override ||
+      src?.java?.driver_class ||
+      (src?.java?.driver_libs && src.java.driver_libs.length > 0) ||
+      src?.php?.odbc_dsn ||
+      src?.dotnet?.provider ||
+      (src?.dotnet?.provider_paths && src.dotnet.provider_paths.length > 0) ||
+      src?.nodejs?.cli_path ||
+      src?.asp?.provider ||
+      src?.asp?.connection_string_override
+    );
+    setAdvancedOpen(hasAdvancedValues);
 
     overrideFieldRef.current =
       src?.connection_string_override && !src?.url_override
@@ -192,6 +206,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const isSqlite = engine === 'sqlite';
 
   const handleEngineChange = (nextEngine: DatabaseEngine) => {
+    const engineChanged = nextEngine !== engine;
     setEngine(nextEngine);
     const meta = getEngineMeta(nextEngine);
     if (!editing) {
@@ -199,6 +214,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       setSslMode(meta.sslModes[0] ?? '');
       if (meta.defaultDatabase && !database) {
         setDatabase(meta.defaultDatabase);
+      }
+      if (engineChanged) {
+        setUrlOverride('');
+        setJavaDriverClass('');
+        setJavaDriverLibs('');
       }
     }
   };
@@ -210,6 +230,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       return;
     }
     setFormError('');
+    setParsedProperties(undefined);
     if (parsed.engine) {
       setEngine(parsed.engine);
     }
@@ -221,14 +242,29 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (parsed.username !== undefined) setUsername(parsed.username);
     if (parsed.password !== undefined) setPassword(parsed.password);
     if (parsed.ssl_mode !== undefined) setSslMode(parsed.ssl_mode);
+    if (parsed.url_override !== undefined) {
+      overrideFieldRef.current = 'url_override';
+      setUrlOverride(parsed.url_override);
+    } else if (parsed.connection_string_override !== undefined) {
+      overrideFieldRef.current = 'connection_string_override';
+      setUrlOverride(parsed.connection_string_override);
+    } else {
+      overrideFieldRef.current = 'url_override';
+      setUrlOverride('');
+    }
+    setJavaDriverClass(parsed.java?.driver_class ?? '');
+    setJavaDriverLibs((parsed.java?.driver_libs ?? []).join('\n'));
     if (parsed.java?.oracle_address_mode) {
       setOracleAddressMode(parsed.java.oracle_address_mode);
+    }
+    if (parsed.url_override || parsed.java?.driver_class || parsed.java?.driver_libs?.length) {
+      setAdvancedOpen(true);
     }
     if (parsed.properties) {
       setParsedProperties(parsed.properties);
     }
     if (!name.trim()) {
-      const labelHost = parsed.path || parsed.host || parsed.engine || 'db';
+      const labelHost = parsed.database || parsed.path || parsed.host || parsed.engine || 'db';
       setName(`${parsed.engine || engine}-${labelHost}`);
     }
     pushToast(t('db.conn_parse_ok'), 'success');
@@ -272,7 +308,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
         : undefined;
 
     const nextJava =
-      site.runtime === 'java' || engine === 'oracle' || base?.java
+      site.runtime === 'java' ||
+      engine === 'oracle' ||
+      Boolean(base?.java) ||
+      Boolean(javaDriverClass.trim()) ||
+      libs.length > 0
         ? {
             ...base?.java,
             driver_class: javaDriverClass.trim() || undefined,
@@ -457,9 +497,27 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
         data-testid="db-connection-dialog"
       >
         <DialogHeader>
-          <DialogTitle>
-            {editing ? t('db.conn_dialog_edit_title') : t('db.conn_dialog_new_title')}
-          </DialogTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+            <DialogTitle>
+              {editing ? t('db.conn_dialog_edit_title') : t('db.conn_dialog_new_title')}
+            </DialogTitle>
+            {onOpenSiteInspector && !editing && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={offlineCachedMode || busy}
+                data-testid="db-conn-auto-discover-btn"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenSiteInspector();
+                }}
+              >
+                <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('db.conn_auto_discover')}
+              </Button>
+            )}
+          </div>
         </DialogHeader>
 
         <form

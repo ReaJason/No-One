@@ -5,6 +5,7 @@ import {
   Cancel01Icon,
   CodeIcon,
   FlashIcon,
+  Radar01Icon,
   RefreshIcon,
   Table01Icon,
 } from '@hugeicons/core-free-icons';
@@ -25,6 +26,7 @@ import {
 import { DatabaseQueryTab } from '@/components/database/DatabaseQueryTab';
 import { DatabaseQuickJumpDialog } from '@/components/database/DatabaseQuickJumpDialog';
 import { DatabaseSidebar } from '@/components/database/DatabaseSidebar';
+import { DatabaseSiteInspectorDialog } from '@/components/database/DatabaseSiteInspectorDialog';
 import { DatabaseTableTab } from '@/components/database/DatabaseTableTab';
 import {
   discoverTargetDbEndpoints,
@@ -195,6 +197,7 @@ export const DatabaseView: React.FC<Props> = ({
   const [connInitialDraft, setConnInitialDraft] = useState<Partial<DatabaseConnectionInput> | null>(
     null
   );
+  const [siteInspectorOpen, setSiteInspectorOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [exportPopoverOpen, setExportPopoverOpen] = useState(false);
   const [exportContext, setExportContext] = useState<ExportRequestContext | null>(null);
@@ -1360,6 +1363,7 @@ export const DatabaseView: React.FC<Props> = ({
           });
         }}
         onOpenQuickJump={() => setQuickJumpOpen(true)}
+        onOpenSiteInspector={() => setSiteInspectorOpen(true)}
         onOpenDiagnostics={() => {
           setInspectorOpen(true);
           setInspectorTab('diagnostics');
@@ -1403,13 +1407,21 @@ export const DatabaseView: React.FC<Props> = ({
                   ]
                 : [
                     {
+                      label: t('db.discover_site_databases'),
+                      onClick: () => setSiteInspectorOpen(true),
+                      variant: 'primary',
+                      icon: Radar01Icon,
+                      disabled: offlineCachedMode,
+                      testId: 'db-empty-discover-btn',
+                    },
+                    {
                       label: t('db.new_connection'),
                       onClick: () => {
                         setEditingConn(null);
                         setConnInitialDraft(null);
                         setConnDialogOpen(true);
                       },
-                      variant: 'primary',
+                      variant: 'secondary',
                       icon: Add01Icon,
                       testId: 'db-empty-new-conn-btn',
                     },
@@ -1847,12 +1859,18 @@ export const DatabaseView: React.FC<Props> = ({
 
       <DatabaseConnectionDialog
         open={connDialogOpen}
-        onOpenChange={setConnDialogOpen}
+        onOpenChange={(nextOpen) => {
+          setConnDialogOpen(nextOpen);
+          if (!nextOpen) {
+            setConnInitialDraft(null);
+          }
+        }}
         site={site}
         editing={editingConn}
         initialDraft={connInitialDraft}
         discoveredEndpoints={discoveredEndpoints}
         offlineCachedMode={offlineCachedMode}
+        onOpenSiteInspector={() => setSiteInspectorOpen(true)}
         onSaved={(saved) => {
           setConnections((prev) => {
             const exists = prev.some((c) => c.id === saved.id);
@@ -1918,6 +1936,34 @@ export const DatabaseView: React.FC<Props> = ({
           setInspectorOpen(true);
           setInspectorTab('diagnostics');
           void handleInspectDrivers();
+        }}
+      />
+
+      <DatabaseSiteInspectorDialog
+        open={siteInspectorOpen}
+        onOpenChange={setSiteInspectorOpen}
+        site={site}
+        existingConnections={connections}
+        offlineCachedMode={offlineCachedMode}
+        onConnectionCreated={(saved, selectAndConnect) => {
+          setConnections((prev) => {
+            const exists = prev.some((c) => c.id === saved.id);
+            return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [saved, ...prev];
+          });
+          if (selectAndConnect) {
+            handleSelectConnection(saved.id);
+          }
+        }}
+        onSelectConnection={handleSelectConnection}
+        onEditCandidate={(draft) => {
+          setEditingConn(null);
+          setConnInitialDraft(draft);
+          setConnDialogOpen(true);
+        }}
+        onCreateManual={() => {
+          setEditingConn(null);
+          setConnInitialDraft(null);
+          setConnDialogOpen(true);
         }}
       />
 

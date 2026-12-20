@@ -1907,6 +1907,55 @@ export interface DatabaseInspectionResult {
   warnings?: string[];
 }
 
+export interface DiscoveredDriverInfo {
+  driver_class?: string;
+  jar_path?: string;
+  engine_hint?: string;
+  provider?: string;
+  backend?: string;
+}
+
+export interface DiscoveredDatabaseCandidate {
+  id: string;
+  source_type:
+    | 'memory_pool'
+    | 'jndi'
+    | 'framework_config'
+    | 'env_var'
+    | 'config_file'
+    | 'local_db_file'
+    | (string & {});
+  source_detail: string;
+  confidence: 'high' | 'medium' | 'low' | (string & {});
+  engine: DatabaseEngine;
+  name_hint: string;
+  host?: string;
+  port?: number;
+  database?: string;
+  schema?: string;
+  path?: string;
+  username?: string;
+  password?: string;
+  url?: string;
+  connection_string?: string;
+  driver_class?: string;
+  driver_libs?: string[];
+  pool_type?: string;
+  properties?: Record<string, string>;
+  suggested_config: DatabaseConnectionInput;
+  already_saved: boolean;
+  matched_connection_id?: string;
+}
+
+export interface SiteDatabaseInspectionResult {
+  site_id: string;
+  runtime?: { language?: string; version?: string; os?: string };
+  candidates: DiscoveredDatabaseCandidate[];
+  available_drivers?: DiscoveredDriverInfo[];
+  warnings?: string[];
+  elapsed_ms?: number;
+}
+
 export interface DatabaseHistoryEntry {
   id: string;
   site_id: string;

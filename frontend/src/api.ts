@@ -103,6 +103,7 @@ import type {
   RuntimeType,
   Site,
   SiteCacheSummary,
+  SiteDatabaseInspectionResult,
   SiteGroup,
   SitePluginsCacheResponse,
   SitePluginsResponse,
@@ -1391,6 +1392,16 @@ export const api = {
     req<{ inspection: DatabaseInspectionResult }>(sitePath(siteId, '/database/drivers/inspect'), {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
+    }),
+  inspectSiteDatabases: (
+    siteId: string,
+    body?: { roots?: string[] },
+    signal?: AbortSignal
+  ): Promise<{ result: SiteDatabaseInspectionResult }> =>
+    req<{ result: SiteDatabaseInspectionResult }>(sitePath(siteId, '/database/inspect-site'), {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
       signal,
     }),
   listDatabaseHistory: (

@@ -189,15 +189,53 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   const siteId: string = (await (await createSitePromise).json()).site.id;
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
-  // 1. Open site workbench -> switch to Database tab -> URI paste parse + plaintext password + SQLite test & save
+  // 1. Open site workbench -> verify Database is in Core sidebar with shortcut 4 -> open via keyboard shortcut -> discover dialog + URI paste parse + plaintext password + SQLite test & save
   await page.goto(`${baseURL}/sites/${siteId}`);
   await expect(page.getByTestId('snapshot-detail-panel')).toBeVisible({ timeout: 20_000 });
-  await page.getByTestId('site-nav-database').click();
+  const coreGroup = page.getByTestId('site-nav-group-core');
+  const dbNavBtn = coreGroup.getByTestId('site-nav-database');
+  await expect(dbNavBtn).toBeVisible();
+  await expect(dbNavBtn).toHaveAttribute('aria-keyshortcuts', /(Meta|Control)\+4/);
+  const dbShortcut = (await dbNavBtn.getAttribute('aria-keyshortcuts')) ?? 'Control+4';
+  await page.keyboard.press(dbShortcut);
   await expect(page.getByTestId('database-view')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('db-no-connections-empty')).toBeVisible();
+  await expect(page.getByTestId('db-empty-discover-btn')).toBeVisible();
+  await expect(page.getByTestId('db-toolbar-discover-btn')).toBeVisible();
+
+  // Open Site Database Discovery dialog from empty state -> auto-scan & Re-scan
+  const emptyInspectPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/database/inspect-site') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('db-empty-discover-btn').click();
+  await expect(page.getByTestId('db-site-inspector-dialog')).toBeVisible();
+  const emptyInspectResp = await emptyInspectPromise;
+  expect(emptyInspectResp.ok()).toBeTruthy();
+  await expect(
+    page.getByTestId('db-inspector-groups').or(page.getByTestId('db-inspector-empty'))
+  ).toBeVisible({ timeout: 15_000 });
+
+  const rescanPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/database/inspect-site') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('db-inspector-rescan-btn').click();
+  expect((await rescanPromise).ok()).toBeTruthy();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('db-site-inspector-dialog')).toHaveCount(0);
 
   await page.getByTestId('db-empty-new-conn-btn').click();
   await expect(page.getByTestId('db-connection-dialog')).toBeVisible();
+  await expect(page.getByTestId('db-conn-auto-discover-btn')).toBeVisible();
+
+  // Paste generic H2 JDBC URL and verify generic engine + plaintext password + preserved url_override
+  await page
+    .getByTestId('db-conn-paste-input')
+    .fill('jdbc:h2:mem:labdb;USER=sa;PASSWORD=h2PlainSecret!');
+  await page.getByTestId('db-conn-parse-btn').click();
+  await expect(page.getByTestId('db-conn-engine-select')).toHaveValue('generic');
+  await expect(page.getByTestId('db-conn-username-input')).toHaveValue('sa');
+  await expect(page.getByTestId('db-conn-password-input')).toHaveAttribute('type', 'text');
+  await expect(page.getByTestId('db-conn-password-input')).toHaveValue('h2PlainSecret!');
 
   // Paste JDBC connection string, verify auto-parse and full-visibility plaintext password input
   await page
@@ -234,6 +272,16 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   await expect(page.getByTestId('db-connection-switcher')).toContainText('Primary Lab SQLite', {
     timeout: 15_000,
   });
+
+  // Verify toolbar Discover Site Databases button opens discovery dialog with existing connections
+  const toolbarInspectPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/database/inspect-site') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('db-toolbar-discover-btn').click();
+  await expect(page.getByTestId('db-site-inspector-dialog')).toBeVisible();
+  expect((await toolbarInspectPromise).ok()).toBeTruthy();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('db-site-inspector-dialog')).toHaveCount(0);
 
   // 2. Context Bar DB selector, Sidebar Tables/Views groups & filter, Preview/Pin tabs & Ctrl+P Quick Jump
   const dbSelect = page.getByTestId('db-database-select');
@@ -576,6 +624,7 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   await offlinePage.getByTestId('site-nav-database').click();
   await expect(offlinePage.getByTestId('database-view')).toBeVisible({ timeout: 15_000 });
   await expect(offlinePage.getByTestId('db-refresh-catalog-btn')).toBeDisabled();
+  await expect(offlinePage.getByTestId('db-toolbar-discover-btn')).toBeDisabled();
 
   await offlinePage.getByTestId('db-sidebar-tab-queries').click();
   await expect(offlinePage.getByTestId('db-saved-queries-section')).toContainText(

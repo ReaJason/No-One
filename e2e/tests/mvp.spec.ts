@@ -552,19 +552,29 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   }
 
   // 3b. Java Container View & dynamic sidebar keyboard shortcuts verification on live Tomcat 10.1 vs PHP
+  await expect(phpPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')).toBeVisible();
+  await expect(phpPage.getByTestId('site-nav-database')).toHaveAttribute(
+    'aria-keyshortcuts',
+    /(Meta|Control)\+4/
+  );
   await expect(phpPage.getByTestId('site-nav-container')).toHaveCount(0);
   await expect(phpPage.getByTestId('site-nav-plugins')).toHaveAttribute(
     'aria-keyshortcuts',
-    /(Meta|Control)\+7/
+    /(Meta|Control)\+8/
+  );
+  await expect(javaPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')).toBeVisible();
+  await expect(javaPage.getByTestId('site-nav-database')).toHaveAttribute(
+    'aria-keyshortcuts',
+    /(Meta|Control)\+4/
   );
   await expect(javaPage.getByTestId('site-nav-container')).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
     'aria-keyshortcuts',
-    /(Meta|Control)\+7/
+    /(Meta|Control)\+8/
   );
   await expect(javaPage.getByTestId('site-nav-plugins')).toHaveAttribute(
     'aria-keyshortcuts',
-    /(Meta|Control)\+8/
+    /(Meta|Control)\+9/
   );
 
   await javaPage.getByTestId('site-nav-container').click();

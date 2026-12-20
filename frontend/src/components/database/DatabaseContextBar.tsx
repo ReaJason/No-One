@@ -8,6 +8,7 @@ import {
   Download01Icon,
   PencilEdit01Icon,
   Plug01Icon,
+  Radar01Icon,
   RefreshIcon,
   Search01Icon,
   SidebarLeft01Icon,
@@ -65,6 +66,7 @@ interface Props {
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onOpenQuickJump: () => void;
+  onOpenSiteInspector: () => void;
   onOpenDiagnostics: () => void;
   onTransactionOp: (op: 'begin' | 'commit' | 'rollback') => void;
 }
@@ -98,6 +100,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
   onToggleSidebar,
   onToggleInspector,
   onOpenQuickJump,
+  onOpenSiteInspector,
   onOpenDiagnostics,
   onTransactionOp,
 }) => {
@@ -433,6 +436,21 @@ export const DatabaseContextBar: React.FC<Props> = ({
         <Separator orientation="vertical" className="h-4" />
 
         <TooltipGroup side="bottom" sideOffset={4} className="flex items-center gap-1">
+          <TooltipLabel content={t('db.discover_site_databases_tooltip')}>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={offlineCachedMode}
+              aria-label={t('db.discover_site_databases')}
+              data-testid="db-toolbar-discover-btn"
+              onClick={onOpenSiteInspector}
+            >
+              <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} data-icon="inline-start" />
+              <span className="hidden md:inline">{t('db.discover_site_short')}</span>
+            </Button>
+          </TooltipLabel>
+
           <TooltipLabel content={t('db.quick_jump_tooltip')}>
             <Button
               type="button"

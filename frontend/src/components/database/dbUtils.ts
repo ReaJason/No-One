@@ -397,20 +397,49 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
       };
     }
 
-    if (/^dm:\/\//i.test(rest)) {
-      const body = rest.slice('dm://'.length);
+    if (/^h2:/i.test(rest)) {
+      return parseGenericJdbcUrl(trimmed, rest.slice(3), 'org.h2.Driver', 9092);
+    }
+
+    if (/^hsqldb:/i.test(rest)) {
+      return parseGenericJdbcUrl(trimmed, rest.slice(7), 'org.hsqldb.jdbc.JDBCDriver', 9001);
+    }
+
+    if (/^derby:/i.test(rest)) {
+      const derbyBody = rest.slice(6);
+      const derbyDriver = derbyBody.startsWith('//')
+        ? 'org.apache.derby.jdbc.ClientDriver'
+        : 'org.apache.derby.jdbc.EmbeddedDriver';
+      return parseGenericJdbcUrl(trimmed, derbyBody, derbyDriver, 1527);
+    }
+
+    if (/^dm:/i.test(rest)) {
+      const body = rest.replace(/^dm:(\/\/)?/i, '');
       const qIdx = body.indexOf('?');
-      const authority = qIdx >= 0 ? body.slice(0, qIdx) : body;
+      const mainPart = qIdx >= 0 ? body.slice(0, qIdx) : body;
       const props = qIdx >= 0 ? parseQueryProps(body.slice(qIdx + 1)) : {};
-      const [host, portStr] = authority.split(':');
+      const slashIdx = mainPart.indexOf('/');
+      const authority = slashIdx >= 0 ? mainPart.slice(0, slashIdx) : mainPart;
+      const dbPathPart = slashIdx >= 0 ? mainPart.slice(slashIdx + 1) : '';
+      const firstAuthority = authority.split(',')[0] || authority;
+      const [host, portStr] = firstAuthority.split(':');
+      const username = props.user || props.username || '';
+      const password = props.password || '';
+      const cleanedProps = { ...props };
+      delete cleanedProps.user;
+      delete cleanedProps.username;
+      delete cleanedProps.password;
       return {
         engine: 'dm',
         host: host || props.host || '127.0.0.1',
         port: portStr ? Number(portStr) : props.port ? Number(props.port) : 5236,
+        database: dbPathPart || undefined,
         schema: props.schema || props.SCHEMA || '',
-        username: props.user || '',
-        password: props.password || '',
-        properties: Object.keys(props).length > 0 ? props : undefined,
+        username,
+        password,
+        url_override: trimmed,
+        java: { driver_class: 'dm.jdbc.driver.DmDriver' },
+        properties: Object.keys(cleanedProps).length > 0 ? cleanedProps : undefined,
       };
     }
 
@@ -429,8 +458,24 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
         kingbase8: 'kingbase',
         kingbase: 'kingbase',
       };
+      const jdbcDriverClassMap: Partial<Record<string, string>> = {
+        kingbase8: 'com.kingbase8.Driver',
+        kingbase: 'com.kingbase8.Driver',
+        opengauss: 'org.opengauss.Driver',
+        gaussdb: 'com.huawei.gaussdb.jdbc.Driver',
+      };
       const engine = engineMap[scheme] || 'generic';
-      return parseStandardUrl(`http://${jdbcProtoMatch[2]}`, engine);
+      const parsed = parseStandardUrl(`http://${jdbcProtoMatch[2]}`, engine);
+      if (!parsed) return null;
+      const driverClass = jdbcDriverClassMap[scheme];
+      if (driverClass) {
+        return {
+          ...parsed,
+          url_override: trimmed,
+          java: { ...parsed.java, driver_class: driverClass },
+        };
+      }
+      return parsed;
     }
   }
 
@@ -514,12 +559,92 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
   return null;
 }
 
+function parseGenericJdbcUrl(
+  fullUrl: string,
+  body: string,
+  driverClass: string,
+  defaultNetworkPort: number
+): Partial<DatabaseConnectionConfig> {
+  const parts = body.split(';');
+  const rawTarget = (parts[0] || '').trim();
+  const rawProps: Record<string, string> = {};
+  const lowerProps: Record<string, string> = {};
+  for (const part of parts.slice(1)) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part
+      .slice(idx + 1)
+      .trim()
+      .replace(/^\{|\}$/g, '');
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    lowerProps[lower] = val;
+    if (lower !== 'user' && lower !== 'username' && lower !== 'password') {
+      rawProps[key] = val;
+    }
+  }
+
+  const username = lowerProps.user || lowerProps.username || undefined;
+  const password = lowerProps.password || undefined;
+  const properties = Object.keys(rawProps).length > 0 ? rawProps : undefined;
+
+  let host: string | undefined;
+  let port: number | undefined;
+  let database: string | undefined;
+  let path: string | undefined;
+
+  const netMatch = rawTarget.match(/^(?:(?:tcp|ssl|hsqls?|https?):)?\/\/(.+)$/i);
+  if (netMatch) {
+    const netBody = netMatch[1];
+    const slashIdx = netBody.indexOf('/');
+    const authority = slashIdx >= 0 ? netBody.slice(0, slashIdx) : netBody;
+    const dbPart = slashIdx >= 0 ? netBody.slice(slashIdx + 1) : '';
+    const firstAuthority = authority.split(',')[0] || authority;
+    const [h, p] = firstAuthority.split(':');
+    host = h || '127.0.0.1';
+    port = p && !Number.isNaN(Number(p)) ? Number(p) : defaultNetworkPort;
+    database = dbPart || undefined;
+  } else if (/^(?:mem|memory):/i.test(rawTarget)) {
+    const memName = rawTarget.replace(/^(?:mem|memory):/i, '');
+    database = memName || 'mem';
+  } else if (/^file:/i.test(rawTarget)) {
+    const filePath = rawTarget.slice(5);
+    path = filePath || undefined;
+    database = filePath || undefined;
+  } else if (rawTarget) {
+    path = rawTarget;
+    database = rawTarget;
+  }
+
+  return {
+    engine: 'generic',
+    host,
+    port,
+    path,
+    database,
+    username,
+    password,
+    url_override: fullUrl,
+    java: { driver_class: driverClass },
+    properties,
+  };
+}
+
+function normalizeMultiHostUrl(syntheticHttpUrl: string): string {
+  // For multi-host HA URLs like http://host1:8000,host2:8000/db?..., keep the first host for URL parsing.
+  const match = syntheticHttpUrl.match(/^(https?:\/\/(?:[^/@]+@)?)([^/?#]+)(.*)$/i);
+  if (!match || !match[2].includes(',')) return syntheticHttpUrl;
+  const firstHost = match[2].split(',')[0];
+  return `${match[1]}${firstHost}${match[3]}`;
+}
+
 function parseStandardUrl(
   syntheticHttpUrl: string,
   engine: DatabaseEngine
 ): Partial<DatabaseConnectionConfig> | null {
   try {
-    const url = new URL(syntheticHttpUrl);
+    const url = new URL(normalizeMultiHostUrl(syntheticHttpUrl));
     const props: Record<string, string> = {};
     url.searchParams.forEach((v, k) => {
       props[k] = v;

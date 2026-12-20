@@ -300,20 +300,6 @@ export const QuickSwitcher: React.FC<Props> = ({
                         )}
                         {canFiles && (
                           <>
-                            <TooltipLabel content={t('quick.open_plugins')}>
-                              <button
-                                type="button"
-                                aria-label={t('quick.open_plugins')}
-                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                                onClick={() => selectSite(st, 'plugins')}
-                              >
-                                <HugeiconsIcon
-                                  icon={PuzzleIcon}
-                                  strokeWidth={2}
-                                  className="size-3.5"
-                                />
-                              </button>
-                            </TooltipLabel>
                             <TooltipLabel content={t('quick.open_database')}>
                               <button
                                 type="button"
@@ -324,6 +310,20 @@ export const QuickSwitcher: React.FC<Props> = ({
                               >
                                 <HugeiconsIcon
                                   icon={Database02Icon}
+                                  strokeWidth={2}
+                                  className="size-3.5"
+                                />
+                              </button>
+                            </TooltipLabel>
+                            <TooltipLabel content={t('quick.open_plugins')}>
+                              <button
+                                type="button"
+                                aria-label={t('quick.open_plugins')}
+                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                                onClick={() => selectSite(st, 'plugins')}
+                              >
+                                <HugeiconsIcon
+                                  icon={PuzzleIcon}
                                   strokeWidth={2}
                                   className="size-3.5"
                                 />

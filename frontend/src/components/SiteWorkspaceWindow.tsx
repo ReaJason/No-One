@@ -341,12 +341,12 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'diagnostics',
   'files',
   'terminal',
+  'database',
   'portscan',
   'procnet',
   'http_repeater',
   'container',
   'plugins',
-  'database',
 ];
 
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
@@ -2070,7 +2070,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </div>
           </div>
 
-          <SidebarGroup data-scroll-group={t('nav.site_core')}>
+          <SidebarGroup data-scroll-group={t('nav.site_core')} data-testid="site-nav-group-core">
             <SidebarGroupLabel>{t('nav.site_core')}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
@@ -2193,18 +2193,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-
-          <SidebarGroup data-scroll-group={t('nav.site_tools')}>
-            <SidebarGroupLabel>{t('nav.site_tools')}</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
                 <SidebarMenuItem>
                   <SidebarMenuButton
-                    isActive={!gateActive && tab === 'portscan'}
-                    aria-current={!gateActive && tab === 'portscan' ? 'page' : undefined}
+                    isActive={!gateActive && tab === 'database'}
+                    aria-current={!gateActive && tab === 'database' ? 'page' : undefined}
                     aria-keyshortcuts={`${ariaModKey}+4`}
                     disabled={!liveToolsEnabled}
                     tooltip={
@@ -2212,7 +2204,46 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         ? t('ws.cached_tool_tooltip')
                         : liveToolsEnabled
                           ? {
-                              children: renderShortcutTooltip(t('nav.portscan'), `${modKeyLabel}4`),
+                              children: renderShortcutTooltip(t('nav.database'), `${modKeyLabel}4`),
+                            }
+                          : t('db.offline')
+                    }
+                    data-testid="site-nav-database"
+                    onClick={() => switchTab('database')}
+                  >
+                    <HugeiconsIcon icon={Database02Icon} strokeWidth={2} />
+                    <span>{t('nav.database')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}4`, liveToolsEnabled && !showDatabaseBadge)}
+                  </SidebarMenuButton>
+                  {showDatabaseBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', { count: databaseBadgeCount })}
+                      data-testid="site-nav-database-cache-count"
+                    >
+                      {databaseBadgeCount}
+                    </SidebarMenuBadge>
+                  )}
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+
+          <SidebarGroup data-scroll-group={t('nav.site_tools')} data-testid="site-nav-group-tools">
+            <SidebarGroupLabel>{t('nav.site_tools')}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={!gateActive && tab === 'portscan'}
+                    aria-current={!gateActive && tab === 'portscan' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+5`}
+                    disabled={!liveToolsEnabled}
+                    tooltip={
+                      cachedMode
+                        ? t('ws.cached_tool_tooltip')
+                        : liveToolsEnabled
+                          ? {
+                              children: renderShortcutTooltip(t('nav.portscan'), `${modKeyLabel}5`),
                             }
                           : t('portscan.offline')
                     }
@@ -2221,7 +2252,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} />
                     <span>{t('nav.portscan')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}4`, liveToolsEnabled && !showPortScanBadge)}
+                    {renderSidebarKbd(`${modKeyLabel}5`, liveToolsEnabled && !showPortScanBadge)}
                   </SidebarMenuButton>
                   {showPortScanBadge && (
                     <SidebarMenuBadge
@@ -2238,13 +2269,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'procnet'}
                     aria-current={!gateActive && tab === 'procnet' ? 'page' : undefined}
-                    aria-keyshortcuts={`${ariaModKey}+5`}
+                    aria-keyshortcuts={`${ariaModKey}+6`}
                     disabled={!liveToolsEnabled}
                     tooltip={
                       cachedMode
                         ? t('ws.cached_tool_tooltip')
                         : liveToolsEnabled
-                          ? { children: renderShortcutTooltip(t('nav.procnet'), `${modKeyLabel}5`) }
+                          ? { children: renderShortcutTooltip(t('nav.procnet'), `${modKeyLabel}6`) }
                           : t('procnet.offline')
                     }
                     data-testid="site-nav-procnet"
@@ -2252,7 +2283,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={CpuIcon} strokeWidth={2} />
                     <span>{t('nav.procnet')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}5`, liveToolsEnabled && !showProcNetBadge)}
+                    {renderSidebarKbd(`${modKeyLabel}6`, liveToolsEnabled && !showProcNetBadge)}
                   </SidebarMenuButton>
                   {showProcNetBadge && (
                     <SidebarMenuBadge
@@ -2269,7 +2300,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'http_repeater'}
                     aria-current={!gateActive && tab === 'http_repeater' ? 'page' : undefined}
-                    aria-keyshortcuts={`${ariaModKey}+6`}
+                    aria-keyshortcuts={`${ariaModKey}+7`}
                     disabled={!liveToolsEnabled}
                     tooltip={
                       cachedMode
@@ -2278,7 +2309,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                           ? {
                               children: renderShortcutTooltip(
                                 t('nav.http_repeater'),
-                                `${modKeyLabel}6`
+                                `${modKeyLabel}7`
                               ),
                             }
                           : t('repeater.offline')
@@ -2288,7 +2319,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} />
                     <span>{t('nav.http_repeater')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}6`, liveToolsEnabled && !showRepeaterBadge)}
+                    {renderSidebarKbd(`${modKeyLabel}7`, liveToolsEnabled && !showRepeaterBadge)}
                   </SidebarMenuButton>
                   {showRepeaterBadge && (
                     <SidebarMenuBadge
@@ -2306,7 +2337,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     <SidebarMenuButton
                       isActive={!gateActive && tab === 'container'}
                       aria-current={!gateActive && tab === 'container' ? 'page' : undefined}
-                      aria-keyshortcuts={`${ariaModKey}+7`}
+                      aria-keyshortcuts={`${ariaModKey}+8`}
                       disabled={!liveToolsEnabled}
                       tooltip={
                         cachedMode
@@ -2315,7 +2346,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                             ? {
                                 children: renderShortcutTooltip(
                                   t('nav.container'),
-                                  `${modKeyLabel}7`
+                                  `${modKeyLabel}8`
                                 ),
                               }
                             : t('jc.offline')
@@ -2325,7 +2356,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     >
                       <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
                       <span>{t('nav.container')}</span>
-                      {renderSidebarKbd(`${modKeyLabel}7`, liveToolsEnabled && !showContainerBadge)}
+                      {renderSidebarKbd(`${modKeyLabel}8`, liveToolsEnabled && !showContainerBadge)}
                     </SidebarMenuButton>
                     {showContainerBadge && (
                       <SidebarMenuBadge
@@ -2341,7 +2372,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 )}
                 <SidebarMenuItem>
                   {(() => {
-                    const pluginsShortcutNum = site?.runtime === 'java' ? 8 : 7;
+                    const pluginsShortcutNum = site?.runtime === 'java' ? 9 : 8;
                     const pluginsShortcutLabel = `${modKeyLabel}${pluginsShortcutNum}`;
                     return (
                       <SidebarMenuButton
@@ -2379,46 +2410,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       data-testid="site-nav-plugins-cache-count"
                     >
                       {pluginsBadgeCount}
-                    </SidebarMenuBadge>
-                  )}
-                </SidebarMenuItem>
-                <SidebarMenuItem>
-                  {(() => {
-                    const dbShortcutNum = site?.runtime === 'java' ? 9 : 8;
-                    const dbShortcutLabel = `${modKeyLabel}${dbShortcutNum}`;
-                    return (
-                      <SidebarMenuButton
-                        isActive={!gateActive && tab === 'database'}
-                        aria-current={!gateActive && tab === 'database' ? 'page' : undefined}
-                        aria-keyshortcuts={`${ariaModKey}+${dbShortcutNum}`}
-                        disabled={!liveToolsEnabled}
-                        tooltip={
-                          cachedMode
-                            ? t('ws.cached_tool_tooltip')
-                            : liveToolsEnabled
-                              ? {
-                                  children: renderShortcutTooltip(
-                                    t('nav.database'),
-                                    dbShortcutLabel
-                                  ),
-                                }
-                              : t('db.offline')
-                        }
-                        data-testid="site-nav-database"
-                        onClick={() => switchTab('database')}
-                      >
-                        <HugeiconsIcon icon={Database02Icon} strokeWidth={2} />
-                        <span>{t('nav.database')}</span>
-                        {renderSidebarKbd(dbShortcutLabel, liveToolsEnabled && !showDatabaseBadge)}
-                      </SidebarMenuButton>
-                    );
-                  })()}
-                  {showDatabaseBadge && (
-                    <SidebarMenuBadge
-                      aria-label={t('ws.badge_cached_count', { count: databaseBadgeCount })}
-                      data-testid="site-nav-database-cache-count"
-                    >
-                      {databaseBadgeCount}
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
