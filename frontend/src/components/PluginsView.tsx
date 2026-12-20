@@ -521,6 +521,40 @@ export const PluginsView: React.FC<Props> = ({
       ]);
     } else if (id === 'java.container') {
       setInvokeArgs([{ id: 1, key: 'a', value: 'list' }]);
+    } else if (id === 'archive.pack') {
+      setInvokeArgs([
+        { id: 1, key: 'action', value: 'compress' },
+        { id: 2, key: 'paths', value: '/tmp/noone-archive-input' },
+        { id: 3, key: 'output', value: '/tmp/noone-archive.zip' },
+        { id: 4, key: 'format', value: 'zip' },
+        { id: 5, key: 'include_root', value: '1' },
+      ]);
+    } else if (id === 'net.egress_probe') {
+      setInvokeArgs([
+        { id: 1, key: 'protocol', value: 'tcp' },
+        { id: 2, key: 'host', value: '127.0.0.1' },
+        { id: 3, key: 'port', value: '80' },
+        { id: 4, key: 'timeout_ms', value: '3000' },
+      ]);
+    } else if (id === 'java.memory_dump') {
+      setInvokeArgs([
+        { id: 1, key: 'action', value: 'dump' },
+        { id: 2, key: 'path', value: '/tmp/noone-heap.hprof' },
+        { id: 3, key: 'live', value: '1' },
+        { id: 4, key: 'overwrite', value: '1' },
+      ]);
+    } else if (id === 'java.bytecode') {
+      setInvokeArgs([
+        { id: 1, key: 'class_bytes_b64', value: '' },
+        { id: 2, key: 'class_name', value: '' },
+        { id: 3, key: 'method', value: 'run' },
+        { id: 4, key: 'args', value: '' },
+      ]);
+    } else if (id === 'java.shiro_key') {
+      setInvokeArgs([
+        { id: 1, key: 'action', value: 'show' },
+        { id: 2, key: 'key', value: '' },
+      ]);
     } else {
       setInvokeArgs([{ id: 1, key: '', value: '' }]);
     }
@@ -537,10 +571,20 @@ export const PluginsView: React.FC<Props> = ({
       if (r.key.trim()) argsMap[r.key.trim()] = r.value;
     }
     try {
+      const invokeTimeoutById: Record<string, number> = {
+        'archive.pack': 60000,
+        'net.egress_probe': 20000,
+        'java.memory_dump': 180000,
+        'java.bytecode': 30000,
+        'java.shiro_key': 15000,
+      };
       const res = await api.execSitePlugin(site.id, {
         plugin_id: invokeTarget.id,
         plugin_ver: invokeTarget.ver,
         args: argsMap,
+        ...(invokeTimeoutById[invokeTarget.id]
+          ? { timeout_ms: invokeTimeoutById[invokeTarget.id] }
+          : {}),
       });
       setInvokeResult(res);
       await loadPlugins(false);

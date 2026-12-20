@@ -340,6 +340,13 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'container:manage',
   },
   {
+    name: 'run_target_toolkit',
+    description:
+      'Run archive.pack, net.egress_probe, java.memory_dump, java.bytecode, or java.shiro_key on a Java target',
+    category: 'target_toolkit',
+    required_scope: 'plugin:manage',
+  },
+  {
     name: 'file_list',
     description: 'Paginated remote directory listing within allowed roots',
     category: 'file_read',
