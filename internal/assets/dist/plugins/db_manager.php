@@ -423,19 +423,19 @@ return function ($action, $args) {
             return in_array($name, $pdoDrivers, true);
         };
         $list = array(
-            array('backend' => 'mysqli', 'available' => extension_loaded('mysqli') && function_exists('mysqli_init'), 'version' => extension_loaded('mysqli') ? (string) phpversion('mysqli') : '', 'engines' => array('mysql', 'mariadb', 'gaussdb_mysql')),
-            array('backend' => 'pdo_mysql', 'available' => $hasPdo('mysql'), 'version' => extension_loaded('pdo_mysql') ? (string) phpversion('pdo_mysql') : '', 'engines' => array('mysql', 'mariadb', 'gaussdb_mysql')),
-            array('backend' => 'mysql', 'available' => extension_loaded('mysql') && function_exists('mysql_connect'), 'version' => extension_loaded('mysql') ? (string) phpversion('mysql') : '', 'engines' => array('mysql', 'mariadb')),
-            array('backend' => 'pgsql', 'available' => extension_loaded('pgsql') && function_exists('pg_connect'), 'version' => extension_loaded('pgsql') ? (string) phpversion('pgsql') : '', 'engines' => array('postgresql', 'opengauss', 'gaussdb', 'kingbase')),
-            array('backend' => 'pdo_pgsql', 'available' => $hasPdo('pgsql'), 'version' => extension_loaded('pdo_pgsql') ? (string) phpversion('pdo_pgsql') : '', 'engines' => array('postgresql', 'opengauss', 'gaussdb', 'kingbase')),
-            array('backend' => 'oci8', 'available' => extension_loaded('oci8') && function_exists('oci_connect'), 'version' => extension_loaded('oci8') ? (string) phpversion('oci8') : '', 'engines' => array('oracle')),
-            array('backend' => 'pdo_oci', 'available' => $hasPdo('oci'), 'version' => extension_loaded('pdo_oci') ? (string) phpversion('pdo_oci') : '', 'engines' => array('oracle')),
-            array('backend' => 'sqlsrv', 'available' => extension_loaded('sqlsrv') && function_exists('sqlsrv_connect'), 'version' => extension_loaded('sqlsrv') ? (string) phpversion('sqlsrv') : '', 'engines' => array('sqlserver')),
-            array('backend' => 'pdo_sqlsrv', 'available' => $hasPdo('sqlsrv'), 'version' => extension_loaded('pdo_sqlsrv') ? (string) phpversion('pdo_sqlsrv') : '', 'engines' => array('sqlserver')),
-            array('backend' => 'sqlite3', 'available' => class_exists('SQLite3'), 'version' => extension_loaded('sqlite3') ? (string) phpversion('sqlite3') : '', 'engines' => array('sqlite')),
-            array('backend' => 'pdo_sqlite', 'available' => $hasPdo('sqlite'), 'version' => extension_loaded('pdo_sqlite') ? (string) phpversion('pdo_sqlite') : '', 'engines' => array('sqlite')),
-            array('backend' => 'pdo_odbc', 'available' => $hasPdo('odbc'), 'version' => extension_loaded('pdo_odbc') ? (string) phpversion('pdo_odbc') : '', 'engines' => array('dm', 'gaussdb', 'kingbase', 'oracle', 'sqlserver', 'postgresql', 'mysql', 'generic')),
-            array('backend' => 'odbc', 'available' => extension_loaded('odbc') && function_exists('odbc_connect'), 'version' => extension_loaded('odbc') ? (string) phpversion('odbc') : '', 'engines' => array('dm', 'gaussdb', 'kingbase', 'oracle', 'sqlserver', 'postgresql', 'mysql', 'generic')),
+            array('name' => 'mysqli', 'backend' => 'mysqli', 'available' => extension_loaded('mysqli') && function_exists('mysqli_init'), 'version' => extension_loaded('mysqli') ? (string) phpversion('mysqli') : '', 'engines' => array('mysql', 'mariadb', 'gaussdb_mysql')),
+            array('name' => 'pdo_mysql', 'backend' => 'pdo_mysql', 'available' => $hasPdo('mysql'), 'version' => extension_loaded('pdo_mysql') ? (string) phpversion('pdo_mysql') : '', 'engines' => array('mysql', 'mariadb', 'gaussdb_mysql')),
+            array('name' => 'mysql', 'backend' => 'mysql', 'available' => extension_loaded('mysql') && function_exists('mysql_connect'), 'version' => extension_loaded('mysql') ? (string) phpversion('mysql') : '', 'engines' => array('mysql', 'mariadb')),
+            array('name' => 'pgsql', 'backend' => 'pgsql', 'available' => extension_loaded('pgsql') && function_exists('pg_connect'), 'version' => extension_loaded('pgsql') ? (string) phpversion('pgsql') : '', 'engines' => array('postgresql', 'opengauss', 'gaussdb', 'kingbase')),
+            array('name' => 'pdo_pgsql', 'backend' => 'pdo_pgsql', 'available' => $hasPdo('pgsql'), 'version' => extension_loaded('pdo_pgsql') ? (string) phpversion('pdo_pgsql') : '', 'engines' => array('postgresql', 'opengauss', 'gaussdb', 'kingbase')),
+            array('name' => 'oci8', 'backend' => 'oci8', 'available' => extension_loaded('oci8') && function_exists('oci_connect'), 'version' => extension_loaded('oci8') ? (string) phpversion('oci8') : '', 'engines' => array('oracle')),
+            array('name' => 'pdo_oci', 'backend' => 'pdo_oci', 'available' => $hasPdo('oci'), 'version' => extension_loaded('pdo_oci') ? (string) phpversion('pdo_oci') : '', 'engines' => array('oracle')),
+            array('name' => 'sqlsrv', 'backend' => 'sqlsrv', 'available' => extension_loaded('sqlsrv') && function_exists('sqlsrv_connect'), 'version' => extension_loaded('sqlsrv') ? (string) phpversion('sqlsrv') : '', 'engines' => array('sqlserver')),
+            array('name' => 'pdo_sqlsrv', 'backend' => 'pdo_sqlsrv', 'available' => $hasPdo('sqlsrv'), 'version' => extension_loaded('pdo_sqlsrv') ? (string) phpversion('pdo_sqlsrv') : '', 'engines' => array('sqlserver')),
+            array('name' => 'sqlite3', 'backend' => 'sqlite3', 'available' => class_exists('SQLite3'), 'version' => extension_loaded('sqlite3') ? (string) phpversion('sqlite3') : '', 'engines' => array('sqlite')),
+            array('name' => 'pdo_sqlite', 'backend' => 'pdo_sqlite', 'available' => $hasPdo('sqlite'), 'version' => extension_loaded('pdo_sqlite') ? (string) phpversion('pdo_sqlite') : '', 'engines' => array('sqlite')),
+            array('name' => 'pdo_odbc', 'backend' => 'pdo_odbc', 'available' => $hasPdo('odbc'), 'version' => extension_loaded('pdo_odbc') ? (string) phpversion('pdo_odbc') : '', 'engines' => array('dm', 'gaussdb', 'kingbase', 'oracle', 'sqlserver', 'postgresql', 'mysql', 'generic')),
+            array('name' => 'odbc', 'backend' => 'odbc', 'available' => extension_loaded('odbc') && function_exists('odbc_connect'), 'version' => extension_loaded('odbc') ? (string) phpversion('odbc') : '', 'engines' => array('dm', 'gaussdb', 'kingbase', 'oracle', 'sqlserver', 'postgresql', 'mysql', 'generic')),
         );
         return array('backends' => $list, 'pdo_drivers' => $pdoDrivers);
     };
@@ -447,8 +447,12 @@ return function ($action, $args) {
             $avail[$item['backend']] = $item['available'];
         }
         if ($explicit !== '') {
-            if (isset($avail[$explicit]) && $avail[$explicit]) {
-                return array('backend' => $explicit, 'error' => '');
+            $explicitList = explode(',', $explicit);
+            foreach ($explicitList as $rawCand) {
+                $cand = strtolower(trim($rawCand));
+                if ($cand !== '' && isset($avail[$cand]) && $avail[$cand]) {
+                    return array('backend' => $cand, 'error' => '');
+                }
             }
             return array('backend' => '', 'error' => 'requested PHP database backend is unavailable: ' . $explicit);
         }
