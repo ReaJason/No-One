@@ -100,6 +100,7 @@ for jc_cls in \
 do
   compile_java_single "$javac8" "1.5" "plugins/java_container/java/${jc_cls}.java" "$dist_dir/plugins/${jc_cls}.class"
 done
+compile_java_single "$javac8" "1.5" "plugins/archive_pack/java/ArchivePackPlugin.java" "$dist_dir/plugins/ArchivePackPlugin.class"
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"

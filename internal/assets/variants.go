@@ -10,14 +10,19 @@ import (
 var ErrUnsupportedRuntime = errors.New("unsupported runtime")
 
 const (
-	PluginIDDiagSysInfo   = "diag.sys_info"
-	PluginIDFsManager     = "fs.manager"
-	PluginIDCmdExec       = "cmd.exec"
-	PluginIDPortScan      = "net.port_scan"
-	PluginIDProcNet       = "sys.proc_net"
-	PluginIDHttpRepeater  = "net.http_repeater"
-	PluginIDJavaContainer = "java.container"
-	PluginIDPrivCore      = "priv.core"
+	PluginIDDiagSysInfo    = "diag.sys_info"
+	PluginIDFsManager      = "fs.manager"
+	PluginIDCmdExec        = "cmd.exec"
+	PluginIDPortScan       = "net.port_scan"
+	PluginIDProcNet        = "sys.proc_net"
+	PluginIDHttpRepeater   = "net.http_repeater"
+	PluginIDJavaContainer  = "java.container"
+	PluginIDArchivePack    = "archive.pack"
+	PluginIDEgressProbe    = "net.egress_probe"
+	PluginIDMemoryDump     = "java.memory_dump"
+	PluginIDBytecodeLoader = "java.bytecode"
+	PluginIDShiroKey       = "java.shiro_key"
+	PluginIDPrivCore       = "priv.core"
 )
 
 const (
@@ -282,6 +287,9 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "java5-spring-webflux", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"spring_webflux"}, DistPath: "dist/plugins/SpringWebFluxContainerPlugin.class", SourcePath: "plugins/java_container/java/SpringWebFluxContainerPlugin.java", BytecodeMajor: 49},
 	{VariantID: "java5-netty", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"netty"}, DistPath: "dist/plugins/NettyContainerPlugin.class", SourcePath: "plugins/java_container/java/NettyContainerPlugin.java", BytecodeMajor: 49},
 	{VariantID: "java5-agent", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"agent"}, DistPath: "dist/plugins/JavaAgentContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaAgentContainerPlugin.java", BytecodeMajor: 49},
+
+	// ==================== advanced target toolkit (Java) ====================
+	{VariantID: "java5-universal", PluginID: PluginIDArchivePack, Runtime: "java", DistPath: "dist/plugins/ArchivePackPlugin.class", SourcePath: "plugins/archive_pack/java/ArchivePackPlugin.java", BytecodeMajor: 49, Baseline: true},
 }
 
 func AllPluginVariants() []PluginVariantSpec {

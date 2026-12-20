@@ -304,6 +304,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return httprepeater.PluginVer, nil
 	case javacontainer.PluginID:
 		return javacontainer.PluginVer, nil
+	case assets.PluginIDArchivePack, assets.PluginIDEgressProbe, assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
+		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
 	default:
@@ -4432,6 +4434,11 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
+		{assets.PluginIDArchivePack, "1.0.0", "Compress one or more target files or directories into a ZIP archive (Java)"},
+		{assets.PluginIDEgressProbe, "1.0.0", "Custom TCP, UDP, ICMP and DNS egress probes from the Java target (reachability + response bytes)"},
+		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
+		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
+		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
 	}
 	for _, sp := range specs {
 		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
@@ -4798,6 +4805,52 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		HighRisk: true,
 	})
 	return execOut, nil
+}
+
+// builtinPluginExecDefaultTimeoutMS returns a generous per-plugin timeout for
+// toolkit calls that may legitimately take longer than the generic 10s default.
+func builtinPluginExecDefaultTimeoutMS(pluginID string) uint32 {
+	switch pluginID {
+	case assets.PluginIDArchivePack:
+		return 60000
+	case assets.PluginIDEgressProbe:
+		return 20000
+	case assets.PluginIDMemoryDump:
+		return 180000
+	case assets.PluginIDBytecodeLoader:
+		return 30000
+	case assets.PluginIDShiroKey:
+		return 15000
+	default:
+		return 0
+	}
+}
+
+// ExecBuiltinPlugin stages a builtin plugin if needed and executes it with
+// caller-supplied plugin arguments. It is the shared control-plane entry used
+// by the advanced target toolkit MCP tool.
+func (s *Service) ExecBuiltinPlugin(ctx context.Context, actor Actor, siteID, pluginID string, args map[string]string, timeoutMS uint32) (*ExecSitePluginResponse, error) {
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: plugin_id is required", ErrInvalidInput)
+	}
+	ver, err := builtinPluginVersion(pid)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.LoadSitePlugin(ctx, actor, siteID, LoadSitePluginInput{BuiltinID: pid}); err != nil {
+		return nil, err
+	}
+	if timeoutMS == 0 {
+		timeoutMS = builtinPluginExecDefaultTimeoutMS(pid)
+	}
+	return s.ExecSitePlugin(ctx, actor, siteID, ExecSitePluginInput{
+		PluginID:  pid,
+		PluginVer: ver,
+		Cache:     true,
+		Args:      args,
+		TimeoutMS: timeoutMS,
+	})
 }
 
 // ==================== Platform MCP Key & Site Plugin Authorization ====================

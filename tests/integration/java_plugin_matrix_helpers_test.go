@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -91,6 +92,21 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("java_container", func(t *testing.T) {
 		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID, cfg, ctr, target)
+	})
+	t.Run("archive_pack", func(t *testing.T) {
+		assertJavaMatrixArchivePack(t, ctx, env, actor, site.ID)
+	})
+	t.Run("net_egress_probe", func(t *testing.T) {
+		assertJavaMatrixEgressProbe(t, ctx, env, actor, site.ID)
+	})
+	t.Run("java_memory_dump", func(t *testing.T) {
+		assertJavaMatrixMemoryDump(t, ctx, env, actor, site.ID)
+	})
+	t.Run("java_bytecode", func(t *testing.T) {
+		assertJavaMatrixBytecodeLoad(t, ctx, env, actor, site.ID)
+	})
+	t.Run("java_shiro_key", func(t *testing.T) {
+		assertJavaMatrixShiroKey(t, ctx, env, actor, site.ID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
@@ -1275,6 +1291,166 @@ func assertJavaMatrixContainerComponents(
 	}
 }
 
+func assertJavaMatrixArchivePack(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	workDir := fmt.Sprintf("/tmp/noone-archive-%d", time.Now().UnixNano())
+	roots := []string{workDir}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{Path: workDir, Recursive: true, AllowedRoots: []string{"/tmp"}})
+	})
+	if _, err := env.svc.FileMkdir(ctx, actor, siteID, fsmanager.MkdirRequest{Path: workDir + "/dir/sub", CreateParents: true, AllowedRoots: roots}); err != nil {
+		t.Fatalf("archive FileMkdir: %v", err)
+	}
+	for path, content := range map[string]string{
+		workDir + "/dir/a.txt":     "alpha-archive",
+		workDir + "/dir/sub/b.txt": "beta-archive",
+		workDir + "/single.txt":    "single-archive",
+	} {
+		if _, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{Path: path, Content: []byte(content), CreateParents: true, Overwrite: true, AllowedRoots: roots}); err != nil {
+			t.Fatalf("archive FileWrite(%s): %v", path, err)
+		}
+	}
+	output := workDir + "/bundle.zip"
+	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
+		"action": "compress", "paths": workDir + "/dir\n" + workDir + "/single.txt", "output": output,
+		"format": "zip", "level": "6", "overwrite": "1", "include_root": "1", "allowed_roots": workDir,
+	}, 60000)
+	if err != nil {
+		t.Fatalf("ExecBuiltinPlugin(archive.pack): %v", err)
+	}
+	if resp.Result["ok"] != "1" || resp.Result["archive"] != output || resp.Result["size"] == "" || resp.Result["sha256"] == "" {
+		t.Fatalf("archive.pack unexpected result: %+v", resp.Result)
+	}
+	readResp, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{Path: output, Mode: "bytes", Offset: 0, Limit: 1 << 20, AllowedRoots: roots})
+	if err != nil {
+		t.Fatalf("archive FileRead: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(readResp.Content), int64(len(readResp.Content)))
+	if err != nil {
+		t.Fatalf("archive result is not a valid zip: %v", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for _, want := range []string{"dir/a.txt", "dir/sub/b.txt", "single.txt"} {
+		if !names[want] {
+			t.Fatalf("archive missing entry %q in %v", want, names)
+		}
+	}
+	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
+		"action": "compress", "paths": workDir + "/dir", "output": output, "overwrite": "0", "allowed_roots": workDir,
+	}, 60000); err == nil || !strings.Contains(err.Error(), "output_exists") {
+		t.Fatalf("archive overwrite=false expected output_exists, got %v", err)
+	}
+	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDArchivePack, map[string]string{
+		"action": "compress", "paths": workDir + "/dir", "output": workDir + "/bad.tar", "format": "tar", "allowed_roots": workDir,
+	}, 60000); err == nil || !strings.Contains(err.Error(), "unsupported_format") {
+		t.Fatalf("archive unsupported format expected unsupported_format, got %v", err)
+	}
+}
+
+func assertJavaMatrixEgressProbe(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
+		"protocol": "tcp", "host": "127.0.0.1", "port": "1", "timeout_ms": "500",
+	}, 20000)
+	if err != nil {
+		t.Fatalf("ExecBuiltinPlugin(net.egress_probe tcp): %v", err)
+	}
+	if resp.Result["ok"] != "1" || resp.Result["reachable"] == "" {
+		t.Fatalf("egress tcp probe missing result fields: %+v", resp.Result)
+	}
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
+		"protocol": "udp", "host": "127.0.0.1", "port": "1", "timeout_ms": "300", "expect_response": "0",
+	}, 20000)
+	if err != nil || resp.Result["ok"] != "1" {
+		t.Fatalf("egress udp probe failed: resp=%+v err=%v", resp, err)
+	}
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
+		"protocol": "icmp", "host": "127.0.0.1", "timeout_ms": "1000",
+	}, 20000)
+	if err != nil || resp.Result["ok"] != "1" || resp.Result["reachable"] == "" {
+		t.Fatalf("egress icmp probe failed: resp=%+v err=%v", resp, err)
+	}
+	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
+		"protocol": "dns", "name": "localhost", "qtype": "A", "timeout_ms": "2000",
+	}, 20000)
+	if err != nil || resp.Result["ok"] != "1" || resp.Result["reachable"] != "1" {
+		t.Fatalf("egress dns system resolver probe failed: resp=%+v err=%v", resp, err)
+	}
+	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{"protocol": "bogus", "host": "127.0.0.1"}, 20000); err == nil || !strings.Contains(err.Error(), "invalid_argument") {
+		t.Fatalf("egress invalid protocol expected invalid_argument, got %v", err)
+	}
+}
+
+func assertJavaMatrixMemoryDump(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	path := fmt.Sprintf("/tmp/noone-heap-%d.hprof", time.Now().UnixNano())
+	roots := []string{"/tmp"}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{Path: path, AllowedRoots: roots})
+	})
+	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDMemoryDump, map[string]string{
+		"action": "dump", "path": path, "live": "0", "overwrite": "1", "allowed_roots": "/tmp",
+	}, 180000)
+	if err != nil || resp.Result["ok"] != "1" || resp.Result["path"] != path || resp.Result["file_size"] == "" || resp.Result["file_size"] == "0" {
+		t.Fatalf("memory dump unexpected result: resp=%+v err=%v", resp, err)
+	}
+	header, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{Path: path, Mode: "bytes", Offset: 0, Limit: 64, AllowedRoots: roots})
+	if err != nil {
+		t.Fatalf("memory dump FileRead header: %v", err)
+	}
+	if !strings.HasPrefix(string(header.Content), "JAVA PROFILE") {
+		t.Fatalf("memory dump file does not start with hprof header: %q", string(header.Content))
+	}
+	info, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDMemoryDump, map[string]string{"action": "info"}, 15000)
+	if err != nil || info.Result["ok"] != "1" || info.Result["heap_used"] == "" {
+		t.Fatalf("memory dump info failed: resp=%+v err=%v", info, err)
+	}
+}
+
+func assertJavaMatrixBytecodeLoad(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	classBytes, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "assets", "dist", "plugins", "ArchivePackPlugin.class"))
+	if err != nil {
+		t.Fatalf("read sample plugin class for bytecode loader: %v", err)
+	}
+	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDBytecodeLoader, map[string]string{
+		"class_bytes_b64": base64.StdEncoding.EncodeToString(classBytes),
+		"class_name":      "ArchivePackPlugin",
+		"method":          "equals",
+		"args":            "noone-bytecode-probe",
+	}, 30000)
+	if err != nil || resp.Result["ok"] != "1" || resp.Result["result"] != "false" {
+		t.Fatalf("bytecode load/invoke unexpected result: resp=%+v err=%v", resp, err)
+	}
+	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDBytecodeLoader, map[string]string{
+		"class_bytes_b64": "%%%not-base64%%%", "class_name": "Broken",
+	}, 30000); err == nil || !strings.Contains(err.Error(), "invalid_argument") {
+		t.Fatalf("bytecode invalid base64 expected invalid_argument, got %v", err)
+	}
+}
+
+func assertJavaMatrixShiroKey(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDShiroKey, map[string]string{"action": "show"}, 15000)
+	if err != nil {
+		if !strings.Contains(err.Error(), "shiro_not_detected") {
+			t.Fatalf("shiro key show failed with unexpected error: %v", err)
+		}
+	} else if resp.Result["ok"] != "1" || (resp.Result["key_hex"] == "" && resp.Result["encryption_key_hex"] == "") {
+		t.Fatalf("shiro key show returned success without a key: %+v", resp.Result)
+	}
+	if _, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDShiroKey, map[string]string{"action": "bogus"}, 15000); err == nil || !strings.Contains(err.Error(), "invalid_action") {
+		t.Fatalf("shiro key invalid action expected invalid_action, got %v", err)
+	}
+}
+
 func assertJavaMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1303,6 +1479,11 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
 		assets.PluginIDJavaContainer,
+		assets.PluginIDArchivePack,
+		assets.PluginIDEgressProbe,
+		assets.PluginIDMemoryDump,
+		assets.PluginIDBytecodeLoader,
+		assets.PluginIDShiroKey,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

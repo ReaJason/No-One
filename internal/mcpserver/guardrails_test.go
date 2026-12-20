@@ -156,6 +156,7 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"send_http_request":         {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
 		"list_java_components":      {"site_id": siteID},
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
+		"run_target_toolkit":        {"site_id": siteID, "plugin_id": "archive.pack"},
 		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
 		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
 		"file_download":             {"site_id": siteID, "path": "/sandbox/a.txt"},
@@ -903,14 +904,19 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 	}
 
 	builtinPluginMCPTools := map[string][]string{
-		assets.PluginIDDiagSysInfo:   {"collect_snapshot"},
-		assets.PluginIDFsManager:     {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete"},
-		assets.PluginIDCmdExec:       {"exec_command"},
-		assets.PluginIDPortScan:      {"scan_risk_ports"},
-		assets.PluginIDProcNet:       {"inspect_process_ports"},
-		assets.PluginIDHttpRepeater:  {"send_http_request"},
-		assets.PluginIDJavaContainer: {"list_java_components", "remove_java_component"},
-		assets.PluginIDPrivCore:      {"get_site_privilege_status", "elevate_site", "unelevate_site"},
+		assets.PluginIDDiagSysInfo:    {"collect_snapshot"},
+		assets.PluginIDFsManager:      {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete"},
+		assets.PluginIDCmdExec:        {"exec_command"},
+		assets.PluginIDPortScan:       {"scan_risk_ports"},
+		assets.PluginIDProcNet:        {"inspect_process_ports"},
+		assets.PluginIDHttpRepeater:   {"send_http_request"},
+		assets.PluginIDJavaContainer:  {"list_java_components", "remove_java_component"},
+		assets.PluginIDArchivePack:    {"run_target_toolkit"},
+		assets.PluginIDEgressProbe:    {"run_target_toolkit"},
+		assets.PluginIDMemoryDump:     {"run_target_toolkit"},
+		assets.PluginIDBytecodeLoader: {"run_target_toolkit"},
+		assets.PluginIDShiroKey:       {"run_target_toolkit"},
+		assets.PluginIDPrivCore:       {"get_site_privilege_status", "elevate_site", "unelevate_site"},
 	}
 
 	sess := connectMCP(t, st.URL, issued.Token)

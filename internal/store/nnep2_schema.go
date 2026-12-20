@@ -247,6 +247,36 @@ func (s *Store) seedBuiltinCapabilities() error {
 			SupportedRuntimes: []string{"java"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","netty_handler","agent"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
+		{
+			PluginID: "archive.pack", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compress"]},"paths":{"type":"string","description":"Newline-separated input paths"},"output":{"type":"string"},"format":{"type":"string","enum":["zip"]},"level":{"type":"integer","minimum":0,"maximum":9},"overwrite":{"type":"string"},"include_root":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "net.egress_probe", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"protocol":{"type":"string","enum":["tcp","udp","icmp","dns"]},"host":{"type":"string"},"port":{"type":"integer"},"timeout_ms":{"type":"integer"},"payload":{"type":"string"},"payload_hex":{"type":"string"},"read_response":{"type":"string"},"expect_response":{"type":"string"},"server":{"type":"string"},"name":{"type":"string"},"qtype":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "java.memory_dump", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["dump","info"]},"path":{"type":"string"},"live":{"type":"string"},"overwrite":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "java.bytecode", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"class_bytes_b64":{"type":"string"},"class_bytes_hex":{"type":"string"},"class_name":{"type":"string"},"method":{"type":"string"},"args":{"type":"string","description":"Newline-separated string arguments"}}}`,
+		},
+		{
+			PluginID: "java.shiro_key", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["show","set"]},"key":{"type":"string","description":"New AES key as hex or base64 (16/24/32 bytes)"},"new_key":{"type":"string"}}}`,
+		},
 	}
 	for _, entry := range builtins {
 		if _, err := s.db.Exec(

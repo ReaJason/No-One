@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/assets"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
@@ -76,6 +77,7 @@ func (s *Server) Tools() []ToolSpec {
 	specs = append(specs, s.procNetTools()...)
 	specs = append(specs, s.httpRepeaterTools()...)
 	specs = append(specs, s.javaContainerTools()...)
+	specs = append(specs, s.targetToolkitTools()...)
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
 	specs = append(specs, s.cmdExecTools()...)
@@ -1078,6 +1080,53 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					ClassName:   args.ClassName,
 					Force:       args.Force,
 				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+type runTargetToolkitArgs struct {
+	SiteID    string            `json:"site_id" jsonschema:"Target Java site ID (requires per-site plugin:manage authorization)"`
+	PluginID  string            `json:"plugin_id" jsonschema:"Toolkit plugin: archive.pack, net.egress_probe, java.memory_dump, java.bytecode, or java.shiro_key"`
+	Args      map[string]string `json:"args,omitempty" jsonschema:"Plugin-specific string arguments; see the plugin documentation and default argument templates in the Plugins view"`
+	TimeoutMS uint32            `json:"timeout_ms,omitempty" jsonschema:"Optional timeout in milliseconds (defaults per plugin, up to the normal session maximum)"`
+}
+
+var targetToolkitPluginIDs = map[string]bool{
+	assets.PluginIDArchivePack:    true,
+	assets.PluginIDEgressProbe:    true,
+	assets.PluginIDMemoryDump:     true,
+	assets.PluginIDBytecodeLoader: true,
+	assets.PluginIDShiroKey:       true,
+}
+
+func (s *Server) targetToolkitTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"run_target_toolkit",
+			"Run an advanced Java target toolkit plugin in one authorized call: archive.pack (zip one or more target paths), net.egress_probe (custom TCP/UDP/ICMP/DNS egress probe), java.memory_dump (heap dump to hprof), java.bytecode (load supplied class bytes and invoke a method, returning the result), or java.shiro_key (read or replace the live Shiro rememberMe cipher key). Requires per-site plugin:manage authorization.",
+			"target_toolkit",
+			app.ScopePluginManage,
+			[]string{"archive.pack.compress", "net.egress_probe.send", "java.memory_dump.dump", "java.bytecode.invoke", "java.shiro_key.show", "java.shiro_key.set", "mcp.run_target_toolkit"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args runTargetToolkitArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				pluginID := strings.TrimSpace(args.PluginID)
+				if _, denied := s.authorizePluginTool(ctx, actor, "run_target_toolkit", args.SiteID, pluginID, app.ScopePluginManage); denied != nil {
+					return denied, nil, nil
+				}
+				if !targetToolkitPluginIDs[pluginID] {
+					return errToolResult(fmt.Errorf("invalid_input: unsupported toolkit plugin_id %q", pluginID)), nil, nil
+				}
+				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, pluginID, args.Args, args.TimeoutMS)
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil
