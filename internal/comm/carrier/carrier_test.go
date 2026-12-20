@@ -27,6 +27,17 @@ import (
 	"noone/internal/comm/traffic"
 )
 
+func builtinTrafficProfileForTest(t *testing.T, id string) traffic.TrafficProfile {
+	t.Helper()
+	for _, profile := range traffic.BuiltinTrafficProfiles() {
+		if profile.ID == id {
+			return profile
+		}
+	}
+	t.Fatalf("builtin traffic profile %q not found", id)
+	return traffic.TrafficProfile{}
+}
+
 func testCarrierKeys(t *testing.T) (envelope.DerivedKeys, [envelope.EndpointIDSize]byte) {
 	t.Helper()
 	psk := make([]byte, envelope.KeySize)
@@ -112,7 +123,7 @@ func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
 	}
 
 	// Non-body header carrier rejects payloads > 4 KiB before sending any request
-	getProfile := traffic.BuiltinTrafficProfiles()[4] // nnep-get-header-v1
+	getProfile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
 	cGet, err := NewUnaryHTTPCarrier(EndpointConfig{
 		Endpoint:       srv.URL,
 		TrafficProfile: &getProfile,
@@ -956,7 +967,7 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	wsProfile := traffic.BuiltinTrafficProfiles()[5]
+	wsProfile := builtinTrafficProfileForTest(t, "nnep-ws-channel-v1")
 	unary, err := NewUnaryWebSocketCarrier(EndpointConfig{
 		Endpoint:       "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
 		TrafficProfile: &wsProfile,

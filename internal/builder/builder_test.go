@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"noone/internal/builder/hooks"
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
@@ -222,5 +224,60 @@ func TestBuildTrafficProfileAndPruning(t *testing.T) {
 	patch := result.ConnectionPatch
 	if patch == nil || patch.SuggestedHeaders["X-Channel"] != "sync" || patch.SuggestedHeaders["Cookie"] != "route=edge" || patch.SuggestedQueryParams["version"] != "2" {
 		t.Fatalf("connection patch = %+v", patch)
+	}
+}
+
+func TestDotNetProfilesAndASMXCompatibility(t *testing.T) {
+	engine := NewGenerator()
+	profiles := engine.ProfilesForRuntime("dotnet")
+	wantIDs := []string{"iis-aspx", "aspnet-core", "iis-ashx", "iis-asmx"}
+	if len(profiles) != len(wantIDs) {
+		t.Fatalf("dotnet profiles = %+v, want %v", profiles, wantIDs)
+	}
+	for i, wantID := range wantIDs {
+		if profiles[i].ID != wantID {
+			t.Fatalf("dotnet profile[%d] = %q, want %q", i, profiles[i].ID, wantID)
+		}
+	}
+
+	pskHex := strings.Repeat("11", 32)
+	aspx, err := engine.Build(BuildRequest{Runtime: "dotnet", Profile: "iis-aspx", PSKHex: pskHex})
+	if err != nil {
+		t.Fatalf("build iis-aspx: %v", err)
+	}
+	if aspx.Filename != "noone.aspx" || !strings.Contains(aspx.Content, "RuntimeFlags = 8") || !strings.Contains(aspx.Content, "Page_Load") {
+		t.Fatalf("unexpected ASPX build output: filename=%q", aspx.Filename)
+	}
+
+	if _, err := engine.Build(BuildRequest{Runtime: "dotnet", Profile: "iis-asmx", PSKHex: pskHex}); !errors.Is(err, hooks.ErrInvalidInput) {
+		t.Fatalf("ASMX with raw profile err = %v, want ErrInvalidInput", err)
+	}
+
+	var soapProfile traffic.TrafficProfile
+	for _, profile := range traffic.BuiltinTrafficProfiles() {
+		if profile.ID == "nnep-soap-v1" {
+			soapProfile = profile
+			break
+		}
+	}
+	if soapProfile.ID == "" {
+		t.Fatal("nnep-soap-v1 not found")
+	}
+	asmx, err := engine.Build(BuildRequest{
+		Runtime:        "dotnet",
+		Profile:        "iis-asmx",
+		PSKHex:         pskHex,
+		TrafficProfile: &soapProfile,
+	})
+	if err != nil {
+		t.Fatalf("build iis-asmx with SOAP profile: %v", err)
+	}
+	for _, marker := range []string{"RuntimeFlags = 16", "WebService", "SoapExtension", "ProcessCurrentRequest"} {
+		if !strings.Contains(asmx.Content, marker) {
+			t.Fatalf("ASMX output missing %q", marker)
+		}
+	}
+	if asmx.Filename != "noone.asmx" || asmx.Profile != "iis-asmx" {
+		t.Fatalf("unexpected ASMX build output: filename=%q profile=%q", asmx.Filename, asmx.Profile)
 	}
 }

@@ -64,7 +64,7 @@ func CsharpTrafficHelpersFor(tp traffic.TrafficProfile, includeAll bool) string 
 	needMatch := includeAll || len(tp.Request.Match) > 0
 	var b strings.Builder
 	b.WriteString(`static byte[] Bytes(string text) { return Encoding.UTF8.GetBytes(text); }
-static void Copy(byte[] source, int offset, byte[] target, int start, int count) { Buffer.BlockCopy(source, offset, target, start, count); }
+static void Copy(byte[] source, int offset, byte[] target, int start, int count) { System.Buffer.BlockCopy(source, offset, target, start, count); }
 static byte[] Slice(byte[] data, int start, int count) {
 byte[] result = new byte[count];
 Copy(data, start, result, 0, count);
@@ -95,7 +95,7 @@ return actual != null && (op == "exact" && actual == expected || op == "prefix" 
 	}
 	if needPairs {
 		b.WriteString(`static Dictionary<string, List<string>> Fields(string raw, char separator, bool encoded) {
-var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+Dictionary<string, List<string>> map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 if (string.IsNullOrEmpty(raw)) return map;
 if (raw[0] == '?') raw = raw.Substring(1);
 string[] parts = raw.Split(separator);
@@ -375,6 +375,107 @@ func csharpWriteResponseBody(tp traffic.TrafficProfile, respPrefix, respSuffix s
 	}
 	return b.String()
 }
+
+type dotnetIISRequestParts struct {
+	rulesDecl  string
+	pairVars   string
+	matchLoop  string
+	bodyBlock  string
+	selectExpr string
+	decodeLine string
+}
+
+func dotnetIISRequestPartsFor(tp traffic.TrafficProfile, scriptBlock bool) dotnetIISRequestParts {
+	needPairs := csharpNeedsPairs(tp)
+	needMatch := len(tp.Request.Match) > 0
+	isBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	parts := dotnetIISRequestParts{}
+	if needMatch {
+		parts.rulesDecl = "static readonly string[] Rules=" + formatCSharpStringArray(flattenMatchRules(tp.Request.Match), scriptBlock) + ";\n"
+	}
+	if needPairs {
+		parts.pairVars = fmt.Sprintf("Dictionary<string,List<string>> cookies=Cookies(context.Request.Headers[%s]??\"\");\nDictionary<string,List<string>> query=Query(context.Request.Url!=null?context.Request.Url.Query:\"\");\n",
+			csharpQuote("Cookie", scriptBlock))
+	}
+	if needMatch {
+		cookieArg, queryArg := "null", "null"
+		if needPairs {
+			cookieArg, queryArg = "cookies", "query"
+		}
+		parts.matchLoop = fmt.Sprintf("for (int i=0;gateOk&&i+3<Rules.Length;i+=4)gateOk=Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path??\"\",context.Request.Headers[Rules[i+1]],%s,%s);\n", cookieArg, queryArg)
+	}
+	if isBody {
+		parts.bodyBlock = fmt.Sprintf(`byte[]body=null;
+if (context.Request.ContentLength<=%d){
+using (MemoryStream input=new MemoryStream()){
+byte[]buffer=new byte[8192];
+int total=0,read;
+while ((read=context.Request.InputStream.Read(buffer,0,buffer.Length))>0){
+total+=read;
+if (total>%d)break;
+input.Write(buffer,0,read);
+}
+if (total<=%d)body=input.ToArray();
+}
+}
+`, tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes())
+	}
+	parts.selectExpr = csharpSelectExpr(tp, scriptBlock)
+	parts.decodeLine = "byte[]wire=carrier;"
+	if tp.Request.Encoding != traffic.EncodingRaw {
+		parts.decodeLine = "byte[]wire=DecodeCarrier(carrier);"
+	}
+	return parts
+}
+
+func dotnetIISProcessMethod(tp traffic.TrafficProfile, scriptBlock, duplex bool) string {
+	parts := dotnetIISRequestPartsFor(tp, scriptBlock)
+	wireHandling := "try {outWire=ProcessFrame(wire);}catch {outWire=null;}"
+	if duplex {
+		wireHandling = "if((wire[3]&0x40)!=0){byte[][]ack=new byte[1][];if(HandleDuplex(wire,ack)){if(ack[0]==null)return;outWire=ack[0];}else{WriteFallback(context);return;}}else try {outWire=ProcessFrame(wire);}catch {outWire=null;}"
+	}
+	return fmt.Sprintf(`%sstatic void Process(HttpContext context)
+{
+byte[]outWire=null;
+string rawCT=context.Request.ContentType??"";
+%sbool gateOk=string.Equals(context.Request.HttpMethod,CfgReqMethod,StringComparison.OrdinalIgnoreCase)&&rawCT.Split(';')[0].Trim()==%s;
+%sif (gateOk)
+{
+%s%s
+%s
+if (wire!=null&&wire.Length>=FrameMin&&wire.Length<=WireMax)
+{
+%s
+}
+}
+if (outWire!=null)
+{
+WriteResponse(context,outWire);
+return;
+}
+if(context.Request.InputStream.CanSeek)context.Request.InputStream.Position=0;
+WriteFallback(context);
+}
+`, parts.rulesDecl, parts.pairVars, csharpQuote(canonicalMediaType(tp.Request.ContentType), scriptBlock),
+		parts.matchLoop, parts.bodyBlock, parts.selectExpr, parts.decodeLine, wireHandling)
+}
+
+func dotnetIISWriteMembers(tp traffic.TrafficProfile, scriptBlock bool) string {
+	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
+	fbType := ""
+	if tp.Response.FallbackContentType != "" {
+		fbType = "context.Response.ContentType=" + csharpQuote(tp.Response.FallbackContentType, scriptBlock) + ";"
+	}
+	return fmt.Sprintf(`static void WriteResponse(HttpContext context,byte[]outWire)
+{
+%s}
+static void WriteFallback(HttpContext context)
+{
+context.Response.Clear();context.Response.StatusCode=%d;%scontext.Response.Write(%s);
+}
+`, csharpWriteResponseBody(tp, respPrefix, respSuffix, false), tp.Response.FallbackStatus, fbType, csharpQuote(tp.Response.FallbackBody, scriptBlock))
+}
+
 func GenerateDotNetWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
 	reqCT := canonicalMediaType(tp.Request.ContentType)
@@ -537,52 +638,10 @@ if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringCompari
 
 func GenerateDotNetAshxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
-	reqCT := canonicalMediaType(tp.Request.ContentType)
 	bootstrap := dotnetBootstrapTemplateFor(4, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
 return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new HostHook()});`, "", "")
 
-	needPairs := csharpNeedsPairs(tp)
-	needMatch := len(tp.Request.Match) > 0
-	isBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
-
-	rulesDecl := ""
-	if needMatch {
-		rulesDecl = "static readonly string[]Rules=" + formatCSharpStringArray(flattenMatchRules(tp.Request.Match), true) + ";\n"
-	}
-	pairVars := ""
-	if needPairs {
-		pairVars = "var cookies=Cookies(context.Request.Headers[\"Cookie\"]??\"\");\nvar query=Query(context.Request.Url!=null?context.Request.Url.Query:\"\");\n"
-	}
-	matchLoop := ""
-	if needMatch {
-		cookieArg, queryArg := "null", "null"
-		if needPairs {
-			cookieArg, queryArg = "cookies", "query"
-		}
-		matchLoop = fmt.Sprintf("for (int i=0;gateOk&&i+3<Rules.Length;i+=4)gateOk=Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path??\"\",context.Request.Headers[Rules[i+1]],%s,%s);\n", cookieArg, queryArg)
-	}
-	bodyBlock := ""
-	if isBody {
-		bodyBlock = fmt.Sprintf(`byte[]body=null;
-if (context.Request.ContentLength<=%d){
-using (MemoryStream input=new MemoryStream()){
-byte[]buffer=new byte[8192];
-int total=0,read;
-while ((read=context.Request.InputStream.Read(buffer,0,buffer.Length))>0){
-total+=read;
-if (total>%d)break;
-input.Write(buffer,0,read);
-}
-if (total<=%d)body=input.ToArray();
-}
-}
-`, tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes())
-	}
-	decodeLine := "byte[]wire=carrier;"
-	if tp.Request.Encoding != traffic.EncodingRaw {
-		decodeLine = "byte[]wire=DecodeCarrier(carrier);"
-	}
 	fbType := ""
 	if tp.Response.FallbackContentType != "" {
 		fbType = "context.Response.ContentType=" + QuoteScriptBlockDoubleString(tp.Response.FallbackContentType) + ";"
@@ -613,31 +672,12 @@ const string Tag=%s;
 const int FrameMin=72;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
-%spublic bool IsReusable{get{return true;}}
+public bool IsReusable{get{return true;}}
 public void ProcessRequest(HttpContext context)
 {
-byte[]outWire=null;
-string rawCT=context.Request.ContentType??"";
-%sbool gateOk=string.Equals(context.Request.HttpMethod,CfgReqMethod,StringComparison.OrdinalIgnoreCase)&&rawCT.Split(';')[0].Trim()==%s;
-%sif (gateOk)
-{
-%s%s
+Process(context);
+}
 %s
-if (wire!=null&&wire.Length>=FrameMin&&wire.Length<=WireMax)
-{
-byte[][]ack=new byte[1][];
-if((wire[3]&0x40)!=0){if(HandleDuplex(wire,ack)){if(ack[0]==null)return;outWire=ack[0];}else{WriteFallback(context);return;}}
-else try {outWire=ProcessFrame(wire);}catch {outWire=null;}
-}
-}
-if (outWire!=null)
-{
-WriteResponse(context,outWire);
-return;
-}
-if(context.Request.InputStream.CanSeek)context.Request.InputStream.Position=0;
-WriteFallback(context);
-}
 %s%s%s}
 `,
 		QuoteScriptBlockDoubleString(pskHex),
@@ -645,13 +685,7 @@ WriteFallback(context);
 		QuoteScriptBlockDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
 		QuoteScriptBlockDoubleString(tp.Request.Method),
-		rulesDecl,
-		pairVars,
-		QuoteScriptBlockDoubleString(reqCT),
-		matchLoop,
-		bodyBlock,
-		csharpSelectExpr(tp, true),
-		decodeLine,
+		dotnetIISProcessMethod(tp, true, true),
 		CsharpTrafficHelpersFor(tp, false),
 		ashxHost,
 		bootstrap,
@@ -666,6 +700,145 @@ WriteFallback(context);
 		Runtime:       "dotnet",
 		Profile:       "iis-ashx",
 		Filename:      "noone.ashx",
+		ContentType:   "text/plain; charset=utf-8",
+		Content:       content,
+		DeployGuide:   deployGuide,
+		RollbackGuide: rollbackGuide,
+		SHA256:        SHA256HexString(content),
+	}
+}
+
+func GenerateDotNetAspxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
+	bootstrap := dotnetBootstrapTemplateFor(8, "", `Assembly assembly=Assembly.Load(raw);
+Type connectorType=assembly.GetType("NoOneConnector",true);
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "")
+	content := fmt.Sprintf(`<%%@ Page Language="C#" %%>
+<%%@ Import Namespace="System" %%>
+<%%@ Import Namespace="System.Collections.Generic" %%>
+<%%@ Import Namespace="System.IO" %%>
+<%%@ Import Namespace="System.IO.Compression" %%>
+<%%@ Import Namespace="System.Reflection" %%>
+<%%@ Import Namespace="System.Security.Cryptography" %%>
+<%%@ Import Namespace="System.Text" %%>
+<%%@ Import Namespace="System.Web" %%>
+<script runat="server">
+const string Secret=%s;
+const string SiteID=%s;
+const string Tag=%s;
+const int FrameMin=72;
+const int WireMax=%d;
+const string CfgReqMethod=%s;
+protected void Page_Load(object sender,EventArgs e)
+{
+HttpContext context=HttpContext.Current;
+if (context==null)return;
+Process(context);
+context.Response.End();
+}
+%s%s%s%s
+</script>
+`,
+		QuoteScriptBlockDoubleString(pskHex),
+		QuoteScriptBlockDoubleString(siteBaseIDHex),
+		QuoteScriptBlockDoubleString(keyTag),
+		traffic.MaxWireFrameBytes,
+		QuoteScriptBlockDoubleString(tp.Request.Method),
+		dotnetIISProcessMethod(tp, true, false),
+		CsharpTrafficHelpersFor(tp, false),
+		dotnetIISWriteMembers(tp, true),
+		bootstrap,
+	)
+	deployGuide := `###IIS Web Forms Deployment Guide
+1.Deploy noone.aspx to the IIS application root.
+2.Configure the page URL and connection contract in NoOne Control.`
+	rollbackGuide := `###IIS Web Forms Rollback Guide
+1.Delete noone.aspx from the IIS application root.`
+	return &BuildResult{
+		Runtime:       "dotnet",
+		Profile:       "iis-aspx",
+		Filename:      "noone.aspx",
+		ContentType:   "text/plain; charset=utf-8",
+		Content:       content,
+		DeployGuide:   deployGuide,
+		RollbackGuide: rollbackGuide,
+		SHA256:        SHA256HexString(content),
+	}
+}
+
+func GenerateDotNetAsmxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
+	bootstrap := dotnetBootstrapTemplateFor(16, "", `Assembly assembly=Assembly.Load(raw);
+Type connectorType=assembly.GetType("NoOneConnector",true);
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "")
+	content := fmt.Sprintf(`<%%@ WebService Language="C#" Class="NoOneAsmxService" %%>
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web;
+using System.Web.Services;
+using System.Web.Services.Protocols;
+public sealed class NoOneSoapExtension : SoapExtension
+{
+public override object GetInitializer(Type serviceType){return null;}
+public override object GetInitializer(LogicalMethodInfo methodInfo,SoapExtensionAttribute attribute){return null;}
+public override void Initialize(object initializer){}
+public override void ProcessMessage(SoapMessage message){}
+}
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class NoOneSoapGateAttribute : SoapExtensionAttribute
+{
+public NoOneSoapGateAttribute()
+{
+NoOneAsmxService.ProcessCurrentRequest();
+}
+public override Type ExtensionType{get{return typeof(NoOneSoapExtension);}}
+public override int Priority{get{return 0;}set{}}
+}
+[WebService(Namespace="http://tempuri.org/")]
+[WebServiceBinding(ConformsTo=WsiProfiles.BasicProfile1_1)]
+public class NoOneAsmxService : WebService
+{
+const string Secret=%s;
+const string SiteID=%s;
+const string Tag=%s;
+const int FrameMin=72;
+const int WireMax=%d;
+const string CfgReqMethod=%s;
+%s%s%s%s
+internal static void ProcessCurrentRequest()
+{
+HttpContext context=HttpContext.Current;
+if (context==null)return;
+Process(context);
+context.Response.End();
+}
+[WebMethod]
+[NoOneSoapGate]
+public string Execute(){return "ok";}
+}
+`,
+		QuoteDoubleString(pskHex),
+		QuoteDoubleString(siteBaseIDHex),
+		QuoteDoubleString(keyTag),
+		traffic.MaxWireFrameBytes,
+		QuoteDoubleString(tp.Request.Method),
+		dotnetIISProcessMethod(tp, false, false),
+		CsharpTrafficHelpersFor(tp, false),
+		dotnetIISWriteMembers(tp, false),
+		bootstrap,
+	)
+	deployGuide := `###IIS SOAP Service Deployment Guide
+1.Deploy noone.asmx to the IIS application root.
+2.Configure the SOAP endpoint URL and connection contract in NoOne Control.`
+	rollbackGuide := `###IIS SOAP Service Rollback Guide
+1.Delete noone.asmx from the IIS application root.`
+	return &BuildResult{
+		Runtime:       "dotnet",
+		Profile:       "iis-asmx",
+		Filename:      "noone.asmx",
 		ContentType:   "text/plain; charset=utf-8",
 		Content:       content,
 		DeployGuide:   deployGuide,

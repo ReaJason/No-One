@@ -197,6 +197,7 @@ func TestPreviewScriptWithBuiltinProfiles(t *testing.T) {
 		{runtime: "php", profile: "prepend", wantFilename: "noone-prepend.php"},
 		{runtime: "dotnet", profile: "aspnet-core", wantFilename: "NoOneMiddleware.cs"},
 		{runtime: "dotnet", profile: "iis-ashx", wantFilename: "noone.ashx"},
+		{runtime: "dotnet", profile: "iis-aspx", wantFilename: "noone.aspx"},
 		{runtime: "nodejs", profile: "cjs", wantFilename: "noone-middleware.js"},
 		{runtime: "nodejs", profile: "esm", wantFilename: "noone-middleware.mjs"},
 		{runtime: "asp", profile: "standalone", wantFilename: "noone.asp"},
@@ -242,6 +243,57 @@ func TestPreviewScriptWithBuiltinProfiles(t *testing.T) {
 		if strings.TrimSpace(out.Script.DeployGuide) == "" {
 			t.Fatalf("preview %s/%s returned empty deploy_guide", tc.runtime, tc.profile)
 		}
+	}
+}
+
+func TestPreviewASMXRequiresSOAPTrafficProfile(t *testing.T) {
+	srv, _, token := newTestServer(t)
+	h := srv.Handler()
+
+	send := func(payload map[string]any) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/scripts/preview", bytes.NewReader(body))
+		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	ok := send(map[string]any{
+		"runtime":            "dotnet",
+		"profile":            "iis-asmx",
+		"traffic_profile_id": "nnep-soap-v1",
+	})
+	if ok.Code != http.StatusOK {
+		t.Fatalf("ASMX SOAP preview status = %d, body = %s", ok.Code, ok.Body.String())
+	}
+	var out struct {
+		Script struct {
+			Profile  string `json:"profile"`
+			Filename string `json:"filename"`
+			Content  string `json:"content"`
+		} `json:"script"`
+	}
+	if err := json.Unmarshal(ok.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode ASMX preview: %v", err)
+	}
+	if out.Script.Profile != "iis-asmx" || out.Script.Filename != "noone.asmx" {
+		t.Fatalf("ASMX preview profile/filename = %q/%q", out.Script.Profile, out.Script.Filename)
+	}
+	for _, marker := range []string{"WebService", "SoapExtension", "SOAPAction"} {
+		if !strings.Contains(out.Script.Content, marker) {
+			t.Fatalf("ASMX preview content missing %q", marker)
+		}
+	}
+
+	raw := send(map[string]any{
+		"runtime":            "dotnet",
+		"profile":            "iis-asmx",
+		"traffic_profile_id": "nnep-http-raw-v1",
+	})
+	if raw.Code != http.StatusBadRequest {
+		t.Fatalf("ASMX raw preview status = %d, want 400, body = %s", raw.Code, raw.Body.String())
 	}
 }
 

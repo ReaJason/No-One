@@ -374,3 +374,93 @@ func TestSiteTrafficProfileValidationPreviewAndDraftConnection(t *testing.T) {
 		t.Fatalf("unexpected test-draft result: %+v", draftRes)
 	}
 }
+
+func TestASMXSOAPScriptAndSiteFlow(t *testing.T) {
+	srv, _, token := newTestServer(t)
+	h := srv.Handler()
+
+	rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/scripts/preview", map[string]any{
+		"runtime":            "dotnet",
+		"profile":            "iis-asmx",
+		"traffic_profile_id": "nnep-soap-v1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ASMX SOAP preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var previewRes struct {
+		DraftID string `json:"draft_id"`
+		Script  struct {
+			Profile  string `json:"profile"`
+			Filename string `json:"filename"`
+			Content  string `json:"content"`
+		} `json:"script"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &previewRes); err != nil {
+		t.Fatalf("decode ASMX preview: %v", err)
+	}
+	if previewRes.DraftID == "" || previewRes.Script.Profile != "iis-asmx" || previewRes.Script.Filename != "noone.asmx" {
+		t.Fatalf("unexpected ASMX preview: draft=%q profile=%q filename=%q", previewRes.DraftID, previewRes.Script.Profile, previewRes.Script.Filename)
+	}
+	for _, marker := range []string{"WebService", "SoapExtension", "ProcessCurrentRequest", "SOAPAction"} {
+		if !strings.Contains(previewRes.Script.Content, marker) {
+			t.Fatalf("ASMX preview missing %q", marker)
+		}
+	}
+
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/scripts/preview", map[string]any{
+		"runtime":            "dotnet",
+		"profile":            "iis-asmx",
+		"traffic_profile_id": "nnep-http-raw-v1",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("ASMX raw preview = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
+		"name":               "ASMX SOAP Site",
+		"runtime":            "dotnet",
+		"traffic_profile_id": "nnep-soap-v1",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create ASMX site = %d: %s", rec.Code, rec.Body.String())
+	}
+	var siteRes struct {
+		Site struct {
+			ID               string `json:"id"`
+			TrafficProfileID string `json:"traffic_profile_id"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &siteRes); err != nil {
+		t.Fatalf("decode ASMX site: %v", err)
+	}
+	if siteRes.Site.ID == "" || siteRes.Site.TrafficProfileID != "nnep-soap-v1" {
+		t.Fatalf("unexpected ASMX site: %+v", siteRes.Site)
+	}
+
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteRes.Site.ID+"/script", map[string]any{
+		"profile":            "iis-asmx",
+		"traffic_profile_id": "nnep-soap-v1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("generate ASMX site script = %d: %s", rec.Code, rec.Body.String())
+	}
+	var genRes struct {
+		Profile  string `json:"profile"`
+		Filename string `json:"filename"`
+		Content  string `json:"content"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &genRes); err != nil {
+		t.Fatalf("decode ASMX script: %v", err)
+	}
+	if genRes.Profile != "iis-asmx" || genRes.Filename != "noone.asmx" || !strings.Contains(genRes.Content, "SoapExtensionAttribute") {
+		t.Fatalf("unexpected ASMX generated script: profile=%q filename=%q", genRes.Profile, genRes.Filename)
+	}
+
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteRes.Site.ID+"/script", map[string]any{
+		"profile":            "iis-asmx",
+		"traffic_profile_id": "nnep-http-raw-v1",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("generate ASMX with raw profile = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}

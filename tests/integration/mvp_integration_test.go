@@ -250,7 +250,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("A02 gen J: %v", err)
 	}
-	genD1, err := svc.GenerateScript(ctx, siteD.ID)
+	genD1, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), siteD.ID, "aspnet-core")
 	if err != nil {
 		t.Fatalf("A02 gen D: %v", err)
 	}

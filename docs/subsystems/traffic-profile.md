@@ -6,18 +6,19 @@
 
 | 组件 | 职责 | 源码与配置入口 |
 | --- | --- | --- |
-| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、`HTTPFrameCodec`、6 个内置预设（`BuiltinTrafficProfiles`）与报文预览（`PreviewHTTPExchange`） | [`profile.go`](../../internal/comm/traffic/profile.go) |
+| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、SOAP 兼容判定（`IsSOAPCompatible`）、`HTTPFrameCodec`、7 个内置预设（`BuiltinTrafficProfiles`）与报文预览（`PreviewHTTPExchange`） | [`profile.go`](../../internal/comm/traffic/profile.go) |
 | NNEP/2.0 Unary HTTP 载体 | 应用流量契约、校验与合并站点自定义 Header/Query（`ValidateCustomHeaders` / `ValidateCustomQueryParams`）及 Cookie、执行 gzip 解压与容量限制 | [`carrier.go`](../../internal/comm/carrier/carrier.go)、[`http_unary.go`](../../internal/comm/carrier/http_unary.go)、[`http_profile_request.go`](../../internal/comm/carrier/http_profile_request.go)、[`helpers.go`](../../internal/comm/carrier/helpers.go) |
 | NNEP/2.0 HTTPDuplex 载体 | 带内认证控制帧、TrafficProfile 双向请求、SSE 下行解析与上行 ACK 校验 | [`http_duplex.go`](../../internal/comm/carrier/http_duplex.go) |
 | 多语言适配器生成 | 为 PHP、Node.js、Java JSP、.NET、Classic ASP 生成与 Go 一致的门控、编解码、载体与 Fallback 逻辑；Java 高级组件通过 CLI 注入 | [`hooks`](../../internal/builder/hooks)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp)、[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java) |
-| 控制面服务与持久化 | 模板库 CRUD、Schema 9 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
+| 部署 profile 校验 | 校验 hooks 部署 profile 的门控要求与 .NET ASMX 的 SOAP 兼容约束（`ValidateProfileForDeployment`） | [`common.go`](../../internal/builder/hooks/common.go) |
+| 控制面服务与持久化 | 模板库 CRUD、Schema 10 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
 | 外部接口 | WebAPI 模板库/预览/脚本生成/部署确认路由与 MCP 工具定义 | [`routes.go`](../../internal/webapi/routes.go)、[`tools.go`](../../internal/mcpserver/tools.go) |
 
 ## 主运行路径与状态流转
 
 ### 1. 数据模型与内置预设
 
-`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`），`ContractHash` 仅对规范化后的线级契约计算摘要，忽略 `Name`、`Description` 等展示元数据。控制面内置 6 个不可变预设（`BuiltinTrafficProfiles`）：
+`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`），`ContractHash` 仅对规范化后的线级契约计算摘要，忽略 `Name`、`Description` 等展示元数据。控制面内置 7 个不可变预设（`BuiltinTrafficProfiles`）：
 
 | 预设 ID | 方法 | 请求载体 / 编码 | 响应载体 / 编码 |
 | --- | --- | --- | --- |
@@ -26,6 +27,7 @@
 | `nnep-form-submit-v1` | `POST` | `form_field` / `base64url` | `template`（JSON） / `base64url` |
 | `nnep-multipart-upload-v1` | `POST` | `multipart_field` / `raw` | `template`（JSON） / `base64url` |
 | `nnep-get-header-v1` | `GET` | `header` / `base64url` | `header` / `base64url` |
+| `nnep-soap-v1` | `POST` | `template`（SOAP 1.1 Envelope） / `base64url`；`SOAPAction` exact 门控 | `template`（SOAP 1.1 Envelope） / `base64url`；Fallback 返回 XML SOAP 响应 |
 | `nnep-ws-channel-v1`（`protocol=ws`） | `GET Upgrade: websocket`（纯 WebSocket 二进制帧） | 握手门控 `X-WS-Channel: live` / 二进制原始帧 | `101 Switching Protocols` / 二进制原始帧 |
 
 ### 2. 载体、编码、门控与响应契约
@@ -42,13 +44,14 @@
   - `Response.Headers` 禁止覆盖由载体或帧层管理的保留头（如 `Set-Cookie`、`Content-Length`）；未显式配置 `Cache-Control`（大小写不敏感）时服务端默认写入 `Cache-Control: no-store`。
   - 请求侧站点业务 `Cookie` 与 Profile `Cookies` 合并时，Profile 同名项覆盖业务项，其余项保留。
   - Unary HTTP 拒绝 3xx 重定向并返回 `redirect_blocked`，保留原始 HTTP 状态。完成响应载体解码后，载荷长度不足 `envelope.MinFrameSize` 或 Magic 不匹配时返回认证/协议错误，Fallback 文本不进入帧解码。
+- **SOAP 兼容判定（`IsSOAPCompatible`）**：profile 须使用 HTTP 协议、请求方法为 `POST`、请求 `Content-Type` 为 XML 媒体类型（`text/xml`、`application/xml`、`application/soap+xml` 或 `+xml` 后缀）、请求与响应载体均为 `template`，请求门控至少包含一条 `header`、`query`、`cookie` 或 `path` 规则，且请求与响应模板替换占位符后均解析为合法 XML、根节点为 SOAP 1.1 或 SOAP 1.2 `Envelope` 并包含同命名空间的 `Body`。`nnep-soap-v1` 使用 `text/xml; charset=utf-8`、`SOAPAction` 精确门控与 SOAP 1.1 Envelope 模板，默认 Fallback 为 `ExecuteResponse` XML 响应。
 - **HTTPDuplex 表示**：建连与上行请求均使用 `HTTPFrameCodec.EncodeRequest` 封装认证 `FlagDuplex` 控制帧，并复用站点自定义 Header、Query、Cookie 与 `TrafficProfile.Request` 的合并规则。控制载荷为 NTLV Map：`duplex_down` 包含 `op` 与 32 位小写十六进制 `channel`；`duplex_up` 额外包含 `frames` List，每项为完整内层加密帧的 Bytes。上下行请求均不发送 `X-NNEP-*` 协议头。上行 ACK 由宿主按 `TrafficProfile.Response` 输出，控制面解码后验证加密帧的方向、模式、标志与 `TraceID`，并要求 `status=ok`。
   - 下行响应使用配置的 `Response.StatusCode`、`Content-Type: text/event-stream`、`Cache-Control: no-store, no-transform` 与 `X-Accel-Buffering: no`；`Response.Headers` 中的非保留头照常透传，不输出 Channel ID 响应头。每条内层帧对应一个 SSE 事件，事件行与事件分隔符支持 LF、CRLF 与 CR；`template` 事件负载为模板前缀、按 `Response.Encoding` 编码的帧与模板后缀，`raw_body` 的非 `raw` 编码事件负载为编码帧，其余响应载体统一使用 `base64url` 帧。模板中的 LF、CRLF 与 CR 换行拆分为多条 `data:` 行，事件以空行结束。控制面限制单个编码事件大小并拒绝非法事件负载、非 SSE 成功响应及定长缓冲响应。
   - 上行仅在已有请求在途时合批；`raw_body`、`template`、`form_field`、`multipart_field` 的合批上限为 800 KiB，`header`、`cookie`、`query` 的合批上限为 2048 字节，每个内层帧按帧长加 5 字节 NTLV Bytes 列表项开销计入该额度。超出当前批容量的后续帧按原顺序保留到下一次请求；单帧超过合批额度时独立成批。外层 NTLV 与信封开销不计入合批额度，最终请求仍受共享 4 KiB 非 Body 载体上限校验，单帧同时受外层 1 MiB 明文上限约束。
 
 ### 3. 站点三态 Hash 生命周期与接口映射
 
-SQLite Schema 9 在 `sites` 表维护三个独立哈希字段（迁移前自动生成带时间戳的可读备份并在事务失败时回滚）：
+SQLite Schema 10 在 `sites` 表维护三个独立哈希字段（迁移前自动生成带时间戳的可读备份并在事务失败时回滚）：
 
 | 字段 | 语义 | 更新时机 |
 | --- | --- | --- |
@@ -66,12 +69,15 @@ SQLite Schema 9 在 `sites` 表维护三个独立哈希字段（迁移前自动�
 | `POST /api/sites/{id}/deployment/confirm` / MCP `confirm_deployment` | 幂等确认目标站点已部署，写入 `deployed_traffic_hash` 并清空 `pending_hash`（`site.deployment.confirm`） |
 | `PATCH /api/sites/{id}` / MCP `update_site` | 显式切换站点生效 `TrafficProfile`（`site.update`） |
 
+前端创建 .NET 站点并选择 `iis-asmx` 时，若当前模板不兼容 SOAP，则自动应用 `nnep-soap-v1` 并保存进入前的模板选择；离开 `iis-asmx` 且模板仍为自动应用值时恢复进入前选择，用户手动修改模板后保留手动结果。ASMX 模板下拉仅展示 SOAP 兼容模板。编辑已有站点时不自动切换或还原模板，切换部署 profile 后仍保留站点当前模板，生成阶段由后端执行 SOAP 约束校验。
+
 ## 约束与失败行为
 
 1. **协议保留头与数量边界（`Validate`）**：`TrafficProfile` 允许保存任意自定义请求头、Cookie、Query 参数与门控规则，直接持久化至 SQLite，不设置敏感字段名黑名单。`ValidateCustomHeaders` 与 `ValidateCustomQueryParams` 限制站点自定义 Header 与 Query 参数各不超过 32 项（Query 单值上限 4 KiB），且禁止站点自定义 Header 覆写 `X-NNEP-*`、`Content-Type`、`Content-Length` 与 `Transfer-Encoding`。
 2. **载体容量边界**：线级帧上限 `MaxWireFrameBytes = 5 MiB`；非 Body 载体（`header`、`cookie`、`query`）请求与响应统一上限 `MaxNonBodyCarrierBytes = 4 KiB`。超限时 `UnaryHTTPCarrier` 在发包前直接返回 `payload_exceeds_carrier_limit` 且不发出远端请求。4 KiB 载体适用于 `ping`、轻量状态查询、`plugin_list`、`plugin_unload` 与目标站点预装插件，不支持动态 `plugin_stage` 或大文件传输。
 3. **压缩与预消费兼容**：`UnaryHTTPCarrier` 显式发送 `Accept-Encoding: identity`，并对远端强制返回的 gzip 响应执行透明解压与解压后体积上限保护。服务端生成代码处理各运行时请求体预消费路径（如 PHP-FPM `enable_post_data_reading=On` 下的 form/multipart 回退、Spring 拦截器/控制器的 `getParameter` 与反射读取已解析 Part/MultipartFile，且 Query 门控/载体始终解析 `getQueryString` 以避免误消费 Body）。
 4. **Java 能力校验同步**：Java CLI 与 Go Runner 共享同一套 `TrafficProfile` 校验边界，详细生成流程与进程隔离见 [脚本生成与 JavaGen CLI](scriptgen-javagen.md)。
+5. **.NET ASMX 的 SOAP 强制约束**：.NET `iis-asmx` 部署 profile 要求流量模板通过 `IsSOAPCompatible`。`builder.Engine.Build` 与 `hooks.ValidateProfileForDeployment` 在预览、脚本生成和密钥轮换前拒绝非 SOAP 兼容模板并返回 `invalid_input`（WebAPI 状态码 400），不回退到默认模板。`iis-aspx` 不要求 SOAP 模板。
 
 ## 验证命令
 

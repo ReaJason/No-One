@@ -21,6 +21,17 @@ import (
 
 const testPSK = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+func javagenBuiltinTrafficProfileForTest(t *testing.T, id string) traffic.TrafficProfile {
+	t.Helper()
+	for _, profile := range traffic.BuiltinTrafficProfiles() {
+		if profile.ID == id {
+			return profile
+		}
+	}
+	t.Fatalf("builtin traffic profile %q not found", id)
+	return traffic.TrafficProfile{}
+}
+
 func writeValidManifest(t *testing.T, dir string) {
 	t.Helper()
 	connSHA, err := expectedConnectorSHA256()
@@ -1503,11 +1514,7 @@ func TestValidateOptionsNonStandaloneRequiresGateWithEmptyMatchTrafficProfile(t 
 }
 
 func TestValidateOptionsRawWebSocketTrafficProfileConstraints(t *testing.T) {
-	builtins := traffic.BuiltinTrafficProfiles()
-	wsProfile := builtins[len(builtins)-1]
-	if wsProfile.ID != "nnep-ws-channel-v1" {
-		t.Fatalf("expected nnep-ws-channel-v1 as last builtin profile, got %q", wsProfile.ID)
-	}
+	wsProfile := javagenBuiltinTrafficProfileForTest(t, "nnep-ws-channel-v1")
 	if err := ValidateOptions(JavaOptions{
 		Container:      "tomcat",
 		Component:      "raw_websocket",
@@ -1519,7 +1526,7 @@ func TestValidateOptionsRawWebSocketTrafficProfileConstraints(t *testing.T) {
 		t.Fatalf("expected nnep-ws-channel-v1 to validate for raw_websocket: %v", err)
 	}
 
-	getProfile := builtins[4] // nnep-get-header-v1
+	getProfile := javagenBuiltinTrafficProfileForTest(t, "nnep-get-header-v1")
 	if err := ValidateOptions(JavaOptions{
 		Container:      "tomcat",
 		Component:      "raw_websocket",
@@ -1531,7 +1538,7 @@ func TestValidateOptionsRawWebSocketTrafficProfileConstraints(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for GET profile on raw_websocket, got %v", err)
 	}
 
-	formProfile := builtins[2] // nnep-form-submit-v1
+	formProfile := javagenBuiltinTrafficProfileForTest(t, "nnep-form-submit-v1")
 	if err := ValidateOptions(JavaOptions{
 		Container:      "tomcat",
 		Component:      "jakarta_raw_websocket",

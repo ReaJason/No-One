@@ -42,6 +42,17 @@ import (
 
 const nodeTestPSKHex = "4242424242424242424242424242424242424242424242424242424242424242"
 
+func hookBuiltinTrafficProfileForTest(t *testing.T, id string) traffic.TrafficProfile {
+	t.Helper()
+	for _, profile := range traffic.BuiltinTrafficProfiles() {
+		if profile.ID == id {
+			return profile
+		}
+	}
+	t.Fatalf("builtin traffic profile %q not found", id)
+	return traffic.TrafficProfile{}
+}
+
 func nodeESMImportURL(filename string) string {
 	slashPath := filepath.ToSlash(filename)
 	if !strings.HasPrefix(slashPath, "/") {
@@ -805,7 +816,7 @@ server.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + server.addre
 
 func TestNodeGeneratedHostTrafficProfileCarriers(t *testing.T) {
 	t.Run("json_template", func(t *testing.T) {
-		profile := traffic.BuiltinTrafficProfiles()[1]
+		profile := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
 		generateNodeHostWithProfile(t, "esm", profile)
 		endpoint, keys, stderr := startNodeProfileHost(t, profile)
 		defer func() {
@@ -816,7 +827,7 @@ func TestNodeGeneratedHostTrafficProfileCarriers(t *testing.T) {
 		unaryEchoWithProfile(t, endpoint, keys, profile, []byte("json-template-echo"))
 	})
 	t.Run("form_field", func(t *testing.T) {
-		profile := traffic.BuiltinTrafficProfiles()[2]
+		profile := hookBuiltinTrafficProfileForTest(t, "nnep-form-submit-v1")
 		endpoint, keys, stderr := startNodeProfileHost(t, profile)
 		defer func() {
 			if t.Failed() {
@@ -826,7 +837,7 @@ func TestNodeGeneratedHostTrafficProfileCarriers(t *testing.T) {
 		unaryEchoWithProfile(t, endpoint, keys, profile, []byte("form-field-echo"))
 	})
 	t.Run("header_carrier", func(t *testing.T) {
-		profile := traffic.BuiltinTrafficProfiles()[4]
+		profile := hookBuiltinTrafficProfileForTest(t, "nnep-get-header-v1")
 		endpoint, keys, stderr := startNodeProfileHost(t, profile)
 		defer func() {
 			if t.Failed() {
@@ -1384,7 +1395,7 @@ func stageCurrentNodeMux(t *testing.T, endpoint string, keys envelope.DerivedKey
 }
 
 func TestNodeGeneratedHostInBandHTTPDuplexWireShape(t *testing.T) {
-	profile := traffic.BuiltinTrafficProfiles()[1]
+	profile := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
 	profile.Response.Headers = map[string]string{"X-Api-Result": "accepted"}
 	var err error
 	profile, err = profile.WithHash()
@@ -1507,7 +1518,7 @@ func TestNodeGeneratedHostInBandHTTPDuplexWireShape(t *testing.T) {
 }
 
 func TestNodeGeneratedHostInBandHTTPDuplex(t *testing.T) {
-	jsonProfile := traffic.BuiltinTrafficProfiles()[1]
+	jsonProfile := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
 	jsonProfile.Response.Headers = map[string]string{"X-Api-Result": "accepted"}
 	var err error
 	jsonProfile, err = jsonProfile.WithHash()
@@ -1783,7 +1794,7 @@ func unaryEchoH2(t *testing.T, client *http.Client, endpoint string, keys envelo
 }
 
 func TestNodeGeneratedHostRejectsInvalidDuplexUplinkWith403(t *testing.T) {
-	profile := traffic.BuiltinTrafficProfiles()[1]
+	profile := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
 	endpoint, keys, stderr := startNodeProfileHost(t, profile)
 	sess := newNodeSessionWithProfile(t, endpoint, keys, profile)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

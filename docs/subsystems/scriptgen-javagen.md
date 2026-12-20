@@ -19,17 +19,17 @@
 
 ### 1. 内置五语言生成路径
 
-`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展，PHP 与 Classic ASP 始终仅支持 Unary HTTP。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`Content` 包含完整内联 PSK 并直接用于复制与下载（前端不内联展示生成源码，内置与高级模式均通过复制或下载获取产物）。
+`ProfilesForRuntime` 定义内置单文件部署 profile（首项为默认值），与 `javagen` 可用性解耦。`builder.Engine.Build` 规范化 `TrafficProfile`，仅在 `runtime == "java"` 分支读取嵌入的 `NoOneConnector.class` 计算 `ConnectorSHA256` 摘要元数据（其余四种语言构建期不读取或裁剪连接器产物），并将 PSK 与 `SiteBaseID` 交给语言钩子，生成仅包含门控、载体、NNEP/2.0 认证信封和动态装载槽的部署脚本。连接器核心由控制面首次通信时经 `bootstrap.PrepareConnectorBundle`（PHP 与 Classic ASP 在下发前调用 `assets.PruneMuxSource` 裁剪流段落）按 [连接器按需引导](nnep-protocol.md) 透明下发，生成产物不包含 NTLV、插件沙箱或流引擎主体。未指定站点身份时使用 `envelope.DefaultSiteBaseID` 派生。所有内置 profile 默认只生成 Unary HTTP 首包，连接与业务调用不自动探测或升级持久流；Java、.NET 的 ASP.NET Core 与 IIS `.ashx`、Node.js 在显式升级时通过 `transport_stage` 接收独立流扩展。PHP、Classic ASP 以及 .NET 的 IIS Web Forms `.aspx` 与 ASMX `.asmx` 不提供流扩展；其中 .NET Web Forms 与 ASMX 的 `transport_stage` 返回 `capability_unsupported`，显式传输升级返回 `stream_unsupported`。`BuildResult.SiteBaseIDHex` 返回实际写入产物的站点身份，`Content` 包含完整内联 PSK 并直接用于复制与下载（前端不内联展示生成源码，内置与高级模式均通过复制或下载获取产物）。
 
 | 运行时 | 支持 profile | 默认产物文件 |
 | --- | --- | --- |
 | `java` | `jsp` | `noone.jsp` |
 | `php` | `standalone`、`prepend` | `noone.php`、`noone-prepend.php` |
-| `dotnet` | `aspnet-core`、`iis-ashx` | `NoOneMiddleware.cs`、`noone.ashx` |
+| `dotnet` | `iis-aspx`、`aspnet-core`、`iis-ashx`、`iis-asmx` | `noone.aspx`、`NoOneMiddleware.cs`、`noone.ashx`、`noone.asmx` |
 | `nodejs` | `cjs`、`esm` | `noone-middleware.js`、`noone-middleware.mjs` |
 | `asp` | `standalone` | `noone.asp` |
 
-内置 JSP 与 ASP.NET Core、IIS `.ashx`、Node.js 宿主仅保留轻量请求门控、Unary 编解码和动态桥接槽。未 Stage 时请求入口不产生 `X-NNEP-Upgrade`、`X-NNEP-Duplex`、`Upgrade: websocket` 或 `application/grpc+nnep` 特征。显式升级后，JSP 与 Servlet 宿主委托对应 Servlet 桥接器，ASP.NET Core 使用可回收 `AssemblyLoadContext` 安装 `DotNetCoreStreamBridge`，IIS `.ashx` 使用 `NoOneMuxEngine.dll` 内置 BCL Stream 桥接，Node.js 编译 `node_mux_ext.js` 并注册可卸载的 `upgrade` 监听器。未通过 NoOne 认证的宿主升级请求继续执行原业务中间件或监听器。
+内置 JSP、ASP.NET Core、IIS `.ashx`、IIS Web Forms `.aspx`、ASMX `.asmx` 与 Node.js 宿主仅保留轻量请求门控、Unary 编解码和动态桥接槽。未 Stage 时请求入口不产生 `X-NNEP-Upgrade`、`X-NNEP-Duplex`、`Upgrade: websocket` 或 `application/grpc+nnep` 特征。显式升级后，JSP 与 Servlet 宿主委托对应 Servlet 桥接器，ASP.NET Core 使用可回收 `AssemblyLoadContext` 安装 `DotNetCoreStreamBridge`，IIS `.ashx` 使用 `NoOneMuxEngine.dll` 内置 BCL Stream 桥接，Node.js 编译 `node_mux_ext.js` 并注册可卸载的 `upgrade` 监听器。未通过 NoOne 认证的宿主升级请求继续执行原业务中间件或监听器。`iis-aspx` 通过 `Page_Load` 截获请求，`iis-asmx` 通过 `WebService` 与 `SoapExtensionAttribute` 截获请求并在生成前强制校验 SOAP 兼容流量模板；两者仅支持 Unary HTTP，生成代码兼容 .NET 3.5 / C# 3 语法。
 
 ### 2. JavaGen CLI 调用与发现路径
 
@@ -85,6 +85,7 @@ WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法�
 4. **严格拒绝语义**：不支持的容器/组件/JDK/Packer/载体/编码/规则组合在启动生成器前直接失败，不回退到相近组件或截取第一条规则；生成失败不替换旧产物、不改写站点生效配置与密钥。
 5. **适配器字节码版本**：`compileJava` 后将 `NoOneAdapterBase.class` 重写为 Java 6 / major 50，并禁用该任务输出缓存；WebFlux 与 Netty 基类及其桥接器保持 major 52。按需下发的 Connector 与 `NoOneMuxEngine` 保持 major 49，Servlet 与 Jakarta Servlet 桥接器保持 major 50。每个动态桥接产物必须恰好包含一个顶层 `.class`，禁止 `$` 附属类。
 6. **首包体积与可读性**：生成脚本与 JavaGen 扁平化适配器的首包体积上限和反混淆边界统一维护于 [连接器与内置插件](connectors-plugins.md)。Go 架构护栏测量五语言真实生成产物并拒绝旧嵌入标记和连接器核心主体；JavaGen 的 `AdapterOptimizationTest` 测量 Tomcat Filter、WebFlux WebFilter、HandlerFunction、HandlerMethod 与 NettyHandler 五个代表扁平化适配器。
+7. **.NET IIS 静态入口约束**：`iis-aspx` 与 `iis-asmx` 生成产物保持 .NET 3.5 / C# 3 语法兼容，不包含流扩展或传输升级逻辑。`iis-asmx` 使用非 SOAP 兼容模板时，构建器在生成前返回 `ErrInvalidInput`（WebAPI 状态码 400），不替换为用户模板或回退到默认模板。
 
 ## 验证命令
 

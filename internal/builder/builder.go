@@ -31,8 +31,10 @@ func (e *Engine) ProfilesForRuntime(runtime string) []ScriptProfile {
 		}
 	case "dotnet":
 		return []ScriptProfile{
+			{ID: "iis-aspx", Label: "IIS ASP.NET Web Forms Page (noone.aspx)", Filename: "noone.aspx"},
 			{ID: "aspnet-core", Label: "ASP.NET Core Middleware (NoOneMiddleware.cs)", Filename: "NoOneMiddleware.cs"},
 			{ID: "iis-ashx", Label: "IIS ASP.NET Handler (noone.ashx)", Filename: "noone.ashx"},
+			{ID: "iis-asmx", Label: "IIS ASP.NET SOAP Service (noone.asmx)", Filename: "noone.asmx"},
 		}
 	case "nodejs":
 		return []ScriptProfile{
@@ -67,7 +69,7 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", hooks.ErrInvalidInput, err)
 	}
-	if withHash.Hash != traffic.DefaultTrafficProfile().Hash {
+	if profile == "iis-asmx" || withHash.Hash != traffic.DefaultTrafficProfile().Hash {
 		if err := hooks.ValidateProfileForDeployment(runtime, profile, withHash); err != nil {
 			return nil, err
 		}
@@ -95,10 +97,15 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	case "php":
 		built = hooks.GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex, profile == "prepend", withHash)
 	case "dotnet":
-		if profile == "aspnet-core" {
+		switch profile {
+		case "aspnet-core":
 			built = hooks.GenerateDotNetWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
-		} else {
+		case "iis-ashx":
 			built = hooks.GenerateDotNetAshxWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+		case "iis-aspx":
+			built = hooks.GenerateDotNetAspxWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+		case "iis-asmx":
+			built = hooks.GenerateDotNetAsmxWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
 		}
 	case "nodejs":
 		built = hooks.GenerateNodeWithTrafficProfile(pskHex, siteBaseIDHex, profile == "esm", withHash)

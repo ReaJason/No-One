@@ -24,8 +24,8 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 	_ = v
 
 	profiles := BuiltinTrafficProfiles()
-	if len(profiles) != 6 {
-		t.Fatalf("expected 6 builtin profiles, got %d", len(profiles))
+	if len(profiles) != 7 {
+		t.Fatalf("expected 7 builtin profiles, got %d", len(profiles))
 	}
 
 	now := time.Unix(1800000000, 0)
@@ -71,6 +71,149 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 		if preview.ContractHash != p.Hash {
 			t.Fatalf("profile %s preview hash mismatch", p.ID)
 		}
+	}
+}
+
+func TestSOAPTrafficProfileCompatibility(t *testing.T) {
+	profiles := BuiltinTrafficProfiles()
+	var soapProfile TrafficProfile
+	for _, profile := range profiles {
+		if profile.ID == "nnep-soap-v1" {
+			soapProfile = profile
+			break
+		}
+	}
+	if soapProfile.ID == "" {
+		t.Fatal("nnep-soap-v1 not found")
+	}
+	if !IsSOAPCompatible(soapProfile) {
+		t.Fatal("expected builtin SOAP profile to be compatible")
+	}
+	if IsSOAPCompatible(DefaultTrafficProfile()) {
+		t.Fatal("expected raw profile to be incompatible")
+	}
+	sampleWire := make([]byte, envelope.MinFrameSize)
+	preview, err := PreviewHTTPExchange(soapProfile, sampleWire, time.Unix(1800000000, 0))
+	if err != nil {
+		t.Fatalf("PreviewHTTPExchange(soap): %v", err)
+	}
+	for _, expected := range []string{
+		"POST / HTTP/1.1",
+		"Content-Type: text/xml; charset=utf-8",
+		http.CanonicalHeaderKey("SOAPAction") + `: "http://tempuri.org/Execute"`,
+		"<soap:Envelope",
+		"<ExecuteResponse",
+	} {
+		if !strings.Contains(preview.RequestText+preview.ResponseText, expected) {
+			t.Fatalf("SOAP preview missing %q:\nREQ:\n%s\nRESP:\n%s", expected, preview.RequestText, preview.ResponseText)
+		}
+	}
+	if soapProfile.Response.FallbackStatus != http.StatusOK ||
+		!strings.Contains(soapProfile.Response.FallbackContentType, "xml") ||
+		!strings.Contains(soapProfile.Response.FallbackBody, "<ExecuteResult>ok</ExecuteResult>") {
+		t.Fatalf("unexpected builtin SOAP fallback: status=%d type=%q body=%q", soapProfile.Response.FallbackStatus, soapProfile.Response.FallbackContentType, soapProfile.Response.FallbackBody)
+	}
+
+	testCases := []struct {
+		name   string
+		mutate func(*TrafficProfile)
+		want   bool
+	}{
+		{
+			name: "soap 1.2 namespace",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Carrier.Template = strings.ReplaceAll(profile.Request.Carrier.Template, "http://schemas.xmlsoap.org/soap/envelope/", "http://www.w3.org/2003/05/soap-envelope")
+				profile.Response.Carrier.Template = strings.ReplaceAll(profile.Response.Carrier.Template, "http://schemas.xmlsoap.org/soap/envelope/", "http://www.w3.org/2003/05/soap-envelope")
+			},
+			want: true,
+		},
+		{
+			name: "application xml content type",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.ContentType = "application/xml; charset=utf-8"
+			},
+			want: true,
+		},
+		{
+			name: "plus xml content type",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.ContentType = "application/vnd.example+xml"
+			},
+			want: true,
+		},
+		{
+			name: "content type gate only",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Match = []MatchRule{{Location: "content_type", Op: "contains", Value: "xml"}}
+			},
+			want: false,
+		},
+		{
+			name: "query gate",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Match = []MatchRule{{Location: "query", Name: "channel", Op: "exact", Value: "soap"}}
+			},
+			want: true,
+		},
+		{
+			name: "body gate",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Match = []MatchRule{{Location: "content_type", Op: "exact", Value: "text/xml"}}
+			},
+			want: false,
+		},
+		{
+			name: "raw response carrier",
+			mutate: func(profile *TrafficProfile) {
+				profile.Response.Carrier = CarrierSpec{Type: CarrierRawBody}
+			},
+			want: false,
+		},
+		{
+			name: "malformed envelope",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Carrier.Template = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>{{payload}}</soap:Body>`
+			},
+			want: false,
+		},
+		{
+			name: "wrong root",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Carrier.Template = `<Envelope xmlns="http://example.com/soap"><Body>{{payload}}</Body></Envelope>`
+			},
+			want: false,
+		},
+		{
+			name: "nested body",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Carrier.Template = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Header><soap:Body>{{payload}}</soap:Body></soap:Header></soap:Envelope>`
+			},
+			want: false,
+		},
+		{
+			name: "missing body",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Carrier.Template = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Header>{{payload}}</soap:Header></soap:Envelope>`
+			},
+			want: false,
+		},
+		{
+			name: "illegal xml entity",
+			mutate: func(profile *TrafficProfile) {
+				profile.Request.Carrier.Template = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><x>&bogus;</x>{{payload}}</soap:Body></soap:Envelope>`
+			},
+			want: false,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			profile := soapProfile
+			profile.Hash = ""
+			testCase.mutate(&profile)
+			if got := IsSOAPCompatible(profile); got != testCase.want {
+				t.Fatalf("IsSOAPCompatible() = %v, want %v", got, testCase.want)
+			}
+		})
 	}
 }
 

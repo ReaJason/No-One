@@ -271,15 +271,23 @@ type dotnetMuxHost struct {
 }
 
 func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
+	soapProfile := hookBuiltinTrafficProfileForTest(t, "nnep-soap-v1")
+	rawProfile := traffic.DefaultTrafficProfile()
 	generators := []struct {
 		profile string
 		build   func() *BuildResult
 	}{
 		{"aspnet-core", func() *BuildResult {
-			return GenerateDotNetWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), traffic.DefaultTrafficProfile())
+			return GenerateDotNetWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), rawProfile)
 		}},
 		{"iis-ashx", func() *BuildResult {
-			return GenerateDotNetAshxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), traffic.DefaultTrafficProfile())
+			return GenerateDotNetAshxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), rawProfile)
+		}},
+		{"iis-aspx", func() *BuildResult {
+			return GenerateDotNetAspxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), rawProfile)
+		}},
+		{"iis-asmx", func() *BuildResult {
+			return GenerateDotNetAsmxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), soapProfile)
 		}},
 	}
 	for _, generator := range generators {
@@ -305,10 +313,30 @@ func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
 						t.Errorf("ASP.NET Core first packet missing %q", required)
 					}
 				}
-			} else {
+			} else if generator.profile == "iis-ashx" {
 				for _, required := range []string{"RuntimeFlags = 4", "Assembly.Load(raw)", "new HostHook()", "\"init\",active"} {
 					if !strings.Contains(generated.Content, required) {
 						t.Errorf("ASHX first packet missing %q", required)
+					}
+				}
+			} else {
+				for _, forbidden := range []string{"HostHook", "StreamHost", "HandleDuplex", "X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep"} {
+					if strings.Contains(generated.Content, forbidden) {
+						t.Errorf("%s first packet contains stream feature %q", generator.profile, forbidden)
+					}
+				}
+				if generator.profile == "iis-aspx" {
+					for _, required := range []string{"RuntimeFlags = 8", "Page_Load"} {
+						if !strings.Contains(generated.Content, required) {
+							t.Errorf("ASPX first packet missing %q", required)
+						}
+					}
+				}
+				if generator.profile == "iis-asmx" {
+					for _, required := range []string{"RuntimeFlags = 16", "[WebService", "SoapExtension", "SoapExtensionAttribute", "ProcessCurrentRequest", "CfgReqMethod", "SOAPAction", "http://tempuri.org/Execute", "<Execute xmlns"} {
+						if !strings.Contains(generated.Content, required) {
+							t.Errorf("ASMX first packet missing %q", required)
+						}
 					}
 				}
 			}
@@ -364,7 +392,7 @@ func dotNetTestStage(t *testing.T, ctx context.Context, cfg carrier.EndpointConf
 	dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeUnaryRPC, args)
 }
 
-func dotNetTestUnaryRPC(t *testing.T, ctx context.Context, cfg carrier.EndpointConfig, mode uint8, args map[string]any) map[string]any {
+func dotNetTestUnaryCall(t *testing.T, ctx context.Context, cfg carrier.EndpointConfig, mode uint8, args map[string]any) map[string]any {
 	t.Helper()
 	unary, err := carrier.NewUnaryHTTPCarrier(cfg)
 	if err != nil {
@@ -398,6 +426,12 @@ func dotNetTestUnaryRPC(t *testing.T, ctx context.Context, cfg carrier.EndpointC
 	if err != nil {
 		t.Fatal(err)
 	}
+	return decoded
+}
+
+func dotNetTestUnaryRPC(t *testing.T, ctx context.Context, cfg carrier.EndpointConfig, mode uint8, args map[string]any) map[string]any {
+	t.Helper()
+	decoded := dotNetTestUnaryCall(t, ctx, cfg, mode, args)
 	if status, _ := ntlv.GetString(decoded, "status"); status != "ok" {
 		t.Fatalf("Unary RPC failed: %v", decoded)
 	}

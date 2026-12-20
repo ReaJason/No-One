@@ -240,7 +240,7 @@ func (s *serverDuplexTransport) writeSSE(wire []byte) error {
 
 func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
-	profile := traffic.BuiltinTrafficProfiles()[1]
+	profile := builtinTrafficProfileForTest(t, "nnep-json-api-v1")
 	profile.Request.Headers = map[string]string{"X-Api-Channel": "sync"}
 	profile.Request.QueryParams = map[string]string{"tenant": "lab"}
 	profile.Request.Cookies = map[string]string{"locale": "zh-CN"}
@@ -311,7 +311,7 @@ func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 
 func TestHTTPDuplexSSEEventParsingAndBounds(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
-	profile := traffic.BuiltinTrafficProfiles()[1]
+	profile := builtinTrafficProfileForTest(t, "nnep-json-api-v1")
 	profile.Response.Carrier.Template = "{\"meta\":\n{\"status\":\"ok\"},\"data\":\"{{payload}}\"\n}"
 	profile.Response.Carrier.LeftAnchor = "\"data\":\""
 	profile.Response.Carrier.RightAnchor = "\"\n}"
@@ -380,7 +380,7 @@ func TestHTTPDuplexSSECommentsEmptyEventsAndLineEndings(t *testing.T) {
 
 func TestHTTPDuplexDefersNonBodyBatchOverflow(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
-	profile := traffic.BuiltinTrafficProfiles()[4]
+	profile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
 	var requestCount atomic.Int32
 	var receivedMu sync.Mutex
 	var received [][]byte
@@ -537,7 +537,7 @@ func TestHTTPDuplexValidatesAuthenticatedUplinkAck(t *testing.T) {
 }
 
 func TestHTTPDuplexNonBodyBatchLimit(t *testing.T) {
-	profile := traffic.BuiltinTrafficProfiles()[4]
+	profile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
 	transport := &httpDuplexTransport{profile: profile}
 	if got := transport.batchLimit(); got != duplexNonBodyBatchMax {
 		t.Fatalf("non-body batch limit=%d, want %d", got, duplexNonBodyBatchMax)
@@ -572,7 +572,7 @@ func TestHTTPDuplexRejectsNonSSESuccessfulResponse(t *testing.T) {
 
 func TestHTTPDuplexSSESkipsFilteredResponseHeaders(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
-	profile := traffic.BuiltinTrafficProfiles()[1]
+	profile := builtinTrafficProfileForTest(t, "nnep-json-api-v1")
 	profile.Response.Headers = map[string]string{
 		"X-Api-Result":  "accepted",
 		"Cache-Control": "private",

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -70,10 +71,19 @@ func resolveAshxRuntimeToolchain(t *testing.T) ashxRuntimeToolchain {
 
 func (tc ashxRuntimeToolchain) buildCommand(ctx context.Context, exePath string, sources ...string) *exec.Cmd {
 	if tc.isWindows {
-		args := append([]string{"/nologo", "/langversion:3", "/r:System.Web.dll", "/out:" + exePath}, sources...)
+		args := append([]string{"/nologo", "/langversion:3", "/r:System.Web.dll", "/r:System.Web.Services.dll", "/out:" + exePath}, sources...)
 		return exec.CommandContext(ctx, tc.compiler, args...)
 	}
-	args := append([]string{"-langversion:3", "-r:System.Web.dll", "-out:" + exePath}, sources...)
+	args := append([]string{"-langversion:3", "-r:System.Web.dll", "-r:System.Web.Services.dll", "-out:" + exePath}, sources...)
+	return exec.CommandContext(ctx, tc.compiler, args...)
+}
+
+func (tc ashxRuntimeToolchain) buildLibraryCommand(ctx context.Context, dllPath string, sources ...string) *exec.Cmd {
+	if tc.isWindows {
+		args := append([]string{"/nologo", "/langversion:3", "/target:library", "/r:System.Web.dll", "/r:System.Web.Services.dll", "/out:" + dllPath}, sources...)
+		return exec.CommandContext(ctx, tc.compiler, args...)
+	}
+	args := append([]string{"-langversion:3", "-target:library", "-r:System.Web.dll", "-r:System.Web.Services.dll", "-out:" + dllPath}, sources...)
 	return exec.CommandContext(ctx, tc.compiler, args...)
 }
 
@@ -101,11 +111,17 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web;
+using System.Web.Services.Protocols;
 
 public sealed class MonoAshxHost
 {
     private static IHttpHandler _handler;
     private static readonly object HandlerLock = new object();
+    private static string _mode = "ashx";
+    private static Type _pageType;
+    private static Type _serviceType;
+    private static object _handlerFactory;
+    private static MethodInfo _coreGetHandler;
 
     private static Assembly ResolveAssembly(object sender, ResolveEventArgs args)
     {
@@ -190,14 +206,74 @@ public sealed class MonoAshxHost
         if (_handler != null) return _handler;
         lock (HandlerLock)
         {
-            if (_handler == null) _handler = new NoOneAspNetHandler();
+            if (_handler == null)
+            {
+                Type handlerType = Assembly.GetExecutingAssembly().GetType("NoOneAspNetHandler", true);
+                _handler = (IHttpHandler)Activator.CreateInstance(handlerType);
+            }
             return _handler;
         }
+    }
+
+    private static void ProcessAspx(HttpContext context)
+    {
+        object page = Activator.CreateInstance(_pageType);
+        MethodInfo load = _pageType.GetMethod("Page_Load", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (load == null) throw new MissingMethodException(_pageType.FullName, "Page_Load");
+        try
+        {
+            load.Invoke(page, new object[] { page, EventArgs.Empty });
+        }
+        catch (TargetInvocationException ex)
+        {
+            if (ex.InnerException != null) throw ex.InnerException;
+            throw;
+        }
+    }
+
+    private static void ProcessAsmx(HttpContext context)
+    {
+        MethodInfo beginTimeout = typeof(HttpContext).GetMethod("BeginTimeoutPossible", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (beginTimeout != null) beginTimeout.Invoke(context, null);
+        object handler;
+        try
+        {
+            handler = _coreGetHandler.Invoke(_handlerFactory, new object[] { _serviceType, context, context.Request, context.Response });
+        }
+        catch (TargetInvocationException ex)
+        {
+            if (ex.InnerException != null) throw ex.InnerException;
+            throw;
+        }
+        IHttpHandler httpHandler = handler as IHttpHandler;
+        if (httpHandler == null) return;
+        try
+        {
+            httpHandler.ProcessRequest(context);
+        }
+        catch (TargetInvocationException ex)
+        {
+            if (ex.InnerException != null) throw ex.InnerException;
+            throw;
+        }
+    }
+
+    private static bool IsThreadAbort(Exception ex)
+    {
+        while (ex != null)
+        {
+            if (ex is ThreadAbortException) return true;
+            TargetInvocationException wrapped = ex as TargetInvocationException;
+            if (wrapped == null) return false;
+            ex = wrapped.InnerException;
+        }
+        return false;
     }
 
     public static int Main(string[] args)
     {
         string appRoot = Path.GetFullPath(args.Length > 0 ? args[0] : Environment.CurrentDirectory);
+        _mode = args.Length > 1 ? args[1] : "ashx";
         string sep = Path.DirectorySeparatorChar.ToString();
         string appPath = appRoot.EndsWith(sep) ? appRoot : (appRoot + sep);
         AppDomain.CurrentDomain.SetData(".appDomain", "*");
@@ -206,6 +282,22 @@ public sealed class MonoAshxHost
         AppDomain.CurrentDomain.SetData(".appPath", appPath);
         InitHttpRuntime(appPath);
         AppDomain.CurrentDomain.AssemblyResolve += ResolveAssembly;
+        if (_mode == "aspx" || _mode == "asmx")
+        {
+            string assemblyPath = Path.GetFullPath(args[2]);
+            Assembly generated = Assembly.LoadFrom(assemblyPath);
+            if (_mode == "aspx")
+            {
+                _pageType = generated.GetType("NoOneAspxPage", true);
+            }
+            else
+            {
+                _serviceType = generated.GetType("NoOneAsmxService", true);
+                _handlerFactory = Activator.CreateInstance(typeof(WebServiceHandlerFactory));
+                _coreGetHandler = typeof(WebServiceHandlerFactory).GetMethod("CoreGetHandler", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (_coreGetHandler == null) throw new MissingMethodException("WebServiceHandlerFactory", "CoreGetHandler");
+            }
+        }
         TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -241,14 +333,25 @@ public sealed class MonoAshxHost
                 HttpContext.Current = ctx;
                 try
                 {
-                    GetHandler().ProcessRequest(ctx);
+                    if (_mode == "ashx") GetHandler().ProcessRequest(ctx);
+                    else if (_mode == "aspx") ProcessAspx(ctx);
+                    else ProcessAsmx(ctx);
                     ctx.Response.Flush();
                     worker.Finish();
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine("HANDLER_ERROR:" + ex);
-                    worker.SendError500();
+                    if (IsThreadAbort(ex))
+                    {
+                        Thread.ResetAbort();
+                        ctx.Response.Flush();
+                        worker.Finish();
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine("HANDLER_ERROR:" + ex);
+                        worker.SendError500();
+                    }
                 }
                 finally
                 {
@@ -622,25 +725,119 @@ public sealed class MonoAshxHost
 }
 `
 
-func startMonoAshxHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchain, ashxContent string, extraEnv []string, appRoot string) *monoAshxHost {
-	t.Helper()
-	lineEnd := strings.IndexByte(ashxContent, '\n')
-	if lineEnd < 0 {
-		t.Fatal("ASHX has no directive line")
+func stripDotNetDirectives(content string) string {
+	var kept []string
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "<%@") && strings.HasSuffix(trimmed, "%>") {
+			continue
+		}
+		kept = append(kept, line)
 	}
+	return strings.Join(kept, "\n")
+}
+
+func aspxSourceToPageClass(content string) string {
+	imports := []string{"System", "System.Web", "System.Web.UI"}
+	seen := map[string]bool{"System": true, "System.Web": true, "System.Web.UI": true}
+	var scriptLines []string
+	inScript := false
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "<%@") && strings.HasSuffix(trimmed, "%>") {
+			if !strings.HasPrefix(trimmed, "<%@ Import Namespace=\"") {
+				continue
+			}
+			rest := strings.TrimPrefix(trimmed, "<%@ Import Namespace=\"")
+			if end := strings.Index(rest, `"`); end > 0 {
+				namespace := rest[:end]
+				if !seen[namespace] {
+					seen[namespace] = true
+					imports = append(imports, namespace)
+				}
+			}
+			continue
+		}
+		if !inScript {
+			lower := strings.ToLower(trimmed)
+			if strings.HasPrefix(lower, "<script") && strings.Contains(lower, "runat=\"server\"") {
+				inScript = true
+			}
+			continue
+		}
+		if strings.Contains(strings.ToLower(trimmed), "</script>") {
+			inScript = false
+			continue
+		}
+		scriptLines = append(scriptLines, line)
+	}
+	var b strings.Builder
+	for _, namespace := range imports {
+		b.WriteString("using " + namespace + ";\n")
+	}
+	b.WriteString("public sealed class NoOneAspxPage : Page\n{\n")
+	for _, line := range scriptLines {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+func startMonoDotNetHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchain, mode, content string, extraEnv []string, appRoot string) *monoAshxHost {
+	t.Helper()
 	tmpDir := t.TempDir()
-	ashxCS := filepath.Join(tmpDir, "AshxHandler.cs")
 	hostCS := filepath.Join(tmpDir, "MonoAshxHost.cs")
 	exePath := filepath.Join(tmpDir, "MonoAshxHost.exe")
-	if err := os.WriteFile(ashxCS, []byte(ashxContent[lineEnd+1:]), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(hostCS, []byte(monoAshxHostProgram), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	build := tc.buildCommand(ctx, exePath, ashxCS, hostCS)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("%s build ASHX failed: %v\n%s", tc.name, err, out)
+	suffix := ""
+	assemblyPath := ""
+	switch mode {
+	case "ashx":
+		lineEnd := strings.IndexByte(content, '\n')
+		if lineEnd < 0 {
+			t.Fatal("ASHX has no directive line")
+		}
+		handlerCS := filepath.Join(tmpDir, "AshxHandler.cs")
+		if err := os.WriteFile(handlerCS, []byte(content[lineEnd+1:]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tc.buildCommand(ctx, exePath, handlerCS, hostCS).CombinedOutput(); err != nil {
+			t.Fatalf("%s build ASHX host failed: %v\n%s", tc.name, err, out)
+		}
+		suffix = "/noone.ashx"
+	case "aspx":
+		pageCS := filepath.Join(tmpDir, "NoOneAspxPage.cs")
+		pageDLL := filepath.Join(tmpDir, "NoOneAspxPage.dll")
+		if err := os.WriteFile(pageCS, []byte(aspxSourceToPageClass(content)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tc.buildLibraryCommand(ctx, pageDLL, pageCS).CombinedOutput(); err != nil {
+			t.Fatalf("%s build ASPX page failed: %v\n%s", tc.name, err, out)
+		}
+		if out, err := tc.buildCommand(ctx, exePath, hostCS).CombinedOutput(); err != nil {
+			t.Fatalf("%s build ASPX host failed: %v\n%s", tc.name, err, out)
+		}
+		suffix = "/noone.aspx"
+		assemblyPath = pageDLL
+	case "asmx":
+		serviceCS := filepath.Join(tmpDir, "NoOneAsmxService.cs")
+		serviceDLL := filepath.Join(tmpDir, "NoOneAsmxService.dll")
+		if err := os.WriteFile(serviceCS, []byte(stripDotNetDirectives(content)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tc.buildLibraryCommand(ctx, serviceDLL, serviceCS).CombinedOutput(); err != nil {
+			t.Fatalf("%s build ASMX service failed: %v\n%s", tc.name, err, out)
+		}
+		if out, err := tc.buildCommand(ctx, exePath, hostCS).CombinedOutput(); err != nil {
+			t.Fatalf("%s build ASMX host failed: %v\n%s", tc.name, err, out)
+		}
+		suffix = "/noone.asmx"
+		assemblyPath = serviceDLL
+	default:
+		t.Fatalf("unsupported mono host mode %q", mode)
 	}
 	if appRoot == "" {
 		appRoot = tmpDir
@@ -657,7 +854,11 @@ func startMonoAshxHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchai
 			t.Fatal(err)
 		}
 	}
-	cmd := tc.runCommand(ctx, exePath, appRoot)
+	runArgs := []string{appRoot}
+	if assemblyPath != "" {
+		runArgs = append(runArgs, mode, assemblyPath)
+	}
+	cmd := tc.runCommand(ctx, exePath, runArgs...)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
@@ -680,10 +881,14 @@ func startMonoAshxHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchai
 	reader := bufio.NewReader(stdout)
 	line, err := reader.ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "READY:") {
-		t.Fatalf("mono ASHX host did not become ready: line=%q err=%v stderr=%s", line, err, host.stderr)
+		t.Fatalf("mono %s host did not become ready: line=%q err=%v stderr=%s", mode, line, err, host.stderr)
 	}
-	host.baseURL = strings.TrimSpace(strings.TrimPrefix(line, "READY:")) + "/noone.ashx"
+	host.baseURL = strings.TrimSpace(strings.TrimPrefix(line, "READY:")) + suffix
 	return host
+}
+
+func startMonoAshxHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchain, ashxContent string, extraEnv []string, appRoot string) *monoAshxHost {
+	return startMonoDotNetHost(t, ctx, tc, "ashx", ashxContent, extraEnv, appRoot)
 }
 
 func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
@@ -969,6 +1174,196 @@ func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
 		}
 		if upResp.StatusCode != wantStatus || string(body) != tp.Response.FallbackBody {
 			t.Fatalf("unknown in-band uplink fallback = (%d, %q), want (%d, %q) (stderr=%s)", upResp.StatusCode, body, wantStatus, tp.Response.FallbackBody, host.stderr)
+		}
+	})
+}
+
+func assertDotNetUnaryOnlyHost(
+	t *testing.T,
+	ctx context.Context,
+	host *monoAshxHost,
+	cfg carrier.EndpointConfig,
+	psk []byte,
+	siteBaseID [envelope.SiteBaseIDSize]byte,
+	tp traffic.TrafficProfile,
+	hostTrack string,
+) {
+	t.Helper()
+	dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeHandshake, map[string]any{"ver": 2})
+
+	manager := session.NewManager()
+	defer manager.Close()
+	endpoint, err := manager.RegisterSite(session.SiteSpec{
+		SiteID:         "mono-" + hostTrack + "-site",
+		SiteBaseID:     siteBaseID,
+		PSK:            psk,
+		Endpoint:       host.baseURL,
+		TrafficProfile: &tp,
+		Timeout:        15 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("%s RegisterSite: %v", hostTrack, err)
+	}
+	caps, err := endpoint.Capabilities(ctx)
+	if err != nil {
+		t.Fatalf("%s Capabilities: %v (stderr=%s)", hostTrack, err, host.stderr)
+	}
+	if caps.Runtime.Language != "dotnet" ||
+		!caps.Capabilities.MemoryResident ||
+		caps.Capabilities.ChunkedStreaming ||
+		caps.Capabilities.StreamStaged ||
+		caps.Capabilities.WebSocketUpgrade ||
+		caps.Capabilities.HTTP2Trailers ||
+		caps.Capabilities.HostTrack != hostTrack {
+		t.Fatalf("unexpected %s capabilities: %+v", hostTrack, caps)
+	}
+
+	staged := dotNetTestUnaryCall(t, ctx, cfg, envelope.ModeUnaryRPC, map[string]any{"op": "transport_stage"})
+	if status, _ := ntlv.GetString(staged, "status"); status != "error" {
+		t.Fatalf("%s transport_stage status = %q, want error (%v)", hostTrack, status, staged)
+	}
+	if code, _ := ntlv.GetString(staged, "error_code"); code != session.ErrCodeCapabilityUnsupported {
+		t.Fatalf("%s transport_stage error_code = %q, want %q", hostTrack, code, session.ErrCodeCapabilityUnsupported)
+	}
+
+	mode, err := endpoint.UpgradeTransport(ctx, handshake.TransportHTTPDuplex)
+	if err == nil {
+		t.Fatalf("%s UpgradeTransport unexpectedly succeeded with %q", hostTrack, mode)
+	}
+	var sessionErr *session.SessionError
+	if !errors.As(err, &sessionErr) || sessionErr.Code != session.ErrCodeStreamUnsupported {
+		t.Fatalf("%s UpgradeTransport error = %v, want %s", hostTrack, err, session.ErrCodeStreamUnsupported)
+	}
+	if mode != handshake.TransportUnaryHTTP {
+		t.Fatalf("%s UpgradeTransport mode = %q, want %q", hostTrack, mode, handshake.TransportUnaryHTTP)
+	}
+}
+
+func TestDotNetGeneratedIisAspxMonoIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping mono/netfx ASPX integration test in -short mode")
+	}
+	tc := resolveAshxRuntimeToolchain(t)
+	psk := bytes.Repeat([]byte{0x37}, envelope.KeySize)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
+	generated := GenerateDotNetAspxWithTrafficProfile(
+		hex.EncodeToString(psk),
+		"mono-aspx-integration",
+		hex.EncodeToString(siteBaseID[:]),
+		tp,
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	host := startMonoDotNetHost(t, ctx, tc, "aspx", generated.Content, nil, "")
+	cfg := carrier.EndpointConfig{
+		Endpoint:       host.baseURL,
+		TLSVerify:      true,
+		TrafficProfile: &tp,
+		Timeout:        10 * time.Second,
+		Keys:           keys,
+		EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
+	}
+
+	t.Run("unary_bootstrap_and_capabilities", func(t *testing.T) {
+		assertDotNetUnaryOnlyHost(t, ctx, host, cfg, psk, siteBaseID, tp, "dotnet_webforms")
+	})
+
+	t.Run("fallback_get", func(t *testing.T) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, host.baseURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("Mono ASPX fallback GET failed: %v (stderr=%s)", err, host.stderr)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantStatus := tp.Response.FallbackStatus
+		if wantStatus == 0 {
+			wantStatus = http.StatusOK
+		}
+		if resp.StatusCode != wantStatus || resp.Header.Get("Content-Type") != tp.Response.FallbackContentType || string(body) != tp.Response.FallbackBody {
+			t.Fatalf("Mono ASPX fallback = (%d, %q, %q), want (%d, %q, %q) (stderr=%s)",
+				resp.StatusCode, resp.Header.Get("Content-Type"), body,
+				wantStatus, tp.Response.FallbackContentType, tp.Response.FallbackBody, host.stderr)
+		}
+	})
+}
+
+func TestDotNetGeneratedIisAsmxMonoIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping mono/netfx ASMX integration test in -short mode")
+	}
+	tc := resolveAshxRuntimeToolchain(t)
+	psk := bytes.Repeat([]byte{0x53}, envelope.KeySize)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := hookBuiltinTrafficProfileForTest(t, "nnep-soap-v1")
+	generated := GenerateDotNetAsmxWithTrafficProfile(
+		hex.EncodeToString(psk),
+		"mono-asmx-integration",
+		hex.EncodeToString(siteBaseID[:]),
+		tp,
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	host := startMonoDotNetHost(t, ctx, tc, "asmx", generated.Content, nil, "")
+	cfg := carrier.EndpointConfig{
+		Endpoint:       host.baseURL,
+		TLSVerify:      true,
+		TrafficProfile: &tp,
+		Timeout:        10 * time.Second,
+		Keys:           keys,
+		EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
+	}
+
+	t.Run("unary_bootstrap_and_capabilities", func(t *testing.T) {
+		assertDotNetUnaryOnlyHost(t, ctx, host, cfg, psk, siteBaseID, tp, "dotnet_asmx")
+	})
+
+	t.Run("soap_fallback", func(t *testing.T) {
+		const requestBody = `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Execute xmlns="http://tempuri.org/"><payload>not-base64!</payload></Execute></soap:Body></soap:Envelope>`
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, host.baseURL, strings.NewReader(requestBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "text/xml; charset=utf-8")
+		request.Header.Set("SOAPAction", `"http://tempuri.org/Execute"`)
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("Mono ASMX fallback POST failed: %v (stderr=%s)", err, host.stderr)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantStatus := tp.Response.FallbackStatus
+		if wantStatus == 0 {
+			wantStatus = http.StatusOK
+		}
+		if resp.StatusCode != wantStatus || resp.Header.Get("Content-Type") != tp.Response.FallbackContentType || string(body) != tp.Response.FallbackBody {
+			t.Fatalf("Mono ASMX fallback = (%d, %q, %q), want (%d, %q, %q) (stderr=%s)",
+				resp.StatusCode, resp.Header.Get("Content-Type"), body,
+				wantStatus, tp.Response.FallbackContentType, tp.Response.FallbackBody, host.stderr)
 		}
 	})
 }

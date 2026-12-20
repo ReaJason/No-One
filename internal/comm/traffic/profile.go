@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"mime"
 	"mime/multipart"
@@ -1241,6 +1243,31 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 			Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "text/plain; charset=utf-8", Carrier: CarrierSpec{Type: CarrierHeader, FieldName: "X-Trace-Ack"}, Encoding: EncodingBase64URL},
 		},
 		{
+			ID:          "nnep-soap-v1",
+			Name:        "SOAP 1.1 Unary RPC",
+			Description: "SOAP 1.1 XML envelope with SOAPAction gating for ASMX and SOAP endpoints.",
+			Builtin:     true,
+			Request: RequestSpec{
+				Method:      http.MethodPost,
+				ContentType: "text/xml; charset=utf-8",
+				Match:       []MatchRule{{Location: "header", Name: "SOAPAction", Op: "exact", Value: `"http://tempuri.org/Execute"`}},
+				Headers:     map[string]string{"SOAPAction": `"http://tempuri.org/Execute"`},
+				Carrier: CarrierSpec{
+					Type:     CarrierTemplate,
+					Template: `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Execute xmlns="http://tempuri.org/"><payload>{{payload}}</payload></Execute></soap:Body></soap:Envelope>`,
+				},
+				Encoding: EncodingBase64URL,
+			},
+			Response: ResponseSpec{
+				StatusCode:          http.StatusOK,
+				ContentType:         "text/xml; charset=utf-8",
+				Carrier:             CarrierSpec{Type: CarrierTemplate, Template: `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ExecuteResponse xmlns="http://tempuri.org/"><ExecuteResult>{{payload}}</ExecuteResult></ExecuteResponse></soap:Body></soap:Envelope>`},
+				Encoding:            EncodingBase64URL,
+				FallbackContentType: "text/xml; charset=utf-8",
+				FallbackBody:        `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ExecuteResponse xmlns="http://tempuri.org/"><ExecuteResult>ok</ExecuteResult></ExecuteResponse></soap:Body></soap:Envelope>`,
+			},
+		},
+		{
 			ID:          "nnep-ws-channel-v1",
 			Name:        "WebSocket Realtime Channel",
 			Description: "Pure WebSocket upgrade gate and binary NNEP/2.0 channel for RawWebSocket / ws:// / wss:// endpoints.",
@@ -1269,6 +1296,110 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 		}
 	}
 	return profiles
+}
+
+func IsSOAPCompatible(profile TrafficProfile) bool {
+	profile = profile.Normalized()
+	if profile.EffectiveProtocol() != ProtocolHTTP || profile.Request.Method != http.MethodPost {
+		return false
+	}
+	if !isXMLContentType(profile.Request.ContentType) {
+		return false
+	}
+	if profile.Request.Carrier.Type != CarrierTemplate || profile.Response.Carrier.Type != CarrierTemplate {
+		return false
+	}
+	if !hasSOAPGate(profile.Request.Match) {
+		return false
+	}
+	return isSOAPEnvelope(profile.Request.Carrier.Template) && isSOAPEnvelope(profile.Response.Carrier.Template)
+}
+
+func hasSOAPGate(rules []MatchRule) bool {
+	for _, rule := range rules {
+		switch strings.ToLower(strings.TrimSpace(rule.Location)) {
+		case "header", "query", "cookie", "path":
+			return true
+		}
+	}
+	return false
+}
+
+func isXMLContentType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])
+	}
+	mediaType = strings.ToLower(mediaType)
+	return mediaType == "text/xml" || mediaType == "application/xml" || mediaType == "application/soap+xml" || strings.HasSuffix(mediaType, "+xml")
+}
+
+func isSOAPEnvelope(template string) bool {
+	decoder := xml.NewDecoder(strings.NewReader(replaceSOAPPlaceholders(template)))
+	rootNS := ""
+	rootSeen := false
+	bodySeen := false
+	depth := 0
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return false
+		}
+		switch value := token.(type) {
+		case xml.StartElement:
+			if !rootSeen {
+				if value.Name.Local != "Envelope" || !isSOAPEnvelopeNamespace(value.Name.Space) {
+					return false
+				}
+				rootNS = value.Name.Space
+				rootSeen = true
+				depth = 1
+				continue
+			}
+			if depth == 0 {
+				return false
+			}
+			if depth == 1 && value.Name.Local == "Body" && value.Name.Space == rootNS {
+				bodySeen = true
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && strings.TrimSpace(string(value)) != "" {
+				return false
+			}
+		}
+	}
+	return rootSeen && bodySeen && depth == 0
+}
+
+func isSOAPEnvelopeNamespace(namespace string) bool {
+	return namespace == "http://schemas.xmlsoap.org/soap/envelope/" || namespace == "http://www.w3.org/2003/05/soap-envelope"
+}
+
+func replaceSOAPPlaceholders(template string) string {
+	var output strings.Builder
+	for offset := 0; offset < len(template); {
+		start := strings.Index(template[offset:], "{{")
+		if start < 0 {
+			output.WriteString(template[offset:])
+			break
+		}
+		start += offset
+		output.WriteString(template[offset:start])
+		end := strings.Index(template[start+2:], "}}")
+		if end < 0 {
+			output.WriteString(template[start:])
+			break
+		}
+		output.WriteString("payload")
+		offset = start + 2 + end + 2
+	}
+	return output.String()
 }
 
 type HTTPExchangePreview struct {

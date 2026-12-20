@@ -16,7 +16,7 @@ func isHookDeploymentProfile(runtime, profile string) bool {
 	case "php":
 		return prof == "prepend"
 	case "dotnet":
-		return prof == "" || prof == "aspnet-core"
+		return prof == "aspnet-core"
 	case "nodejs":
 		return prof == "" || prof == "cjs" || prof == "esm"
 	default:
@@ -44,6 +44,12 @@ func hasNonBodyMatchRule(rules []traffic.MatchRule) bool {
 }
 
 func ValidateProfileForDeployment(runtime, profile string, tp traffic.TrafficProfile) error {
+	if strings.EqualFold(strings.TrimSpace(runtime), "dotnet") && strings.EqualFold(strings.TrimSpace(profile), "iis-asmx") {
+		if !traffic.IsSOAPCompatible(tp) {
+			return fmt.Errorf("%w: ASMX requires a SOAP-compatible HTTP unary traffic profile", ErrInvalidInput)
+		}
+		return nil
+	}
 	if !isHookDeploymentProfile(runtime, profile) {
 		return nil
 	}

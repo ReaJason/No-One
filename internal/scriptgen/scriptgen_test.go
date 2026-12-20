@@ -43,8 +43,9 @@ func TestGenerateAllRuntimeProfiles(t *testing.T) {
 		{"php", "prepend", "prepend", "noone-prepend.php", "unmatched prepend request"},
 		{"java", "", "jsp", "noone.jsp", "nnBootstrapProcess"},
 		{"java", "jsp", "jsp", "noone.jsp", "nnBootstrapProcess"},
-		{"dotnet", "", "aspnet-core", "NoOneMiddleware.cs", "UseNoOneManagement"},
+		{"dotnet", "", "iis-aspx", "noone.aspx", "Page_Load"},
 		{"dotnet", "iis-ashx", "iis-ashx", "noone.ashx", "NoOneAspNetHandler"},
+		{"dotnet", "iis-aspx", "iis-aspx", "noone.aspx", "Page_Load"},
 		{"nodejs", "", "cjs", "noone-middleware.js", "module.exports=nooneMiddleware"},
 		{"nodejs", "esm", "esm", "noone-middleware.mjs", "export default nooneMiddleware"},
 		{"asp", "", "standalone", "noone.asp", "NoOneConnector"},
@@ -105,6 +106,7 @@ func TestGenerateWithProfileCompilesDefaultHTTPTraffic(t *testing.T) {
 		{"php", "prepend", "'method'"},
 		{"dotnet", "aspnet-core", "CfgReqMethod"},
 		{"dotnet", "iis-ashx", "CfgReqMethod"},
+		{"dotnet", "iis-aspx", "CfgReqMethod"},
 		{"nodejs", "cjs", "const method="},
 		{"nodejs", "esm", "const method="},
 		{"asp", "standalone", "NN_REQ_METHOD"},
@@ -138,6 +140,7 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 		{"php", "prepend"},
 		{"dotnet", "aspnet-core"},
 		{"dotnet", "iis-ashx"},
+		{"dotnet", "iis-aspx"},
 		{"nodejs", "cjs"},
 		{"nodejs", "esm"},
 	}
@@ -196,9 +199,38 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 		{"java", "jsp"},
 		{"php", "standalone"},
 		{"dotnet", "iis-ashx"},
+		{"dotnet", "iis-aspx"},
 	} {
 		if _, err := GenerateWithTrafficProfile(standalone.runtime, standalone.profile, psk, &noGateBody); err != nil {
 			t.Fatalf("standalone %s/%s rejected valid no-gate profile: %v", standalone.runtime, standalone.profile, err)
+		}
+	}
+	if _, err := GenerateWithTrafficProfile("dotnet", "iis-asmx", psk, &noGateBody); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ASMX accepted non-SOAP profile: err=%v", err)
+	}
+	if _, err := GenerateWithProfile("dotnet", "iis-asmx", psk); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ASMX default profile err = %v, want ErrInvalidInput", err)
+	}
+	var soapPreset traffic.TrafficProfile
+	for _, preset := range presets {
+		if preset.ID == "nnep-soap-v1" {
+			soapPreset = preset
+			break
+		}
+	}
+	if soapPreset.ID == "" {
+		t.Fatal("nnep-soap-v1 preset not found")
+	}
+	asmx, err := GenerateWithTrafficProfile("dotnet", "iis-asmx", psk, &soapPreset)
+	if err != nil {
+		t.Fatalf("GenerateWithTrafficProfile(dotnet/iis-asmx, SOAP): %v", err)
+	}
+	if asmx.Filename != "noone.asmx" {
+		t.Fatalf("ASMX filename = %q, want noone.asmx", asmx.Filename)
+	}
+	for _, marker := range []string{"WebService", "SoapExtension", "SOAPAction"} {
+		if !strings.Contains(asmx.Content, marker) {
+			t.Fatalf("ASMX output missing %q", marker)
 		}
 	}
 

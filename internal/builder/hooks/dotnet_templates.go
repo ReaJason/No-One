@@ -38,6 +38,14 @@ using (HMACSHA256 hmac = new HMACSHA256(key)) return hmac.ComputeHash(data, offs
 static byte[] Hash(byte[] data) {
 using (SHA256 sha = SHA256.Create()) return sha.ComputeHash(data);
 }
+static void FillRandom(byte[] data) {
+RandomNumberGenerator random = RandomNumberGenerator.Create();
+try { random.GetBytes(data); }
+finally {
+IDisposable disposable = random as IDisposable;
+if (disposable != null) disposable.Dispose();
+}
+}
 static bool Equal(byte[] left, byte[] right) {
 if (left == null || right == null || left.Length != right.Length) return false;
 int delta = 0;
@@ -109,7 +117,7 @@ MacIn = Mac(Root, Bytes("nnep2/c2e/mac\u0001"));
 CipherOut = Mac(Root, Bytes("nnep2/e2c/enc\u0001"));
 MacOut = Mac(Root, Bytes("nnep2/e2c/mac\u0001"));
 BootID = new byte[8];
-using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(BootID);
+FillRandom(BootID);
 }
 }
 static bool Fresh(byte[] nonce) {
@@ -131,18 +139,18 @@ if (skew < -120 || skew > 120) return null;
 if (!Equal(Slice(Mac(MacIn, wire, 0, wire.Length - 16), 0, 16), Slice(wire, wire.Length - 16, 16))) return null;
 byte[] nonce = Slice(wire, 20, 12);
 if (!Fresh(nonce)) return null;
-return new Frame {
-Mode = wire[2] & 15,
-Flags = wire[3],
-Worker = Slice(wire, 16, 4),
-Nonce = nonce,
-Trace = Slice(wire, 32, 16),
-Text = ChaCha20Xor(CipherIn, 1, nonce, wire, 56, length)
-};
+Frame frame = new Frame();
+frame.Mode = wire[2] & 15;
+frame.Flags = wire[3];
+frame.Worker = Slice(wire, 16, 4);
+frame.Nonce = nonce;
+frame.Trace = Slice(wire, 32, 16);
+frame.Text = ChaCha20Xor(CipherIn, 1, nonce, wire, 56, length);
+return frame;
 }
 static byte[] Seal(Frame request, int mode, int flags, byte[] plain) {
 byte[] nonce = new byte[12], output = new byte[72 + plain.Length];
-using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(nonce);
+FillRandom(nonce);
 PutBE(nonce, 0, Now());
 output[0] = Magic[0];
 output[1] = Magic[1];
@@ -236,7 +244,12 @@ string key = Convert.ToBase64String(id);
 Transfer transfer;
 if (!Transfers.TryGetValue(key, out transfer)) {
 if (Transfers.Count >= ActiveMax) return Error(request, "chunk_invalid");
-transfer = new Transfer { Digest = Slice(digest, 0, 32), Parts = new byte[count][], Size = size, Gzip = gzip, Touched = now };
+transfer = new Transfer();
+transfer.Digest = Slice(digest, 0, 32);
+transfer.Parts = new byte[count][];
+transfer.Size = size;
+transfer.Gzip = gzip;
+transfer.Touched = now;
 Transfers.Add(key, transfer);
 }
 if (!Equal(transfer.Digest, digest) || transfer.Parts.Length != count || transfer.Size != size || transfer.Gzip != gzip || transfer.Parts[index] != null) {
