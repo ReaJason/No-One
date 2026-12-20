@@ -438,17 +438,28 @@ test('Site connection failure from site window and edit modal syncs table status
     await failedPage.close();
 
     // 3. Restart target and Ping from table -> recovers to Connected.
+    await page.bringToFront();
     await startTarget();
-    await page.getByTestId(`site-actions-menu-${siteId}`).click();
-    await page.getByTestId(`ping-site-${siteId}`).click();
+    await expect(async () => {
+      const pingItem = page.getByTestId(`ping-site-${siteId}`);
+      if (!(await pingItem.isVisible())) {
+        await page.getByTestId(`site-actions-menu-${siteId}`).click();
+      }
+      await pingItem.click({ timeout: 2000 });
+    }).toPass({ timeout: 15_000 });
     await expect(page.getByTestId(`site-status-${siteId}`)).toContainText(/Connected|已连接/, {
       timeout: 10_000,
     });
 
     // 4. Stop target again and fail connection test inside Edit modal -> table syncs to Offline.
     await stopTarget();
-    await page.getByTestId(`site-actions-menu-${siteId}`).click();
-    await page.getByTestId(`edit-site-${siteId}`).click();
+    await expect(async () => {
+      const editItem = page.getByTestId(`edit-site-${siteId}`);
+      if (!(await editItem.isVisible())) {
+        await page.getByTestId(`site-actions-menu-${siteId}`).click();
+      }
+      await editItem.click({ timeout: 2000 });
+    }).toPass({ timeout: 15_000 });
     await expect(page.getByTestId('edit-site-modal')).toBeVisible();
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-error')).toBeVisible({ timeout: 10_000 });
