@@ -22,6 +22,12 @@ const (
 	SchemaVersion    = 11
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
+
+	SiteStatusArchived          = "archived"
+	SiteStatusCredentialUnbound = "credential_unbound"
+	SiteStatusOffline           = "offline"
+	SiteStatusConnected         = "connected"
+	SiteStatusPendingDeploy     = "pending_deploy"
 )
 
 var (
@@ -76,6 +82,37 @@ type Site struct {
 	TrafficProfileHash    string                          `json:"traffic_profile_hash,omitempty"`
 	PendingTrafficHash    string                          `json:"pending_hash,omitempty"`
 	DeployedTrafficHash   string                          `json:"deployed_traffic_hash,omitempty"`
+}
+
+func (s Site) DerivedStatus() string {
+	switch {
+	case s.ArchivedAt != nil:
+		return SiteStatusArchived
+	case !s.CredentialBound:
+		return SiteStatusCredentialUnbound
+	case s.LastError != "":
+		return SiteStatusOffline
+	case s.LastConnectedAt != nil:
+		return SiteStatusConnected
+	default:
+		return SiteStatusPendingDeploy
+	}
+}
+
+func (s Site) HasPendingScript() bool {
+	return strings.TrimSpace(s.PendingTrafficHash) != ""
+}
+
+func (s Site) IsDeploymentConfirmed() bool {
+	return strings.TrimSpace(s.DeployedTrafficHash) != ""
+}
+
+// HasTrafficContractDrift aligns with frontend hasTrafficProfileDrift/hasSiteTrafficDrift:
+// unconfirmed initial deployments (empty deployed_traffic_hash) do not report online drift.
+func (s Site) HasTrafficContractDrift() bool {
+	active := strings.TrimSpace(s.TrafficProfileHash)
+	deployed := strings.TrimSpace(s.DeployedTrafficHash)
+	return active != "" && deployed != "" && !strings.EqualFold(active, deployed)
 }
 
 type TrafficProfileRecord struct {

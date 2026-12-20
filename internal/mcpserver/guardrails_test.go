@@ -27,6 +27,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/diag"
 	"noone/internal/httprepeater"
 	"noone/internal/mcpserver"
 	"noone/internal/procnet"
@@ -838,11 +839,29 @@ func TestMCPInspectProcessPortsReturnsVerbatimOutput(t *testing.T) {
 	defer func() { _ = mcpSrv.Stop(ctx) }()
 
 	sess := connectMCP(t, st.URL, issued.Token)
+	listed, err := sess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var procToolDesc string
+	for _, tool := range listed.Tools {
+		if tool.Name == "inspect_process_ports" {
+			procToolDesc = tool.Description
+			break
+		}
+	}
+	if !strings.HasPrefix(procToolDesc, "[NO OPSEC] ") {
+		t.Fatalf("inspect_process_ports description = %q, want [NO OPSEC] prefix when OPSEC mode is enabled", procToolDesc)
+	}
+
 	text := callToolOK(t, ctx, sess, "inspect_process_ports", map[string]any{
 		"site_id": siteID,
 		"mode":    "all",
 	})
 
+	if !strings.Contains(text, `"opsec_operation":"net.procnet"`) {
+		t.Fatalf("inspect_process_ports missing opsec_operation net.procnet annotation: %s", text)
+	}
 	if !strings.Contains(text, rawCmdSecret) {
 		t.Fatalf("inspect_process_ports omitted raw password in command line: %s", text)
 	}
@@ -948,7 +967,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		}
 		tools, ok := builtinPluginMCPTools[pluginID]
 		if !ok || len(tools) == 0 {
-			t.Errorf("builtin plugin %q has no MCP tool mapping in TestBuiltinPluginsCoveredByMCPTools (register tool in internal/mcpserver/tools.go and docs/subsystems/webapi-mcp.md)", pluginID)
+			t.Errorf("builtin plugin %q has no MCP tool mapping in TestBuiltinPluginsCoveredByMCPTools (register tool in internal/mcpserver/tools.go)", pluginID)
 			continue
 		}
 		for _, toolName := range tools {
@@ -1084,5 +1103,119 @@ func TestMCPSendHTTPRequestDefaultsExplicitTLSAndVerbatimOutput(t *testing.T) {
 		ntlv.ScalarString(second["mx"]) != "8192" ||
 		!strings.Contains(ntlv.ScalarString(second["h"]), "Authorization: Bearer tok-mcp\r\n") {
 		t.Fatalf("unexpected explicit MCP plugin args: %+v", second)
+	}
+}
+
+func TestArchivedSiteReadOnlyMetadataVsRemoteToolBoundary(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "Archived-Boundary-Site",
+		Runtime: "php",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	psk := mustDecodePSK(t, site.PSKHex)
+
+	reqAlloc := int64(1048576)
+	snapBody, err := json.Marshal(&diag.SysInfoSnapshot{
+		SchemaVersion: "1.0",
+		Runtime:       diag.RuntimeInfo{Language: "php", LanguageVersion: "8.3.0", SAPIOrHost: "fpm-fcgi"},
+		Host:          diag.HostInfo{OSFamily: "linux", Arch: "amd64", Hostname: "archived-host"},
+		Memory:        &diag.MemoryInfo{Model: diag.MemoryModelRequestScoped, RequestAllocatedBytes: &reqAlloc},
+	})
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	nnepSrv, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		if ntlv.ScalarString(req["plugin_id"]) == assets.PluginIDDiagSysInfo {
+			return map[string]any{
+				"status":     "ok",
+				"runtime":    "php",
+				"plugin_id":  assets.PluginIDDiagSysInfo,
+				"plugin_ver": "1.0.0",
+				"cache_mode": "inline",
+				"data": map[string]any{
+					"schema": "1.0",
+					"data":   snapBody,
+				},
+			}
+		}
+		return map[string]any{"status": "error", "error_code": "unexpected_plugin"}
+	})
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &nnepSrv.URL}); err != nil {
+		t.Fatalf("UpdateSite endpoint: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+	snap, _, err := svc.CollectSnapshot(ctx, app.AdminActor(), site.ID, "")
+	if err != nil {
+		t.Fatalf("CollectSnapshot: %v", err)
+	}
+
+	var outboundHits atomic.Int64
+	deadEndpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		outboundHits.Add(1)
+		http.Error(w, "should not be reached", http.StatusTeapot)
+	}))
+	defer deadEndpoint.Close()
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &deadEndpoint.URL}); err != nil {
+		t.Fatalf("UpdateSite deadEndpoint: %v", err)
+	}
+	if _, err := svc.ArchiveSite(ctx, site.ID); err != nil {
+		t.Fatalf("ArchiveSite: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// Read-only local metadata tools must succeed on archived sites with zero outbound requests.
+	if got := callToolOK(t, ctx, sess, "get_site", map[string]any{"site_id": site.ID}); !strings.Contains(got, site.ID) {
+		t.Fatalf("get_site on archived site unexpected output: %s", got)
+	}
+	if got := callToolOK(t, ctx, sess, "list_snapshots", map[string]any{"site_id": site.ID}); !strings.Contains(got, snap.RunID) {
+		t.Fatalf("list_snapshots on archived site missing snapshot %s: %s", snap.RunID, got)
+	}
+	if got := callToolOK(t, ctx, sess, "get_snapshot", map[string]any{"site_id": site.ID, "snapshot_id": snap.RunID}); !strings.Contains(got, "archived-host") {
+		t.Fatalf("get_snapshot on archived site unexpected output: %s", got)
+	}
+
+	// Mutating and remote tools must reject archived sites without sending outbound traffic.
+	deniedCalls := []struct {
+		name string
+		args map[string]any
+	}{
+		{"update_site", map[string]any{"site_id": site.ID, "name": "nope"}},
+		{"download_script", map[string]any{"site_id": site.ID}},
+		{"connect_site", map[string]any{"site_id": site.ID}},
+		{"check_connection", map[string]any{"site_id": site.ID}},
+		{"collect_snapshot", map[string]any{"site_id": site.ID}},
+	}
+	for _, tc := range deniedCalls {
+		res, callErr := sess.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if callErr != nil {
+			t.Fatalf("%s returned transport error: %v", tc.name, callErr)
+		}
+		if res == nil || !res.IsError {
+			t.Fatalf("%s unexpectedly succeeded on archived site: %+v", tc.name, res)
+		}
+	}
+
+	if hits := outboundHits.Load(); hits != 0 {
+		t.Fatalf("archived site boundary sent %d outbound HTTP requests, want 0", hits)
 	}
 }

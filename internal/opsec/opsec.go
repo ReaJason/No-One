@@ -3,7 +3,10 @@
 // traces) and how WebAPI routes / MCP tools map to those operations.
 package opsec
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 const (
 	HeaderOpsec               = "X-NoOne-OPSEC"
@@ -97,7 +100,7 @@ var toolOperations = map[string]string{
 	"file_upload":            OperationFileUpload,
 	"file_delete":            OperationFileDelete,
 	"scan_risk_ports":        OperationPortScan,
-	"collect_proc_net":       OperationProcNet,
+	"inspect_process_ports":  OperationProcNet,
 	"send_http_request":      OperationHTTPRepeater,
 	"upgrade_site_transport": OperationTransportUpgrade,
 	"list_java_components":   OperationContainerList,
@@ -145,4 +148,12 @@ func ToolOperation(toolName string) (Operation, bool) {
 		return Operation{}, false
 	}
 	return Lookup(id)
+}
+
+func RouteMappings() map[string]string {
+	return maps.Clone(routeOperations)
+}
+
+func ToolMappings() map[string]string {
+	return maps.Clone(toolOperations)
 }

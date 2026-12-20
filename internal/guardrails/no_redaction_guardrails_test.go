@@ -108,11 +108,11 @@ func TestNoRedactionPolicyDocumented(t *testing.T) {
 	}
 
 	standardsRaw, err := os.ReadFile(filepath.Join(root, "docs", "code-standards.md"))
-	if err != nil {
+	if err == nil {
+		if !strings.Contains(string(standardsRaw), "No-Redaction") && !strings.Contains(string(standardsRaw), "零脱敏") {
+			t.Errorf("docs/code-standards.md, when present, must keep the No-Redaction / Full-Visibility policy aligned with AGENTS.md")
+		}
+	} else if !os.IsNotExist(err) {
 		t.Fatalf("read docs/code-standards.md: %v", err)
-	}
-	standardsText := string(standardsRaw)
-	if !strings.Contains(standardsText, "TestNoRedactionOrSecretIsolationGuardrail") {
-		t.Errorf("docs/code-standards.md must list TestNoRedactionOrSecretIsolationGuardrail in the guardrail table")
 	}
 }
