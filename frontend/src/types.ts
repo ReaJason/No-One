@@ -1703,6 +1703,7 @@ export interface DatabaseBackendInfo {
   version?: string;
   available?: boolean;
   engines?: string[];
+  detail?: string;
   reason?: string;
 }
 
@@ -1721,6 +1722,7 @@ export interface DatabaseSessionResult {
   ok?: boolean;
   session_id?: string;
   mode?: 'stateful' | 'stateless';
+  latency_ms?: number;
   elapsed_ms?: number;
   server?: DatabaseServerInfo;
   session?: DatabaseSession;
@@ -1794,7 +1796,7 @@ export interface DatabaseResult {
   error_code?: string;
   error_message?: string;
   sql_state?: string;
-  vendor_code?: number;
+  vendor_code?: string | number;
 }
 
 export interface DatabaseCatalogItem {
@@ -1803,6 +1805,7 @@ export interface DatabaseCatalogItem {
   database?: string;
   type: string;
   comment?: string;
+  row_count?: number;
   row_estimate?: number;
   has_primary_key?: boolean;
   primary_keys?: string[];
@@ -1814,6 +1817,7 @@ export interface DatabaseIndexMeta {
   unique?: boolean;
   primary?: boolean;
   type?: string;
+  ddl?: string;
   definition?: string;
 }
 
@@ -1865,7 +1869,7 @@ export interface DatabaseMutateResult {
   error_code?: string;
   error_message?: string;
   sql_state?: string;
-  vendor_code?: number;
+  vendor_code?: string | number;
   elapsed_ms?: number;
 }
 
@@ -1885,6 +1889,7 @@ export interface DatabaseDriverCandidate {
   source?: string;
   compatible?: boolean;
   version?: string;
+  error?: string;
   notes?: string;
 }
 
@@ -1913,7 +1918,7 @@ export interface DatabaseHistoryEntry {
   error_code?: string;
   error_message?: string;
   sql_state?: string;
-  vendor_code?: number;
+  vendor_code?: string | number;
   elapsed_ms?: number;
   row_count?: number;
   affected_rows?: number;
@@ -1936,6 +1941,7 @@ export type DatabaseExportFormat = 'csv' | 'json' | 'jsonl' | 'sql' | 'ddl';
 
 export interface DatabaseExportOptions {
   include_header?: boolean;
+  include_bom?: boolean;
   bom?: boolean;
   delimiter?: string;
   null_marker?: string;
@@ -1960,6 +1966,7 @@ export interface DatabaseExportJob {
   bytes_written: number;
   truncated_cells: number;
   artifact_path?: string;
+  file_name?: string;
   error_code?: string;
   error_message?: string;
   created_at: string;

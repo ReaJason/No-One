@@ -3,12 +3,30 @@ import type { LocaleMode } from '@/lib/windowSync';
 export class ApiError extends Error {
   code: string;
   status: number;
+  failedIndex?: number;
+  sqlState?: string;
+  vendorCode?: string;
+  details?: Record<string, unknown>;
 
-  constructor(code: string, message: string, status: number) {
+  constructor(
+    code: string,
+    message: string,
+    status: number,
+    meta?: {
+      failedIndex?: number;
+      sqlState?: string;
+      vendorCode?: string;
+      details?: Record<string, unknown>;
+    }
+  ) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
+    this.failedIndex = meta?.failedIndex;
+    this.sqlState = meta?.sqlState;
+    this.vendorCode = meta?.vendorCode;
+    this.details = meta?.details;
   }
 }
 

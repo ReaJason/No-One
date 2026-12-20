@@ -324,7 +324,19 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(
       data.error_code || 'http_error',
       data.error_message || `HTTP ${res.status}`,
-      res.status
+      res.status,
+      {
+        failedIndex: typeof data.failed_index === 'number' ? data.failed_index : undefined,
+        sqlState: typeof data.sql_state === 'string' ? data.sql_state : undefined,
+        vendorCode:
+          data.vendor_code !== undefined && data.vendor_code !== null
+            ? String(data.vendor_code)
+            : undefined,
+        details:
+          data.details && typeof data.details === 'object'
+            ? (data.details as Record<string, unknown>)
+            : undefined,
+      }
     );
   }
   if (jsonParseFailed) {
@@ -1459,11 +1471,36 @@ export const api = {
       table?: string;
       options?: DatabaseExportOptions;
     }
-  ) =>
-    req<{ job: DatabaseExportJob }>(sitePath(siteId, '/database/exports'), {
+  ) => {
+    const tableRef =
+      body.table || body.database || body.schema || body.options?.order_by?.length
+        ? {
+            database: body.database,
+            schema: body.schema,
+            table: body.table,
+            order_cols: body.options?.order_by,
+          }
+        : undefined;
+    const options = body.options
+      ? {
+          ...body.options,
+          include_bom: body.options.include_bom ?? body.options.bom,
+        }
+      : undefined;
+    return req<{ job: DatabaseExportJob }>(sitePath(siteId, '/database/exports'), {
       method: 'POST',
-      body: JSON.stringify(body),
-    }),
+      body: JSON.stringify({
+        connection_id: body.connection_id,
+        format: body.format,
+        source_sql: body.source_sql,
+        database: body.database,
+        schema: body.schema,
+        table: body.table,
+        table_ref: tableRef,
+        options,
+      }),
+    });
+  },
   cancelDatabaseExport: (siteId: string, jobId: string) =>
     req<{ job: DatabaseExportJob }>(
       sitePath(siteId, `/database/exports/${encodeURIComponent(jobId)}/cancel`),

@@ -146,6 +146,23 @@ func (m *Manager) StartExport(
 		return nil, NewError(CodePayloadExceedsCarrier, "background export is unavailable on non-body traffic profile without persistent stream")
 	}
 
+	// Normalize flat table fields and option aliases into canonical structures.
+	if req.TableRef == nil && (strings.TrimSpace(req.Database) != "" || strings.TrimSpace(req.Schema) != "" || strings.TrimSpace(req.Table) != "") {
+		req.TableRef = &ExportTableRef{
+			Database: strings.TrimSpace(req.Database),
+			Schema:   strings.TrimSpace(req.Schema),
+			Table:    strings.TrimSpace(req.Table),
+		}
+	}
+	if req.Options != nil {
+		if req.Options.BOM && !req.Options.IncludeBOM {
+			req.Options.IncludeBOM = true
+		}
+		if req.TableRef != nil && len(req.TableRef.OrderCols) == 0 && len(req.Options.OrderBy) > 0 {
+			req.TableRef.OrderCols = append([]string(nil), req.Options.OrderBy...)
+		}
+	}
+
 	sourceSQL := strings.TrimSpace(req.SourceSQL)
 	if format == "ddl" {
 		if req.TableRef == nil || strings.TrimSpace(req.TableRef.Table) == "" {

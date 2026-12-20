@@ -675,6 +675,7 @@ func parseCatalogItems(action string, qr *QueryResult, family, database, schema 
 		if rcStr := rowCellByKey(row, idx, "row_count", "table_rows", "num_rows"); rcStr != "" {
 			if n, err := strconv.ParseInt(rcStr, 10, 64); err == nil {
 				item.RowCount = &n
+				item.RowEstimate = &n
 			}
 		}
 		items = append(items, item)
@@ -803,11 +804,13 @@ func parseCatalogIndexes(qr *QueryResult, family string) []IndexMeta {
 		}
 		entry, exists := byName[name]
 		if !exists {
+			ddl := rowCellByKey(row, idx, "ddl", "indexdef")
 			entry = &IndexMeta{
-				Name:    name,
-				Type:    rowCellByKey(row, idx, "index_type", "type"),
-				DDL:     rowCellByKey(row, idx, "ddl", "indexdef"),
-				Primary: strings.EqualFold(name, "PRIMARY"),
+				Name:       name,
+				Type:       rowCellByKey(row, idx, "index_type", "type"),
+				DDL:        ddl,
+				Definition: ddl,
+				Primary:    strings.EqualFold(name, "PRIMARY"),
 			}
 			if u := rowCellByKey(row, idx, "unique", "is_unique"); u == "1" || strings.EqualFold(u, "true") {
 				entry.Unique = true

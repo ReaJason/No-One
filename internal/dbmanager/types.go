@@ -362,6 +362,7 @@ type BackendInfo struct {
 	Version   string   `json:"version,omitempty"`
 	Engines   []string `json:"engines,omitempty"`
 	Detail    string   `json:"detail,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
 }
 
 type StatementResult struct {
@@ -411,6 +412,7 @@ type SessionResult struct {
 	Mode            string        `json:"mode"`
 	SessionID       string        `json:"session_id,omitempty"`
 	LatencyMS       int64         `json:"latency_ms"`
+	ElapsedMS       int64         `json:"elapsed_ms"`
 	Flavor          string        `json:"flavor,omitempty"`
 	Server          *ServerInfo   `json:"server,omitempty"`
 	Session         *SessionState `json:"session,omitempty"`
@@ -436,6 +438,7 @@ type DriverCandidateInfo struct {
 	Source     string `json:"source,omitempty"`
 	Compatible bool   `json:"compatible"`
 	Error      string `json:"error,omitempty"`
+	Notes      string `json:"notes,omitempty"`
 }
 
 type DriverRuntimeInfo struct {
@@ -456,23 +459,25 @@ type InspectionResult struct {
 }
 
 type CatalogItem struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"` // database | schema | table | view | routine | trigger
-	Schema     string `json:"schema,omitempty"`
-	Database   string `json:"database,omitempty"`
-	Engine     string `json:"engine,omitempty"`
-	RowCount   *int64 `json:"row_count,omitempty"`
-	Comment    string `json:"comment,omitempty"`
-	Definition string `json:"definition,omitempty"`
+	Name        string `json:"name"`
+	Type        string `json:"type"` // database | schema | table | view | routine | trigger
+	Schema      string `json:"schema,omitempty"`
+	Database    string `json:"database,omitempty"`
+	Engine      string `json:"engine,omitempty"`
+	RowCount    *int64 `json:"row_count,omitempty"`
+	RowEstimate *int64 `json:"row_estimate,omitempty"`
+	Comment     string `json:"comment,omitempty"`
+	Definition  string `json:"definition,omitempty"`
 }
 
 type IndexMeta struct {
-	Name    string   `json:"name"`
-	Columns []string `json:"columns"`
-	Unique  bool     `json:"unique"`
-	Primary bool     `json:"primary,omitempty"`
-	Type    string   `json:"type,omitempty"`
-	DDL     string   `json:"ddl,omitempty"`
+	Name       string   `json:"name"`
+	Columns    []string `json:"columns"`
+	Unique     bool     `json:"unique"`
+	Primary    bool     `json:"primary,omitempty"`
+	Type       string   `json:"type,omitempty"`
+	DDL        string   `json:"ddl,omitempty"`
+	Definition string   `json:"definition,omitempty"`
 }
 
 type ConstraintMeta struct {
@@ -521,6 +526,11 @@ type CatalogResult struct {
 	Table        string            `json:"table,omitempty"`
 	Flavor       string            `json:"flavor,omitempty"`
 	Items        []CatalogItem     `json:"items,omitempty"`
+	Databases    []string          `json:"databases,omitempty"`
+	Schemas      []string          `json:"schemas,omitempty"`
+	Objects      []CatalogItem     `json:"objects,omitempty"`
+	Tables       []CatalogItem     `json:"tables,omitempty"`
+	Views        []CatalogItem     `json:"views,omitempty"`
 	Columns      []ColumnMeta      `json:"columns,omitempty"`
 	Indexes      []IndexMeta       `json:"indexes,omitempty"`
 	Constraints  []ConstraintMeta  `json:"constraints,omitempty"`
@@ -538,6 +548,8 @@ type CatalogResult struct {
 
 type MutateOperation struct {
 	Op     string         `json:"op"` // insert | update | delete
+	Schema string         `json:"schema,omitempty"`
+	Table  string         `json:"table,omitempty"`
 	Keys   map[string]any `json:"keys,omitempty"`
 	Values map[string]any `json:"values,omitempty"`
 }
@@ -618,24 +630,29 @@ type ExportTableRef struct {
 }
 
 type ExportOptions struct {
-	IncludeHeader  *bool  `json:"include_header,omitempty"`
-	IncludeBOM     bool   `json:"include_bom,omitempty"`
-	Delimiter      string `json:"delimiter,omitempty"`
-	LineEnding     string `json:"line_ending,omitempty"`
-	NullMarker     string `json:"null_marker,omitempty"`
-	MultiRowInsert bool   `json:"multi_row_insert,omitempty"`
-	BatchSize      int    `json:"batch_size,omitempty"`
-	MaxRows        int64  `json:"max_rows,omitempty"`
-	PageSize       int    `json:"page_size,omitempty"`
-	PreviewBytes   int    `json:"preview_bytes,omitempty"`
-	SessionID      string `json:"session_id,omitempty"`
-	CursorID       string `json:"cursor_id,omitempty"`
+	IncludeHeader  *bool    `json:"include_header,omitempty"`
+	IncludeBOM     bool     `json:"include_bom,omitempty"`
+	BOM            bool     `json:"bom,omitempty"`
+	Delimiter      string   `json:"delimiter,omitempty"`
+	LineEnding     string   `json:"line_ending,omitempty"`
+	NullMarker     string   `json:"null_marker,omitempty"`
+	MultiRowInsert bool     `json:"multi_row_insert,omitempty"`
+	BatchSize      int      `json:"batch_size,omitempty"`
+	MaxRows        int64    `json:"max_rows,omitempty"`
+	PageSize       int      `json:"page_size,omitempty"`
+	PreviewBytes   int      `json:"preview_bytes,omitempty"`
+	OrderBy        []string `json:"order_by,omitempty"`
+	SessionID      string   `json:"session_id,omitempty"`
+	CursorID       string   `json:"cursor_id,omitempty"`
 }
 
 type StartExportRequest struct {
 	ConnectionID string          `json:"connection_id"`
 	Format       string          `json:"format"` // csv | json | jsonl | sql | ddl
 	SourceSQL    string          `json:"source_sql,omitempty"`
+	Database     string          `json:"database,omitempty"`
+	Schema       string          `json:"schema,omitempty"`
+	Table        string          `json:"table,omitempty"`
 	TableRef     *ExportTableRef `json:"table_ref,omitempty"`
 	Options      *ExportOptions  `json:"options,omitempty"`
 }

@@ -238,14 +238,33 @@ func (s *Server) handleDatabaseTransaction(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleInspectDatabaseDrivers(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Engine string   `json:"engine"`
-		Libs   []string `json:"libs"`
+		Engine       string   `json:"engine"`
+		ConnectionID string   `json:"connection_id"`
+		Libs         []string `json:"libs"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
-	insp, err := s.app.InspectDatabaseDrivers(r.Context(), app.AdminActor(), r.PathValue("id"), body.Engine, body.Libs)
+	siteID := r.PathValue("id")
+	if connID := strings.TrimSpace(body.ConnectionID); connID != "" && (strings.TrimSpace(body.Engine) == "" || len(body.Libs) == 0) {
+		if conn, err := s.app.GetDatabaseConnection(r.Context(), siteID, connID); err == nil && conn != nil {
+			if strings.TrimSpace(body.Engine) == "" {
+				body.Engine = conn.Engine
+			}
+			if len(body.Libs) == 0 {
+				switch {
+				case conn.Java != nil && len(conn.Java.DriverLibs) > 0:
+					body.Libs = conn.Java.DriverLibs
+				case conn.DotNet != nil && len(conn.DotNet.ProviderPaths) > 0:
+					body.Libs = conn.DotNet.ProviderPaths
+				case conn.NodeJS != nil && strings.TrimSpace(conn.NodeJS.CLIPath) != "":
+					body.Libs = []string{conn.NodeJS.CLIPath}
+				}
+			}
+		}
+	}
+	insp, err := s.app.InspectDatabaseDrivers(r.Context(), app.AdminActor(), siteID, body.Engine, body.Libs)
 	if err != nil {
 		writeErr(w, err)
 		return

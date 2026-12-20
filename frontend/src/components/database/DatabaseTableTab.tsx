@@ -3,7 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { Add01Icon, CodeIcon, Download01Icon, RefreshIcon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { api, ApiError, classifyError, formatErrorHint, type AppError } from '@/api';
 import { DatabaseDataGrid, type SelectedGridCell } from '@/components/database/DatabaseDataGrid';
 import { DatabaseFilterBar } from '@/components/database/DatabaseFilterBar';
 import { DatabaseStagedChangesBar } from '@/components/database/DatabaseStagedChangesBar';
@@ -486,7 +486,9 @@ export const DatabaseTableTab: React.FC<Props> = ({
       pushToast(t('db.toast_mutate_committed', { count: res.result.affected_rows }), 'success');
       await loadData(browseSql);
     } catch (err) {
-      setFailedMutationIndex(0);
+      setFailedMutationIndex(
+        err instanceof ApiError && typeof err.failedIndex === 'number' ? err.failedIndex : 0
+      );
       pushToast(formatErrorHint(err), 'error', 4800);
     } finally {
       submittingRef.current = false;

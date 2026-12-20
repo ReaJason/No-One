@@ -963,6 +963,12 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 }
 
 func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Connection, req MutateRequest) (*MutateResult, error) {
+	if strings.TrimSpace(req.Table) == "" && len(req.Operations) > 0 {
+		req.Table = strings.TrimSpace(req.Operations[0].Table)
+	}
+	if strings.TrimSpace(req.Schema) == "" && len(req.Operations) > 0 {
+		req.Schema = strings.TrimSpace(req.Operations[0].Schema)
+	}
 	plan, err := BuildMutationPlan(siteCtx.Runtime, conn.Engine, req.Schema, req.Table, req.Operations)
 	if err != nil {
 		return nil, err
@@ -1182,12 +1188,22 @@ func (m *Manager) InspectDrivers(ctx context.Context, siteCtx *SiteContext, engi
 		if insp.Runtime.Language == "" {
 			insp.Runtime.Language = siteCtx.Runtime
 		}
+		normalizeBackends(insp.Backends)
+		for i := range insp.Candidates {
+			if insp.Candidates[i].Notes == "" && insp.Candidates[i].Error != "" {
+				insp.Candidates[i].Notes = insp.Candidates[i].Error
+			} else if insp.Candidates[i].Error == "" && insp.Candidates[i].Notes != "" {
+				insp.Candidates[i].Error = insp.Candidates[i].Notes
+			}
+		}
 		return insp, nil
 	}
+	backends := decoded.Result.Backends
+	normalizeBackends(backends)
 	return &InspectionResult{
 		Runtime:  DriverRuntimeInfo{Language: siteCtx.Runtime},
 		Engine:   engine,
-		Backends: decoded.Result.Backends,
+		Backends: backends,
 		Warnings: decoded.Result.Warnings,
 	}, nil
 }
@@ -1316,8 +1332,55 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 	}
 
 	switch action {
-	case "databases", "schemas", "objects", "tables", "views":
-		catRes.Items = parseCatalogItems(action, qr, family, req.Database, req.Schema)
+	case "databases":
+		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		catRes.Items = items
+		names := make([]string, 0, len(items))
+		for _, it := range items {
+			names = append(names, it.Name)
+		}
+		catRes.Databases = names
+	case "schemas":
+		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		catRes.Items = items
+		names := make([]string, 0, len(items))
+		for _, it := range items {
+			names = append(names, it.Name)
+		}
+		catRes.Schemas = names
+	case "objects":
+		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		catRes.Items = items
+		catRes.Objects = items
+		if family != FamilySQLite {
+			if routineQueries := catalogRoutinesSQL(family, req.Schema, max(req.Limit, DefaultMaxRows)); len(routineQueries) > 0 {
+				for _, rSQL := range routineQueries {
+					if rQR, rErr := m.Query(ctx, siteCtx, conn, QueryRequest{
+						SessionID:   req.SessionID,
+						Database:    req.Database,
+						Schema:      req.Schema,
+						SQL:         rSQL,
+						MaxRows:     max(req.Limit, DefaultMaxRows),
+						TimeoutMS:   conn.QueryTimeoutMS,
+						ReadOnly:    true,
+						SkipHistory: true,
+					}); rErr == nil && rQR != nil {
+						catRes.Routines = parseCatalogRoutines(rQR)
+						break
+					}
+				}
+			}
+		}
+	case "tables":
+		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		catRes.Items = items
+		catRes.Objects = items
+		catRes.Tables = items
+	case "views":
+		items := parseCatalogItems(action, qr, family, req.Database, req.Schema)
+		catRes.Items = items
+		catRes.Objects = items
+		catRes.Views = items
 	case "columns":
 		catRes.Columns = parseCatalogColumns(qr, family, req.Schema, req.Table)
 	case "indexes":
@@ -1467,17 +1530,29 @@ func (m *Manager) storeCatalogCache(siteID, connID, subKey string, res *CatalogR
 	p.UpdatedAt = time.Now()
 }
 
+func normalizeBackends(backends []BackendInfo) {
+	for i := range backends {
+		if backends[i].Reason == "" && backends[i].Detail != "" {
+			backends[i].Reason = backends[i].Detail
+		} else if backends[i].Detail == "" && backends[i].Reason != "" {
+			backends[i].Detail = backends[i].Reason
+		}
+	}
+}
+
 func buildSessionResult(engine string, decoded *DecodedPluginResponse, latencyMS int64, nativeWS bool) *SessionResult {
 	res := &SessionResult{
 		OK:        true,
 		Mode:      decoded.Mode,
 		SessionID: decoded.SID,
 		LatencyMS: latencyMS,
+		ElapsedMS: latencyMS,
 	}
 	if decoded.Result != nil {
 		res.Server = decoded.Result.Server
 		res.Session = decoded.Result.Session
 		res.Backends = decoded.Result.Backends
+		normalizeBackends(res.Backends)
 		res.Warnings = decoded.Result.Warnings
 		if decoded.Result.Capabilities != nil {
 			res.Capabilities = *decoded.Result.Capabilities
