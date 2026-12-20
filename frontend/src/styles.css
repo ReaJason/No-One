@@ -1019,6 +1019,82 @@
   animation: noone-notif-arrive 560ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
+.noone-opsec-host {
+  top: var(--feedback-top-offset);
+  left: 0;
+  right: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding-inline: var(--sp-4);
+  pointer-events: none;
+}
+
+.noone-opsec-host:popover-open {
+  top: var(--feedback-top-offset);
+  left: 0;
+  right: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding-inline: var(--sp-4);
+}
+
+.noone-opsec-host-modal {
+  position: fixed;
+  top: var(--feedback-top-offset);
+  left: 0;
+  right: 0;
+  z-index: 10000;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding-inline: var(--sp-4);
+  pointer-events: none;
+}
+
+.noone-opsec-pill {
+  border-radius: var(--toast-radius);
+  border: 1px solid color-mix(in oklab, var(--status-warn) 42%, var(--toast-border));
+  background: linear-gradient(
+    180deg,
+    var(--toast-surface-top) 0%,
+    var(--toast-surface-bottom) 100%
+  );
+  box-shadow: var(--toast-shadow);
+  color: var(--popover-foreground);
+}
+
+@keyframes noone-opsec-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes noone-opsec-leave {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+
+.noone-opsec-enter {
+  animation: noone-opsec-enter 260ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
+.noone-opsec-leave {
+  animation: noone-opsec-leave 180ms ease-in forwards;
+}
+
 @keyframes noone-reduced-fade-in {
   from {
     opacity: 0;
@@ -1042,11 +1118,13 @@
     transition: none;
   }
   .noone-toast-enter,
-  .noone-notif-arrive {
-    animation: noone-reduced-fade-in 150ms linear both;
+  .noone-notif-arrive,
+  .noone-opsec-enter {
+    animation: noone-reduced-fade-in 150ms linear backwards;
   }
-  .noone-toast-leave {
-    animation: noone-reduced-fade-out 150ms linear both;
+  .noone-toast-leave,
+  .noone-opsec-leave {
+    animation: noone-reduced-fade-out 150ms linear forwards;
   }
   .noone-toast-sheen-band {
     display: none;

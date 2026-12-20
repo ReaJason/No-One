@@ -140,6 +140,21 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       const opsecAlert = sitePage.getByTestId('opsec-no-opsec-alert');
       await expect(opsecAlert).toBeVisible({ timeout: 15_000 });
       await expect(opsecAlert).toContainText(/child processes|子进程/i);
+      await expect
+        .poll(async () => Math.round((await opsecAlert.boundingBox())?.y ?? 0))
+        .toBe(60);
+      const alertBox = await opsecAlert.boundingBox();
+      const viewport = sitePage.viewportSize();
+      expect(alertBox).not.toBeNull();
+      expect(viewport).not.toBeNull();
+      if (alertBox && viewport) {
+        expect(alertBox.y).toBeGreaterThanOrEqual(54);
+        expect(alertBox.y).toBeLessThanOrEqual(68);
+        expect(alertBox.height).toBeLessThanOrEqual(46);
+        expect(Math.abs(alertBox.x + alertBox.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(
+          24
+        );
+      }
       await sitePage.getByTestId('opsec-alert-dismiss').click();
       await expect(opsecAlert).toHaveCount(0);
 
