@@ -73,7 +73,7 @@ WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法�
 
 ### 6. 生成事务、密钥轮换与回滚
 
-- **生成与预览隔离**：`POST /api/scripts/preview` 无持久化副作用；`POST /api/sites/{id}/script` 与 MCP `download_script` 仅用目标 `TrafficProfile` 编译产物并在成功后更新 `pending_hash`，不修改站点当前生效 `TrafficProfile` 或 `deployed_traffic_hash`。
+- **生成与预览隔离**：`POST /api/scripts/preview` 无持久化副作用，支持直接传入 `traffic_profile_id` 或内联 `traffic_profile` 按模板连接密码确定性派生 PSK 编译产物（独立生成器 [`GeneratorView.tsx`](../../frontend/src/components/GeneratorView.tsx) 通过该入口编译单文件或多产物列表，并在跳转新建站点弹窗时透传 `connection_patch` 自动预填建议门控头与查询参数）；`POST /api/sites/{id}/script` 与 MCP `download_script` 仅用目标 `TrafficProfile` 编译产物并在成功后更新 `pending_hash`，不修改站点当前生效 `TrafficProfile` 或 `deployed_traffic_hash`。
 - **密钥轮换回滚**：`POST /api/sites/{id}/rotate-key` 先生成并校验新脚本，成功后写入 SQLite `sites.psk_hex` 与绑定状态；任一步失败时通过独立回滚上下文恢复旧密钥、旧绑定状态、旧运行时和旧 `pending_hash`。
 - **落盘与清理**：脚本下载写临时文件（权限 `0600`）校验通过后原子重命名，失败时删除临时文件。已部署 JSP 在加载成功后应从磁盘移除；内存型组件通过容器注销或重启清理。
 

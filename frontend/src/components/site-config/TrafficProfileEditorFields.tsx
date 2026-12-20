@@ -82,6 +82,7 @@ interface Props {
   onResetToLastValidJSON: () => void;
   onRequestPreview?: () => void;
   onRequestClone?: () => void;
+  onRawHttpValidityChange?: (hasError: boolean) => void;
 }
 
 function deriveTemplateAnchors(template: string): { left: string; right: string } | null {
@@ -152,6 +153,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   onResetToLastValidJSON,
   onRequestPreview,
   onRequestClone,
+  onRawHttpValidityChange,
 }) => {
   const { t } = useI18n();
   const [showFallback, setShowFallback] = useState(false);
@@ -201,6 +203,16 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
     }
   }, [preview]);
 
+  useEffect(() => {
+    onRawHttpValidityChange?.(Boolean(reqHttpErr || respHttpErr));
+  }, [reqHttpErr, respHttpErr, onRawHttpValidityChange]);
+
+  useEffect(() => {
+    return () => {
+      onRawHttpValidityChange?.(false);
+    };
+  }, [onRawHttpValidityChange]);
+
   function reqErrorText(code: RawHttpRequestError): string {
     switch (code) {
       case 'invalid_request_line':
@@ -213,6 +225,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         return t('tp.burp_err_multiple_payloads');
       case 'get_body_not_allowed':
         return t('tp.burp_err_get_body');
+      case 'partial_field_payload':
+        return t('tp.burp_err_partial_field_payload');
     }
   }
 
@@ -224,6 +238,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         return t('tp.burp_err_missing_payload');
       case 'multiple_payloads':
         return t('tp.burp_err_multiple_payloads');
+      case 'partial_field_payload':
+        return t('tp.burp_err_partial_field_payload');
     }
   }
 
@@ -457,35 +473,34 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     </Button>
                   </div>
                 </div>
-                <Textarea
-                  ref={reqTextareaRef}
-                  data-testid="tp-http-request-editor"
-                  aria-label={t('tp.burp_req_pane')}
-                  aria-invalid={Boolean(reqHttpErr) || undefined}
-                  readOnly={readOnly}
-                  spellCheck={false}
-                  className="min-h-56 bg-background font-mono text-xs leading-relaxed"
-                  value={reqHttpText}
-                  onFocus={() => {
-                    reqFocusedRef.current = true;
-                  }}
-                  onBlur={() => {
-                    reqFocusedRef.current = false;
-                    if (!reqHttpErr && profile) {
-                      setReqHttpText(formatRawHttpRequest(profile));
-                    }
-                  }}
-                  onChange={(e) => handleChangeRawHttpRequest(e.target.value)}
-                />
-                {reqHttpErr && (
-                  <p
-                    role="alert"
-                    data-testid="tp-http-request-error"
-                    className="text-[11px] text-destructive"
-                  >
-                    {reqErrorText(reqHttpErr)}
-                  </p>
-                )}
+                <Field data-invalid={Boolean(reqHttpErr) || undefined}>
+                  <Textarea
+                    ref={reqTextareaRef}
+                    data-testid="tp-http-request-editor"
+                    aria-label={t('tp.burp_req_pane')}
+                    aria-invalid={Boolean(reqHttpErr) || undefined}
+                    aria-describedby={reqHttpErr ? 'tp-http-request-error' : undefined}
+                    readOnly={readOnly}
+                    spellCheck={false}
+                    className="min-h-56 bg-background font-mono text-xs leading-relaxed"
+                    value={reqHttpText}
+                    onFocus={() => {
+                      reqFocusedRef.current = true;
+                    }}
+                    onBlur={() => {
+                      reqFocusedRef.current = false;
+                      if (!reqHttpErr && profile) {
+                        setReqHttpText(formatRawHttpRequest(profile));
+                      }
+                    }}
+                    onChange={(e) => handleChangeRawHttpRequest(e.target.value)}
+                  />
+                  {reqHttpErr && (
+                    <FieldError id="tp-http-request-error" data-testid="tp-http-request-error">
+                      {reqErrorText(reqHttpErr)}
+                    </FieldError>
+                  )}
+                </Field>
               </div>
 
               <div
@@ -536,35 +551,34 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     </Button>
                   </div>
                 </div>
-                <Textarea
-                  ref={respTextareaRef}
-                  data-testid="tp-http-response-editor"
-                  aria-label={t('tp.burp_resp_pane')}
-                  aria-invalid={Boolean(respHttpErr) || undefined}
-                  readOnly={readOnly}
-                  spellCheck={false}
-                  className="min-h-56 bg-background font-mono text-xs leading-relaxed"
-                  value={respHttpText}
-                  onFocus={() => {
-                    respFocusedRef.current = true;
-                  }}
-                  onBlur={() => {
-                    respFocusedRef.current = false;
-                    if (!respHttpErr && profile) {
-                      setRespHttpText(formatRawHttpResponse(profile));
-                    }
-                  }}
-                  onChange={(e) => handleChangeRawHttpResponse(e.target.value)}
-                />
-                {respHttpErr && (
-                  <p
-                    role="alert"
-                    data-testid="tp-http-response-error"
-                    className="text-[11px] text-destructive"
-                  >
-                    {respErrorText(respHttpErr)}
-                  </p>
-                )}
+                <Field data-invalid={Boolean(respHttpErr) || undefined}>
+                  <Textarea
+                    ref={respTextareaRef}
+                    data-testid="tp-http-response-editor"
+                    aria-label={t('tp.burp_resp_pane')}
+                    aria-invalid={Boolean(respHttpErr) || undefined}
+                    aria-describedby={respHttpErr ? 'tp-http-response-error' : undefined}
+                    readOnly={readOnly}
+                    spellCheck={false}
+                    className="min-h-56 bg-background font-mono text-xs leading-relaxed"
+                    value={respHttpText}
+                    onFocus={() => {
+                      respFocusedRef.current = true;
+                    }}
+                    onBlur={() => {
+                      respFocusedRef.current = false;
+                      if (!respHttpErr && profile) {
+                        setRespHttpText(formatRawHttpResponse(profile));
+                      }
+                    }}
+                    onChange={(e) => handleChangeRawHttpResponse(e.target.value)}
+                  />
+                  {respHttpErr && (
+                    <FieldError id="tp-http-response-error" data-testid="tp-http-response-error">
+                      {respErrorText(respHttpErr)}
+                    </FieldError>
+                  )}
+                </Field>
               </div>
             </div>
           ) : preview ? (

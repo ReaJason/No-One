@@ -66,8 +66,15 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
       setSubmitAttempted(false);
       setShowAdvanced(false);
       profileManuallySelectedRef.current = false;
+      return;
     }
-  }, [open]);
+    const hasSuggestedGate =
+      Object.keys(props.defaultConnectionPatch?.suggested_headers || {}).length > 0 ||
+      Object.keys(props.defaultConnectionPatch?.suggested_query_params || {}).length > 0;
+    if (hasSuggestedGate) {
+      setShowAdvanced(true);
+    }
+  }, [open, props.defaultConnectionPatch]);
 
   const { endpoint, trafficProfiles, selectedTrafficProfileID, handleSelectTrafficProfile } = c;
 
@@ -99,18 +106,27 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const showNameError = submitAttempted && !c.name.trim();
 
   const submitDisabled =
-    c.isBusy || Boolean(c.endpointError) || c.hasKeyValueError || Boolean(c.trafficJsonError);
+    c.isBusy ||
+    Boolean(c.endpointError) ||
+    c.hasKeyValueError ||
+    Boolean(c.tlsJa3Error) ||
+    Boolean(c.trafficJsonError) ||
+    c.trafficRawHttpError;
   let submitDisabledReason: string | undefined;
   if (c.endpointError) submitDisabledReason = c.endpointError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
-  else if (c.trafficJsonError) submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
+  else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
+  else if (c.trafficJsonError || c.trafficRawHttpError)
+    submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
 
   const testDisabled =
     !c.endpoint.trim() ||
     Boolean(c.endpointError) ||
     c.hasKeyValueError ||
+    Boolean(c.tlsJa3Error) ||
     c.isBusy ||
-    Boolean(c.trafficJsonError);
+    Boolean(c.trafficJsonError) ||
+    c.trafficRawHttpError;
 
   function handleFormSubmit(enterAfter: boolean) {
     if (!c.name.trim()) {

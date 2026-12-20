@@ -384,7 +384,20 @@ func TestFullMVPLifecycle(t *testing.T) {
 
 	// A03 negative: wrong PSK fails without producing a snapshot
 	t.Run("A03_WrongPSK", func(t *testing.T) {
-		wrongSite, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Wrong-PSK", Runtime: "php", Endpoint: epP})
+		pSite, err := svc.GetSite(ctx, siteP.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badPSK := strings.Repeat("ff", 32)
+		if strings.EqualFold(pSite.PSKHex, badPSK) {
+			badPSK = strings.Repeat("ee", 32)
+		}
+		wrongSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:     "Wrong-PSK",
+			Runtime:  "php",
+			Endpoint: epP,
+			PSKHex:   badPSK,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

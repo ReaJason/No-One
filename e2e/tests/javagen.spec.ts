@@ -980,15 +980,14 @@ test.describe('Real build/javagen E2E', () => {
     const qryPatch = (await qryGenResp.json()).script.connection_patch;
     expect(qryPatch?.suggested_query_params?.e2e_gate_param).toBe('qry-token-beta');
 
-    // --- 3c. Pair site via CreateSiteModal with custom header & query param, verify persistence ---
+    // --- 3c. Pair site via CreateSiteModal: query gate pre-populates automatically from connection_patch ---
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await page.getByTestId('create-site-name').fill('JavaGen Gate Persist');
     await ensureAdvancedOptionsExpanded(page);
-    await page.getByTestId('toggle-custom-query-params-btn').click();
-    await page.getByTestId('add-custom-query-param-btn').click();
-    await page.getByTestId('custom-query-param-name-0').fill('e2e_gate_param');
-    await page.getByTestId('custom-query-param-value-0').fill('qry-token-beta');
+    await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue('e2e_gate_param');
+    await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue('qry-token-beta');
     await page.getByTestId('toggle-custom-headers-btn').click();
     await page.getByTestId('add-custom-header-btn').click();
     await page.getByTestId('custom-header-name-0').fill('X-E2E-Gate');
@@ -1097,10 +1096,9 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await page.getByTestId('create-site-name').fill('JavaGen UA Site');
     await ensureAdvancedOptionsExpanded(page);
-    await page.getByTestId('toggle-custom-headers-btn').click();
-    await page.getByTestId('add-custom-header-btn').click();
-    await page.getByTestId('custom-header-name-0').fill('User-Agent');
-    await page.getByTestId('custom-header-value-0').fill(initialUA);
+    await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
+    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('User-Agent');
+    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(initialUA);
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -1479,21 +1477,19 @@ test.describe('Real build/javagen E2E', () => {
           )
           .toBe(404);
 
-        // 3. Pair via single-step CreateSiteModal and configure traffic gate + endpoint
+        // 3. Pair via single-step CreateSiteModal: verify connection_patch gate pre-populated automatically
         await page.getByTestId('generator-pair-site-btn').click();
         await expect(page.getByTestId('create-site-modal')).toBeVisible();
         await page.getByTestId('create-site-name').fill(spec.siteName);
         await ensureAdvancedOptionsExpanded(page);
         if (spec.trafficMode === 'header') {
-          await page.getByTestId('toggle-custom-headers-btn').click();
-          await page.getByTestId('add-custom-header-btn').click();
-          await page.getByTestId('custom-header-name-0').fill(spec.gateName);
-          await page.getByTestId('custom-header-value-0').fill(spec.gateValue);
+          await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
+          await expect(page.getByTestId('custom-header-name-0')).toHaveValue(spec.gateName);
+          await expect(page.getByTestId('custom-header-value-0')).toHaveValue(spec.gateValue);
         } else {
-          await page.getByTestId('toggle-custom-query-params-btn').click();
-          await page.getByTestId('add-custom-query-param-btn').click();
-          await page.getByTestId('custom-query-param-name-0').fill(spec.gateName);
-          await page.getByTestId('custom-query-param-value-0').fill(spec.gateValue);
+          await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
+          await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue(spec.gateName);
+          await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue(spec.gateValue);
         }
 
         // 4. Configure Business Endpoint, then Test Connection

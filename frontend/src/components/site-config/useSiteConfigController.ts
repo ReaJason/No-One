@@ -13,7 +13,7 @@ import {
   isTrafficProfileCompatibleWithProtocol,
   serializeTrafficProfile,
 } from '@/lib/trafficProfile';
-import type { RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
+import type { ConnectionPatch, RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
 
 interface AsmxTrafficRestoreSnapshot {
   beforeRawJSON: string;
@@ -31,6 +31,7 @@ export interface SiteConfigModalProps {
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
   defaultTrafficProfileId?: string;
+  defaultConnectionPatch?: ConnectionPatch;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
   onOpenTrafficProfilesLibrary?: () => void;
@@ -84,6 +85,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     caCertPem: form.caCertPem,
     tlsFingerprint: form.tlsFingerprint,
     tlsJa3: form.tlsJa3,
+    tlsJa3Error: form.tlsJa3Error,
     headerRows: form.headerRows,
     initialHeadersJSON: form.initialHeadersJSON,
     setInitialHeadersJSON: form.setInitialHeadersJSON,
@@ -94,6 +96,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     initialTrafficProfileJSON: form.initialTrafficProfileJSON,
     setInitialTrafficProfileJSON: form.setInitialTrafficProfileJSON,
     trafficJsonError: form.trafficJsonError,
+    trafficRawHttpError: form.trafficRawHttpError,
     parsedTrafficProfile: form.parsedTrafficProfile,
     selectedTrafficProfileID: form.selectedTrafficProfileID,
     draftId: preview.draftId,
@@ -275,6 +278,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     setTlsFingerprint: form.setTlsFingerprint,
     tlsJa3: form.tlsJa3,
     setTlsJa3: form.setTlsJa3,
+    tlsJa3Error: form.tlsJa3Error,
     showAdvancedTLS: form.showAdvancedTLS,
     setShowAdvancedTLS: form.setShowAdvancedTLS,
     headerRows: form.headerRows,
@@ -293,6 +297,8 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     profilesErrorRaw: form.profilesErrorRaw,
     trafficProfileJSON: form.trafficProfileJSON,
     trafficJsonError: form.trafficJsonError,
+    trafficRawHttpError: form.trafficRawHttpError,
+    setTrafficRawHttpError: form.setTrafficRawHttpError,
     trafficProfileMode: form.trafficProfileMode,
     setTrafficProfileMode: form.setTrafficProfileMode,
     selectedTrafficProfileID: form.selectedTrafficProfileID,

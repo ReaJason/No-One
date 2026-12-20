@@ -13,37 +13,43 @@ import (
 
 // JA3Template is a built-in mainstream browser 5-field JA3 definition.
 type JA3Template struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	JA3     string `json:"ja3"`
-	MD5Hash string `json:"md5"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	JA3      string `json:"ja3"`
+	MD5Hash  string `json:"md5"`
+	UAFamily string `json:"ua_family,omitempty"`
 }
 
 var builtinJA3Templates = []JA3Template{
 	{
-		ID:    "chrome_133",
-		Label: "Chrome 133",
-		JA3:   "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17613,4588-29-23-24,0",
+		ID:       "chrome_133",
+		Label:    "Chrome 133",
+		JA3:      "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17613,4588-29-23-24,0",
+		UAFamily: "chrome",
 	},
 	{
-		ID:    "firefox_133",
-		Label: "Firefox 133",
-		JA3:   "771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49162-49161-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-34-51-43-13-45-28,29-23-24-25,0",
+		ID:       "firefox_133",
+		Label:    "Firefox 133",
+		JA3:      "771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49162-49161-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-34-51-43-13-45-28,29-23-24-25,0",
+		UAFamily: "firefox",
 	},
 	{
-		ID:    "safari_18",
-		Label: "Safari 18",
-		JA3:   "771,4865-4866-4867-49196-49195-52393-49200-49199-52392-49162-49161-49172-49171-157-156-53-47,0-23-65281-10-11-16-5-13-18-51-45-43-27,29-23-24-25,0",
+		ID:       "safari_18",
+		Label:    "Safari 18",
+		JA3:      "771,4865-4866-4867-49196-49195-52393-49200-49199-52392-49162-49161-49172-49171-157-156-53-47,0-23-65281-10-11-16-5-13-18-51-45-43-27,29-23-24-25,0",
+		UAFamily: "safari",
 	},
 	{
-		ID:    "edge_131",
-		Label: "Edge 131",
-		JA3:   "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513,29-23-24,0",
+		ID:       "edge_131",
+		Label:    "Edge 131",
+		JA3:      "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513,29-23-24,0",
+		UAFamily: "edge",
 	},
 	{
-		ID:    "okhttp_android",
-		Label: "Android OkHttp",
-		JA3:   "771,4865-4866-4867-49195-49196-52393-49199-49200-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-51-45-43,29-23-24,0",
+		ID:       "okhttp_android",
+		Label:    "Android OkHttp",
+		JA3:      "771,4865-4866-4867-49195-49196-52393-49199-49200-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-51-45-43,29-23-24,0",
+		UAFamily: "android",
 	},
 }
 
@@ -83,11 +89,25 @@ func is32Hex(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+		isDigit := c >= '0' && c <= '9'
+		isLowerHex := c >= 'a' && c <= 'f'
+		isUpperHex := c >= 'A' && c <= 'F'
+		if !isDigit && !isLowerHex && !isUpperHex {
 			return false
 		}
 	}
 	return true
+}
+
+func uaFamilyForCanonicalJA3(canonical, md5Hex string) string {
+	for _, tpl := range builtinJA3Templates {
+		if tpl.JA3 == canonical || strings.EqualFold(tpl.MD5Hash, md5Hex) {
+			if tpl.UAFamily != "" {
+				return tpl.UAFamily
+			}
+		}
+	}
+	return ""
 }
 
 // ParseJA3 parses a 5-field JA3 full string:
@@ -249,7 +269,8 @@ func defaultSigAlgs() []utls.SignatureScheme {
 func buildKeyShares(curves []utls.CurveID) []utls.KeyShare {
 	var shares []utls.KeyShare
 	hasGREASE := false
-	addedReal := 0
+	hasMLKEM := false
+	addedECDHE := 0
 	for _, c := range curves {
 		if IsGREASEUint16(uint16(c)) || c == utls.CurveID(utls.GREASE_PLACEHOLDER) {
 			if !hasGREASE {
@@ -258,21 +279,28 @@ func buildKeyShares(curves []utls.CurveID) []utls.KeyShare {
 			}
 			continue
 		}
+		if c == utls.X25519MLKEM768 {
+			if !hasMLKEM {
+				shares = append(shares, utls.KeyShare{Group: utls.X25519MLKEM768})
+				hasMLKEM = true
+			}
+			continue
+		}
 		switch c {
-		case utls.X25519MLKEM768, utls.X25519, utls.CurveP256, utls.CurveP384:
-			if addedReal < 2 {
+		case utls.X25519, utls.CurveP256, utls.CurveP384:
+			if addedECDHE < 2 {
 				shares = append(shares, utls.KeyShare{Group: c})
-				addedReal++
+				addedECDHE++
 			}
 		}
 	}
-	if addedReal == 0 {
+	if !hasMLKEM && addedECDHE == 0 {
 		shares = append(shares, utls.KeyShare{Group: utls.X25519})
 	}
 	return shares
 }
 
-func supportedVersions(hasTLS13, includeGREASE bool) []uint16 {
+func supportedVersions(minVer uint16, hasTLS13, includeGREASE bool) []uint16 {
 	var versions []uint16
 	if includeGREASE {
 		versions = append(versions, utls.GREASE_PLACEHOLDER)
@@ -281,6 +309,12 @@ func supportedVersions(hasTLS13, includeGREASE bool) []uint16 {
 		versions = append(versions, utls.VersionTLS13)
 	}
 	versions = append(versions, utls.VersionTLS12)
+	if minVer <= utls.VersionTLS11 {
+		versions = append(versions, utls.VersionTLS11)
+	}
+	if minVer <= utls.VersionTLS10 {
+		versions = append(versions, utls.VersionTLS10)
+	}
 	return versions
 }
 
@@ -373,9 +407,13 @@ func BuildClientHelloSpec(parsed *ParsedJA3, allowH2 bool) (utls.ClientHelloSpec
 		case 35:
 			exts = append(exts, &utls.SessionTicketExtension{})
 		case 41:
-			exts = append(exts, &utls.UtlsPreSharedKeyExtension{OmitEmptyPsk: true})
+			exts = append(exts, &utls.UtlsPreSharedKeyExtension{})
 		case 43:
-			exts = append(exts, &utls.SupportedVersionsExtension{Versions: supportedVersions(hasTLS13, curvesHasGREASE)})
+			minSupVer := uint16(utls.VersionTLS12)
+			if parsed.TLSVersion < 771 {
+				minSupVer = parsed.TLSVersion
+			}
+			exts = append(exts, &utls.SupportedVersionsExtension{Versions: supportedVersions(minSupVer, hasTLS13, curvesHasGREASE)})
 		case 45:
 			exts = append(exts, &utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}})
 		case 50:

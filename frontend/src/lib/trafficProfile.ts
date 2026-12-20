@@ -447,8 +447,6 @@ function defaultCarrierFields(carrier: TrafficCarrier, isRequest: boolean): Traf
           if (!next.file_name?.trim()) next.file_name = 'blob.bin';
           break;
       }
-    } else if (next.type === 'multipart_field' && !next.file_name?.trim()) {
-      next.file_name = 'blob.bin';
     }
   }
   return next;

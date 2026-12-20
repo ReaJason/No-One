@@ -1105,6 +1105,32 @@ func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
 		}
 		assertFullPluginVariantsCoverRuntime(t, "java", "Tomcat", wantVer, variants)
 	}
+
+	jettyFull := make(map[string]map[string]string)
+	for _, target := range jettyTargets {
+		if target.fullPlugins {
+			jettyFull[target.version] = target.expectedPluginVariants
+		}
+	}
+	for _, wantVer := range []string{"9.4.57", "12.0-ee10"} {
+		variants, ok := jettyFull[wantVer]
+		if !ok {
+			t.Fatalf("Jetty %s missing from fullPlugins targets: %v", wantVer, jettyFull)
+		}
+		assertFullPluginVariantsCoverRuntime(t, "java", "Jetty", wantVer, variants)
+	}
+
+	wildflyFull := make(map[string]map[string]string)
+	for _, target := range wildflyTargets {
+		if target.fullPlugins {
+			wildflyFull[target.version] = target.expectedPluginVariants
+		}
+	}
+	if variants, ok := wildflyFull["30.0.1"]; !ok {
+		t.Fatalf("WildFly 30.0.1 missing from fullPlugins targets: %v", wildflyFull)
+	} else {
+		assertFullPluginVariantsCoverRuntime(t, "java", "WildFly", "30.0.1", variants)
+	}
 }
 
 func TestContainerMatrixGateAndTimeoutBudget(t *testing.T) {

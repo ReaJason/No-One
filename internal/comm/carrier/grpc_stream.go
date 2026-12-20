@@ -15,6 +15,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
+	"noone/internal/comm/tlsfp"
 )
 
 const (
@@ -105,10 +106,12 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 	}
 	u.RawQuery = q.Encode()
 
-	client, err := buildHTTPClient(c.cfg, true, 0)
+	built, err := buildBuiltHTTPClient(c.cfg, true, 0)
 	if err != nil {
 		return nil, err
 	}
+	tlsfp.EnsureRequestUserAgent(hdrs, built.UAFamily)
+	client := built.Client
 
 	pr, pw := io.Pipe()
 	reqCtx, cancel := context.WithCancel(context.Background())
@@ -116,6 +119,7 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 	if err != nil {
 		cancel()
 		_ = pw.Close()
+		client.CloseIdleConnections()
 		return nil, err
 	}
 	req.Header = hdrs
@@ -142,12 +146,14 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 		if res.err != nil {
 			cancel()
 			_ = pw.Close()
+			client.CloseIdleConnections()
 			return nil, classifyNetError(res.err)
 		}
 		if res.resp.StatusCode != http.StatusOK {
 			cancel()
 			_ = pw.Close()
 			_ = res.resp.Body.Close()
+			client.CloseIdleConnections()
 			return nil, &TransportError{
 				Code:       ErrCodeUpgradeRejected,
 				HTTPStatus: res.resp.StatusCode,
@@ -158,6 +164,7 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 			cancel()
 			_ = pw.Close()
 			_ = res.resp.Body.Close()
+			client.CloseIdleConnections()
 			return nil, &TransportError{
 				Code:       ErrCodeUpgradeRejected,
 				HTTPStatus: res.resp.StatusCode,
@@ -165,6 +172,7 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 			}
 		}
 		return &grpcFrameTransport{
+			client:  client,
 			resp:    res.resp,
 			pw:      pw,
 			cancel:  cancel,
@@ -173,11 +181,13 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 	case <-ctx.Done():
 		cancel()
 		_ = pw.Close()
+		client.CloseIdleConnections()
 		return nil, classifyNetError(ctx.Err())
 	}
 }
 
 type grpcFrameTransport struct {
+	client    *http.Client
 	resp      *http.Response
 	pw        *io.PipeWriter
 	cancel    context.CancelFunc
@@ -227,6 +237,9 @@ func (t *grpcFrameTransport) Close() error {
 		_ = t.pw.Close()
 		_ = t.resp.Body.Close()
 		t.cancel()
+		if t.client != nil {
+			t.client.CloseIdleConnections()
+		}
 	})
 	return nil
 }

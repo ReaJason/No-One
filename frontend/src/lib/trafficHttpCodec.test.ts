@@ -261,3 +261,107 @@ test('syncs gate header match rule, derives template anchors, and switches carri
   );
   assert.deepEqual(dupPayload, { ok: false, error: 'multiple_payloads' });
 });
+
+test('persists edited request path, prunes stale carrier exists rules, rejects partial field payloads, and preserves custom anchors', () => {
+  // 1. Path edit on a profile with no initial match rules creates a path match rule and resets when reverted to /
+  const rawProfile = BUILTIN_FIXTURES[0];
+  const withCustomPath = parseRawHttpRequestToProfile(
+    'POST /api/v2/upload HTTP/1.1\nHost: target.example\nContent-Type: application/octet-stream\n\n{{payload}}',
+    rawProfile
+  );
+  assert.equal(withCustomPath.ok, true);
+  if (withCustomPath.ok) {
+    assert.deepEqual(withCustomPath.profile.request.match, [
+      { location: 'path', name: '', op: 'exact', value: '/api/v2/upload' },
+    ]);
+    assert.match(
+      formatRawHttpRequest(withCustomPath.profile),
+      /^POST \/api\/v2\/upload HTTP\/1\.1/
+    );
+    const revertedPath = parseRawHttpRequestToProfile(
+      'POST / HTTP/1.1\nHost: target.example\nContent-Type: application/octet-stream\n\n{{payload}}',
+      withCustomPath.profile
+    );
+    assert.equal(revertedPath.ok, true);
+    if (revertedPath.ok) {
+      assert.equal(revertedPath.profile.request.match, undefined);
+    }
+  }
+
+  // 2. Switching GET header carrier to POST body template prunes stale X-Trace-Data exists rule
+  const headerProbe = BUILTIN_FIXTURES[4];
+  const bodySwitched = parseRawHttpRequestToProfile(
+    'POST / HTTP/1.1\nHost: target.example\nContent-Type: application/json\n\n{"p":"{{payload}}"}',
+    headerProbe
+  );
+  assert.equal(bodySwitched.ok, true);
+  if (bodySwitched.ok) {
+    assert.equal(bodySwitched.profile.request.carrier.type, 'template');
+    assert.equal(
+      (bodySwitched.profile.request.match || []).some((r) => r.name === 'X-Trace-Data'),
+      false
+    );
+  }
+
+  // 3. Header/Cookie/Query/Form carriers reject prefix/suffix around {{payload}}
+  const partialHeader = parseRawHttpRequestToProfile(
+    'GET / HTTP/1.1\nHost: target.example\nAuthorization: Bearer {{payload}}\n\n',
+    headerProbe
+  );
+  assert.deepEqual(partialHeader, { ok: false, error: 'partial_field_payload' });
+
+  // 4. Custom template anchors survive header/status edits when body template stays compatible
+  const customAnchorBase: TrafficProfile = {
+    ...BUILTIN_FIXTURES[1],
+    request: {
+      ...BUILTIN_FIXTURES[1].request,
+      carrier: {
+        type: 'template',
+        template: '{"outer":{"inner":"{{payload}}"}}',
+        left_anchor: '"inner":"',
+        right_anchor: '"',
+      },
+    },
+  };
+  const headerOnlyEdit = parseRawHttpRequestToProfile(
+    'POST / HTTP/1.1\nHost: target.example\nContent-Type: application/json\nX-Api-Channel: next\n\n{"outer":{"inner":"{{payload}}"}}',
+    customAnchorBase
+  );
+  assert.equal(headerOnlyEdit.ok, true);
+  if (headerOnlyEdit.ok) {
+    assert.equal(headerOnlyEdit.profile.request.carrier.left_anchor, '"inner":"');
+    assert.equal(headerOnlyEdit.profile.request.carrier.right_anchor, '"');
+  }
+
+  // 5. Multipart boundary parses cleanly when part body contains -- lines and omits filename
+  const mpRes = parseRawHttpRequestToProfile(
+    [
+      'POST / HTTP/1.1',
+      'Host: target.example',
+      'Content-Type: multipart/form-data; boundary=CustomBound123',
+      'X-Upload-Mode: chunk',
+      '',
+      '--CustomBound123',
+      'Content-Disposition: form-data; name="note"',
+      '',
+      '-----BEGIN NOTE-----\nhello\n-----END NOTE-----',
+      '--CustomBound123',
+      'Content-Disposition: form-data; name="chunk"',
+      'Content-Type: application/octet-stream',
+      '',
+      '{{payload}}',
+      '--CustomBound123--',
+    ].join('\n'),
+    BUILTIN_FIXTURES[3]
+  );
+  assert.equal(mpRes.ok, true);
+  if (mpRes.ok) {
+    assert.equal(mpRes.profile.request.carrier.type, 'multipart_field');
+    assert.equal(mpRes.profile.request.carrier.field_name, 'chunk');
+    assert.equal(mpRes.profile.request.carrier.file_name, undefined);
+    assert.equal(
+      mpRes.profile.request.carrier.extra_fields?.note,
+      '-----BEGIN NOTE-----\nhello\n-----END NOTE-----'
+    );
+  }
+});

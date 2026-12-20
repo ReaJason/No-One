@@ -75,12 +75,16 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     !c.name.trim() ||
     Boolean(c.endpointError) ||
     c.hasKeyValueError ||
-    Boolean(c.trafficJsonError);
+    Boolean(c.tlsJa3Error) ||
+    Boolean(c.trafficJsonError) ||
+    c.trafficRawHttpError;
   let submitDisabledReason: string | undefined;
   if (!c.name.trim()) submitDisabledReason = t('modal.name_required_tooltip');
   else if (c.endpointError) submitDisabledReason = c.endpointError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
-  else if (c.trafficJsonError) submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
+  else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
+  else if (c.trafficJsonError || c.trafficRawHttpError)
+    submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
 
   const [confirmingDeploy, setConfirmingDeploy] = useState(false);
 
@@ -291,9 +295,11 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       !c.endpoint.trim() ||
                       Boolean(c.endpointError) ||
                       c.hasKeyValueError ||
+                      Boolean(c.tlsJa3Error) ||
                       c.isBusy ||
                       c.scriptLoading ||
-                      Boolean(c.trafficJsonError)
+                      Boolean(c.trafficJsonError) ||
+                      c.trafficRawHttpError
                     }
                     onTest={c.handleTestConnection}
                     onCancel={() => c.testAbortRef.current?.abort()}
@@ -438,6 +444,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   }
                   referencedSiteCount={c.referencedSiteCount}
                   profilesError={c.profilesError}
+                  onRawHttpValidityChange={c.setTrafficRawHttpError}
                   onError={c.setError}
                 />
               </TabsContent>
@@ -483,7 +490,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     c.refreshPreviewForRuntime('java', false, undefined, c.javaOpts)
                   }
                   editedProfileDirtyForScript={c.editedProfileDirtyForScript}
-                  editedProfileValid={!c.trafficJsonError && Boolean(c.parsedTrafficProfile)}
+                  editedProfileValid={
+                    !c.trafficJsonError &&
+                    !c.trafficRawHttpError &&
+                    !c.tlsJa3Error &&
+                    Boolean(c.parsedTrafficProfile)
+                  }
                   onRegenerateForEditedProfile={c.handleRegenerateForEditedProfile}
                   onApplyEditedProfileToSite={c.handleApplyTrafficProfileToSite}
                 />

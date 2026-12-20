@@ -88,7 +88,7 @@ func runJavaMatrixFullPluginsSuite(
 		assertJavaMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, ctr.contextPath, target.expectedPluginVariants[assets.PluginIDHttpRepeater])
 	})
 	t.Run("java_container", func(t *testing.T) {
-		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID)
+		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID, cfg, ctr, target)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
@@ -1003,37 +1003,204 @@ func assertJavaMatrixContainerComponents(
 	env *testEnv,
 	actor app.Actor,
 	siteID string,
+	cfg javaMatrixSuiteConfig,
+	ctr *javaMatrixContainer,
+	target javaMatrixTarget,
 ) {
 	t.Helper()
 	snap, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{})
 	if err != nil {
 		t.Fatalf("InspectJavaContainer: %v", err)
 	}
-	if snap.ContainerType != "tomcat" {
-		t.Fatalf("ContainerType = %q, want tomcat", snap.ContainerType)
+	if snap.ContainerType != cfg.container {
+		t.Fatalf("ContainerType = %q, want %q", snap.ContainerType, cfg.container)
 	}
-	if len(snap.Contexts) == 0 || snap.Summary.ServletCount == 0 || snap.Summary.ValveCount == 0 {
-		t.Fatalf("expected non-empty tomcat contexts/servlets/valves, got summary=%+v contexts=%+v", snap.Summary, snap.Contexts)
+	if len(snap.Contexts) == 0 || snap.Summary.FilterCount == 0 {
+		t.Fatalf("expected non-empty contexts and filters on %s, got summary=%+v contexts=%+v", cfg.container, snap.Summary, snap.Contexts)
 	}
-	var basicValve *javacontainer.ComponentEntry
+
+	targetCtxPath := snap.Contexts[0].Path
+	if ctr.contextPath != "" {
+		for _, c := range snap.Contexts {
+			if c.Path == ctr.contextPath {
+				targetCtxPath = c.Path
+				break
+			}
+		}
+	}
+	ctxFiltered, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{
+		ContextPath: targetCtxPath,
+	})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(context_path=%q): %v", targetCtxPath, err)
+	}
+	for _, comp := range ctxFiltered.Components {
+		if comp.ContextPath != targetCtxPath {
+			t.Fatalf("context_path filter %q leaked component from %q: %+v", targetCtxPath, comp.ContextPath, comp)
+		}
+		if comp.Type == "valve" && (comp.Scope == "engine" || comp.Scope == "host") {
+			t.Fatalf("context_path filter %q leaked %s-scoped valve: %+v", targetCtxPath, comp.Scope, comp)
+		}
+	}
+
+	if cfg.container == "undertow" {
+		hasFilterMappings := false
+		hasActiveEndpoint := false
+		for _, comp := range snap.Components {
+			if comp.Type == "filter" && len(comp.URLPatterns) > 0 {
+				hasFilterMappings = true
+			}
+			if comp.ActiveEndpoint {
+				hasActiveEndpoint = true
+			}
+		}
+		if !hasFilterMappings {
+			t.Fatalf("expected Undertow filter URL pattern mappings to be extracted, got components=%+v", snap.Components)
+		}
+		if !hasActiveEndpoint {
+			t.Fatalf("expected active Undertow endpoint component to be marked active_endpoint=true, got components=%+v", snap.Components)
+		}
+		_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+			Type:        "filter",
+			ContextPath: targetCtxPath,
+			Name:        "nonexistent-undertow-filter",
+		})
+		var uErr *javacontainer.Error
+		if !errors.As(err, &uErr) || uErr.Code != "unsupported_operation" {
+			t.Fatalf("expected unsupported_operation removing component on Undertow, got %v", err)
+		}
+		return
+	}
+
+	// Tomcat and Jetty both support runtime removal and active-endpoint self-lockout protection.
+	_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+		Type:        "filter",
+		ContextPath: targetCtxPath,
+		Name:        "noone-missing-filter-999",
+	})
+	var nfErr *javacontainer.Error
+	if !errors.As(err, &nfErr) || nfErr.Code != "component_not_found" {
+		t.Fatalf("expected component_not_found for missing filter, got %v", err)
+	}
+
+	var activeComp *javacontainer.ComponentEntry
 	for i := range snap.Components {
-		if snap.Components[i].Type == "valve" && snap.Components[i].IsBasic {
-			basicValve = &snap.Components[i]
+		if snap.Components[i].ActiveEndpoint {
+			activeComp = &snap.Components[i]
 			break
 		}
 	}
-	if basicValve == nil {
-		t.Fatalf("expected at least one protected basic valve in Tomcat pipeline")
+	if activeComp == nil {
+		t.Fatalf("expected active full-plugins endpoint component to be marked active_endpoint=true")
 	}
 	_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
-		Type:        "valve",
-		ContextPath: basicValve.ContextPath,
-		Scope:       basicValve.Scope,
-		ClassName:   basicValve.ClassName,
+		Type:        activeComp.Type,
+		ContextPath: activeComp.ContextPath,
+		Scope:       activeComp.Scope,
+		Name:        activeComp.Name,
+		ClassName:   activeComp.ClassName,
 	})
-	var jce *javacontainer.Error
-	if !errors.As(err, &jce) || jce.Code != "cannot_remove_basic_valve" {
-		t.Fatalf("expected cannot_remove_basic_valve removing %s, got %v", basicValve.ClassName, err)
+	var activeErr *javacontainer.Error
+	if !errors.As(err, &activeErr) || activeErr.Code != "cannot_remove_active_endpoint" {
+		t.Fatalf("expected cannot_remove_active_endpoint removing active %s %s, got %v", activeComp.Type, activeComp.Name, err)
+	}
+
+	if cfg.container == "tomcat" {
+		if snap.Summary.ServletCount == 0 || snap.Summary.ValveCount == 0 {
+			t.Fatalf("expected non-empty tomcat servlets/valves, got summary=%+v", snap.Summary)
+		}
+		var basicValve *javacontainer.ComponentEntry
+		for i := range snap.Components {
+			if snap.Components[i].Type == "valve" && snap.Components[i].IsBasic {
+				basicValve = &snap.Components[i]
+				break
+			}
+		}
+		if basicValve == nil {
+			t.Fatalf("expected at least one protected basic valve in Tomcat pipeline")
+		}
+		_, err = env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+			Type:        "valve",
+			ContextPath: basicValve.ContextPath,
+			Scope:       basicValve.Scope,
+			ClassName:   basicValve.ClassName,
+		})
+		var jce *javacontainer.Error
+		if !errors.As(err, &jce) || jce.Code != "cannot_remove_basic_valve" {
+			t.Fatalf("expected cannot_remove_basic_valve removing %s, got %v", basicValve.ClassName, err)
+		}
+	}
+
+	// Inject a disposable secondary filter, confirm discovery + memory indicator, remove it live, and verify removal.
+	existingFilters := make(map[string]struct{}, len(ctxFiltered.Components))
+	for _, comp := range ctxFiltered.Components {
+		if comp.Type == "filter" {
+			existingFilters[comp.Name+"|"+comp.ClassName] = struct{}{}
+		}
+	}
+	disposableCase := javaMatrixCase{
+		target:    target,
+		component: javaMatrixComponent{name: "filter"},
+	}
+	disposableGate := javaMatrixGateValue(cfg.gateValue, "disposable-jc")
+	disposableSite, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:          cfg.sitePrefix + " " + target.version + " disposable-jc",
+		Runtime:       "java",
+		CustomHeaders: map[string]string{javaMatrixGateHeader: disposableGate},
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(disposable-jc): %v", err)
+	}
+	disposableGen := generateJavaMatrixScriptWithGate(t, ctx, env.svc, disposableSite.ID, cfg, disposableCase, nil, disposableGate)
+	ctr.triggerInjectorFile(t, ctx, javaMatrixInjectFilename("disposable-jc"), disposableGen.Content)
+
+	afterInject, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{
+		ContextPath: targetCtxPath,
+	})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(after disposable inject): %v", err)
+	}
+	var injectedFilter *javacontainer.ComponentEntry
+	for i := range afterInject.Components {
+		comp := &afterInject.Components[i]
+		if comp.Type != "filter" {
+			continue
+		}
+		if _, existed := existingFilters[comp.Name+"|"+comp.ClassName]; !existed {
+			injectedFilter = comp
+			break
+		}
+	}
+	if injectedFilter == nil {
+		t.Fatalf("expected newly injected disposable filter in context %q, got %+v", targetCtxPath, afterInject.Components)
+	}
+	if injectedFilter.ActiveEndpoint {
+		t.Fatalf("disposable filter %s must not be marked active_endpoint on primary site", injectedFilter.Name)
+	}
+	if !injectedFilter.Suspicious {
+		t.Fatalf("expected memory-injected filter %+v to carry suspicious indicators", *injectedFilter)
+	}
+
+	remRes, err := env.svc.RemoveJavaComponent(ctx, actor, siteID, javacontainer.RemoveRequest{
+		Type:        "filter",
+		ContextPath: injectedFilter.ContextPath,
+		Name:        injectedFilter.Name,
+		ClassName:   injectedFilter.ClassName,
+	})
+	if err != nil || !remRes.Removed {
+		t.Fatalf("RemoveJavaComponent(disposable filter %s): res=%+v err=%v", injectedFilter.Name, remRes, err)
+	}
+
+	afterRemove, err := env.svc.InspectJavaContainer(ctx, actor, siteID, javacontainer.InspectRequest{
+		ContextPath: targetCtxPath,
+	})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(after disposable remove): %v", err)
+	}
+	for _, comp := range afterRemove.Components {
+		if comp.Type == "filter" && comp.Name == injectedFilter.Name && comp.ClassName == injectedFilter.ClassName {
+			t.Fatalf("disposable filter %s (%s) still present after runtime removal", comp.Name, comp.ClassName)
+		}
 	}
 }
 

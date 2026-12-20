@@ -15,6 +15,7 @@ export interface JA3BrowserTemplate {
   id: string;
   label: string;
   ja3: string;
+  md5: string;
 }
 
 export const TLS_FINGERPRINT_PRESETS: readonly { value: TLSFingerprintPreset; label: string }[] = [
@@ -36,26 +37,31 @@ export const JA3_BROWSER_TEMPLATES: readonly JA3BrowserTemplate[] = [
     id: 'chrome_133',
     label: 'Chrome 133',
     ja3: '771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17613,4588-29-23-24,0',
+    md5: '5282b23ff07896bb0a9df80f7414a872',
   },
   {
     id: 'firefox_133',
     label: 'Firefox 133',
     ja3: '771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49162-49161-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-34-51-43-13-45-28,29-23-24-25,0',
+    md5: 'e037a73abbca92fd0fa1083dfb97904e',
   },
   {
     id: 'safari_18',
     label: 'Safari 18',
     ja3: '771,4865-4866-4867-49196-49195-52393-49200-49199-52392-49162-49161-49172-49171-157-156-53-47,0-23-65281-10-11-16-5-13-18-51-45-43-27,29-23-24-25,0',
+    md5: '6bc31d1c27aa423d70fe3a45dcadbd73',
   },
   {
     id: 'edge_131',
     label: 'Edge 131',
     ja3: '771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513,29-23-24,0',
+    md5: 'e1d8b04eeb8ef3954ec4f49267a783ef',
   },
   {
     id: 'okhttp_android',
     label: 'OkHttp',
     ja3: '771,4865-4866-4867-49195-49196-52393-49199-49200-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-51-45-43,29-23-24,0',
+    md5: 'f3e8b92336e2ffa7b31fcfb9a4bbb617',
   },
 ];
 
@@ -77,6 +83,10 @@ export function validateJA3Input(raw: string): JA3ValidationCode {
   const trimmed = raw.trim();
   if (!trimmed) return 'empty';
   if (!trimmed.includes(',') && /^[0-9a-fA-F]{32}$/.test(trimmed)) {
+    const lower = trimmed.toLowerCase();
+    if (JA3_BROWSER_TEMPLATES.some((tpl) => tpl.md5 === lower)) {
+      return null;
+    }
     return 'md5_only';
   }
   const parts = trimmed.split(',');

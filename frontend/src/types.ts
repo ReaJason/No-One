@@ -1204,6 +1204,7 @@ export interface JavaContainerComponent {
   class_loader?: string;
   code_source?: string;
   class_on_disk: boolean;
+  active_endpoint?: boolean;
   suspicious: boolean;
   anomaly_reasons?: string[];
 }
@@ -1254,6 +1255,7 @@ export interface RemoveJavaComponentInput {
   name?: string;
   class_name?: string;
   filter_context_path?: string;
+  force?: boolean;
 }
 
 export interface SiteCacheSummary {

@@ -112,6 +112,8 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 	if err != nil {
 		return nil, err
 	}
+	prevPSKHex := record.PSKHex
+	pskChanged := !strings.EqualFold(strings.TrimSpace(prevPSKHex), strings.TrimSpace(withHash.PSKHex))
 	if err := s.store.UpdateTrafficProfile(ctx, store.TrafficProfileRecord{
 		ID: id, Name: withHash.Name, Description: withHash.Description,
 		Password: withHash.Password, PSKHex: withHash.PSKHex,
@@ -119,7 +121,7 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 	}); err != nil {
 		return nil, err
 	}
-	if err := s.syncSitesBoundToProfile(ctx, withHash); err != nil {
+	if _, err := s.syncSitesBoundToProfile(ctx, withHash, prevPSKHex, pskChanged); err != nil {
 		return nil, err
 	}
 	s.logActivity(ctx, AdminActor(), "traffic_profile.update", id, "", "allow", "ok")
@@ -131,6 +133,7 @@ func (s *Service) UpdateTrafficProfilePassword(ctx context.Context, id, password
 	if err != nil {
 		return nil, err
 	}
+	prevPSKHex := profile.PSKHex
 	nextPassword := strings.TrimSpace(password)
 	if rotate {
 		nextPassword, err = traffic.GenerateProfilePassword()
@@ -157,33 +160,46 @@ func (s *Service) UpdateTrafficProfilePassword(ctx context.Context, id, password
 	if err := s.store.UpdateTrafficProfileCredentials(ctx, id, withHash.Password, withHash.PSKHex, string(raw), nowRFC3339()); err != nil {
 		return nil, err
 	}
-	if err := s.syncSitesBoundToProfile(ctx, withHash); err != nil {
+	affectedSites, err := s.syncSitesBoundToProfile(ctx, withHash, prevPSKHex, true)
+	if err != nil {
 		return nil, err
 	}
-	s.logActivity(ctx, AdminActor(), "traffic_profile.update_password", id, "", "allow", "ok")
+	s.logActivityWithDetails(ctx, AdminActor(), "traffic_profile.update_password", id, "", "allow", "ok", &store.ActivityDetails{
+		Summary: "Updated traffic profile connection password",
+		Params: map[string]any{
+			"traffic_profile_id": id,
+			"rotate":             rotate,
+		},
+		Result: map[string]any{
+			"affected_site_ids": affectedSites,
+			"affected_count":    len(affectedSites),
+		},
+		HighRisk: true,
+	})
 	return &withHash, nil
 }
 
-func (s *Service) syncSitesBoundToProfile(ctx context.Context, profile traffic.TrafficProfile) error {
+func (s *Service) syncSitesBoundToProfile(ctx context.Context, profile traffic.TrafficProfile, prevPSKHex string, forcePSK bool) ([]string, error) {
 	if profile.ID == "" || profile.PSKHex == "" {
-		return nil
+		return nil, nil
 	}
 	raw, err := json.Marshal(profile)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	siteIDs, err := s.store.SyncSitesForTrafficProfile(ctx, profile.ID, profile.PSKHex, string(raw), profile.Hash)
+	siteIDs, err := s.store.SyncSitesForTrafficProfile(ctx, profile.ID, prevPSKHex, profile.PSKHex, string(raw), profile.Hash, forcePSK)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, siteID := range siteIDs {
+		s.cleanupSitePrivilege(ctx, siteID, "traffic_profile_updated")
 		s.mu.Lock()
 		delete(s.pluginClients, siteID)
 		s.mu.Unlock()
 		s.invalidateSiteCache(siteID, true)
 		s.notifySiteChanged(siteID)
 	}
-	return nil
+	return siteIDs, nil
 }
 
 func (s *Service) DeleteTrafficProfile(ctx context.Context, id string) error {

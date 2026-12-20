@@ -61,6 +61,7 @@ type ComponentEntry struct {
 	ClassLoader    string            `json:"class_loader,omitempty"`
 	CodeSource     string            `json:"code_source,omitempty"`
 	ClassOnDisk    bool              `json:"class_on_disk"`
+	ActiveEndpoint bool              `json:"active_endpoint,omitempty"`
 	Suspicious     bool              `json:"suspicious"`
 	AnomalyReasons []string          `json:"anomaly_reasons,omitempty"`
 }
@@ -96,6 +97,7 @@ type RemoveRequest struct {
 	Name        string `json:"name,omitempty"`
 	ClassName   string `json:"class_name,omitempty"`
 	FilterCtx   string `json:"filter_context_path,omitempty"`
+	Force       bool   `json:"force,omitempty"`
 }
 
 func ValidateRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
@@ -190,6 +192,19 @@ func hasWildcardPattern(patterns []string) bool {
 	return false
 }
 
+func scopeSortRank(scope string) int {
+	switch scope {
+	case "engine":
+		return 0
+	case "host":
+		return 1
+	case "context":
+		return 2
+	default:
+		return 3
+	}
+}
+
 func typeSortRank(t string) int {
 	switch t {
 	case "valve":
@@ -259,6 +274,9 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			if c.Type == "listener" && !c.Declared {
 				reasons = append(reasons, "undeclared_runtime_listener")
 			}
+			if c.Type == "filter" && !c.Declared {
+				reasons = append(reasons, "undeclared_runtime_filter")
+			}
 			if len(reasons) > 0 && hasWildcardPattern(c.URLPatterns) {
 				reasons = append(reasons, "wildcard_intercept")
 			}
@@ -287,6 +305,10 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 	})
 	sort.Slice(raw.Components, func(i, j int) bool {
 		a, b := raw.Components[i], raw.Components[j]
+		sa, sb := scopeSortRank(a.Scope), scopeSortRank(b.Scope)
+		if sa != sb {
+			return sa < sb
+		}
 		if a.ContextPath != b.ContextPath {
 			return a.ContextPath < b.ContextPath
 		}
@@ -437,6 +459,9 @@ func (c *Client) Remove(ctx context.Context, req RemoveRequest) (*SnapshotRespon
 	}
 	if norm.FilterCtx != "" {
 		args["fc"] = norm.FilterCtx
+	}
+	if norm.Force {
+		args["force"] = "1"
 	}
 	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
 		PluginID:  PluginID,

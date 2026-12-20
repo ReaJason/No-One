@@ -252,7 +252,7 @@ func resolveTLSAndUAFamily(cfg EndpointConfig) (fp, ja3, uaFamily string, err er
 	return normFP, normJA3, tlsfp.UAFamilyForPreset(normFP), nil
 }
 
-func buildHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration) (*http.Client, error) {
+func buildBuiltHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration) (*tlsfp.BuiltClient, error) {
 	fp, ja3, _, err := resolveTLSAndUAFamily(cfg)
 	if err != nil {
 		return nil, err
@@ -275,6 +275,14 @@ func buildHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration
 		default:
 			return nil, &TransportError{Code: ErrCodeInvalidTLSFP, Message: err.Error(), Err: err}
 		}
+	}
+	return built, nil
+}
+
+func buildHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration) (*http.Client, error) {
+	built, err := buildBuiltHTTPClient(cfg, enableHTTP2, timeout)
+	if err != nil {
+		return nil, err
 	}
 	return built.Client, nil
 }
@@ -366,13 +374,6 @@ func applyProfileGateHeadersAndQuery(hdrs http.Header, query url.Values, cfg End
 			hdrs.Set("Cookie", joined)
 		}
 	}
-	var profFP, profJA3 string
-	if cfg.TrafficProfile != nil {
-		profFP = cfg.TrafficProfile.TLSFingerprint
-		profJA3 = cfg.TrafficProfile.TLSJA3
-	}
-	effFP, _ := tlsfp.ResolveEffectiveConfig(cfg.TLSFingerprint, cfg.TLSJA3, profFP, profJA3)
-	tlsfp.EnsureRequestUserAgent(hdrs, tlsfp.UAFamilyForPreset(effFP))
 }
 
 func classifyNetError(err error) error {

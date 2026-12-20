@@ -1391,3 +1391,122 @@ func TestReusedSessionRespectsPerCallContextTimeout(t *testing.T) {
 		t.Fatal("expected short per-call deadline to time out")
 	}
 }
+
+type blockingTestFrameTransport struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newBlockingTestFrameTransport() *blockingTestFrameTransport {
+	return &blockingTestFrameTransport{closed: make(chan struct{})}
+}
+
+func (t *blockingTestFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case <-t.closed:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (t *blockingTestFrameTransport) WriteFrame(_ context.Context, _ []byte) error {
+	return nil
+}
+
+func (t *blockingTestFrameTransport) Close() error {
+	t.once.Do(func() { close(t.closed) })
+	return nil
+}
+
+func TestSharedTrafficProfileSitesIsolateBootstrapAndRemoval(t *testing.T) {
+	sharedPSK := bytes.Repeat([]byte{0x7a}, 32)
+	sharedBaseID, err := envelope.DefaultSiteBaseID(sharedPSK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(sharedPSK, sharedBaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(sharedBaseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 2})
+
+	mgr := NewManager()
+	defer mgr.Close()
+
+	sessA, err := mgr.RegisterSite(SiteSpec{
+		SiteID: "shared-site-a", SiteBaseID: sharedBaseID, PSK: sharedPSK, Endpoint: "http://127.0.0.1:1/a",
+	})
+	if err != nil {
+		t.Fatalf("RegisterSite A: %v", err)
+	}
+	sessB, err := mgr.RegisterSite(SiteSpec{
+		SiteID: "shared-site-b", SiteBaseID: sharedBaseID, PSK: sharedPSK, Endpoint: "http://127.0.0.1:1/b",
+	})
+	if err != nil {
+		t.Fatalf("RegisterSite B: %v", err)
+	}
+
+	esA, ok := sessA.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected sessA type %T", sessA)
+	}
+	esB, ok := sessB.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected sessB type %T", sessB)
+	}
+
+	muxA, err := mux.NewSession(newBlockingTestFrameTransport(), mux.Config{
+		Role: mux.RoleClient, Keys: keys, EndpointID: ep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer muxA.Close()
+
+	muxB, err := mux.NewSession(newBlockingTestFrameTransport(), mux.Config{
+		Role: mux.RoleClient, Keys: keys, EndpointID: ep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer muxB.Close()
+
+	esA.mu.Lock()
+	esA.muxSess = muxA
+	esA.activeMode = handshake.TransportWebSocket
+	esA.mu.Unlock()
+
+	esB.mu.Lock()
+	esB.muxSess = muxB
+	esB.activeMode = handshake.TransportWebSocket
+	esB.mu.Unlock()
+
+	// Site A triggers its carrier OnBootstrap callback: only Site A's mux session may close; Site B must stay active.
+	esA.cfg.OnBootstrap(ep, [8]byte{9, 9, 9, 9, 9, 9, 9, 9})
+	if sessA.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("Site A ActiveTransport after its own bootstrap = %s, want unary_http", sessA.ActiveTransport())
+	}
+	if sessB.ActiveTransport() != handshake.TransportWebSocket {
+		t.Fatalf("Site B ActiveTransport was disrupted by Site A bootstrap: got %s, want websocket", sessB.ActiveTransport())
+	}
+
+	// Re-attach muxA2, remove Site B, and confirm Site A remains indexed in byBaseID and resets cleanly on handleBootstrap.
+	muxA2, err := mux.NewSession(newBlockingTestFrameTransport(), mux.Config{
+		Role: mux.RoleClient, Keys: keys, EndpointID: ep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer muxA2.Close()
+	esA.mu.Lock()
+	esA.muxSess = muxA2
+	esA.activeMode = handshake.TransportWebSocket
+	esA.mu.Unlock()
+
+	mgr.RemoveSite("shared-site-b")
+	mgr.handleBootstrap(ep, [8]byte{8, 8, 8, 8, 8, 8, 8, 8})
+	if sessA.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("Site A failed to reset via handleBootstrap after sibling Site B removal: got %s", sessA.ActiveTransport())
+	}
+}

@@ -18,9 +18,14 @@ export type RawHttpRequestError =
   | 'invalid_method'
   | 'missing_payload'
   | 'multiple_payloads'
-  | 'get_body_not_allowed';
+  | 'get_body_not_allowed'
+  | 'partial_field_payload';
 
-export type RawHttpResponseError = 'invalid_status_line' | 'missing_payload' | 'multiple_payloads';
+export type RawHttpResponseError =
+  | 'invalid_status_line'
+  | 'missing_payload'
+  | 'multiple_payloads'
+  | 'partial_field_payload';
 
 export type ParseRawHttpResult<E extends string> =
   | { ok: true; profile: TrafficProfile }
@@ -233,7 +238,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
     body = parts.join('&');
   } else if (req.carrier.type === 'multipart_field') {
     const fieldName = req.carrier.field_name?.trim() || 'file';
-    const fileName = req.carrier.file_name?.trim() || 'blob.bin';
+    const fileName = req.carrier.file_name?.trim() || '';
     const partCT = req.carrier.part_content_type?.trim() || 'application/octet-stream';
     const boundary =
       rawContentType.match(/boundary=([^\s;]+)/i)?.[1]?.replace(/^"|"$/g, '') || MULTIPART_BOUNDARY;
@@ -241,9 +246,12 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
     for (const [k, v] of Object.entries(req.carrier.extra_fields || {})) {
       partLines.push(`--${boundary}`, `Content-Disposition: form-data; name="${k}"`, '', v);
     }
+    const disposition = fileName
+      ? `Content-Disposition: form-data; name="${fieldName}"; filename="${fileName}"`
+      : `Content-Disposition: form-data; name="${fieldName}"`;
     partLines.push(
       `--${boundary}`,
-      `Content-Disposition: form-data; name="${fieldName}"; filename="${fileName}"`,
+      disposition,
       `Content-Type: ${partCT}`,
       '',
       PAYLOAD_TOKEN,
@@ -365,11 +373,53 @@ function parseCookiePairs(headerValue: string): Array<{ key: string; value: stri
   return pairs;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function resolveTemplateAnchors(
+  nextTemplate: string,
+  baseCarrier: TrafficCarrier
+): { left: string; right: string } {
+  const derived = deriveTemplateAnchors(nextTemplate);
+  if (!derived) return { left: '', right: '' };
+  if (baseCarrier.type !== 'template') {
+    return derived;
+  }
+  const prevDerived = deriveTemplateAnchors(baseCarrier.template || '');
+  const sameTemplate = (baseCarrier.template || '') === nextTemplate;
+  let left = derived.left;
+  let right = derived.right;
+  const prevLeft = baseCarrier.left_anchor || '';
+  if (
+    prevLeft &&
+    !prevLeft.includes('{{') &&
+    derived.left.endsWith(prevLeft) &&
+    (sameTemplate || prevDerived?.left !== prevLeft)
+  ) {
+    left = prevLeft;
+  }
+  const prevRight = baseCarrier.right_anchor || '';
+  if (
+    prevRight &&
+    !prevRight.includes('{{') &&
+    derived.right.startsWith(prevRight) &&
+    (sameTemplate || prevDerived?.right !== prevRight)
+  ) {
+    right = prevRight;
+  }
+  return { left, right };
+}
+
 function parseMultipartPayload(
   body: string,
+  rawBoundary: string,
   baseCarrier: TrafficCarrier
 ): { carrier: TrafficCarrier } | null {
-  const blocks = body.split(/^\s*--[^\n]+\s*$/m);
+  const boundaryRe = rawBoundary
+    ? new RegExp(`^\\s*--${escapeRegExp(rawBoundary)}(?:--)?\\s*$`, 'm')
+    : /^\s*--[^\n]+\s*$/m;
+  const blocks = body.split(boundaryRe);
   const extraFields: Record<string, string> = {};
   let detectedCarrier: TrafficCarrier | null = null;
 
@@ -387,10 +437,11 @@ function parseMultipartPayload(
     const ctMatch = head.match(/content-type:\s*([^\n]+)/i);
 
     if (partBody.includes(PAYLOAD_TOKEN)) {
+      const parsedFileName = fileMatch ? fileMatch[1].trim() : '';
       detectedCarrier = {
         type: 'multipart_field',
         field_name: fieldName,
-        file_name: fileMatch?.[1] || baseCarrier.file_name || 'blob.bin',
+        ...(parsedFileName ? { file_name: parsedFileName } : {}),
         part_content_type:
           ctMatch?.[1]?.trim() || baseCarrier.part_content_type || 'application/octet-stream',
       };
@@ -410,18 +461,26 @@ function syncMatchRules(
   baseMatch: TrafficMatchRule[] | undefined,
   prevHeaders: Record<string, string> | undefined,
   nextHeaders: Record<string, string>,
+  nextCookies: Record<string, string>,
+  nextQueryParams: Record<string, string>,
   prevPath: string,
   nextPath: string,
   prevCarrier: TrafficCarrier,
   nextCarrier: TrafficCarrier,
   isWS: boolean
 ): TrafficMatchRule[] | undefined {
-  if (!baseMatch || baseMatch.length === 0) return baseMatch;
-  const nextRules = baseMatch.map((r) => ({ ...r }));
+  const defaultPath = isWS ? '/ws' : '/';
+  const pathChanged = prevPath !== nextPath;
+  if ((!baseMatch || baseMatch.length === 0) && !pathChanged) return baseMatch;
 
   const nextHeaderEntries = Object.entries(nextHeaders);
   const findHeaderCI = (name: string) =>
     nextHeaderEntries.find(([k]) => k.toLowerCase() === name.toLowerCase());
+  const hasStaticFieldForLocation = (loc: 'header' | 'cookie' | 'query', name: string): boolean => {
+    if (loc === 'header') return Boolean(findHeaderCI(name));
+    if (loc === 'cookie') return Object.prototype.hasOwnProperty.call(nextCookies, name);
+    return Object.prototype.hasOwnProperty.call(nextQueryParams, name);
+  };
 
   const isMatchCarrier = (t: TrafficCarrier['type']): t is 'header' | 'cookie' | 'query' =>
     t === 'header' || t === 'cookie' || t === 'query';
@@ -432,24 +491,42 @@ function syncMatchRules(
   const addedHeaders = nextHeaderEntries.filter(
     ([k]) => !prevHeaderNamesLower.has(k.toLowerCase())
   );
-  const missingExactHeaderRules = nextRules.filter(
+  const sourceRules = (baseMatch || []).map((r) => ({ ...r }));
+  const missingExactHeaderRules = sourceRules.filter(
     (r) => r.location === 'header' && r.op === 'exact' && !findHeaderCI(r.name)
   );
 
-  for (const rule of nextRules) {
-    if (rule.location === 'path' && prevPath !== nextPath) {
-      rule.value = nextPath;
+  const nextRules: TrafficMatchRule[] = [];
+  let updatedPathRule = false;
+
+  for (const rule of sourceRules) {
+    if (rule.location === 'path') {
+      if (pathChanged) {
+        if (nextPath === defaultPath) {
+          continue;
+        }
+        if (!updatedPathRule) {
+          rule.op = 'exact';
+          rule.value = nextPath;
+          updatedPathRule = true;
+        }
+      }
+      nextRules.push(rule);
       continue;
     }
     if (
       rule.op === 'exists' &&
       prevNonBodyCarrier &&
-      isMatchCarrier(nextCarrier.type) &&
       rule.location === prevCarrier.type &&
       rule.name.toLowerCase() === (prevCarrier.field_name || '').toLowerCase()
     ) {
-      rule.location = nextCarrier.type;
-      rule.name = nextCarrier.field_name || rule.name;
+      if (isMatchCarrier(nextCarrier.type)) {
+        rule.location = nextCarrier.type;
+        rule.name = nextCarrier.field_name || rule.name;
+        nextRules.push(rule);
+      } else if (hasStaticFieldForLocation(prevCarrier.type, rule.name)) {
+        nextRules.push(rule);
+      }
       continue;
     }
     if (rule.location === 'header' && rule.op === 'exact') {
@@ -462,9 +539,15 @@ function syncMatchRules(
         rule.value = addedHeaders[0][1];
       }
     }
+    nextRules.push(rule);
   }
 
-  return isWS ? nextRules.filter((r) => r.location !== 'content_type') : nextRules;
+  if (pathChanged && nextPath !== defaultPath && !updatedPathRule) {
+    nextRules.push({ location: 'path', name: '', op: 'exact', value: nextPath });
+  }
+
+  const filtered = isWS ? nextRules.filter((r) => r.location !== 'content_type') : nextRules;
+  return filtered.length > 0 ? filtered : undefined;
 }
 
 export function parseRawHttpRequestToProfile(
@@ -505,6 +588,9 @@ export function parseRawHttpRequestToProfile(
   let detectedCarrier: TrafficCarrier | null = null;
   for (const { key, value } of parseQueryPairs(queryPart)) {
     if (value.includes(PAYLOAD_TOKEN)) {
+      if (value !== PAYLOAD_TOKEN) {
+        return { ok: false, error: 'partial_field_payload' };
+      }
       detectedCarrier = { type: 'query', field_name: key || 'payload' };
     } else if (key) {
       queryParams[key] = value;
@@ -514,6 +600,7 @@ export function parseRawHttpRequestToProfile(
   const headers: Record<string, string> = {};
   const cookies: Record<string, string> = {};
   let contentType = '';
+  let rawMultipartBoundary = '';
 
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -534,6 +621,7 @@ export function parseRawHttpRequestToProfile(
       continue;
     }
     if (lowerName === 'content-type') {
+      rawMultipartBoundary = value.match(/boundary=([^\s;]+)/i)?.[1]?.replace(/^"|"$/g, '') || '';
       // Strip auto-generated display boundary if unchanged so stored contract stays clean.
       contentType = value.replace(/;\s*boundary=----NoOneFormBoundary\b/i, '').trim();
       continue;
@@ -541,6 +629,9 @@ export function parseRawHttpRequestToProfile(
     if (lowerName === 'cookie') {
       for (const pair of parseCookiePairs(value)) {
         if (pair.value.includes(PAYLOAD_TOKEN)) {
+          if (pair.value !== PAYLOAD_TOKEN) {
+            return { ok: false, error: 'partial_field_payload' };
+          }
           detectedCarrier = { type: 'cookie', field_name: pair.key };
         } else {
           cookies[pair.key] = pair.value;
@@ -549,6 +640,9 @@ export function parseRawHttpRequestToProfile(
       continue;
     }
     if (value.includes(PAYLOAD_TOKEN)) {
+      if (value !== PAYLOAD_TOKEN) {
+        return { ok: false, error: 'partial_field_payload' };
+      }
       detectedCarrier = { type: 'header', field_name: name };
       continue;
     }
@@ -562,7 +656,7 @@ export function parseRawHttpRequestToProfile(
     }
     const lowerCT = contentType.toLowerCase();
     if (lowerCT.includes('multipart/form-data')) {
-      const mp = parseMultipartPayload(body, baseProfile.request.carrier);
+      const mp = parseMultipartPayload(body, rawMultipartBoundary, baseProfile.request.carrier);
       if (mp) {
         detectedCarrier = mp.carrier;
       }
@@ -571,6 +665,9 @@ export function parseRawHttpRequestToProfile(
       let fieldName = '';
       for (const { key, value } of parseQueryPairs(body.trim())) {
         if (value.includes(PAYLOAD_TOKEN)) {
+          if (value !== PAYLOAD_TOKEN) {
+            return { ok: false, error: 'partial_field_payload' };
+          }
           fieldName = key || 'payload';
         } else if (key) {
           extraFields[key] = value;
@@ -588,12 +685,12 @@ export function parseRawHttpRequestToProfile(
       if (body.trim() === PAYLOAD_TOKEN) {
         detectedCarrier = { type: 'raw_body' };
       } else {
-        const anchors = deriveTemplateAnchors(body);
+        const anchors = resolveTemplateAnchors(body, baseProfile.request.carrier);
         detectedCarrier = {
           type: 'template',
           template: body,
-          left_anchor: anchors?.left || '',
-          right_anchor: anchors?.right || '',
+          left_anchor: anchors.left,
+          right_anchor: anchors.right,
         };
       }
     }
@@ -612,6 +709,8 @@ export function parseRawHttpRequestToProfile(
     baseProfile.request.match,
     baseProfile.request.headers,
     headers,
+    cookies,
+    queryParams,
     prevPath,
     nextPath,
     baseProfile.request.carrier,
@@ -693,12 +792,19 @@ export function parseRawHttpResponseToProfile(
     if (lowerName === 'set-cookie') {
       const firstPart = value.split(';')[0] || '';
       const eqIdx = firstPart.indexOf('=');
-      if (eqIdx > 0 && firstPart.slice(eqIdx + 1).includes(PAYLOAD_TOKEN)) {
+      const cookieVal = eqIdx > 0 ? firstPart.slice(eqIdx + 1).trim() : '';
+      if (cookieVal.includes(PAYLOAD_TOKEN)) {
+        if (cookieVal !== PAYLOAD_TOKEN) {
+          return { ok: false, error: 'partial_field_payload' };
+        }
         detectedCarrier = { type: 'cookie', field_name: firstPart.slice(0, eqIdx).trim() };
       }
       continue;
     }
     if (value.includes(PAYLOAD_TOKEN)) {
+      if (value !== PAYLOAD_TOKEN) {
+        return { ok: false, error: 'partial_field_payload' };
+      }
       detectedCarrier = { type: 'header', field_name: name };
       continue;
     }
@@ -709,12 +815,12 @@ export function parseRawHttpResponseToProfile(
     if (body.trim() === PAYLOAD_TOKEN) {
       detectedCarrier = { type: 'raw_body' };
     } else {
-      const anchors = deriveTemplateAnchors(body);
+      const anchors = resolveTemplateAnchors(body, baseProfile.response.carrier);
       detectedCarrier = {
         type: 'template',
         template: body,
-        left_anchor: anchors?.left || '',
-        right_anchor: anchors?.right || '',
+        left_anchor: anchors.left,
+        right_anchor: anchors.right,
       };
     }
   }

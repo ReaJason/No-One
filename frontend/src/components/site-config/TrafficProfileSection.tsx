@@ -38,6 +38,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
+import { validateJA3Input } from '@/lib/tlsFingerprint';
 import {
   cloneTrafficProfile,
   effectiveTrafficProtocol,
@@ -73,6 +74,7 @@ interface Props {
   referencedSiteCount?: number;
   wizardMode?: boolean;
   profilesError?: boolean;
+  onRawHttpValidityChange?: (hasError: boolean) => void;
   onError: (msg: string) => void;
 }
 
@@ -100,12 +102,14 @@ export const TrafficProfileSection: React.FC<Props> = ({
   referencedSiteCount = 0,
   wizardMode = false,
   profilesError = false,
+  onRawHttpValidityChange,
   onError,
 }) => {
   const { t, locale } = useI18n();
 
   const [preview, setPreview] = useState<TrafficProfilePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [rawHttpError, setRawHttpError] = useState(false);
   const [savingAction, setSavingAction] = useState<'none' | 'save-custom' | 'clone-dialog'>('none');
   const [syncing, setSyncing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -135,6 +139,10 @@ export const TrafficProfileSection: React.FC<Props> = ({
   const drift = hasTrafficProfileDrift(localSite);
   const fieldEditorVisible = !wizardMode || showFieldEditor || Boolean(jsonError);
   const isBuiltinReadOnly = Boolean(selectedLibraryItem?.builtin || currentProfile?.builtin);
+  const hasProfileJA3Err =
+    (currentProfile?.tls_fingerprint || '').trim().toLowerCase() === 'custom' &&
+    validateJA3Input(currentProfile?.tls_ja3 || '') !== null;
+  const hasTrafficInputError = Boolean(jsonError) || rawHttpError || hasProfileJA3Err;
 
   async function handlePreview() {
     if (!currentProfile) {
@@ -356,7 +364,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                   size="sm"
                   variant="outline"
                   data-testid="tp-save-custom-btn"
-                  disabled={savingAction === 'save-custom' || Boolean(jsonError)}
+                  disabled={savingAction === 'save-custom' || hasTrafficInputError}
                   onClick={handleUpdateCustomProfile}
                 >
                   {showSavingSpinner === 'save-custom' && <Spinner data-icon="inline-start" />}
@@ -369,7 +377,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 size="sm"
                 variant="outline"
                 data-testid="tp-save-copy-btn"
-                disabled={savingAction !== 'none' || Boolean(jsonError)}
+                disabled={savingAction !== 'none' || hasTrafficInputError}
                 onClick={openCloneDialog}
               >
                 <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
@@ -398,7 +406,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 size="xs"
                 variant="outline"
                 data-testid="tp-preview-btn"
-                disabled={previewLoading || Boolean(jsonError)}
+                disabled={previewLoading || hasTrafficInputError}
                 onClick={handlePreview}
               >
                 {showPreviewSpinner ? (
@@ -443,7 +451,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                   size="xs"
                   variant="ghost"
                   data-testid="tp-apply-to-site-btn"
-                  disabled={Boolean(jsonError)}
+                  disabled={hasTrafficInputError}
                   onClick={onApplyToSite}
                 >
                   {t('tp.apply_to_site')}
@@ -539,6 +547,10 @@ export const TrafficProfileSection: React.FC<Props> = ({
                 }}
                 onResetToLastValidJSON={onResetToLastValidJSON}
                 onRequestPreview={handlePreview}
+                onRawHttpValidityChange={(hasErr) => {
+                  setRawHttpError(hasErr);
+                  onRawHttpValidityChange?.(hasErr);
+                }}
               />
             )}
 

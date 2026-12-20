@@ -21,7 +21,7 @@ import (
 )
 
 // parseClientHelloJA3 parses a raw TLS ClientHello record from conn and returns its JA3 string and MD5 hex.
-func captureWireJA3(t *testing.T, fn func(addr string)) (ja3 string, ja3Hash string) {
+func captureWireJA3(t *testing.T, fn func(addr string)) (ja3, ja3Hash string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -97,10 +97,7 @@ func extractJA3FromHandshake(hs []byte) string {
 	}
 	extTotal := int(binary.BigEndian.Uint16(hs[off : off+2]))
 	off += 2
-	extEnd := off + extTotal
-	if extEnd > len(hs) {
-		extEnd = len(hs)
-	}
+	extEnd := min(off+extTotal, len(hs))
 	var exts []string
 	var curves []string
 	var points []string
@@ -255,7 +252,7 @@ func TestRandomUserAgentAndExplicitOverride(t *testing.T) {
 		t.Fatalf("expected randomized default User-Agents across requests, got only %d distinct", len(seen))
 	}
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, http.NoBody)
 	req.Header.Set("User-Agent", "MyCustomClient/9.9")
 	resp, err := built.Client.Do(req)
 	if err != nil {
@@ -301,11 +298,8 @@ func TestAllPresetsHandshakeAndHTTP2AndTLS11Force(t *testing.T) {
 			}
 			if _, err := strict.Client.Get(srv.URL); err == nil {
 				t.Fatal("expected strict TLS without CA to fail")
-			} else {
-				var uaErr x509.UnknownAuthorityError
-				if !errors.As(err, &uaErr) {
-					t.Logf("strict TLS error type: %T (%v)", err, err)
-				}
+			} else if _, ok := errors.AsType[x509.UnknownAuthorityError](err); !ok {
+				t.Logf("strict TLS error type: %T (%v)", err, err)
 			}
 
 			// Verify custom CA succeeds over H2-enabled server.
@@ -415,5 +409,132 @@ func TestHTTPConnectProxyTunnel(t *testing.T) {
 	}
 	if !strings.HasPrefix(connectUA, "Mozilla/5.0 (") {
 		t.Fatalf("expected randomized browser UA on proxy CONNECT, got %q", connectUA)
+	}
+}
+
+func TestHTTPSProxyTunnelForHTTPSAndPlainHTTPTargets(t *testing.T) {
+	httpsTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https-via-https-proxy:" + r.Header.Get("User-Agent")))
+	}))
+	defer httpsTarget.Close()
+
+	httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("http-via-https-proxy:" + r.Header.Get("User-Agent")))
+	}))
+	defer httpTarget.Close()
+
+	httpsProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			up, err := net.DialTimeout("tcp", r.Host, 3*time.Second)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				_ = up.Close()
+				http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+				return
+			}
+			cli, brw, err := hj.Hijack()
+			if err != nil {
+				_ = up.Close()
+				return
+			}
+			_, _ = cli.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+			done := make(chan struct{}, 2)
+			go func() {
+				if brw != nil && brw.Reader.Buffered() > 0 {
+					_, _ = io.CopyN(up, brw, int64(brw.Reader.Buffered()))
+				}
+				_, _ = io.Copy(up, cli)
+				done <- struct{}{}
+			}()
+			go func() {
+				_, _ = io.Copy(cli, up)
+				done <- struct{}{}
+			}()
+			<-done
+			_ = up.Close()
+			_ = cli.Close()
+			return
+		}
+		fwdReq, err := http.NewRequestWithContext(r.Context(), r.Method, r.RequestURI, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fwdReq.Header = r.Header.Clone()
+		fwdResp, err := http.DefaultTransport.RoundTrip(fwdReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer fwdResp.Body.Close()
+		for k, vv := range fwdResp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(fwdResp.StatusCode)
+		_, _ = io.Copy(w, fwdResp.Body)
+	}))
+	defer httpsProxy.Close()
+
+	built, err := NewHTTPClient(ClientOptions{
+		ProxyURL:    httpsProxy.URL,
+		TLSVerify:   false,
+		Fingerprint: PresetFirefox,
+		EnableHTTP2: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPClient with https proxy: %v", err)
+	}
+	defer built.Client.CloseIdleConnections()
+
+	respHTTPS, err := built.Client.Get(httpsTarget.URL)
+	if err != nil {
+		t.Fatalf("HTTPS target via HTTPS proxy failed: %v", err)
+	}
+	bodyHTTPS, _ := io.ReadAll(respHTTPS.Body)
+	_ = respHTTPS.Body.Close()
+	if !strings.HasPrefix(string(bodyHTTPS), "https-via-https-proxy:Mozilla/5.0 (") || !strings.Contains(string(bodyHTTPS), "Firefox/") {
+		t.Fatalf("unexpected HTTPS-via-HTTPS-proxy body: %q", string(bodyHTTPS))
+	}
+
+	respHTTP, err := built.Client.Get(httpTarget.URL)
+	if err != nil {
+		t.Fatalf("HTTP target via HTTPS proxy failed: %v", err)
+	}
+	bodyHTTP, _ := io.ReadAll(respHTTP.Body)
+	_ = respHTTP.Body.Close()
+	if !strings.HasPrefix(string(bodyHTTP), "http-via-https-proxy:Mozilla/5.0 (") || !strings.Contains(string(bodyHTTP), "Firefox/") {
+		t.Fatalf("unexpected HTTP-via-HTTPS-proxy body: %q", string(bodyHTTP))
+	}
+}
+
+func TestRandomizedPresetRepeatedHandshakesAlignHybridKeyShare(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	for i := range 40 {
+		built, err := NewHTTPClient(ClientOptions{
+			TLSVerify:   false,
+			Fingerprint: PresetRandomizedTLS,
+			EnableHTTP2: i%2 == 0,
+		})
+		if err != nil {
+			t.Fatalf("iter %d NewHTTPClient: %v", i, err)
+		}
+		resp, err := built.Client.Get(srv.URL)
+		built.Client.CloseIdleConnections()
+		if err != nil {
+			t.Fatalf("iter %d randomized handshake failed: %v", i, err)
+		}
+		_ = resp.Body.Close()
 	}
 }

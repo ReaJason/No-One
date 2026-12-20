@@ -29,6 +29,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Spinner } from '@/components/ui/spinner';
 import {
   Table,
@@ -39,6 +40,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { copyText } from '@/lib/clipboard';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
 import type {
@@ -65,6 +67,7 @@ const REASON_KEY_MAP: Record<string, I18nKey> = {
   missing_code_source: 'jc.reason_missing_code_source',
   anomalous_class_loader: 'jc.reason_anomalous_class_loader',
   undeclared_runtime_listener: 'jc.reason_undeclared_runtime_listener',
+  undeclared_runtime_filter: 'jc.reason_undeclared_runtime_filter',
   wildcard_intercept: 'jc.reason_wildcard_intercept',
 };
 
@@ -81,7 +84,7 @@ function shortCodeSource(src?: string): string {
 }
 
 function componentMatchesEndpointPath(comp: JavaContainerComponent, endpoint?: string): boolean {
-  if (!comp.url_patterns || comp.url_patterns.length === 0) return false;
+  if (comp.active_endpoint) return true;
   let epPath = '/';
   if (endpoint) {
     try {
@@ -90,14 +93,42 @@ function componentMatchesEndpointPath(comp: JavaContainerComponent, endpoint?: s
       epPath = '/';
     }
   }
+  const ctxPrefix =
+    comp.context_path && comp.context_path !== '/' && comp.context_path.startsWith('/')
+      ? comp.context_path.replace(/\/+$/, '')
+      : '';
+  if (comp.type === 'valve') {
+    if (comp.scope === 'engine' || comp.scope === 'host') return true;
+    return !ctxPrefix || epPath === ctxPrefix || epPath.startsWith(`${ctxPrefix}/`);
+  }
+  if (
+    (comp.servlet_names?.length ?? 0) > 0 &&
+    (!comp.url_patterns || comp.url_patterns.length === 0)
+  ) {
+    return !ctxPrefix || epPath === ctxPrefix || epPath.startsWith(`${ctxPrefix}/`);
+  }
+  if (!comp.url_patterns || comp.url_patterns.length === 0) return false;
+  let relPath = epPath;
+  if (ctxPrefix) {
+    if (epPath === ctxPrefix) {
+      relPath = '/';
+    } else if (epPath.startsWith(`${ctxPrefix}/`)) {
+      relPath = epPath.slice(ctxPrefix.length);
+    } else {
+      return false;
+    }
+  }
   return comp.url_patterns.some((raw) => {
     const p = raw.trim();
     if (p === '/*' || p === '/' || p === '*') return true;
     if (p.endsWith('/*')) {
       const prefix = p.slice(0, -1);
-      return epPath.startsWith(prefix);
+      return relPath.startsWith(prefix);
     }
-    return epPath === p;
+    if (p.startsWith('*.')) {
+      return relPath.endsWith(p.slice(1));
+    }
+    return relPath === p;
   });
 }
 
@@ -258,6 +289,7 @@ export function JavaContainerView({
         name: removeTarget.name,
         class_name: removeTarget.class_name,
         filter_context_path: contextFilter || undefined,
+        force: Boolean(removeTarget.active_endpoint),
       });
       setSnapshot(res);
       if (selectedId === removeTarget.id) setSelectedId('');
@@ -296,10 +328,9 @@ export function JavaContainerView({
 
   const handleCopy = useCallback(
     async (text: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
+      if (await copyText(text)) {
         pushToast(t('jc.copied'), 'success', 1800);
-      } catch {
+      } else {
         pushToast(t('jc.copy_failed'), 'error', 2500);
       }
     },
@@ -381,7 +412,7 @@ export function JavaContainerView({
 
         <div className="flex flex-wrap items-center gap-2">
           {snapshot && snapshot.contexts.length > 0 && (
-            <select
+            <NativeSelect
               aria-label={t('jc.detail_context')}
               data-testid="java-container-context-select"
               value={contextFilter}
@@ -392,37 +423,36 @@ export function JavaContainerView({
                   void handleScan(next);
                 }
               }}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
             >
-              <option value="">{t('jc.all_contexts')}</option>
+              <NativeSelectOption value="">{t('jc.all_contexts')}</NativeSelectOption>
               {snapshot.contexts.map((ctx) => (
-                <option key={ctx.path} value={ctx.path}>
+                <NativeSelectOption key={ctx.path} value={ctx.path}>
                   {ctx.path}
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           )}
 
           {history.length > 0 && (
             <div className="flex items-center gap-1">
-              <select
+              <NativeSelect
                 aria-label={t('jc.history_placeholder')}
                 data-testid="java-container-history-select"
                 value={activeHistoryId}
                 onChange={(e) => handleSelectHistory(e.target.value)}
-                className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
               >
                 {history.map((item) => (
-                  <option key={item.id} value={item.id}>
+                  <NativeSelectOption key={item.id} value={item.id}>
                     {`${item.action === 'remove' ? t('jc.action_remove') : t('jc.action_list')} · ${formatLocalDateTime(item.created_at)} (${item.total_count})`}
-                  </option>
+                  </NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
               {activeHistoryId && (
                 <Button
                   size="icon-sm"
                   variant="ghost"
                   aria-label={t('jc.history_delete')}
+                  data-testid="java-container-history-delete-btn"
                   onClick={() => void handleDeleteHistory()}
                 >
                   <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
@@ -677,6 +707,9 @@ export function JavaContainerView({
                             {comp.is_basic && (
                               <Badge variant="outline">{t('jc.basic_valve')}</Badge>
                             )}
+                            {comp.active_endpoint && (
+                              <Badge variant="secondary">{t('jc.active_endpoint')}</Badge>
+                            )}
                           </div>
                           <span className="break-all font-mono text-xs text-muted-foreground">
                             {displayClass}
@@ -758,8 +791,19 @@ export function JavaContainerView({
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={offlineCachedMode || removing || comp.is_basic}
-                            title={comp.is_basic ? t('jc.basic_valve_tooltip') : undefined}
+                            disabled={
+                              offlineCachedMode ||
+                              removing ||
+                              comp.is_basic ||
+                              snapshot?.container_type === 'undertow'
+                            }
+                            title={
+                              comp.is_basic
+                                ? t('jc.basic_valve_tooltip')
+                                : snapshot?.container_type === 'undertow'
+                                  ? t('jc.undertow_remove_unsupported')
+                                  : undefined
+                            }
                             data-testid={`java-container-remove-${comp.type}-${comp.name}`}
                             onClick={() => setRemoveTarget(comp)}
                           >

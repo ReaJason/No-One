@@ -507,12 +507,15 @@ test('MCP site plugin authorization displays endpoint URLs in table and dialogs 
   await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('file:read');
 
   // Verify full-plugin tool groups are visible in the catalog
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-group-diag:read')).toContainText('collect_snapshot');
   await expect(page.getByTestId('mcp-tools-group-port:scan')).toContainText('scan_risk_ports');
   await expect(page.getByTestId('mcp-tools-group-proc:read')).toContainText('inspect_process_ports');
   await expect(page.getByTestId('mcp-tools-group-http:send')).toContainText('send_http_request');
+  await expect(page.getByTestId('mcp-tools-group-container:read')).toContainText(
+    'list_java_components'
+  );
   await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toContainText('exec_command');
   await expect(page.getByTestId('mcp-tools-group-plugin:manage')).toContainText('list_plugins');
 

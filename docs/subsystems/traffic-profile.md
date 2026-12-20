@@ -11,7 +11,7 @@
 | NNEP/2.0 HTTPDuplex 载体 | 带内认证控制帧、TrafficProfile 双向请求、SSE 下行解析与上行 ACK 校验 | [`http_duplex.go`](../../internal/comm/carrier/http_duplex.go) |
 | 多语言适配器生成 | 为 PHP、Node.js、Java JSP、.NET、Classic ASP 生成与 Go 一致的门控、编解码、载体与 Fallback 逻辑；Java 高级组件通过 CLI 注入 | [`hooks`](../../internal/builder/hooks)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp)、[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java) |
 | 部署 profile 校验 | 校验 hooks 部署 profile 的门控要求与 .NET ASMX 的 SOAP 兼容约束（`ValidateProfileForDeployment`） | [`common.go`](../../internal/builder/hooks/common.go) |
-| 控制面服务与持久化 | 模板库 CRUD、Profile 密码与派生 PSK 管理（同步已绑定站点）、Schema 10 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
+| 控制面服务与持久化 | 模板库 CRUD、Profile 密码与派生 PSK 管理（同步已绑定站点）、Schema 11 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
 | 外部接口 | WebAPI 模板库/预览/脚本生成/部署确认路由与 MCP 工具定义 | [`routes.go`](../../internal/webapi/routes.go)、[`tools.go`](../../internal/mcpserver/tools.go) |
 
 ## 主运行路径与状态流转
@@ -51,7 +51,7 @@
 
 ### 3. 站点三态 Hash 生命周期与接口映射
 
-SQLite Schema 10 在 `sites` 表维护三个独立哈希字段（迁移前自动生成带时间戳的可读备份并在事务失败时回滚）：
+SQLite Schema 11 在 `sites` 表维护三个独立哈希字段（迁移前自动生成带时间戳的可读备份并在事务失败时回滚）：
 
 | 字段 | 语义 | 更新时机 |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ SQLite Schema 10 在 `sites` 表维护三个独立哈希字段（迁移前自动
 | `POST /api/sites/{id}/deployment/confirm` / MCP `confirm_deployment` | 幂等确认目标站点已部署，写入 `deployed_traffic_hash` 并清空 `pending_hash`（`site.deployment.confirm`） |
 | `PATCH /api/sites/{id}` / MCP `update_site` | 显式切换站点生效 `TrafficProfile`（`site.update`） |
 
-前端创建 .NET 站点并选择 `iis-asmx` 时，若当前模板不兼容 SOAP，则自动应用 `nnep-soap-v1` 并保存进入前的模板选择；离开 `iis-asmx` 且模板仍为自动应用值时恢复进入前选择，用户手动修改模板后保留手动结果。ASMX 模板下拉仅展示 SOAP 兼容模板。编辑已有站点时不自动切换或还原模板，切换部署 profile 后仍保留站点当前模板，生成阶段由后端执行 SOAP 约束校验。
+前端在独立载荷生成器（[`GeneratorView.tsx`](../../frontend/src/components/GeneratorView.tsx)）或站点创建流程中选择 `.NET` 与 `iis-asmx` 时，若当前模板不兼容 SOAP，则自动应用 `nnep-soap-v1` 并保存进入前的模板选择；离开 `iis-asmx` 且模板仍为自动应用值时恢复进入前选择，用户手动修改模板后保留手动结果。ASMX 模板下拉仅展示 SOAP 兼容模板。编辑已有站点时不自动切换或还原模板，切换部署 profile 后仍保留站点当前模板，生成阶段由后端执行 SOAP 约束校验。
 
 ## 约束与失败行为
 

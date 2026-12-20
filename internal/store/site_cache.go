@@ -1194,7 +1194,7 @@ func (s *Store) DeleteJavaContainerHistory(ctx context.Context, siteID, entryID 
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return sql.ErrNoRows
+		return ErrNotFound
 	}
 	return nil
 }

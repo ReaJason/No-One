@@ -2405,11 +2405,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		switch jce.Code {
 		case "unsupported_runtime":
 			status = http.StatusBadRequest
-		case "cannot_remove_basic_valve", "unsupported_operation":
+		case "cannot_remove_basic_valve", "cannot_remove_active_endpoint", "unsupported_operation", "container_not_detected":
 			status = http.StatusConflict
 		case "component_not_found":
 			status = http.StatusNotFound
-		case "container_not_detected", "decode_failed", "remove_failed", "container_error":
+		case "decode_failed", "remove_failed", "container_error":
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, jce.Code, jce.Message)

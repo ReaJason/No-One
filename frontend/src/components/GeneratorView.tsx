@@ -52,6 +52,7 @@ import {
   shortContractHash,
 } from '@/lib/trafficProfile';
 import type {
+  ConnectionPatch,
   GeneratedScript,
   JavaGenOptions,
   JavaGenServer,
@@ -60,10 +61,12 @@ import type {
   TrafficProfile,
 } from '@/types';
 
+type ScriptArtifactItem = NonNullable<GeneratedScript['artifacts']>[number];
+
 interface Props {
   initialProfileId?: string | null;
   onOpenTrafficProfilesLibrary?: () => void;
-  onPairSite?: (runtime: RuntimeType, profileId: string) => void;
+  onPairSite?: (runtime: RuntimeType, profileId: string, connectionPatch?: ConnectionPatch) => void;
 }
 
 function splitProfileLabel(raw: string): { title: string; file?: string } {
@@ -108,6 +111,7 @@ export const GeneratorView: React.FC<Props> = ({
   const [scriptErrorRaw, setScriptErrorRaw] = useState<unknown>(null);
   const [generatedBuiltinKey, setGeneratedBuiltinKey] = useState<string | null>(null);
   const [generatedJavaOptsKey, setGeneratedJavaOptsKey] = useState<string | null>(null);
+  const [draftState, setDraftState] = useState<{ id: string; profileKey: string } | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const seqRef = useRef(0);
@@ -315,9 +319,14 @@ export const GeneratorView: React.FC<Props> = ({
       setScriptLoading(false);
       setGeneratedBuiltinKey(null);
       setGeneratedJavaOptsKey(null);
+      setDraftState(null);
     },
     [runtime]
   );
+
+  const currentProfileDraftKey = `${selectedProfile?.id || ''}:${selectedProfile?.psk_hex || ''}`;
+  const activeDraftId =
+    draftState?.profileKey === currentProfileDraftKey ? draftState.id : undefined;
 
   const handleGenerate = useCallback(async () => {
     if (!selectedProfile) {
@@ -337,7 +346,7 @@ export const GeneratorView: React.FC<Props> = ({
     try {
       const res = await api.previewScript(
         runtime,
-        undefined,
+        activeDraftId,
         ctrl.signal,
         isAdvancedJava ? undefined : activeBuiltin,
         activeJavaOpts,
@@ -346,6 +355,9 @@ export const GeneratorView: React.FC<Props> = ({
       );
       if (seq !== seqRef.current) return;
       setScript(res.script);
+      if (res.draft_id) {
+        setDraftState({ id: res.draft_id, profileKey: currentProfileDraftKey });
+      }
       if (isAdvancedJava) {
         setGeneratedJavaOptsKey(javaOptsKey);
       } else {
@@ -363,6 +375,8 @@ export const GeneratorView: React.FC<Props> = ({
     }
   }, [
     selectedProfile,
+    activeDraftId,
+    currentProfileDraftKey,
     scriptProfile,
     runtime,
     isAdvancedJava,
@@ -376,33 +390,40 @@ export const GeneratorView: React.FC<Props> = ({
     if (!script?.content || isBinary) return;
     const ok = await copyText(script.content);
     if (ok) {
-      pushToast(t('common.copied_item', { label: script.filename }), 'success');
+      pushToast(t('modal.toast_copied_script', { filename: script.filename }), 'success');
     }
   }, [script, isBinary, t]);
 
-  const handleDownloadScript = useCallback(async () => {
-    if (!script || downloading) return;
-    setDownloading(true);
-    try {
-      const firstArtifact = script.artifacts?.[0];
-      const encoding = firstArtifact?.encoding === 'base64' ? 'base64' : 'utf8';
-      const content = firstArtifact ? firstArtifact.content : script.content;
-      const filename = firstArtifact?.filename || script.filename;
-      const res = await saveFileWithPicker({
-        filename,
-        content,
-        encoding,
-        contentType: firstArtifact?.content_type || script.content_type,
-      });
-      if (res.status === 'saved') {
-        pushToast(t('modal.toast_downloaded_script', { filename }), 'success');
+  const handleDownloadArtifact = useCallback(
+    async (target?: ScriptArtifactItem) => {
+      if (!script || downloading) return;
+      setDownloading(true);
+      try {
+        const artifact = target ?? script.artifacts?.[0];
+        const encoding = artifact?.encoding === 'base64' ? 'base64' : 'utf8';
+        const content = artifact ? artifact.content : script.content;
+        const filename = artifact?.filename || script.filename;
+        const res = await saveFileWithPicker({
+          filename,
+          content,
+          encoding,
+          contentType: artifact?.content_type || script.content_type,
+        });
+        if (res.status === 'saved') {
+          pushToast(t('modal.toast_downloaded_script', { filename }), 'success');
+        }
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error');
+      } finally {
+        setDownloading(false);
       }
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setDownloading(false);
-    }
-  }, [script, downloading, t]);
+    },
+    [script, downloading, t]
+  );
+
+  const handleDownloadScript = useCallback(async () => {
+    await handleDownloadArtifact();
+  }, [handleDownloadArtifact]);
 
   return (
     <div className="flex flex-col gap-6" data-testid="generator-view">
@@ -434,7 +455,13 @@ export const GeneratorView: React.FC<Props> = ({
               type="button"
               size="sm"
               data-testid="generator-pair-site-btn"
-              onClick={() => onPairSite(runtime, selectedProfile.id)}
+              onClick={() =>
+                onPairSite(
+                  runtime,
+                  selectedProfile.id,
+                  !isActiveDirty ? script?.connection_patch : undefined
+                )
+              }
             >
               <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
               {t('gen.pair_site_btn')}
@@ -561,8 +588,15 @@ export const GeneratorView: React.FC<Props> = ({
                 scriptLoading={scriptLoading}
                 generateDisabled={!selectedProfile}
                 onChangeMode={(mode) => {
+                  if (mode === javaGenMode) return;
+                  abortRef.current?.abort();
+                  seqRef.current++;
                   setJavaGenMode(mode);
+                  setScript(null);
                   setScriptErrorRaw(null);
+                  setScriptLoading(false);
+                  setGeneratedBuiltinKey(null);
+                  setGeneratedJavaOptsKey(null);
                 }}
                 onChangeOpts={setJavaOpts}
                 onGenerate={() => void handleGenerate()}
@@ -751,6 +785,50 @@ export const GeneratorView: React.FC<Props> = ({
                       </div>
                     )}
                   </div>
+
+                  {!isActiveDirty && (script.artifacts?.length ?? 0) > 1 && (
+                    <div
+                      className="flex flex-col gap-2 border-t border-border/60 pt-2"
+                      data-testid="generator-multi-artifacts"
+                    >
+                      {script.artifacts?.map((art, idx) => {
+                        const byteLen =
+                          art.encoding === 'base64'
+                            ? decodedBase64ByteLength(art.content)
+                            : new TextEncoder().encode(art.content).length;
+                        return (
+                          <div
+                            key={`${art.filename}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/30 px-3 py-2 text-xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-2 font-mono">
+                              <span className="truncate text-foreground">{art.filename}</span>
+                              {byteLen > 0 && (
+                                <span className="shrink-0 text-[11px] text-muted-foreground">
+                                  {formatBytes(byteLen)}
+                                </span>
+                              )}
+                            </div>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              data-testid={`generator-download-artifact-${idx}`}
+                              disabled={scriptLoading || downloading}
+                              onClick={() => void handleDownloadArtifact(art)}
+                            >
+                              <HugeiconsIcon
+                                icon={Download01Icon}
+                                strokeWidth={2}
+                                data-icon="inline-start"
+                              />
+                              {t('modal.download')}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {scriptError && (
                     <Alert variant="destructive">

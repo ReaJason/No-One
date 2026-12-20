@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  ensureAdvancedOptionsExpanded,
   openGenerator,
   selectWizardRuntime,
   switchEditSiteTab,
@@ -226,6 +227,17 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await expect(page.getByTestId('traffic-preview-response')).toContainText('burp_resp');
   await page.getByTestId('tp-http-tab-edit').click();
 
+  // Verify uTLS / custom JA3 validation gating inside Traffic Profile editor
+  await page.getByTestId('tp-tls-fingerprint').selectOption('custom');
+  await expect(page.getByTestId('tp-tls-ja3')).toBeVisible();
+  await expect(page.getByTestId('tp-tls-ja3-error')).toBeVisible();
+  await expect(page.getByTestId('tp-library-save-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-library-preview-btn')).toBeDisabled();
+  await page.getByTestId('tp-tls-ja3-tpl-chrome_133').click();
+  await expect(page.getByTestId('tp-tls-ja3-error')).toHaveCount(0);
+  await expect(page.getByTestId('tp-library-save-btn')).toBeEnabled();
+  await expect(page.getByTestId('tp-library-preview-btn')).toBeEnabled();
+
   // Update custom profile name (PATCH)
   await expect(page.getByTestId('tp-library-edit-name')).toHaveValue('Blue Team Custom JSON');
   await page.getByTestId('tp-library-edit-name').fill('Blue Team JSON v2');
@@ -310,6 +322,17 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('create-site-profile-select')).toHaveValue('nnep-json-api-v1');
   await page.getByTestId('create-site-name').fill('Node JSON Traffic Site');
   await page.getByTestId('create-site-endpoint').fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
+  await expect(page.getByTestId('advanced-options-content')).toBeVisible();
+  await ensureAdvancedOptionsExpanded(page);
+  await page.getByTestId('toggle-tls-options-btn').click();
+  await page.getByTestId('create-site-tls-fingerprint').selectOption('custom');
+  await expect(page.getByTestId('create-site-tls-ja3-error')).toBeVisible();
+  await expect(page.getByTestId('create-site-submit')).toBeDisabled();
+  await expect(page.getByTestId('create-site-test-btn')).toBeDisabled();
+  await page.getByTestId('create-site-tls-fingerprint').selectOption('chrome');
+  await expect(page.getByTestId('create-site-tls-ja3-error')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-submit')).toBeEnabled();
+  await expect(page.getByTestId('create-site-test-btn')).toBeEnabled();
   await page.getByTestId('create-site-test-btn').click();
   await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 20_000 });
   await page.getByTestId('create-site-submit').click();

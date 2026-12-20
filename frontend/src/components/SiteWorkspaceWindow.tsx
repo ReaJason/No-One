@@ -340,6 +340,12 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'plugins',
 ];
 
+function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
+  return runtime === 'java'
+    ? WORKSPACE_TAB_ORDER
+    : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container');
+}
+
 const SHORTCUT_HOLD_DELAY_MS = 800;
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
@@ -1002,12 +1008,14 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   // Warm lazy workspace chunks once the initial view settles so first tab switches skip network/eval stalls.
   useEffect(() => {
     if (gateState !== 'connected' && gateState !== 'cached') return;
+    const isJavaRuntime = site?.runtime === 'java';
     const warm = () => {
       void Promise.allSettled([
         loadFileManagerView(),
         loadPortScanView(),
         loadProcNetView(),
         loadHttpRepeaterView(),
+        ...(isJavaRuntime ? [loadJavaContainerView()] : []),
         loadPluginsView(),
       ]);
     };
@@ -1021,7 +1029,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     }
     const timer = window.setTimeout(warm, 400);
     return () => window.clearTimeout(timer);
-  }, [gateState]);
+  }, [gateState, site?.runtime]);
 
   const filesEnabled = !gateActive && canUseFileManager(site, cachedMode);
   const filesTooltip = fileManagerDisabledReason(site, cachedMode, t);
@@ -1506,7 +1514,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
       if (gateActive) return;
       if (/^[1-8]$/.test(e.key)) {
-        const targetTab = WORKSPACE_TAB_ORDER[Number(e.key) - 1];
+        const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
+        const targetTab = renderedTabs[Number(e.key) - 1];
         if (
           targetTab &&
           canUseSiteTab(siteRef.current, targetTab, gateStateRef.current === 'cached')
@@ -2255,25 +2264,39 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   </SidebarMenuItem>
                 )}
                 <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={!gateActive && tab === 'plugins'}
-                    aria-current={!gateActive && tab === 'plugins' ? 'page' : undefined}
-                    aria-keyshortcuts={`${ariaModKey}+7`}
-                    disabled={!liveToolsEnabled}
-                    tooltip={
-                      cachedMode
-                        ? t('ws.cached_tool_tooltip')
-                        : liveToolsEnabled
-                          ? { children: renderShortcutTooltip(t('nav.plugins'), `${modKeyLabel}7`) }
-                          : t('plugins.offline')
-                    }
-                    data-testid="site-nav-plugins"
-                    onClick={() => switchTab('plugins')}
-                  >
-                    <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
-                    <span>{t('nav.plugins')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}7`, liveToolsEnabled && !showPluginsBadge)}
-                  </SidebarMenuButton>
+                  {(() => {
+                    const pluginsShortcutNum = site?.runtime === 'java' ? 8 : 7;
+                    const pluginsShortcutLabel = `${modKeyLabel}${pluginsShortcutNum}`;
+                    return (
+                      <SidebarMenuButton
+                        isActive={!gateActive && tab === 'plugins'}
+                        aria-current={!gateActive && tab === 'plugins' ? 'page' : undefined}
+                        aria-keyshortcuts={`${ariaModKey}+${pluginsShortcutNum}`}
+                        disabled={!liveToolsEnabled}
+                        tooltip={
+                          cachedMode
+                            ? t('ws.cached_tool_tooltip')
+                            : liveToolsEnabled
+                              ? {
+                                  children: renderShortcutTooltip(
+                                    t('nav.plugins'),
+                                    pluginsShortcutLabel
+                                  ),
+                                }
+                              : t('plugins.offline')
+                        }
+                        data-testid="site-nav-plugins"
+                        onClick={() => switchTab('plugins')}
+                      >
+                        <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
+                        <span>{t('nav.plugins')}</span>
+                        {renderSidebarKbd(
+                          pluginsShortcutLabel,
+                          liveToolsEnabled && !showPluginsBadge
+                        )}
+                      </SidebarMenuButton>
+                    );
+                  })()}
                   {showPluginsBadge && (
                     <SidebarMenuBadge
                       aria-label={t('ws.badge_cached_count', { count: pluginsBadgeCount })}

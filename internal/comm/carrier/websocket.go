@@ -11,6 +11,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
+	"noone/internal/comm/tlsfp"
 )
 
 type WebSocketCarrier struct {
@@ -52,10 +53,12 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (mux.FrameTransport, error)
 	u.RawQuery = q.Encode()
 
 	// WebSocket Upgrade requires HTTP/1.1 connection; pass timeout=0 so long-lived stream does not hit client.Timeout.
-	client, err := buildHTTPClient(c.cfg, false, 0)
+	built, err := buildBuiltHTTPClient(c.cfg, false, 0)
 	if err != nil {
 		return nil, err
 	}
+	tlsfp.EnsureRequestUserAgent(hdrs, built.UAFamily)
+	client := built.Client
 
 	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: client,
@@ -65,6 +68,7 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (mux.FrameTransport, error)
 		_ = resp.Body.Close()
 	}
 	if err != nil {
+		client.CloseIdleConnections()
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 			return nil, &TransportError{
 				Code:       ErrCodeUpgradeRejected,
