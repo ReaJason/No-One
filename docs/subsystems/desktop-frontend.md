@@ -59,6 +59,8 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 
 - Java 生成页（`generator-file-to-memory-btn`）打开 `FileToMemoryDialog`：粘贴或选择文件马内容后解析并明文展示 PSK/站点身份，复用当前流量模板与高级 JavaGen 配置调用 `POST /api/scripts/file-to-memory`，成功后将产物写入生成区并展示注入/删除文件的部署指南。
 
+- **OPSEC 模式与 NO OPSEC 告警**：设置页新增 OPSEC 标签页（[`OpsecSettingsPane.tsx`](../../frontend/src/components/settings/OpsecSettingsPane.tsx)），读取/切换工作区 OPSEC 模式（后端默认开启）并列出全部 NO OPSEC 操作；切换通过 `PUT /api/opsec` 持久化并广播状态变更。`api.ts` 的请求包装读取后端 `X-NoOne-OPSEC` / `X-NoOne-OPSEC-Operation` 头并派发全局事件，由根节点 [`OpsecAlertHost.tsx`](../../frontend/src/components/OpsecAlertHost.tsx) 渲染不可忽略的显式 NO OPSEC 告警（含操作名称与解释）；终端页在 OPSEC 开启时另行显示常驻的「命令执行属于 NO OPSEC 操作」告警条。`JavaContainerView` 打开时只载入本地历史，不再自动遍历容器，空态提示需点击「扫描」手动触发，并展示新增的上下文元数据卡片（init params、ServletContext attributes、welcome files、effective Servlet version）与组件类字节码元数据（class SHA-256/size/major version）。
+
 ## 约束与失败行为
 
 1. **桌面依赖隔离**：`nogui` 及 Linux 构建严禁链接 `github.com/egoist/mygo` 与 `github.com/ebitengine/purego`；macOS 与 Windows 原生桌面壳在 `!nogui` 构建中链接 `mygo`，由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestNoGUIBinaryDecoupledFromMyGo` 验证 `nogui` 与非原生目标解耦；链接器死代码消除由 `TestNothingKeepsEveryMethod` 守护。
@@ -84,4 +86,3 @@ just headless
 just e2e-smoke
 just e2e
 ```
-

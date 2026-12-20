@@ -101,7 +101,7 @@ func TestAnalyzeAndSummarizeDetectsAnomalies(t *testing.T) {
 }
 
 func TestDecodeResponseDataGzipAndErrors(t *testing.T) {
-	jsonBody := `{"container_type":"tomcat","server_info":"Apache Tomcat/10.1","contexts":[{"path":"/"}],"components":[{"id":"valve:context:/:0:StandardContextValve","type":"valve","context_path":"/","scope":"context","name":"StandardContextValve","class_name":"org.apache.catalina.core.StandardContextValve","is_basic":true,"class_on_disk":true,"code_source":"file:/catalina.jar"}]}`
+	jsonBody := `{"container_type":"tomcat","server_info":"Apache Tomcat/10.1","contexts":[{"path":"/","init_params":{"debug":"0"},"attributes":{"app":"demo"},"welcome_files":["index.jsp"],"effective_major_version":4,"effective_minor_version":0}],"components":[{"id":"valve:context:/:0:StandardContextValve","type":"valve","context_path":"/","scope":"context","name":"StandardContextValve","class_name":"org.apache.catalina.core.StandardContextValve","is_basic":true,"class_on_disk":true,"code_source":"file:/catalina.jar","class_sha256":"abc123","class_size":2048,"class_major_version":52}]}`
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	if _, err := gw.Write([]byte(jsonBody)); err != nil {
@@ -124,6 +124,13 @@ func TestDecodeResponseDataGzipAndErrors(t *testing.T) {
 	}
 	if !resp.Removed || resp.DurationMS != 42 || resp.Summary.ValveCount != 1 || !resp.Components[0].IsBasic {
 		t.Fatalf("unexpected decoded response: %+v", resp)
+	}
+	if resp.Contexts[0].InitParams["debug"] != "0" || resp.Contexts[0].Attributes["app"] != "demo" ||
+		len(resp.Contexts[0].WelcomeFiles) != 1 || resp.Contexts[0].EffectiveMajorVersion != 4 {
+		t.Fatalf("enriched context fields were not decoded: %+v", resp.Contexts[0])
+	}
+	if resp.Components[0].ClassSHA256 != "abc123" || resp.Components[0].ClassSize != 2048 || resp.Components[0].ClassMajorVersion != 52 {
+		t.Fatalf("enriched component class fields were not decoded: %+v", resp.Components[0])
 	}
 
 	_, err = DecodeResponseData(map[string]any{

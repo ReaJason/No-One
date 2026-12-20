@@ -22,7 +22,7 @@ const (
 	InternalWebFluxID     = "java.container.spring_webflux"
 	InternalNettyID       = "java.container.netty"
 	InternalAgentID       = "java.container.agent"
-	PluginVer             = "1.0.0"
+	PluginVer             = "1.1.0"
 	DefaultTimeoutMS      = 12000
 )
 
@@ -68,37 +68,45 @@ func (e *Error) Error() string {
 }
 
 type ContextInfo struct {
-	Path        string `json:"path"`
-	DocBase     string `json:"doc_base,omitempty"`
-	State       string `json:"state,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
+	Path                  string            `json:"path"`
+	DocBase               string            `json:"doc_base,omitempty"`
+	State                 string            `json:"state,omitempty"`
+	DisplayName           string            `json:"display_name,omitempty"`
+	InitParams            map[string]string `json:"init_params,omitempty"`
+	Attributes            map[string]string `json:"attributes,omitempty"`
+	WelcomeFiles          []string          `json:"welcome_files,omitempty"`
+	EffectiveMajorVersion int               `json:"effective_major_version,omitempty"`
+	EffectiveMinorVersion int               `json:"effective_minor_version,omitempty"`
 }
 
 type ComponentEntry struct {
-	ID             string            `json:"id"`
-	Type           string            `json:"type"`
-	ContextPath    string            `json:"context_path"`
-	Scope          string            `json:"scope"`
-	Name           string            `json:"name"`
-	ClassName      string            `json:"class_name"`
-	InstanceClass  string            `json:"instance_class,omitempty"`
-	Order          int               `json:"order"`
-	URLPatterns    []string          `json:"url_patterns,omitempty"`
-	ServletNames   []string          `json:"servlet_names,omitempty"`
-	Dispatchers    []string          `json:"dispatchers,omitempty"`
-	Interfaces     []string          `json:"interfaces,omitempty"`
-	InitParams     map[string]string `json:"init_params,omitempty"`
-	LoadOnStartup  int               `json:"load_on_startup"`
-	AsyncSupported bool              `json:"async_supported"`
-	Declared       bool              `json:"declared"`
-	IsBasic        bool              `json:"is_basic"`
-	ListenerKind   string            `json:"listener_kind,omitempty"`
-	ClassLoader    string            `json:"class_loader,omitempty"`
-	CodeSource     string            `json:"code_source,omitempty"`
-	ClassOnDisk    bool              `json:"class_on_disk"`
-	ActiveEndpoint bool              `json:"active_endpoint,omitempty"`
-	Suspicious     bool              `json:"suspicious"`
-	AnomalyReasons []string          `json:"anomaly_reasons,omitempty"`
+	ID                string            `json:"id"`
+	Type              string            `json:"type"`
+	ContextPath       string            `json:"context_path"`
+	Scope             string            `json:"scope"`
+	Name              string            `json:"name"`
+	ClassName         string            `json:"class_name"`
+	InstanceClass     string            `json:"instance_class,omitempty"`
+	Order             int               `json:"order"`
+	URLPatterns       []string          `json:"url_patterns,omitempty"`
+	ServletNames      []string          `json:"servlet_names,omitempty"`
+	Dispatchers       []string          `json:"dispatchers,omitempty"`
+	Interfaces        []string          `json:"interfaces,omitempty"`
+	InitParams        map[string]string `json:"init_params,omitempty"`
+	LoadOnStartup     int               `json:"load_on_startup"`
+	AsyncSupported    bool              `json:"async_supported"`
+	Declared          bool              `json:"declared"`
+	IsBasic           bool              `json:"is_basic"`
+	ListenerKind      string            `json:"listener_kind,omitempty"`
+	ClassLoader       string            `json:"class_loader,omitempty"`
+	CodeSource        string            `json:"code_source,omitempty"`
+	ClassOnDisk       bool              `json:"class_on_disk"`
+	ActiveEndpoint    bool              `json:"active_endpoint,omitempty"`
+	ClassSHA256       string            `json:"class_sha256,omitempty"`
+	ClassSize         int               `json:"class_size,omitempty"`
+	ClassMajorVersion int               `json:"class_major_version,omitempty"`
+	Suspicious        bool              `json:"suspicious"`
+	AnomalyReasons    []string          `json:"anomaly_reasons,omitempty"`
 }
 
 type Summary struct {
@@ -502,7 +510,7 @@ func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *Sna
 		Components: []ComponentEntry{},
 	}
 	ctxIndex := make(map[string]int)
-	compSeen := make(map[string]bool)
+	compIndex := make(map[string]int)
 
 	appendOne := func(snap *SnapshotResponse, isPrimary bool) {
 		if snap == nil {
@@ -536,6 +544,21 @@ func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *Sna
 				if cur.State == "" && c.State != "" {
 					cur.State = c.State
 				}
+				if len(cur.InitParams) == 0 && len(c.InitParams) > 0 {
+					cur.InitParams = c.InitParams
+				}
+				if len(cur.Attributes) == 0 && len(c.Attributes) > 0 {
+					cur.Attributes = c.Attributes
+				}
+				if len(cur.WelcomeFiles) == 0 && len(c.WelcomeFiles) > 0 {
+					cur.WelcomeFiles = c.WelcomeFiles
+				}
+				if cur.EffectiveMajorVersion == 0 && c.EffectiveMajorVersion > 0 {
+					cur.EffectiveMajorVersion = c.EffectiveMajorVersion
+				}
+				if cur.EffectiveMinorVersion == 0 && c.EffectiveMinorVersion > 0 {
+					cur.EffectiveMinorVersion = c.EffectiveMinorVersion
+				}
 				continue
 			}
 			ctxIndex[path] = len(out.Contexts)
@@ -543,10 +566,20 @@ func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *Sna
 		}
 		for _, comp := range snap.Components {
 			key := fmt.Sprintf("%s|%s|%s|%s|%s|%d", comp.Type, comp.Scope, comp.ContextPath, comp.Name, comp.ClassName, comp.Order)
-			if compSeen[key] {
+			if idx, exists := compIndex[key]; exists {
+				cur := &out.Components[idx]
+				if cur.ClassSHA256 == "" && comp.ClassSHA256 != "" {
+					cur.ClassSHA256 = comp.ClassSHA256
+				}
+				if cur.ClassSize == 0 && comp.ClassSize > 0 {
+					cur.ClassSize = comp.ClassSize
+				}
+				if cur.ClassMajorVersion == 0 && comp.ClassMajorVersion > 0 {
+					cur.ClassMajorVersion = comp.ClassMajorVersion
+				}
 				continue
 			}
-			compSeen[key] = true
+			compIndex[key] = len(out.Components)
 			out.Components = append(out.Components, comp)
 		}
 	}

@@ -127,8 +127,6 @@ export function JavaContainerView({
   const [removing, setRemoving] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const autoScannedRef = useRef(false);
-  const handleScanRef = useRef<(overrideCtx?: string) => Promise<void>>(async () => {});
   const loadHistoryRef = useRef<() => Promise<JavaContainerHistoryEntry[]>>(async () => []);
 
   const loadHistory = useCallback(async () => {
@@ -171,17 +169,16 @@ export function JavaContainerView({
     },
     [contextFilter, loadHistory, locale, offlineCachedMode, onCacheSummaryChange, site.id]
   );
-  handleScanRef.current = handleScan;
-
   useEffect(() => {
     let active = true;
-    autoScannedRef.current = false;
     setSnapshot(null);
     setHistory([]);
     setActiveHistoryId('');
     setErrorInfo(null);
     setHistoryLoaded(false);
     void (async () => {
+      // Load only local history here. Container traversal must always be an
+      // explicit operator action (the Scan button / context change).
       const entries = await loadHistoryRef.current();
       if (!active) return;
       setHistoryLoaded(true);
@@ -189,9 +186,6 @@ export function JavaContainerView({
       if (latestWithResp?.response) {
         setSnapshot(latestWithResp.response);
         setActiveHistoryId(latestWithResp.id);
-      } else if (!offlineCachedMode && !autoScannedRef.current) {
-        autoScannedRef.current = true;
-        void handleScanRef.current('');
       }
     })();
     return () => {
@@ -307,6 +301,7 @@ export function JavaContainerView({
         comp.scope,
         comp.class_loader ?? '',
         comp.code_source ?? '',
+        comp.class_sha256 ?? '',
         ...(comp.url_patterns ?? []),
         ...(comp.servlet_names ?? []),
         ...(comp.interfaces ?? []),
@@ -511,6 +506,100 @@ export function JavaContainerView({
         </div>
       </div>
 
+      {snapshot && snapshot.contexts.length > 0 && (
+        <div
+          className="flex max-h-72 shrink-0 flex-col gap-2 overflow-auto border-b border-border bg-card px-4 py-3"
+          data-testid="java-container-context-details"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              {t('jc.context_details_title')}
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              {t('jc.contexts_count', {
+                count: snapshot.contexts.filter(
+                  (ctx) => !contextFilter || ctx.path === contextFilter
+                ).length,
+              })}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+            {snapshot.contexts
+              .filter((ctx) => !contextFilter || ctx.path === contextFilter)
+              .map((ctx) => (
+                <div
+                  key={ctx.path}
+                  className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-foreground">
+                      {ctx.path}
+                    </span>
+                    {ctx.state && <Badge variant="outline">{ctx.state}</Badge>}
+                    {(ctx.effective_major_version ?? 0) > 0 && (
+                      <Badge variant="secondary">
+                        {`Servlet ${ctx.effective_major_version}.${ctx.effective_minor_version ?? 0}`}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                    <span className="break-all">
+                      {`${t('jc.ctx_doc_base')}: ${ctx.doc_base || '-'}`}
+                    </span>
+                    <span className="break-all">
+                      {`${t('jc.ctx_display_name')}: ${ctx.display_name || '-'}`}
+                    </span>
+                  </div>
+                  {(ctx.welcome_files?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[11px] text-muted-foreground">
+                        {t('jc.ctx_welcome_files')}:
+                      </span>
+                      {(ctx.welcome_files ?? []).map((name) => (
+                        <Badge key={name} variant="outline" className="font-mono text-[11px]">
+                          {name}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {ctx.init_params && Object.keys(ctx.init_params).length > 0 && (
+                    <details className="rounded border border-border/60 bg-background/60 px-2 py-1">
+                      <summary className="cursor-pointer text-[11px] font-medium text-foreground">
+                        {`${t('jc.ctx_init_params')} (${Object.keys(ctx.init_params).length})`}
+                      </summary>
+                      <div className="flex max-h-28 flex-col gap-1 overflow-auto pt-1 font-mono text-[11px]">
+                        {Object.entries(ctx.init_params).map(([key, value]) => (
+                          <div key={key} className="break-all">
+                            <span className="font-semibold text-foreground">{key}</span>
+                            <span className="text-muted-foreground"> = </span>
+                            <span className="text-foreground">{value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  {ctx.attributes && Object.keys(ctx.attributes).length > 0 && (
+                    <details className="rounded border border-border/60 bg-background/60 px-2 py-1">
+                      <summary className="cursor-pointer text-[11px] font-medium text-foreground">
+                        {`${t('jc.ctx_attributes')} (${Object.keys(ctx.attributes).length})`}
+                      </summary>
+                      <div className="flex max-h-28 flex-col gap-1 overflow-auto pt-1 font-mono text-[11px]">
+                        {Object.entries(ctx.attributes).map(([key, value]) => (
+                          <div key={key} className="break-all">
+                            <span className="font-semibold text-foreground">{key}</span>
+                            <span className="text-muted-foreground"> = </span>
+                            <span className="text-foreground">{value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
       {errorInfo && (
         <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
           <ErrorFeedbackPanel error={errorInfo} compact />
@@ -542,8 +631,10 @@ export function JavaContainerView({
               <EmptyState
                 size="card"
                 picture={<DiagnosticsWireframe accent={false} locked={offlineCachedMode} />}
-                title={t('jc.empty_title')}
-                description={offlineCachedMode ? t('jc.empty_cached_desc') : t('jc.empty_desc')}
+                title={offlineCachedMode ? t('jc.empty_title') : t('jc.manual_scan_title')}
+                description={
+                  offlineCachedMode ? t('jc.empty_cached_desc') : t('jc.manual_scan_desc')
+                }
                 actions={
                   offlineCachedMode
                     ? undefined
@@ -846,6 +937,27 @@ export function JavaContainerView({
                 }
                 copyLabel={t('jc.copy')}
               />
+
+              {selectedComp.class_sha256 && (
+                <DetailRow
+                  label={t('jc.detail_class_sha256')}
+                  value={selectedComp.class_sha256}
+                  onCopy={() => void handleCopy(selectedComp.class_sha256 || '')}
+                  copyLabel={t('jc.copy')}
+                />
+              )}
+              {(selectedComp.class_size ?? 0) > 0 && (
+                <DetailRow
+                  label={t('jc.detail_class_size')}
+                  value={`${selectedComp.class_size} B`}
+                />
+              )}
+              {(selectedComp.class_major_version ?? 0) > 0 && (
+                <DetailRow
+                  label={t('jc.detail_class_major_version')}
+                  value={String(selectedComp.class_major_version)}
+                />
+              )}
 
               {(selectedComp.url_patterns?.length ?? 0) > 0 && (
                 <DetailList
