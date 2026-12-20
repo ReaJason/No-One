@@ -465,15 +465,18 @@ func dotnetIISWriteMembers(tp traffic.TrafficProfile, scriptBlock bool) string {
 	fbType := ""
 	if tp.Response.FallbackContentType != "" {
 		fbType = "context.Response.ContentType=" + csharpQuote(tp.Response.FallbackContentType, scriptBlock) + ";"
+		if !strings.Contains(strings.ToLower(tp.Response.FallbackContentType), "charset=") {
+			fbType += "context.Response.Charset=" + csharpQuote("", scriptBlock) + ";"
+		}
 	}
 	return fmt.Sprintf(`static void WriteResponse(HttpContext context,byte[]outWire)
 {
 %s}
 static void WriteFallback(HttpContext context)
 {
-context.Response.Clear();context.Response.StatusCode=%d;%scontext.Response.Write(%s);
+byte[]fb=Bytes(%s);context.Response.Clear();context.Response.StatusCode=%d;%scontext.Response.AddHeader(%s,fb.Length.ToString());if(fb.Length>0)context.Response.OutputStream.Write(fb,0,fb.Length);
 }
-`, csharpWriteResponseBody(tp, respPrefix, respSuffix, false), tp.Response.FallbackStatus, fbType, csharpQuote(tp.Response.FallbackBody, scriptBlock))
+`, csharpWriteResponseBody(tp, respPrefix, respSuffix, false), csharpQuote(tp.Response.FallbackBody, scriptBlock), tp.Response.FallbackStatus, fbType, csharpQuote("Content-Length", scriptBlock))
 }
 
 func GenerateDotNetWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
@@ -765,6 +768,18 @@ context.Response.End();
 	}
 }
 
+func soapActionMethodAttr(tp traffic.TrafficProfile) string {
+	for _, rule := range tp.Request.Match {
+		if rule.Location == "header" && strings.EqualFold(strings.TrimSpace(rule.Name), "SOAPAction") {
+			action := strings.Trim(strings.TrimSpace(rule.Value), `"`)
+			if action != "" && action != "http://tempuri.org/Execute" {
+				return "[SoapDocumentMethod(Action=" + QuoteDoubleString(action) + ")]\n"
+			}
+		}
+	}
+	return ""
+}
+
 func GenerateDotNetAsmxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
 	bootstrap := dotnetBootstrapTemplateFor(16, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
@@ -785,15 +800,19 @@ public sealed class NoOneSoapExtension : SoapExtension
 public override object GetInitializer(Type serviceType){return null;}
 public override object GetInitializer(LogicalMethodInfo methodInfo,SoapExtensionAttribute attribute){return null;}
 public override void Initialize(object initializer){}
-public override void ProcessMessage(SoapMessage message){}
+public override Stream ChainStream(Stream stream)
+{
+NoOneAsmxService.ProcessCurrentRequest();
+return base.ChainStream(stream);
+}
+public override void ProcessMessage(SoapMessage message)
+{
+if (message.Stage==SoapMessageStage.BeforeDeserialize)NoOneAsmxService.ProcessCurrentRequest();
+}
 }
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class NoOneSoapGateAttribute : SoapExtensionAttribute
 {
-public NoOneSoapGateAttribute()
-{
-NoOneAsmxService.ProcessCurrentRequest();
-}
 public override Type ExtensionType{get{return typeof(NoOneSoapExtension);}}
 public override int Priority{get{return 0;}set{}}
 }
@@ -811,13 +830,14 @@ const string CfgReqMethod=%s;
 internal static void ProcessCurrentRequest()
 {
 HttpContext context=HttpContext.Current;
-if (context==null)return;
+if (context==null||context.Items["__noone"]!=null)return;
+context.Items["__noone"]=true;
 Process(context);
 context.Response.End();
 }
 [WebMethod]
-[NoOneSoapGate]
-public string Execute(){return "ok";}
+%s[NoOneSoapGate]
+public string Execute(){ProcessCurrentRequest();return "ok";}
 }
 `,
 		QuoteDoubleString(pskHex),
@@ -829,6 +849,7 @@ public string Execute(){return "ok";}
 		CsharpTrafficHelpersFor(tp, false),
 		dotnetIISWriteMembers(tp, false),
 		bootstrap,
+		soapActionMethodAttr(tp),
 	)
 	deployGuide := `###IIS SOAP Service Deployment Guide
 1.Deploy noone.asmx to the IIS application root.

@@ -740,7 +740,7 @@ export function useFileManagerController(
     setBusy(true);
     setLoadingFile(true);
     try {
-      const res = await api.fileRead(site.id, {
+      let res = await api.fileRead(site.id, {
         path: filePath,
         mode: cursor.mode,
         offset: cursor.mode === 'bytes' ? cursor.offset : 0,
@@ -748,13 +748,29 @@ export function useFileManagerController(
         limit: cursor.limit,
       });
       if (seq !== fileReadSeqRef.current) return;
-      const effectiveMode = resolveEffectiveReadMode(cursor.mode, res.is_binary);
+      let effectiveCursorMode: FileReadMode = cursor.mode;
+      let effectiveCursorLimit = cursor.limit;
+      if (cursor.mode === 'lines' && res.is_binary) {
+        effectiveCursorMode = 'bytes';
+        effectiveCursorLimit = bytesChunkLimit;
+        if (res.bytes_read !== bytesChunkLimit && (!res.eof || res.bytes_read > bytesChunkLimit)) {
+          res = await api.fileRead(site.id, {
+            path: filePath,
+            mode: 'bytes',
+            offset: 0,
+            start_line: 1,
+            limit: bytesChunkLimit,
+          });
+          if (seq !== fileReadSeqRef.current) return;
+        }
+      }
+      const effectiveMode = resolveEffectiveReadMode(effectiveCursorMode, res.is_binary);
       setActiveFile(res);
       setReadMode(effectiveMode);
       if (effectiveMode === 'lines') {
-        setLinesChunkLimit(cursor.limit);
-      } else if (cursor.mode === 'bytes') {
-        setBytesChunkLimit(cursor.limit);
+        setLinesChunkLimit(effectiveCursorLimit);
+      } else if (effectiveCursorMode === 'bytes') {
+        setBytesChunkLimit(effectiveCursorLimit);
       }
       setPrevChunkAnchors(effectiveMode === cursor.mode ? nextAnchors : []);
       setEditorText(res.content_text || '');
