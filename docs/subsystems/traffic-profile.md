@@ -18,7 +18,7 @@
 
 ### 1. 数据模型与内置预设
 
-`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Password` / `PSKHex`（连接密码与确定性派生 32 字节 PSK）、可选的客户端出站 TLS/JA3 覆盖字段（`TLSFingerprint` / `TLSJA3`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`）。`DerivePSKFromPassword` 将 64 位十六进制密钥原样解码为 32 字节，将任意明文口令通过 `SHA-256("noone/profile-psk/v1:" + trimmedPassword)` 确定性派生为 32 字节密钥；`ContractHash` 仅对规范化后的 `{Request, Response}` 线级契约计算摘要，忽略 `Name`、`Description`、`Password` / `PSKHex` 与客户端 `TLSFingerprint` / `TLSJA3`，保证密码轮换与客户端 TLS/JA3 指纹调整均不影响线级契约哈希或触发服务端脚本重部署。工作区初始化时为 7 个内置预设各自生成唯一随机密码并跨重启保留（线级规格仍不可变），自定义 Profile 创建/克隆时支持指定或自动生成密码。修改密码（`PATCH /api/traffic-profiles/{id}/password`）或更新自定义 Profile 时，控制面自动同步所有绑定该 `traffic_profile_id` 的站点 `psk_hex` 与模板快照并失效对应传输会话。控制面内置 7 个预设（`BuiltinTrafficProfiles`）：
+`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Password` / `PSKHex`（连接密码与确定性派生 32 字节 PSK）、可选的客户端出站 TLS/JA3 覆盖字段（`TLSFingerprint` / `TLSJA3`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`）。`DerivePSKFromPassword` 将 64 位十六进制密钥原样解码为 32 字节，将任意明文口令通过 `SHA-256("noone/profile-psk/v1:" + trimmedPassword)` 确定性派生为 32 字节密钥；`ContractHash` 仅对规范化后的 `{Request, Response}` 线级契约计算摘要，忽略 `Name`、`Description`、`Password` / `PSKHex` 与客户端 `TLSFingerprint` / `TLSJA3`，保证密码轮换与客户端 TLS/JA3 指纹调整均不影响线级契约哈希或触发服务端脚本重部署。工作区初始化时为 7 个内置预设各自生成唯一随机密码并跨重启保留（线级规格仍不可变），自定义 Profile 创建/克隆时支持指定或自动生成密码。 `RequestSpec.Random`（`RandomTrafficSpec`）可选配置每次请求追加的随机参数：`query_params`/`headers`/`cookies` 各 0–8 且合计 1–12、`name_length` 4–32、`value_length` 1–512、`alphabet`（仅 ASCII 字母、数字、`-`、`_`，2–64 个不重复字符）；启用但未填计数时默认 query=1、名称 8、值 12、字母表 `a-z0-9`。`RandomTrafficSpec.Generate` 每次使用 crypto/rand 重新采样名称和值，`carrier.newProfileHTTPRequest` 在请求构造末尾追加不与已有自定义/载体参数冲突的 Query 参数、Header 与 Cookie（`mergeCookieHeader` 合并），使每次实际流量都不同；噪声属于外层 HTTP 流量，不改变 NNEP 帧，服务端适配器无需处理并忽略未知参数。Random 字段随 `RequestSpec` 纳入 `ContractHash`，静态预览（`PreviewHTTPExchange`）不展示随机噪声。修改密码（`PATCH /api/traffic-profiles/{id}/password`）或更新自定义 Profile 时，控制面自动同步所有绑定该 `traffic_profile_id` 的站点 `psk_hex` 与模板快照并失效对应传输会话。控制面内置 7 个预设（`BuiltinTrafficProfiles`）：
 
 | 预设 ID | 方法 | 请求载体 / 编码 | 响应载体 / 编码 |
 | --- | --- | --- | --- |
@@ -69,6 +69,8 @@ SQLite Schema 11 在 `sites` 表维护三个独立哈希字段（迁移前自动
 | `POST /api/sites/{id}/script` / MCP `download_script` | 按指定或站点 Profile 编译产物并更新 `pending_hash`，不修改在线生效快照（`site.generate_script` / `site.download_script`） |
 | `POST /api/sites/{id}/deployment/confirm` / MCP `confirm_deployment` | 幂等确认目标站点已部署，写入 `deployed_traffic_hash` 并清空 `pending_hash`（`site.deployment.confirm`） |
 | `PATCH /api/sites/{id}` / MCP `update_site` | 显式切换站点生效 `TrafficProfile`（`site.update`） |
+
+前端流量模板编辑器内嵌 [`TrafficCustomizerPanel`](../../frontend/src/components/site-config/TrafficCustomizerPanel.tsx)（`tp-customizer`）自定义流量面板：请求位置可选 GET 参数或 Header，响应位置可选 Header 或 Body，对应改写 `RequestSpec.Carrier`/`ResponseSpec.Carrier`/门控规则与编码；请求/响应格式下拉按载体约束提供二进制 `raw`（仅 Body 可用）与明文 `base64`/`base64url`/`hex`（`t(base64url)=A–Z a–z 0–9 - _`，`hex=0–9 a–f`，`base64=…+ / =`），并直观显示随机参数开关、Query/Header/Cookie 数量、名称/值长度与字符集；[`TrafficProfileEditorFields`](../../frontend/src/components/site-config/TrafficProfileEditorFields.tsx) 通过 `updateStructured` 将修改写回结构化 `TrafficProfile`。
 
 前端在独立载荷生成器（[`GeneratorView.tsx`](../../frontend/src/components/GeneratorView.tsx)）或站点创建流程中选择 `.NET` 与 `iis-asmx` 时，若当前模板不兼容 SOAP，则自动应用 `nnep-soap-v1` 并保存进入前的模板选择；离开 `iis-asmx` 且模板仍为自动应用值时恢复进入前选择，用户手动修改模板后保留手动结果。ASMX 模板下拉仅展示 SOAP 兼容模板。编辑已有站点时不自动切换或还原模板，切换部署 profile 后仍保留站点当前模板，生成阶段由后端执行 SOAP 约束校验。
 

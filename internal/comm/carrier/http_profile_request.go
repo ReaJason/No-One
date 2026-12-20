@@ -39,6 +39,15 @@ func newProfileHTTPRequest(ctx context.Context, endpoint string, profile traffic
 	for key, value := range encoded.Query {
 		query.Set(key, value)
 	}
+	noise, err := profile.Request.Random.Generate()
+	if err != nil {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
+	}
+	for key, value := range noise.Query {
+		if !query.Has(key) {
+			query.Set(key, value)
+		}
+	}
 	u.RawQuery = query.Encode()
 	var body io.Reader
 	if len(encoded.Body) > 0 {
@@ -63,7 +72,24 @@ func newProfileHTTPRequest(ctx context.Context, endpoint string, profile traffic
 		req.Header.Set("Content-Type", encoded.ContentType)
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	if cookie := mergeCookieHeader(siteCookie, encoded.Cookies); cookie != "" {
+	for key, value := range noise.Headers {
+		if _, exists := req.Header[http.CanonicalHeaderKey(key)]; !exists {
+			req.Header.Set(key, value)
+		}
+	}
+	cookies := encoded.Cookies
+	if len(noise.Cookies) > 0 {
+		cookies = make(map[string]string, len(encoded.Cookies)+len(noise.Cookies))
+		for key, value := range encoded.Cookies {
+			cookies[key] = value
+		}
+		for key, value := range noise.Cookies {
+			if _, exists := cookies[key]; !exists {
+				cookies[key] = value
+			}
+		}
+	}
+	if cookie := mergeCookieHeader(siteCookie, cookies); cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}
 	return req, nil

@@ -19,6 +19,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import { TrafficCustomizerPanel } from '@/components/site-config/TrafficCustomizerPanel';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
@@ -726,6 +727,14 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             </div>
           )}
         </section>
+      )}
+
+      {profile && mode === 'structured' && (
+        <TrafficCustomizerPanel
+          profile={profile}
+          readOnly={readOnly}
+          onChangeProfile={(next) => updateStructured(() => next)}
+        />
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
