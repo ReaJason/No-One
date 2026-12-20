@@ -40,6 +40,8 @@ interface Props {
   mcpStatus?: MCPStatus;
   mcpHost: string;
   autoOpenCreateSite?: boolean;
+  initialCreateRuntime?: RuntimeType;
+  initialCreateProfileId?: string;
   onConsumeAutoOpenCreateSite?: () => void;
   initialSearchQuery?: string;
   searchQuerySyncNonce?: number;
@@ -48,6 +50,7 @@ interface Props {
   onSelectGroup: (groupId: string | null) => void;
   onCreateGroup: (parentId?: string | null) => void;
   onOpenTrafficProfilesLibrary: () => void;
+  onOpenGenerator?: (profileId?: string) => void;
   onOpenProxyPresetsSettings?: () => void;
   onOpenMcpAccess: () => void;
 }
@@ -59,6 +62,8 @@ export const HomeView: React.FC<Props> = ({
   mcpStatus,
   mcpHost,
   autoOpenCreateSite = false,
+  initialCreateRuntime,
+  initialCreateProfileId,
   onConsumeAutoOpenCreateSite,
   initialSearchQuery,
   searchQuerySyncNonce = 0,
@@ -67,6 +72,7 @@ export const HomeView: React.FC<Props> = ({
   onSelectGroup,
   onCreateGroup,
   onOpenTrafficProfilesLibrary,
+  onOpenGenerator,
   onOpenProxyPresetsSettings,
   onOpenMcpAccess,
 }) => {
@@ -77,6 +83,9 @@ export const HomeView: React.FC<Props> = ({
   const [createDefaultRuntime, setCreateDefaultRuntime] = useState<RuntimeType | undefined>(
     undefined
   );
+  const [createDefaultProfileId, setCreateDefaultProfileId] = useState<string | undefined>(
+    undefined
+  );
   const [fleetFilter, setFleetFilter] = useState<SitesStatusFilter>('all');
   const [filterSyncNonce, setFilterSyncNonce] = useState(0);
   const [checkingAll, setCheckingAll] = useState(false);
@@ -85,10 +94,16 @@ export const HomeView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!autoOpenCreateSite) return;
-    setCreateDefaultRuntime(undefined);
+    setCreateDefaultRuntime(initialCreateRuntime);
+    setCreateDefaultProfileId(initialCreateProfileId);
     setConfigModalOpen(true);
     onConsumeAutoOpenCreateSite?.();
-  }, [autoOpenCreateSite, onConsumeAutoOpenCreateSite]);
+  }, [
+    autoOpenCreateSite,
+    initialCreateRuntime,
+    initialCreateProfileId,
+    onConsumeAutoOpenCreateSite,
+  ]);
 
   useEffect(() => {
     if (searchQuerySyncNonce > 0) {
@@ -405,6 +420,7 @@ export const HomeView: React.FC<Props> = ({
               onEnterSite={onEnterSite}
               onRefresh={onRefresh}
               onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+              onOpenGenerator={onOpenGenerator}
               onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
             />
           </section>
@@ -417,6 +433,7 @@ export const HomeView: React.FC<Props> = ({
           setConfigModalOpen(nextOpen);
           if (!nextOpen) {
             setCreateDefaultRuntime(undefined);
+            setCreateDefaultProfileId(undefined);
           }
         }}
         site={null}
@@ -424,7 +441,9 @@ export const HomeView: React.FC<Props> = ({
         allSites={sites}
         defaultGroupId={DEFAULT_GROUP_ID}
         defaultRuntime={createDefaultRuntime}
+        defaultTrafficProfileId={createDefaultProfileId}
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+        onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);

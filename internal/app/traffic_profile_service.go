@@ -27,6 +27,13 @@ func (s *Service) ListTrafficProfiles(ctx context.Context) ([]traffic.TrafficPro
 		profile.Description = record.Description
 		profile.Builtin = record.Builtin
 		profile.Hash = record.ContractHash
+		if strings.TrimSpace(record.Password) != "" {
+			profile.Password = record.Password
+		}
+		if strings.TrimSpace(record.PSKHex) != "" {
+			profile.PSKHex = record.PSKHex
+		}
+		profile = profile.Normalized()
 		profiles = append(profiles, profile)
 	}
 	return profiles, nil
@@ -40,6 +47,11 @@ func (s *Service) CreateTrafficProfile(ctx context.Context, profile traffic.Traf
 	if strings.TrimSpace(profile.Name) == "" {
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
+	withCreds, err := profile.WithCredentials("")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	profile = withCreds
 	if err := profile.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -56,7 +68,11 @@ func (s *Service) CreateTrafficProfile(ctx context.Context, profile traffic.Traf
 		return nil, err
 	}
 	now := nowRFC3339()
-	if err := s.store.CreateTrafficProfile(ctx, store.TrafficProfileRecord{ID: withHash.ID, Name: withHash.Name, Description: withHash.Description, SpecJSON: string(raw), ContractHash: withHash.Hash, CreatedAt: now, UpdatedAt: now}); err != nil {
+	if err := s.store.CreateTrafficProfile(ctx, store.TrafficProfileRecord{
+		ID: withHash.ID, Name: withHash.Name, Description: withHash.Description,
+		Password: withHash.Password, PSKHex: withHash.PSKHex,
+		SpecJSON: string(raw), ContractHash: withHash.Hash, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
 		return nil, err
 	}
 	s.logActivity(ctx, AdminActor(), "traffic_profile.create", withHash.ID, "", "allow", "ok")
@@ -76,6 +92,15 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 	if strings.TrimSpace(profile.Name) == "" {
 		return nil, fmt.Errorf("%w: traffic profile name is required", ErrInvalidInput)
 	}
+	if strings.TrimSpace(profile.Password) == "" && strings.TrimSpace(profile.PSKHex) == "" {
+		profile.Password = record.Password
+		profile.PSKHex = record.PSKHex
+	}
+	withCreds, err := profile.WithCredentials("")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	profile = withCreds
 	if err := profile.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -87,11 +112,78 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.UpdateTrafficProfile(ctx, store.TrafficProfileRecord{ID: id, Name: withHash.Name, Description: withHash.Description, SpecJSON: string(raw), ContractHash: withHash.Hash, UpdatedAt: nowRFC3339()}); err != nil {
+	if err := s.store.UpdateTrafficProfile(ctx, store.TrafficProfileRecord{
+		ID: id, Name: withHash.Name, Description: withHash.Description,
+		Password: withHash.Password, PSKHex: withHash.PSKHex,
+		SpecJSON: string(raw), ContractHash: withHash.Hash, UpdatedAt: nowRFC3339(),
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.syncSitesBoundToProfile(ctx, withHash); err != nil {
 		return nil, err
 	}
 	s.logActivity(ctx, AdminActor(), "traffic_profile.update", id, "", "allow", "ok")
 	return &withHash, nil
+}
+
+func (s *Service) UpdateTrafficProfilePassword(ctx context.Context, id, password string, rotate bool) (*traffic.TrafficProfile, error) {
+	profile, err := s.resolveTrafficProfile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	nextPassword := strings.TrimSpace(password)
+	if rotate {
+		nextPassword, err = traffic.GenerateProfilePassword()
+		if err != nil {
+			return nil, err
+		}
+	} else if nextPassword == "" {
+		return nil, fmt.Errorf("%w: connection password is required", ErrInvalidInput)
+	}
+	_, pskHex, err := traffic.DerivePSKFromPassword(nextPassword)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	profile.Password = nextPassword
+	profile.PSKHex = pskHex
+	withHash, err := profile.WithHash()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	raw, err := json.Marshal(withHash)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.UpdateTrafficProfileCredentials(ctx, id, withHash.Password, withHash.PSKHex, string(raw), nowRFC3339()); err != nil {
+		return nil, err
+	}
+	if err := s.syncSitesBoundToProfile(ctx, withHash); err != nil {
+		return nil, err
+	}
+	s.logActivity(ctx, AdminActor(), "traffic_profile.update_password", id, "", "allow", "ok")
+	return &withHash, nil
+}
+
+func (s *Service) syncSitesBoundToProfile(ctx context.Context, profile traffic.TrafficProfile) error {
+	if profile.ID == "" || profile.PSKHex == "" {
+		return nil
+	}
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		return err
+	}
+	siteIDs, err := s.store.SyncSitesForTrafficProfile(ctx, profile.ID, profile.PSKHex, string(raw), profile.Hash)
+	if err != nil {
+		return err
+	}
+	for _, siteID := range siteIDs {
+		s.mu.Lock()
+		delete(s.pluginClients, siteID)
+		s.mu.Unlock()
+		s.invalidateSiteCache(siteID, true)
+		s.notifySiteChanged(siteID)
+	}
+	return nil
 }
 
 func (s *Service) DeleteTrafficProfile(ctx context.Context, id string) error {

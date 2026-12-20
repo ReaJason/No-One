@@ -21,6 +21,7 @@ const (
 	TransportErrProxyFailed                = "proxy_failed"
 	TransportErrNetwork                    = "network_error"
 	TransportErrInvalidCACert              = "invalid_ca_cert"
+	TransportErrInvalidTLSFingerprint      = "invalid_tls_fingerprint"
 	TransportErrInvalidEndpoint            = "invalid_endpoint"
 	TransportErrInvalidProxy               = "invalid_proxy"
 	TransportErrInvalidHeaders             = "invalid_headers"

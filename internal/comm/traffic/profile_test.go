@@ -225,6 +225,26 @@ func TestValidateAllowsCredentialHeadersAndRejectsInvalidCarrier(t *testing.T) {
 		t.Fatalf("expected Validate to allow Authorization header, got %v", err)
 	}
 
+	baseHash, err := p.ContractHash()
+	if err != nil {
+		t.Fatalf("base ContractHash: %v", err)
+	}
+	p.TLSFingerprint = "firefox"
+	fpHash, err := p.ContractHash()
+	if err != nil || fpHash != baseHash {
+		t.Fatalf("TLSFingerprint changed ContractHash: got %s (err=%v), want %s", fpHash, err, baseHash)
+	}
+	p.TLSFingerprint = "custom"
+	p.TLSJA3 = "771,4865-4866-4867-49195-49199,0-23-65281-10-11-16-13-51-45-43,29-23-24,0"
+	ja3Hash, err := p.ContractHash()
+	if err != nil || ja3Hash != baseHash {
+		t.Fatalf("TLSJA3 changed ContractHash: got %s (err=%v), want %s", ja3Hash, err, baseHash)
+	}
+	p.TLSJA3 = "bad-ja3"
+	if err := p.Validate(); err == nil {
+		t.Fatal("expected invalid TLSJA3 to fail Validate")
+	}
+
 	p3 := DefaultTrafficProfile()
 	p3.Hash = ""
 	p3.Request.Method = http.MethodGet
@@ -343,5 +363,84 @@ func TestTrafficProfileRejectsReservedNNEPHeadersAndUnifiesPlaceholderErrors(t *
 				t.Fatalf("validatePlaceholders(%q) = %v, want substring %q", tc.text, err, tc.contains)
 			}
 		})
+	}
+}
+
+func TestProfilePasswordAndPSKDerivation(t *testing.T) {
+	pw, err := GenerateProfilePassword()
+	if err != nil {
+		t.Fatalf("GenerateProfilePassword: %v", err)
+	}
+	if !strings.HasPrefix(pw, "noone-") || len(pw) != 30 {
+		t.Fatalf("unexpected generated password format: %q", pw)
+	}
+
+	raw1, hex1, err := DerivePSKFromPassword("  my-shared-pass  ")
+	if err != nil {
+		t.Fatalf("DerivePSKFromPassword: %v", err)
+	}
+	raw2, hex2, err := DerivePSKFromPassword("my-shared-pass")
+	if err != nil {
+		t.Fatalf("DerivePSKFromPassword repeat: %v", err)
+	}
+	if len(raw1) != 32 || !bytes.Equal(raw1, raw2) || hex1 != hex2 {
+		t.Fatalf("expected deterministic 32-byte PSK derivation: %q vs %q", hex1, hex2)
+	}
+
+	directHex := strings.Repeat("Ab", 32)
+	directRaw, gotHex, err := DerivePSKFromPassword(directHex)
+	if err != nil {
+		t.Fatalf("DerivePSKFromPassword raw hex: %v", err)
+	}
+	if len(directRaw) != 32 || gotHex != strings.ToLower(directHex) {
+		t.Fatalf("expected raw 64-hex passthrough, got %q", gotHex)
+	}
+
+	for _, bad := range []string{"", "   ", "bad\npassword", "bad\x00key", "bad\x7fkey"} {
+		if _, _, err := DerivePSKFromPassword(bad); err == nil {
+			t.Errorf("expected DerivePSKFromPassword(%q) to fail", bad)
+		}
+	}
+
+	base := DefaultTrafficProfile()
+	hashBefore, err := base.ContractHash()
+	if err != nil {
+		t.Fatalf("ContractHash before: %v", err)
+	}
+	withA, err := base.WithCredentials("alpha-pass")
+	if err != nil {
+		t.Fatalf("WithCredentials(alpha): %v", err)
+	}
+	withB, err := base.WithCredentials("beta-pass")
+	if err != nil {
+		t.Fatalf("WithCredentials(beta): %v", err)
+	}
+	if withA.PSKHex == withB.PSKHex {
+		t.Fatalf("expected different passwords to derive different PSKs")
+	}
+	hashA, err := withA.ContractHash()
+	if err != nil {
+		t.Fatalf("ContractHash A: %v", err)
+	}
+	hashB, err := withB.ContractHash()
+	if err != nil {
+		t.Fatalf("ContractHash B: %v", err)
+	}
+	if hashA != hashBefore || hashB != hashBefore {
+		t.Fatalf("ContractHash must remain invariant across password changes: base=%s A=%s B=%s", hashBefore, hashA, hashB)
+	}
+	if err := withA.Validate(); err != nil {
+		t.Fatalf("withA.Validate failed: %v", err)
+	}
+	resolvedRaw, resolvedHex, err := withA.ResolvePSK()
+	if err != nil || len(resolvedRaw) != 32 || resolvedHex != withA.PSKHex {
+		t.Fatalf("withA.ResolvePSK mismatch: hex=%q want=%q err=%v", resolvedHex, withA.PSKHex, err)
+	}
+	withHexOnly := base
+	withHexOnly.Password = ""
+	withHexOnly.PSKHex = strings.Repeat("12", 32)
+	withHexCreds, err := withHexOnly.WithCredentials("")
+	if err != nil || withHexCreds.Password != withHexOnly.PSKHex || withHexCreds.PSKHex != withHexOnly.PSKHex {
+		t.Fatalf("WithCredentials hex-only mismatch: %+v err=%v", withHexCreds, err)
 	}
 }

@@ -41,6 +41,7 @@ import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
+import { generateRandomBrowserUA } from '@/lib/tlsFingerprint';
 import { formatLocalDateTime } from '@/lib/time';
 import {
   hasTrafficProfileDrift,
@@ -308,6 +309,10 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   onChangeTlsVerify={c.setTlsVerify}
                   caCertPem={c.caCertPem}
                   onChangeCaCertPem={c.setCaCertPem}
+                  tlsFingerprint={c.tlsFingerprint}
+                  onChangeTlsFingerprint={c.setTlsFingerprint}
+                  tlsJa3={c.tlsJa3}
+                  onChangeTlsJa3={c.setTlsJa3}
                 />
 
                 <KeyValueListEditor
@@ -317,6 +322,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   rows={c.headerRows}
                   presets={HEADER_PRESETS}
                   onAddPreset={(presetName, presetValue) => {
+                    const resolvedValue =
+                      presetName.toLowerCase() === 'user-agent'
+                        ? generateRandomBrowserUA(
+                            c.tlsFingerprint || c.parsedTrafficProfile?.tls_fingerprint || 'random'
+                          )
+                        : presetValue;
                     c.setShowCustomHeaders(true);
                     c.setHeaderRows((prev) => {
                       if (
@@ -324,7 +335,10 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       ) {
                         return prev;
                       }
-                      return [...prev, { id: c.nextRowId(), name: presetName, value: presetValue }];
+                      return [
+                        ...prev,
+                        { id: c.nextRowId(), name: presetName, value: resolvedValue },
+                      ];
                     });
                   }}
                   onAddRow={() => {

@@ -156,6 +156,7 @@ const loadFileManagerView = () => import('@/components/FileManagerView');
 const loadPortScanView = () => import('@/components/PortScanView');
 const loadProcNetView = () => import('@/components/ProcNetView');
 const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
+const loadJavaContainerView = () => import('@/components/JavaContainerView');
 const loadPluginsView = () => import('@/components/PluginsView');
 
 const FileManagerView = lazy(() =>
@@ -169,6 +170,9 @@ const ProcNetView = lazy(() =>
 );
 const HttpRepeaterView = lazy(() =>
   loadHttpRepeaterView().then((module) => ({ default: module.HttpRepeaterView }))
+);
+const JavaContainerView = lazy(() =>
+  loadJavaContainerView().then((module) => ({ default: module.JavaContainerView }))
 );
 const PluginsView = lazy(() =>
   loadPluginsView().then((module) => ({ default: module.PluginsView }))
@@ -272,6 +276,7 @@ function canUseSiteTab(site: Site | null, tab: SiteTab, cachedMode: boolean): bo
   if (tab === 'files') return canUseFileManager(site, cachedMode);
   const toolsOk = canUseLiveTools(site, cachedMode);
   if (tab === 'terminal') return toolsOk && site?.runtime !== 'asp';
+  if (tab === 'container') return toolsOk && site?.runtime === 'java';
   return toolsOk;
 }
 
@@ -298,6 +303,7 @@ function parseInitialRoute(): InitialSiteRoute | null {
     raw === 'portscan' ||
     raw === 'procnet' ||
     raw === 'http_repeater' ||
+    raw === 'container' ||
     raw === 'plugins'
   ) {
     return { tab: raw, filesView: 'browser', mode };
@@ -330,6 +336,7 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'portscan',
   'procnet',
   'http_repeater',
+  'container',
   'plugins',
 ];
 
@@ -913,6 +920,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         detail?.tab === 'portscan' ||
         detail?.tab === 'procnet' ||
         detail?.tab === 'http_repeater' ||
+        detail?.tab === 'container' ||
         detail?.tab === 'plugins'
       ) {
         switchTab(detail.tab);
@@ -1214,6 +1222,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     portscan: t('nav.portscan'),
     procnet: t('nav.procnet'),
     http_repeater: t('nav.http_repeater'),
+    container: t('nav.container'),
     plugins: t('nav.plugins'),
   };
 
@@ -1248,7 +1257,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       tab === 'terminal' ||
       tab === 'portscan' ||
       tab === 'procnet' ||
-      tab === 'http_repeater') &&
+      tab === 'http_repeater' ||
+      tab === 'container') &&
     !gateActive;
 
   const handleRefreshStatus = useCallback(async () => {
@@ -1495,7 +1505,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
 
       if (gateActive) return;
-      if (/^[1-7]$/.test(e.key)) {
+      if (/^[1-8]$/.test(e.key)) {
         const targetTab = WORKSPACE_TAB_ORDER[Number(e.key) - 1];
         if (
           targetTab &&
@@ -1553,6 +1563,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const showProcNetBadge = !shortcutPeekVisible && cachedMode && (cacheSummary?.proc_net ?? 0) > 0;
   const showRepeaterBadge =
     !shortcutPeekVisible && cachedMode && (cacheSummary?.http_repeater ?? 0) > 0;
+  const showContainerBadge =
+    !shortcutPeekVisible && cachedMode && (cacheSummary?.java_container ?? 0) > 0;
   const pluginsBadgeCount =
     (cacheSummary?.plugin_actions ?? 0) > 0 ? (cacheSummary?.plugin_actions ?? 0) : 1;
   const showPluginsBadge =
@@ -1582,6 +1594,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const portScanMounted = mountedTabs.has('portscan');
   const procNetMounted = mountedTabs.has('procnet');
   const httpRepeaterMounted = mountedTabs.has('http_repeater');
+  const containerMounted = mountedTabs.has('container');
   const pluginsMounted = mountedTabs.has('plugins');
 
   const handleUpdateDiagnosticsPreferences = useCallback(
@@ -1862,6 +1875,41 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.http_repeater,
+  ]);
+
+  const handleRefreshCacheSummary = useCallback(() => {
+    void api
+      .getSiteCacheSummary(siteId)
+      .then((res) => setCacheSummary(res.summary))
+      .catch(() => {});
+  }, [siteId]);
+
+  const javaContainerPanelNode = useMemo(() => {
+    if (!site || site.runtime !== 'java' || !containerMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:container`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <JavaContainerView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            onCacheSummaryChange={handleRefreshCacheSummary}
+            onOpenSettings={handleOpenSettings}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    containerMounted,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleReconnect,
+    handleRefreshCacheSummary,
+    reconnecting,
+    site,
   ]);
 
   const pluginsPanelNode = useMemo(() => {
@@ -2168,6 +2216,44 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
+                {site?.runtime === 'java' && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={!gateActive && tab === 'container'}
+                      aria-current={!gateActive && tab === 'container' ? 'page' : undefined}
+                      aria-keyshortcuts={`${ariaModKey}+7`}
+                      disabled={!liveToolsEnabled}
+                      tooltip={
+                        cachedMode
+                          ? t('ws.cached_tool_tooltip')
+                          : liveToolsEnabled
+                            ? {
+                                children: renderShortcutTooltip(
+                                  t('nav.container'),
+                                  `${modKeyLabel}7`
+                                ),
+                              }
+                            : t('jc.offline')
+                      }
+                      data-testid="site-nav-container"
+                      onClick={() => switchTab('container')}
+                    >
+                      <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
+                      <span>{t('nav.container')}</span>
+                      {renderSidebarKbd(`${modKeyLabel}7`, liveToolsEnabled && !showContainerBadge)}
+                    </SidebarMenuButton>
+                    {showContainerBadge && (
+                      <SidebarMenuBadge
+                        aria-label={t('ws.badge_cached_count', {
+                          count: cacheSummary?.java_container ?? 0,
+                        })}
+                        data-testid="site-nav-container-cache-count"
+                      >
+                        {cacheSummary?.java_container}
+                      </SidebarMenuBadge>
+                    )}
+                  </SidebarMenuItem>
+                )}
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={!gateActive && tab === 'plugins'}
@@ -2760,6 +2846,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {httpRepeaterPanelNode && (
                       <KeepAliveTabPanel active={tab === 'http_repeater'} viewportLocked={true}>
                         {httpRepeaterPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {javaContainerPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'container'} viewportLocked={true}>
+                        {javaContainerPanelNode}
                       </KeepAliveTabPanel>
                     )}
 

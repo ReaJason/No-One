@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync, spawn, ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,9 +8,8 @@ import http from 'node:http';
 
 import {
   ensureAdvancedOptionsExpanded,
-  ensureScriptOptionsExpanded,
+  openGenerator,
   selectWizardRuntime,
-  wizardNext,
 } from './helpers/siteWizard';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -92,8 +91,24 @@ function deployGeneratedScript(runtime: string, content: string) {
     fs.writeFileSync(csPath, content, 'utf8');
     const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-dotnet-'));
     tempDirsToClean.push(tmpOut);
-    const proj = path.join(REPO_ROOT, 'lab', 'hosts', 'dotnet-middleware', 'NoOneMiddleware.csproj');
-    execFileSync('dotnet', ['build', proj, '-c', 'Release', `-p:MiddlewareSource=${csPath}`, '-o', tmpOut, '--nologo', '-v', 'quiet']);
+    const hasHostDotnet = spawnSync('dotnet', ['--version'], { stdio: 'ignore' }).status === 0;
+    if (hasHostDotnet) {
+      const proj = path.join(REPO_ROOT, 'lab', 'hosts', 'dotnet-middleware', 'NoOneMiddleware.csproj');
+      execFileSync('dotnet', ['build', proj, '-c', 'Release', `-p:MiddlewareSource=${csPath}`, '-o', tmpOut, '--nologo', '-v', 'quiet']);
+    } else {
+      execFileSync('docker', [
+        'run', '--rm',
+        '-v', 'noone-dotnet-nuget-cache:/root/.nuget/packages',
+        '-v', `${REPO_ROOT}:/repo`,
+        '-v', `${csPath}:/tmp/NoOneMiddleware.cs:ro`,
+        '-v', `${tmpOut}:/out`,
+        '-w', '/repo',
+        'mcr.microsoft.com/dotnet/sdk:8.0-alpine',
+        'dotnet', 'build', '/repo/lab/hosts/dotnet-middleware/NoOneMiddleware.csproj',
+        '-c', 'Release', '-p:MiddlewareSource=/tmp/NoOneMiddleware.cs',
+        '-o', '/out', '--nologo', '-v', 'quiet',
+      ]);
+    }
     const dstDll = path.join(runtimeDir, 'dotnet', 'deploy', 'NoOneMiddleware.dll');
     fs.copyFileSync(path.join(tmpOut, 'NoOneMiddleware.dll'), dstDll);
     const future = new Date(Date.now() + 2000);
@@ -277,21 +292,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   const createdSiteIds: Record<string, string> = {};
 
   for (const spec of siteSpecs) {
-    await page.getByTestId('nav-home').click();
-    await page.getByTestId('open-create-site-btn').click();
-    // Wizard always resets to default runtime ('java') on reopen, never leaking previous selection
-    await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
-
-    // Step 1: select runtime & name
-    if (spec.runtime !== 'java') {
-      await selectWizardRuntime(page, spec.runtime);
-    }
-    await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
-    await page.getByTestId('create-site-name').fill(spec.name);
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+    await openGenerator(page);
+    await selectWizardRuntime(page, spec.runtime);
     if (spec.scriptProfile) {
-      await ensureScriptOptionsExpanded(page);
       await page.getByTestId(`script-profile-option-${spec.scriptProfile}`).click();
       await expect(
         page.getByTestId(`script-profile-option-${spec.scriptProfile}`)
@@ -309,19 +312,21 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     expect(scriptPayload.filename).toBe(spec.scriptFilename);
     expect(scriptPayload.content).toContain(spec.scriptMarker);
 
-    // Inspect deploy & rollback guides in inline Step 2 tabs (no inline source preview)
+    // Inspect deploy & rollback guides in Generator tabs (no inline source preview)
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(spec.deployGuideKeyword);
     await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
     await page.getByTestId('wizard-tab-rollback').click();
     await expect(page.getByTestId('wizard-inline-rollback-guide')).toContainText(spec.deployGuideKeyword);
 
-    // Deploy the generated inline-PSK script to the live Docker container BEFORE saving!
+    // Deploy the generated inline-PSK script to the live Docker container BEFORE pairing!
     deployGeneratedScript(spec.runtime, scriptPayload.content);
 
-    // Step 3: Configure Endpoint, optional HTTP Proxy (PHP), and optional Custom CA PEM (.NET)
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    // Pair site via single-step CreateSiteModal (runtime & profile pre-selected)
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
+    await page.getByTestId('create-site-name').fill(spec.name);
     await expect(page.getByTestId('create-site-endpoint')).toHaveAttribute(
       'placeholder',
       spec.endpointPlaceholder
@@ -338,16 +343,14 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       await page.getByTestId('create-site-ca-pem').fill(spec.caPem);
     }
 
-    // Test Connection directly inside New Site wizard before saving
+    // Test Connection directly inside CreateSiteModal before saving
     const draftTestPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST');
     await page.getByTestId('create-site-test-btn').click();
     const draftTestResp = await draftTestPromise;
     expect(draftTestResp.ok(), await draftTestResp.text()).toBeTruthy();
     await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
 
-    // Step 4: Review & Save Site -> keeps user on Control Hub with exact runtime & TLS badges
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+    // Save Site -> keeps user on Control Hub with exact runtime & TLS badges
     const createRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST');
     await page.getByTestId('create-site-submit').click();
     const createResp = await createRespPromise;
@@ -728,17 +731,9 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await page.getByTestId('nav-home').click();
   await expect(page.getByTestId('home-view')).toBeVisible();
 
-  // 1. New Site opens progressive 4-step wizard with auto-previewed inline-PSK script
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
-  await page.getByTestId('create-site-name').fill('Draft Onboarded PHP');
-
-  // Switch to PHP runtime and generate draft script on Step 2
+  // 1. Generate PHP script via standalone Generator, then pair via CreateSiteModal
+  await openGenerator(page);
   await selectWizardRuntime(page, 'php');
-
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
 
   const previewRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
   await page.getByTestId('builtin-generate-btn').click();
@@ -757,11 +752,12 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
   await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
-  // Deploy the draft script BEFORE saving the site, then run Test Connection inside Step 3!
+  // Deploy the generated script BEFORE pairing!
   deployGeneratedScript('php', previewData.script.content);
 
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('Draft Onboarded PHP');
   await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:28081/noone.php');
 
   const draftTestPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST');
@@ -771,9 +767,7 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
   await expect(page.getByTestId('create-site-test-result')).toContainText('ms');
 
-  // Step 4: Save & Enter Site -> opens site window directly, runs connection gate, and lands on Diagnostics!
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+  // Save & Enter Site -> opens site window directly, runs connection gate, and lands on Diagnostics!
   const [sitePage] = await Promise.all([
     context.waitForEvent('page'),
     page.getByTestId('create-site-submit-enter').click(),

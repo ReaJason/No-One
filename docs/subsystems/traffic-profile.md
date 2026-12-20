@@ -1,24 +1,24 @@
 # HTTP 流量模板
 
-`TrafficProfile` 定义 NNEP 帧在 HTTP 层的线级表示（方法、门控规则、请求/响应载体、编码、附加头与 Fallback 响应），由 Go 客户端传输层与五种运行时的生成适配器共同遵守，并通过 `traffic_profile_hash`、`pending_hash`、`deployed_traffic_hash` 三个哈希字段管理站点契约生命周期。
+`TrafficProfile` 定义连接密码/派生 PSK 以及 NNEP 帧在 HTTP 层的线级表示（方法、门控规则、请求/响应载体、编码、附加头与 Fallback 响应），由 Go 客户端传输层与五种运行时的生成适配器共同遵守，并通过 `traffic_profile_hash`、`pending_hash`、`deployed_traffic_hash` 三个哈希字段管理站点契约生命周期。
 
 ## 职责与事实源
 
 | 组件 | 职责 | 源码与配置入口 |
 | --- | --- | --- |
-| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、SOAP 兼容判定（`IsSOAPCompatible`）、`HTTPFrameCodec`、7 个内置预设（`BuiltinTrafficProfiles`）与报文预览（`PreviewHTTPExchange`） | [`profile.go`](../../internal/comm/traffic/profile.go) |
+| 模型、校验与编解码 | `TrafficProfile` 数据结构、规范化（`Normalized`）、线级契约哈希（`ContractHash`）、契约校验（`Validate`）、SOAP 兼容判定（`IsSOAPCompatible`）、`HTTPFrameCodec`、7 个内置预设（`BuiltinTrafficProfiles`）、报文预览（`PreviewHTTPExchange`）以及前端 Burp 风格双向原始 HTTP 模板编解码 | [`profile.go`](../../internal/comm/traffic/profile.go)、[`trafficHttpCodec.ts`](../../frontend/src/lib/trafficHttpCodec.ts) |
 | NNEP/2.0 Unary HTTP 载体 | 应用流量契约、校验与合并站点自定义 Header/Query（`ValidateCustomHeaders` / `ValidateCustomQueryParams`）及 Cookie、执行 gzip 解压与容量限制 | [`carrier.go`](../../internal/comm/carrier/carrier.go)、[`http_unary.go`](../../internal/comm/carrier/http_unary.go)、[`http_profile_request.go`](../../internal/comm/carrier/http_profile_request.go)、[`helpers.go`](../../internal/comm/carrier/helpers.go) |
 | NNEP/2.0 HTTPDuplex 载体 | 带内认证控制帧、TrafficProfile 双向请求、SSE 下行解析与上行 ACK 校验 | [`http_duplex.go`](../../internal/comm/carrier/http_duplex.go) |
 | 多语言适配器生成 | 为 PHP、Node.js、Java JSP、.NET、Classic ASP 生成与 Go 一致的门控、编解码、载体与 Fallback 逻辑；Java 高级组件通过 CLI 注入 | [`hooks`](../../internal/builder/hooks)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp)、[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java) |
 | 部署 profile 校验 | 校验 hooks 部署 profile 的门控要求与 .NET ASMX 的 SOAP 兼容约束（`ValidateProfileForDeployment`） | [`common.go`](../../internal/builder/hooks/common.go) |
-| 控制面服务与持久化 | 模板库 CRUD、Schema 10 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
+| 控制面服务与持久化 | 模板库 CRUD、Profile 密码与派生 PSK 管理（同步已绑定站点）、Schema 10 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
 | 外部接口 | WebAPI 模板库/预览/脚本生成/部署确认路由与 MCP 工具定义 | [`routes.go`](../../internal/webapi/routes.go)、[`tools.go`](../../internal/mcpserver/tools.go) |
 
 ## 主运行路径与状态流转
 
 ### 1. 数据模型与内置预设
 
-`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`），`ContractHash` 仅对规范化后的线级契约计算摘要，忽略 `Name`、`Description` 等展示元数据。控制面内置 7 个不可变预设（`BuiltinTrafficProfiles`）：
+`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Password` / `PSKHex`（连接密码与确定性派生 32 字节 PSK）、可选的客户端出站 TLS/JA3 覆盖字段（`TLSFingerprint` / `TLSJA3`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`）。`DerivePSKFromPassword` 将 64 位十六进制密钥原样解码为 32 字节，将任意明文口令通过 `SHA-256("noone/profile-psk/v1:" + trimmedPassword)` 确定性派生为 32 字节密钥；`ContractHash` 仅对规范化后的 `{Request, Response}` 线级契约计算摘要，忽略 `Name`、`Description`、`Password` / `PSKHex` 与客户端 `TLSFingerprint` / `TLSJA3`，保证密码轮换与客户端 TLS/JA3 指纹调整均不影响线级契约哈希或触发服务端脚本重部署。工作区初始化时为 7 个内置预设各自生成唯一随机密码并跨重启保留（线级规格仍不可变），自定义 Profile 创建/克隆时支持指定或自动生成密码。修改密码（`PATCH /api/traffic-profiles/{id}/password`）或更新自定义 Profile 时，控制面自动同步所有绑定该 `traffic_profile_id` 的站点 `psk_hex` 与模板快照并失效对应传输会话。控制面内置 7 个预设（`BuiltinTrafficProfiles`）：
 
 | 预设 ID | 方法 | 请求载体 / 编码 | 响应载体 / 编码 |
 | --- | --- | --- | --- |
@@ -64,6 +64,7 @@ SQLite Schema 10 在 `sites` 表维护三个独立哈希字段（迁移前自动
 | 入口 | 语义与审计动作 |
 | --- | --- |
 | `GET/POST/PATCH/DELETE /api/traffic-profiles*` | 模板库 CRUD 与校验（`traffic_profile.create/update/delete`） |
+| `PATCH /api/traffic-profiles/{id}/password` | 修改或随机轮换内置/自定义 Profile 连接密码并同步绑定站点 `psk_hex`（`traffic_profile.update_password`） |
 | `POST /api/traffic-profiles/preview` / MCP `preview_traffic_profile` | 无副作用预览请求/响应报文、`ContractHash` 与载体容量上限 |
 | `POST /api/sites/{id}/script` / MCP `download_script` | 按指定或站点 Profile 编译产物并更新 `pending_hash`，不修改在线生效快照（`site.generate_script` / `site.download_script`） |
 | `POST /api/sites/{id}/deployment/confirm` / MCP `confirm_deployment` | 幂等确认目标站点已部署，写入 `deployed_traffic_hash` 并清空 `pending_hash`（`site.deployment.confirm`） |

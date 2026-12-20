@@ -9,7 +9,16 @@ chmod +x "$ROOT/lab/certs/gen-certs.sh" "$ROOT/scripts/seed-sandbox.sh" "$ROOT/s
 "$ROOT/lab/certs/gen-certs.sh"
 
 echo "==> 2. Publishing ASP.NET Core 8 lab host"
-dotnet publish "$ROOT/lab/hosts/dotnet/NoOneLabHost.csproj" -c Release -o "$ROOT/lab/hosts/dotnet/publish" --nologo -v quiet
+if command -v dotnet >/dev/null 2>&1; then
+  dotnet publish "$ROOT/lab/hosts/dotnet/NoOneLabHost.csproj" -c Release -o "$ROOT/lab/hosts/dotnet/publish" --nologo -v quiet
+else
+  docker run --rm \
+    -v noone-dotnet-nuget-cache:/root/.nuget/packages \
+    -v "$ROOT/lab/hosts/dotnet:/src" \
+    -w /src \
+    mcr.microsoft.com/dotnet/sdk:8.0-alpine \
+    dotnet publish NoOneLabHost.csproj -c Release -o /src/publish --nologo -v quiet
+fi
 
 echo "==> 3. Seeding 4-runtime sandboxes and baseline business apps"
 "$ROOT/scripts/seed-sandbox.sh"

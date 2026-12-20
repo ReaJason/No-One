@@ -74,6 +74,10 @@ export interface Site {
   proxy_display?: string;
   tls_verify: boolean;
   ca_cert_pem?: string;
+  tls_fingerprint?: string;
+  tls_ja3?: string;
+  effective_tls_fingerprint?: string;
+  effective_tls_ja3_hash?: string;
   custom_header_names?: string[];
   custom_headers?: Record<string, string>;
   custom_query_param_names?: string[];
@@ -290,6 +294,10 @@ export interface TrafficProfile {
   name: string;
   description?: string;
   protocol?: TrafficProfileProtocol;
+  password?: string;
+  psk_hex?: string;
+  tls_fingerprint?: string;
+  tls_ja3?: string;
   builtin: boolean;
   hash: string;
   request: TrafficRequestSpec;
@@ -587,6 +595,7 @@ export type SiteTab =
   | 'portscan'
   | 'procnet'
   | 'http_repeater'
+  | 'container'
   | 'plugins';
 
 export type FileManagerSubView = 'browser' | 'transfers';
@@ -1164,6 +1173,89 @@ export interface HttpRepeaterHistoryRecord {
   response?: HttpRepeaterSendResponse;
 }
 
+export type JavaContainerComponentType = 'servlet' | 'filter' | 'listener' | 'valve';
+
+export interface JavaContainerContextInfo {
+  path: string;
+  doc_base?: string;
+  state?: string;
+  display_name?: string;
+}
+
+export interface JavaContainerComponent {
+  id: string;
+  type: JavaContainerComponentType;
+  context_path: string;
+  scope: string;
+  name: string;
+  class_name: string;
+  instance_class?: string;
+  order: number;
+  url_patterns?: string[];
+  servlet_names?: string[];
+  dispatchers?: string[];
+  interfaces?: string[];
+  init_params?: Record<string, string>;
+  load_on_startup: number;
+  async_supported: boolean;
+  declared: boolean;
+  is_basic: boolean;
+  listener_kind?: string;
+  class_loader?: string;
+  code_source?: string;
+  class_on_disk: boolean;
+  suspicious: boolean;
+  anomaly_reasons?: string[];
+}
+
+export interface JavaContainerSummary {
+  context_count: number;
+  total_count: number;
+  servlet_count: number;
+  filter_count: number;
+  listener_count: number;
+  valve_count: number;
+  suspicious_count: number;
+}
+
+export interface JavaContainerSnapshotResponse {
+  container_type: string;
+  server_info: string;
+  duration_ms: number;
+  removed?: boolean;
+  contexts: JavaContainerContextInfo[];
+  components: JavaContainerComponent[];
+  summary: JavaContainerSummary;
+}
+
+export interface JavaContainerHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  action: string;
+  target_summary?: string;
+  container_type?: string;
+  server_info?: string;
+  total_count: number;
+  servlet_count: number;
+  filter_count: number;
+  listener_count: number;
+  valve_count: number;
+  suspicious_count: number;
+  duration_ms: number;
+  error_message?: string;
+  response?: JavaContainerSnapshotResponse;
+}
+
+export interface RemoveJavaComponentInput {
+  type: JavaContainerComponentType;
+  context_path: string;
+  scope?: string;
+  name?: string;
+  class_name?: string;
+  filter_context_path?: string;
+}
+
 export interface SiteCacheSummary {
   site_id: string;
   snapshots: number;
@@ -1174,6 +1266,7 @@ export interface SiteCacheSummary {
   port_scans: number;
   proc_net: number;
   http_repeater: number;
+  java_container: number;
   plugins_snapshot: boolean;
   plugin_actions: number;
   total_records: number;

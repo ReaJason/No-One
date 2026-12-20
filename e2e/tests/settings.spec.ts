@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { ensureAdvancedOptionsExpanded, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', () => {
   let server: HeadlessServerHandle;
@@ -351,7 +351,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText('Corp Lab');
     await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8081');
 
-    // Open Create Site Wizard -> Step 3 and apply custom preset + edited Burp preset
+    // Open single-step Create Site modal, expand Advanced Options, and apply custom preset + edited Burp preset
     await page.getByTestId('nav-home').click();
     await page
       .getByTestId('open-create-site-btn')
@@ -361,10 +361,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await selectWizardRuntime(page, 'php');
     await page.getByTestId('create-site-name').fill('Custom Proxy Lab');
-    await wizardNext(page);
-    await page.getByTestId('builtin-generate-btn').click();
-    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled({ timeout: 15_000 });
-    await wizardNext(page);
+    await ensureAdvancedOptionsExpanded(page);
     await expect(page.getByTestId('proxy-presets')).toBeVisible();
 
     const customPresetBtn = page.getByTestId('proxy-presets').getByRole('button', {

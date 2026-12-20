@@ -9,13 +9,14 @@ import (
 var ErrUnsupportedRuntime = errors.New("unsupported runtime")
 
 const (
-	PluginIDDiagSysInfo  = "diag.sys_info"
-	PluginIDFsManager    = "fs.manager"
-	PluginIDCmdExec      = "cmd.exec"
-	PluginIDPortScan     = "net.port_scan"
-	PluginIDProcNet      = "sys.proc_net"
-	PluginIDHttpRepeater = "net.http_repeater"
-	PluginIDPrivCore     = "priv.core"
+	PluginIDDiagSysInfo   = "diag.sys_info"
+	PluginIDFsManager     = "fs.manager"
+	PluginIDCmdExec       = "cmd.exec"
+	PluginIDPortScan      = "net.port_scan"
+	PluginIDProcNet       = "sys.proc_net"
+	PluginIDHttpRepeater  = "net.http_repeater"
+	PluginIDJavaContainer = "java.container"
+	PluginIDPrivCore      = "priv.core"
 )
 
 const (
@@ -257,6 +258,9 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "node16-universal", PluginID: PluginIDHttpRepeater, Runtime: "nodejs", DistPath: "dist/plugins/http_repeater.js", SourcePath: "plugins/http_repeater/node/http_repeater.js", Baseline: true},
 
 	{VariantID: "asp-universal", PluginID: PluginIDHttpRepeater, Runtime: "asp", DistPath: "dist/plugins/http_repeater.asp.js", SourcePath: "plugins/http_repeater/asp/http_repeater.asp.js", Baseline: true},
+
+	// ==================== java.container ====================
+	{VariantID: "java5-universal", PluginID: PluginIDJavaContainer, Runtime: "java", DistPath: "dist/plugins/JavaContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaContainerPlugin.java", BytecodeMajor: 49, Baseline: true},
 }
 
 func AllPluginVariants() []PluginVariantSpec {

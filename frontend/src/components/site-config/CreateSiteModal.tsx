@@ -1,0 +1,439 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  CodeIcon,
+  Key01Icon,
+  Link01Icon,
+  SlidersHorizontalIcon,
+} from '@hugeicons/core-free-icons';
+
+import { AdvancedOptionsFields } from '@/components/site-config/AdvancedOptionsAccordion';
+import { ConnectionTestBar } from '@/components/site-config/ConnectionTestBar';
+import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
+import {
+  useSiteConfigController,
+  type SiteConfigModalProps,
+} from '@/components/site-config/useSiteConfigController';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Spinner } from '@/components/ui/spinner';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
+import { useDelayedAction } from '@/hooks/useDelayedLoading';
+import { useI18n } from '@/lib/i18n';
+import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
+import {
+  DEFAULT_WS_TRAFFIC_PROFILE_ID,
+  effectiveTrafficProtocol,
+  isTrafficProfileCompatibleWithProtocol,
+  isWebSocketEndpointUrl,
+  shortContractHash,
+} from '@/lib/trafficProfile';
+
+export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
+  const {
+    open,
+    onOpenChange,
+    onOpenTrafficProfilesLibrary,
+    onOpenProxyPresetsSettings,
+    onOpenGenerator,
+  } = props;
+  const { t } = useI18n();
+  const c = useSiteConfigController({ ...props, site: null });
+  const showSavingSpinner = useDelayedAction(c.savingMode, 'none');
+
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const profileManuallySelectedRef = useRef(false);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setSubmitAttempted(false);
+      setShowAdvanced(false);
+      profileManuallySelectedRef.current = false;
+    }
+  }, [open]);
+
+  const { endpoint, trafficProfiles, selectedTrafficProfileID, handleSelectTrafficProfile } = c;
+
+  // Auto-select WS profile when user enters a ws:// or wss:// endpoint URL without manual override
+  useEffect(() => {
+    if (!open || profileManuallySelectedRef.current || trafficProfiles.length === 0) return;
+    if (!isWebSocketEndpointUrl(endpoint)) return;
+    const current = trafficProfiles.find((p) => p.id === selectedTrafficProfileID);
+    if (current && effectiveTrafficProtocol(current) === 'ws') return;
+    const wsProfile =
+      trafficProfiles.find((p) => p.id === DEFAULT_WS_TRAFFIC_PROFILE_ID) ||
+      trafficProfiles.find((p) => isTrafficProfileCompatibleWithProtocol(p, 'ws'));
+    if (wsProfile) {
+      handleSelectTrafficProfile(wsProfile);
+    }
+  }, [open, endpoint, trafficProfiles, selectedTrafficProfileID, handleSelectTrafficProfile]);
+
+  const selectedProfile = useMemo(
+    () =>
+      c.trafficProfiles.find((p) => p.id === c.selectedTrafficProfileID) ||
+      c.parsedTrafficProfile ||
+      null,
+    [c.trafficProfiles, c.selectedTrafficProfileID, c.parsedTrafficProfile]
+  );
+
+  const runtimeMeta = getRuntimeMeta(c.runtime, t);
+  const isSecureEndpoint = /^(https|wss):\/\//i.test(c.endpoint.trim());
+  const showUnverifiedTLSHint = isSecureEndpoint && !c.tlsVerify && !c.caCertPem.trim();
+  const showNameError = submitAttempted && !c.name.trim();
+
+  const submitDisabled =
+    c.isBusy || Boolean(c.endpointError) || c.hasKeyValueError || Boolean(c.trafficJsonError);
+  let submitDisabledReason: string | undefined;
+  if (c.endpointError) submitDisabledReason = c.endpointError;
+  else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
+  else if (c.trafficJsonError) submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
+
+  const testDisabled =
+    !c.endpoint.trim() ||
+    Boolean(c.endpointError) ||
+    c.hasKeyValueError ||
+    c.isBusy ||
+    Boolean(c.trafficJsonError);
+
+  function handleFormSubmit(enterAfter: boolean) {
+    if (!c.name.trim()) {
+      setSubmitAttempted(true);
+      nameInputRef.current?.focus();
+      return;
+    }
+    if (submitDisabled) return;
+    void c.handleSubmit(enterAfter);
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) onOpenChange(true);
+        else c.requestClose();
+      }}
+    >
+      <DialogContent
+        className="flex max-h-[86vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+        data-testid="create-site-modal"
+      >
+        <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
+          <DialogTitle className="flex items-center gap-2 pe-8">
+            <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
+            <span>{t('create_site.title')}</span>
+          </DialogTitle>
+          <p className="text-xs text-muted-foreground">{t('create_site.subtitle')}</p>
+        </DialogHeader>
+
+        {c.error && (
+          <Alert variant="destructive" className="mx-6 mt-3 w-auto shrink-0">
+            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+            <AlertDescription>{c.error}</AlertDescription>
+          </Alert>
+        )}
+
+        <form
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleFormSubmit(false);
+          }}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <ScrollArea className="min-h-0 flex-1" viewportClassName="px-6 py-4" padContent={false}>
+            <div className="flex flex-col gap-6">
+              {/* Runtime selection */}
+              <FieldGroup className="gap-3">
+                <Field>
+                  <FieldLabel>{t('modal.runtime')}</FieldLabel>
+                  <RadioGroup
+                    value={c.runtime}
+                    onValueChange={(val) => c.selectRuntimeForCreate(val)}
+                    className="grid grid-cols-2 gap-2 sm:grid-cols-5"
+                  >
+                    {RUNTIME_ORDER.map((rt) => {
+                      const meta = getRuntimeMeta(rt, t);
+                      return (
+                        <RadioOption
+                          key={rt}
+                          value={rt}
+                          variant="card"
+                          testId={`wizard-runtime-card-${rt}`}
+                          label={meta.optionLabel}
+                          className="p-3"
+                        />
+                      );
+                    })}
+                  </RadioGroup>
+                </Field>
+              </FieldGroup>
+
+              {/* Profile + Target URL pairing */}
+              <FieldGroup className="gap-3">
+                <Field>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldLabel htmlFor="create-site-profile-select">
+                      {t('create_site.profile_label')}
+                    </FieldLabel>
+                    <div className="flex items-center gap-2">
+                      {onOpenGenerator && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid="create-site-open-generator-btn"
+                          onClick={() =>
+                            c.requestClose(() =>
+                              onOpenGenerator(c.selectedTrafficProfileID || undefined)
+                            )
+                          }
+                        >
+                          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                          {t('create_site.open_generator')}
+                        </Button>
+                      )}
+                      {onOpenTrafficProfilesLibrary && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => c.requestClose(onOpenTrafficProfilesLibrary)}
+                        >
+                          <HugeiconsIcon
+                            icon={SlidersHorizontalIcon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('gen.manage_profiles')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <NativeSelect
+                    id="create-site-profile-select"
+                    className="w-full"
+                    data-testid="create-site-profile-select"
+                    value={c.selectedTrafficProfileID}
+                    onChange={(e) => {
+                      profileManuallySelectedRef.current = true;
+                      const found = c.trafficProfiles.find((p) => p.id === e.target.value) || null;
+                      c.handleSelectTrafficProfile(found);
+                    }}
+                  >
+                    {c.trafficProfiles.length === 0 ? (
+                      <NativeSelectOption value="">
+                        {t('create_site.profile_empty')}
+                      </NativeSelectOption>
+                    ) : (
+                      c.trafficProfiles.map((p) => (
+                        <NativeSelectOption key={p.id} value={p.id}>
+                          {p.name} ({effectiveTrafficProtocol(p).toUpperCase()})
+                        </NativeSelectOption>
+                      ))
+                    )}
+                  </NativeSelect>
+                  {selectedProfile && (
+                    <div
+                      className="flex flex-wrap items-center gap-3 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-[11px]"
+                      data-testid="create-site-profile-summary"
+                    >
+                      <span className="font-mono text-muted-foreground">
+                        {selectedProfile.request.method} · {selectedProfile.request.carrier.type} ·{' '}
+                        {selectedProfile.request.encoding}
+                      </span>
+                      {selectedProfile.hash && (
+                        <span className="font-mono text-muted-foreground">
+                          #{shortContractHash(selectedProfile.hash)}
+                        </span>
+                      )}
+                      {selectedProfile.password && (
+                        <span className="inline-flex min-w-0 items-center gap-1 font-mono text-foreground">
+                          <HugeiconsIcon
+                            icon={Key01Icon}
+                            strokeWidth={2}
+                            className="size-3 shrink-0 text-primary"
+                          />
+                          <code
+                            data-testid="create-site-profile-password"
+                            className="truncate select-text"
+                          >
+                            {selectedProfile.password}
+                          </code>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </Field>
+
+                <Field>
+                  <FieldLabel htmlFor="create-site-endpoint-input">
+                    {t('create_site.target_url')}
+                  </FieldLabel>
+                  <Input
+                    id="create-site-endpoint-input"
+                    data-testid="create-site-endpoint"
+                    className="font-mono text-xs"
+                    value={c.endpoint}
+                    onChange={(e) => c.setEndpoint(e.target.value)}
+                    placeholder={runtimeMeta.endpointPlaceholder}
+                  />
+                  {c.endpointError && (
+                    <FieldError data-testid="create-site-endpoint-error">
+                      {c.endpointError}
+                    </FieldError>
+                  )}
+                  {showUnverifiedTLSHint && !c.endpointError && (
+                    <FieldDescription
+                      id="wizard-https-unverified-hint"
+                      data-testid="wizard-https-unverified-hint"
+                    >
+                      {t('wizard.https_tls_unverified_hint')}
+                    </FieldDescription>
+                  )}
+                </Field>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="create-site-name-input">{t('modal.site_name')}</FieldLabel>
+                    <Input
+                      id="create-site-name-input"
+                      ref={nameInputRef}
+                      data-testid="create-site-name"
+                      value={c.name}
+                      onChange={(e) => c.setName(e.target.value)}
+                      placeholder={runtimeMeta.namePlaceholder}
+                      required
+                    />
+                    {showNameError && (
+                      <FieldError data-testid="create-site-name-error">
+                        {t('modal.name_required')}
+                      </FieldError>
+                    )}
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor="create-site-group-select">{t('modal.group')}</FieldLabel>
+                    <NativeSelect
+                      id="create-site-group-select"
+                      className="w-full"
+                      data-testid="create-site-group"
+                      value={c.groupId}
+                      onChange={(e) => c.setGroupId(e.target.value)}
+                    >
+                      {c.groupOptions.map((opt) => (
+                        <NativeSelectOption key={opt.id} value={opt.id}>
+                          {opt.pathLabel}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                </div>
+              </FieldGroup>
+
+              {/* Inline connection test */}
+              <div className="border-t border-border/70 pt-4">
+                <ConnectionTestBar
+                  state={c.testState}
+                  runtimeLabel={runtimeMeta.label}
+                  disabled={testDisabled}
+                  onTest={() => void c.handleTestConnection()}
+                  onCancel={() => c.testAbortRef.current?.abort()}
+                />
+              </div>
+
+              {/* Collapsible advanced options */}
+              <div className="flex flex-col gap-3 border-t border-border/70 pt-4">
+                <button
+                  type="button"
+                  className="flex cursor-pointer items-center justify-between gap-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  aria-expanded={showAdvanced}
+                  data-testid="toggle-advanced-options-btn"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                >
+                  <span className="flex items-center gap-2">
+                    <HugeiconsIcon
+                      icon={showAdvanced ? ArrowDown01Icon : ArrowRight01Icon}
+                      strokeWidth={2}
+                      className="size-3.5 shrink-0"
+                    />
+                    <span>{t('wizard.advanced_options')}</span>
+                  </span>
+                  {c.advancedConfiguredCount > 0 && (
+                    <span className="rounded-sm bg-primary/15 px-2 py-0 font-mono text-[10px] text-primary">
+                      {c.advancedConfiguredCount}
+                    </span>
+                  )}
+                </button>
+                {showAdvanced && (
+                  <AdvancedOptionsFields
+                    controller={c}
+                    onOpenProxyPresetsSettings={
+                      onOpenProxyPresetsSettings
+                        ? () => c.requestClose(onOpenProxyPresetsSettings)
+                        : undefined
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          </ScrollArea>
+
+          <DialogFooter className="shrink-0 border-t border-border bg-muted/20 px-6 py-3">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={c.isBusy}
+              onClick={() => c.requestClose()}
+            >
+              {t('common.cancel')}
+            </Button>
+            {c.testState.status === 'ok' && (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="create-site-submit-enter"
+                disabled={submitDisabled}
+                onClick={() => handleFormSubmit(true)}
+              >
+                {showSavingSpinner === 'enter' && <Spinner data-icon="inline-start" />}
+                {t('modal.save_enter')}
+              </Button>
+            )}
+            <DisabledTooltipWrapper reason={submitDisabledReason}>
+              <Button type="submit" data-testid="create-site-submit" disabled={submitDisabled}>
+                {showSavingSpinner === 'save' && <Spinner data-icon="inline-start" />}
+                {c.savingMode === 'save' ? t('modal.adding') : t('modal.add_site')}
+              </Button>
+            </DisabledTooltipWrapper>
+          </DialogFooter>
+        </form>
+
+        <SiteConfigConfirmDialogs
+          rotateConfirmOpen={c.rotateConfirmOpen}
+          onRotateConfirmOpenChange={c.setRotateConfirmOpen}
+          onConfirmRotateKey={c.handleRotateKeyConfirm}
+          discardConfirmOpen={c.discardConfirmOpen}
+          onDiscardConfirmOpenChange={c.setDiscardConfirmOpen}
+          onConfirmDiscard={c.confirmDiscard}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+};

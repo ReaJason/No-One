@@ -30,11 +30,13 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javaclass"
+	"noone/internal/javacontainer"
 	"noone/internal/javagen"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
@@ -46,16 +48,18 @@ import (
 const (
 	PlatformMCPClientID = "platform"
 
-	ScopeDiagRead     = "diag:read"
-	ScopePortScan     = "port:scan"
-	ScopeProcNet      = "proc:read"
-	ScopeHTTPRepeater = "http:send"
-	ScopeFileRead     = "file:read"
-	ScopeFileWrite    = "file:write"
-	ScopeCmdExec      = "cmd:exec"
-	ScopePluginManage = "plugin:manage"
-	ScopePrivRead     = "priv:read"
-	ScopePrivManage   = "priv:manage"
+	ScopeDiagRead           = "diag:read"
+	ScopePortScan           = "port:scan"
+	ScopeProcNet            = "proc:read"
+	ScopeHTTPRepeater       = "http:send"
+	ScopeJavaContainerRead  = "container:read"
+	ScopeJavaContainerWrite = "container:manage"
+	ScopeFileRead           = "file:read"
+	ScopeFileWrite          = "file:write"
+	ScopeCmdExec            = "cmd:exec"
+	ScopePluginManage       = "plugin:manage"
+	ScopePrivRead           = "priv:read"
+	ScopePrivManage         = "priv:manage"
 )
 
 func AllMCPPluginScopes() []string {
@@ -64,6 +68,8 @@ func AllMCPPluginScopes() []string {
 		ScopePortScan,
 		ScopeProcNet,
 		ScopeHTTPRepeater,
+		ScopeJavaContainerRead,
+		ScopeJavaContainerWrite,
 		ScopeFileRead,
 		ScopeFileWrite,
 		ScopeCmdExec,
@@ -75,7 +81,7 @@ func AllMCPPluginScopes() []string {
 
 func IsHighRiskMCPScope(scope string) bool {
 	switch scope {
-	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopePluginManage, ScopePrivManage:
+	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopePluginManage, ScopePrivManage:
 		return true
 	default:
 		return false
@@ -199,6 +205,11 @@ func (s *Service) createDraftPSK() (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	draftID := s.createDraftPSKFromBytes(psk)
+	return draftID, psk, nil
+}
+
+func (s *Service) createDraftPSKFromBytes(psk []byte) string {
 	draftID := newID("draft")
 	now := time.Now()
 	stored := append([]byte(nil), psk...)
@@ -227,7 +238,7 @@ func (s *Service) createDraftPSK() (string, []byte, error) {
 		seq:       s.draftPSKSeq,
 	}
 	s.mu.Unlock()
-	return draftID, psk, nil
+	return draftID
 }
 
 func (s *Service) resolveDraftPSK(draftID string) ([]byte, error) {
@@ -289,6 +300,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return procnet.PluginVer, nil
 	case httprepeater.PluginID:
 		return httprepeater.PluginVer, nil
+	case javacontainer.PluginID:
+		return javacontainer.PluginVer, nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
 	default:
@@ -448,6 +461,8 @@ func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time
 		ProxyURL:          resolved.FullProxy,
 		TLSVerify:         site.TLSVerify,
 		CACertPEM:         strings.TrimSpace(site.CACertPEM),
+		TLSFingerprint:    site.TLSFingerprint,
+		TLSJA3:            site.TLSJA3,
 		CustomHeaders:     resolved.CustomHeaders,
 		CustomQueryParams: resolved.CustomQueryParams,
 		TrafficProfile:    resolved.TrafficProfile,
@@ -537,7 +552,19 @@ func Open(opts Options) (*Service, error) {
 func (s *Service) syncBuiltinTrafficProfiles(ctx context.Context) error {
 	now := nowRFC3339()
 	for _, profile := range traffic.BuiltinTrafficProfiles() {
-		withHash, err := profile.WithHash()
+		if existing, err := s.store.GetTrafficProfile(ctx, profile.ID); err == nil && existing != nil {
+			if strings.TrimSpace(existing.Password) != "" {
+				profile.Password = strings.TrimSpace(existing.Password)
+			}
+			if strings.TrimSpace(existing.PSKHex) != "" {
+				profile.PSKHex = strings.TrimSpace(existing.PSKHex)
+			}
+		}
+		withCreds, err := profile.WithCredentials("")
+		if err != nil {
+			return err
+		}
+		withHash, err := withCreds.WithHash()
 		if err != nil {
 			return err
 		}
@@ -545,7 +572,11 @@ func (s *Service) syncBuiltinTrafficProfiles(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		record := store.TrafficProfileRecord{ID: withHash.ID, Name: withHash.Name, Description: withHash.Description, Builtin: true, SpecJSON: string(raw), ContractHash: withHash.Hash, CreatedAt: now, UpdatedAt: now}
+		record := store.TrafficProfileRecord{
+			ID: withHash.ID, Name: withHash.Name, Description: withHash.Description, Builtin: true,
+			Password: withHash.Password, PSKHex: withHash.PSKHex,
+			SpecJSON: string(raw), ContractHash: withHash.Hash, CreatedAt: now, UpdatedAt: now,
+		}
 		if err := s.store.UpsertBuiltinTrafficProfile(ctx, record); err != nil {
 			return err
 		}
@@ -567,7 +598,14 @@ func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*traffi
 	profile.Description = record.Description
 	profile.Builtin = record.Builtin
 	profile.Hash = record.ContractHash
-	return &profile, nil
+	if strings.TrimSpace(record.Password) != "" {
+		profile.Password = record.Password
+	}
+	if strings.TrimSpace(record.PSKHex) != "" {
+		profile.PSKHex = record.PSKHex
+	}
+	normalized := profile.Normalized()
+	return &normalized, nil
 }
 
 func (s *Service) Close() error {
@@ -661,6 +699,8 @@ type CreateSiteInput struct {
 	ProxyURL          string                  `json:"proxy_url"`
 	TLSVerify         bool                    `json:"tls_verify"`
 	CACertPEM         string                  `json:"ca_cert_pem"`
+	TLSFingerprint    string                  `json:"tls_fingerprint,omitempty"`
+	TLSJA3            string                  `json:"tls_ja3,omitempty"`
 	CustomHeaders     map[string]string       `json:"custom_headers,omitempty"`
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
@@ -733,6 +773,12 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		return nil, err
 	}
 	if in.TrafficProfile != nil {
+		if strings.TrimSpace(in.TrafficProfile.Password) == "" && strings.TrimSpace(in.TrafficProfile.PSKHex) == "" && strings.TrimSpace(in.TrafficProfileID) != "" {
+			if stored, loadErr := s.resolveTrafficProfile(ctx, in.TrafficProfileID); loadErr == nil && stored != nil {
+				in.TrafficProfile.Password = stored.Password
+				in.TrafficProfile.PSKHex = stored.PSKHex
+			}
+		}
 		if err := in.TrafficProfile.Validate(); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
@@ -745,8 +791,12 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		}
 		in.TrafficProfile = &profile
 	}
-	if in.TrafficProfile == nil && strings.TrimSpace(in.TrafficProfileID) != "" {
-		profile, profileErr := s.resolveTrafficProfile(ctx, in.TrafficProfileID)
+	if in.TrafficProfile == nil {
+		profileID := strings.TrimSpace(in.TrafficProfileID)
+		if profileID == "" {
+			profileID = "nnep-http-raw-v1"
+		}
+		profile, profileErr := s.resolveTrafficProfile(ctx, profileID)
 		if profileErr != nil {
 			return nil, profileErr
 		}
@@ -770,12 +820,26 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 			return nil, resErr
 		}
 		psk = resolved
+	case in.TrafficProfile != nil:
+		if resolved, _, resErr := in.TrafficProfile.ResolvePSK(); resErr == nil {
+			psk = resolved
+		} else {
+			var genErr error
+			psk, genErr = generatePSK()
+			if genErr != nil {
+				return nil, genErr
+			}
+		}
 	default:
 		var genErr error
 		psk, genErr = generatePSK()
 		if genErr != nil {
 			return nil, genErr
 		}
+	}
+	normTLSFP, normTLSJA3, _, tlsErr := tlsfp.ValidateConfig(in.TLSFingerprint, in.TLSJA3)
+	if tlsErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, tlsErr)
 	}
 	site := store.Site{
 		ID:                    id,
@@ -787,6 +851,8 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		ProxyHasAuth:          proxyHasAuth,
 		TLSVerify:             in.TLSVerify,
 		CACertPEM:             strings.TrimSpace(in.CACertPEM),
+		TLSFingerprint:        normTLSFP,
+		TLSJA3:                normTLSJA3,
 		CustomHeaders:         validHeaders,
 		CustomHeaderNames:     headerNames,
 		CustomQueryParams:     validQueryParams,
@@ -821,6 +887,8 @@ type UpdateSiteInput struct {
 	ProxyURL          *string                 `json:"proxy_url,omitempty"`
 	TLSVerify         *bool                   `json:"tls_verify,omitempty"`
 	CACertPEM         *string                 `json:"ca_cert_pem,omitempty"`
+	TLSFingerprint    *string                 `json:"tls_fingerprint,omitempty"`
+	TLSJA3            *string                 `json:"tls_ja3,omitempty"`
 	CustomHeaders     *map[string]string      `json:"custom_headers,omitempty"`
 	CustomQueryParams *map[string]string      `json:"custom_query_params,omitempty"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
@@ -885,6 +953,22 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if in.CACertPEM != nil {
 		site.CACertPEM = strings.TrimSpace(*in.CACertPEM)
 	}
+	if in.TLSFingerprint != nil || in.TLSJA3 != nil {
+		nextFP := site.TLSFingerprint
+		nextJA3 := site.TLSJA3
+		if in.TLSFingerprint != nil {
+			nextFP = *in.TLSFingerprint
+		}
+		if in.TLSJA3 != nil {
+			nextJA3 = *in.TLSJA3
+		}
+		normFP, normJA3, _, tlsErr := tlsfp.ValidateConfig(nextFP, nextJA3)
+		if tlsErr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, tlsErr)
+		}
+		site.TLSFingerprint = normFP
+		site.TLSJA3 = normJA3
+	}
 	if in.CustomHeaders != nil {
 		validHeaders, err := carrier.ValidateCustomHeaders(*in.CustomHeaders)
 		if err != nil {
@@ -901,7 +985,14 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.CustomQueryParams = validQueryParams
 		site.CustomQueryParamNames = carrier.SortedQueryParamNames(validQueryParams)
 	}
+	var nextSitePSKHex string
 	if in.TrafficProfile != nil {
+		if strings.TrimSpace(in.TrafficProfile.Password) == "" && strings.TrimSpace(in.TrafficProfile.PSKHex) == "" && in.TrafficProfileID != nil && strings.TrimSpace(*in.TrafficProfileID) != "" {
+			if stored, loadErr := s.resolveTrafficProfile(ctx, *in.TrafficProfileID); loadErr == nil && stored != nil {
+				in.TrafficProfile.Password = stored.Password
+				in.TrafficProfile.PSKHex = stored.PSKHex
+			}
+		}
 		if err := in.TrafficProfile.Validate(); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
@@ -915,6 +1006,9 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.TrafficProfile = &profile
 		site.TrafficProfileID = profile.ID
 		site.TrafficProfileHash = profile.Hash
+		if _, hexKey, pskErr := profile.ResolvePSK(); pskErr == nil {
+			nextSitePSKHex = hexKey
+		}
 	}
 	if in.TrafficProfile == nil && in.TrafficProfileID != nil {
 		profile, profileErr := s.resolveTrafficProfile(ctx, *in.TrafficProfileID)
@@ -924,12 +1018,23 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		site.TrafficProfile = profile
 		site.TrafficProfileID = profile.ID
 		site.TrafficProfileHash = profile.Hash
+		if _, hexKey, pskErr := profile.ResolvePSK(); pskErr == nil {
+			nextSitePSKHex = hexKey
+		}
 	}
 	if sitePrivilegeConfigChanged(originalSite, *site) {
 		s.cleanupSitePrivilege(ctx, site.ID, "site_config_changed")
 	}
 	if err := s.store.UpdateSiteConfig(ctx, *site); err != nil {
 		return nil, err
+	}
+	if nextSitePSKHex != "" && nextSitePSKHex != strings.ToLower(strings.TrimSpace(site.PSKHex)) {
+		if err := s.store.UpdateSitePSKHex(ctx, site.ID, nextSitePSKHex); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		delete(s.pluginClients, site.ID)
+		s.mu.Unlock()
 	}
 	s.invalidateSiteCache(site.ID, true)
 	s.logActivity(ctx, actor, "site.update", site.ID, "", "allow", "ok")
@@ -1096,13 +1201,24 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 		psk []byte
 		err error
 	)
-	if resolvedDraftID == "" {
-		resolvedDraftID, psk, err = s.createDraftPSK()
+	switch {
+	case resolvedDraftID != "":
+		psk, err = s.resolveDraftPSK(resolvedDraftID)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		psk, err = s.resolveDraftPSK(resolvedDraftID)
+	case trafficProfile != nil:
+		if resolved, _, pskErr := trafficProfile.ResolvePSK(); pskErr == nil {
+			psk = resolved
+			resolvedDraftID = s.createDraftPSKFromBytes(psk)
+		} else {
+			resolvedDraftID, psk, err = s.createDraftPSK()
+			if err != nil {
+				return nil, err
+			}
+		}
+	default:
+		resolvedDraftID, psk, err = s.createDraftPSK()
 		if err != nil {
 			return nil, err
 		}
@@ -1119,10 +1235,10 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 			options.TrafficProfile = &defaultProfile
 		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, rt, profile, hexStr, &options)
-	case trafficProfile == nil || isDefaultTrafficProfile(trafficProfile):
-		gen, err = scriptgen.GenerateWithProfile(rt, profile, hexStr)
-	default:
+	case trafficProfile != nil:
 		gen, err = scriptgen.GenerateWithTrafficProfile(rt, profile, hexStr, trafficProfile)
+	default:
+		gen, err = scriptgen.GenerateWithProfile(rt, profile, hexStr)
 	}
 	if err != nil {
 		return nil, wrapScriptGenError(err)
@@ -1132,27 +1248,6 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 		Script:  gen,
 		PSKHex:  hexStr,
 	}, nil
-}
-
-func isDefaultTrafficProfile(tp *traffic.TrafficProfile) bool {
-	if tp == nil {
-		return true
-	}
-	withHash, err := tp.WithHash()
-	if err != nil {
-		return false
-	}
-	def := traffic.DefaultTrafficProfile()
-	if withHash.Hash != def.Hash {
-		return false
-	}
-	if id := strings.TrimSpace(tp.ID); id != "" && id != def.ID {
-		return false
-	}
-	if name := strings.TrimSpace(tp.Name); name != "" && name != def.Name {
-		return false
-	}
-	return true
 }
 
 func wrapScriptGenError(err error) error {
@@ -1171,6 +1266,8 @@ type DraftConnectionInput struct {
 	ProxyURL          string                  `json:"proxy_url"`
 	TLSVerify         bool                    `json:"tls_verify"`
 	CACertPEM         string                  `json:"ca_cert_pem"`
+	TLSFingerprint    string                  `json:"tls_fingerprint,omitempty"`
+	TLSJA3            string                  `json:"tls_ja3,omitempty"`
 	CustomHeaders     map[string]string       `json:"custom_headers,omitempty"`
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
@@ -1244,16 +1341,24 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		return nil, &carrier.TransportError{Code: carrier.TransportErrInvalidEndpoint, Message: "endpoint URL is required"}
 	}
 	var pskRaw []byte
-	if strings.TrimSpace(in.PSKHex) != "" {
+	switch {
+	case strings.TrimSpace(in.PSKHex) != "":
 		pskRaw, err = hex.DecodeString(strings.TrimSpace(in.PSKHex))
 		if err != nil || len(pskRaw) != 32 {
 			return nil, fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
 		}
-	} else {
+	case strings.TrimSpace(in.DraftID) != "":
 		pskRaw, err = s.resolveDraftPSK(in.DraftID)
 		if err != nil {
 			return nil, err
 		}
+	case in.TrafficProfile != nil:
+		pskRaw, _, err = in.TrafficProfile.ResolvePSK()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+	default:
+		return nil, fmt.Errorf("%w: traffic_profile_id or draft_id is required", ErrInvalidInput)
 	}
 	fullProxy, err := carrier.ValidateProxyURL(in.ProxyURL)
 	if err != nil {
@@ -1269,6 +1374,10 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 	}
 	mgr := session.NewManager()
 	defer mgr.Close()
+	normDraftFP, normDraftJA3, _, tlsErr := tlsfp.ValidateConfig(in.TLSFingerprint, in.TLSJA3)
+	if tlsErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, tlsErr)
+	}
 	sess, err := mgr.RegisterSite(session.SiteSpec{
 		SiteID:            "draft",
 		SiteBaseID:        siteBaseID,
@@ -1277,6 +1386,8 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		ProxyURL:          fullProxy,
 		TLSVerify:         in.TLSVerify,
 		CACertPEM:         strings.TrimSpace(in.CACertPEM),
+		TLSFingerprint:    normDraftFP,
+		TLSJA3:            normDraftJA3,
 		CustomHeaders:     in.CustomHeaders,
 		CustomQueryParams: in.CustomQueryParams,
 		TrafficProfile:    in.TrafficProfile,
@@ -1344,13 +1455,21 @@ func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, si
 		s.logActivity(ctx, actor, "site.generate_script", site.ID, "", "deny", "site_archived")
 		return nil, ErrSiteArchived
 	}
-	psk, err := decodeSitePSK(site)
-	if err != nil {
-		return nil, ErrCredentialMissing
-	}
 	trafficProfile, profileErr := s.resolveSiteScriptTrafficProfile(ctx, site.ID, targetTrafficProfile)
 	if profileErr != nil {
 		return nil, profileErr
+	}
+	var psk []byte
+	if targetTrafficProfile != nil {
+		if resolved, _, pskErr := trafficProfile.ResolvePSK(); pskErr == nil {
+			psk = resolved
+		}
+	}
+	if len(psk) == 0 {
+		psk, err = decodeSitePSK(site)
+		if err != nil {
+			return nil, ErrCredentialMissing
+		}
 	}
 	runtime := site.Runtime
 	if strings.TrimSpace(runtimeOverride) != "" {
@@ -3529,6 +3648,177 @@ func (s *Service) CollectProcNet(ctx context.Context, actor Actor, siteID string
 	return resp, nil
 }
 
+func (s *Service) InspectJavaContainer(ctx context.Context, actor Actor, siteID string, req javacontainer.InspectRequest) (*javacontainer.SnapshotResponse, error) {
+	ctxPath := strings.TrimSpace(req.ContextPath)
+	params := map[string]any{"action": "list"}
+	if ctxPath != "" {
+		params["context_path"] = ctxPath
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaContainerRead, nil)
+	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, 18*time.Second))
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "java.container.list", siteID, ctxPath, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container inspection failed to prepare site session",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	if site.Runtime != "java" {
+		uErr := &javacontainer.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.container plugin is only available for java sites (got %q)", site.Runtime)}
+		s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "deny", uErr.Code, &store.ActivityDetails{
+			Summary:   "Java container inspection rejected for non-Java runtime",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(uErr),
+		})
+		return nil, uErr
+	}
+
+	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, javacontainer.PluginID)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			err = &javacontainer.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.container plugin is not available for runtime %q", site.Runtime)}
+		}
+		s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container inspection failed to resolve plugin artifact",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	cli := javacontainer.NewClient(pc, payload, entry)
+	resp, err := cli.Inspect(reqCtx, req)
+	if err != nil {
+		s.recordJavaContainerHistory(site.ID, "list", ctxPath, nil, err)
+		s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container inspection failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	s.recordJavaContainerHistory(site.ID, "list", ctxPath, resp, nil)
+	s.logActivityWithDetails(ctx, actor, "java.container.list", site.ID, ctxPath, "allow", "ok", &store.ActivityDetails{
+		Summary:   fmt.Sprintf("Inspected %s: %d servlets, %d filters, %d listeners, %d valves (%d suspicious)", resp.ContainerType, resp.Summary.ServletCount, resp.Summary.FilterCount, resp.Summary.ListenerCount, resp.Summary.ValveCount, resp.Summary.SuspiciousCount),
+		Params:    params,
+		AuthScope: authScope,
+		Result: map[string]any{
+			"container_type":   resp.ContainerType,
+			"server_info":      resp.ServerInfo,
+			"context_count":    resp.Summary.ContextCount,
+			"total_count":      resp.Summary.TotalCount,
+			"servlet_count":    resp.Summary.ServletCount,
+			"filter_count":     resp.Summary.FilterCount,
+			"listener_count":   resp.Summary.ListenerCount,
+			"valve_count":      resp.Summary.ValveCount,
+			"suspicious_count": resp.Summary.SuspiciousCount,
+			"duration_ms":      resp.DurationMS,
+		},
+	})
+	return resp, nil
+}
+
+func (s *Service) RemoveJavaComponent(ctx context.Context, actor Actor, siteID string, req javacontainer.RemoveRequest) (*javacontainer.SnapshotResponse, error) {
+	norm, normErr := javacontainer.ValidateRemoveRequest(req)
+	targetLabel := strings.TrimSpace(norm.Type) + ":" + strings.TrimSpace(norm.ContextPath)
+	if norm.Name != "" {
+		targetLabel += ":" + norm.Name
+	} else if norm.ClassName != "" {
+		targetLabel += ":" + norm.ClassName
+	}
+	params := map[string]any{
+		"action":       "remove",
+		"type":         norm.Type,
+		"context_path": norm.ContextPath,
+		"scope":        norm.Scope,
+		"name":         norm.Name,
+		"class_name":   norm.ClassName,
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaContainerWrite, nil)
+	if normErr != nil {
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", siteID, targetLabel, "deny", errorCodeOf(normErr), &store.ActivityDetails{
+			Summary:   "Java container component removal rejected due to invalid input",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(normErr),
+		})
+		return nil, normErr
+	}
+
+	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, 18*time.Second))
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", siteID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container component removal failed to prepare site session",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	if site.Runtime != "java" {
+		uErr := &javacontainer.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.container plugin is only available for java sites (got %q)", site.Runtime)}
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "deny", uErr.Code, &store.ActivityDetails{
+			Summary:   "Java container component removal rejected for non-Java runtime",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(uErr),
+		})
+		return nil, uErr
+	}
+
+	payload, entry, _, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, javacontainer.PluginID)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			err = &javacontainer.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.container plugin is not available for runtime %q", site.Runtime)}
+		}
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container component removal failed to resolve plugin artifact",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	cli := javacontainer.NewClient(pc, payload, entry)
+	resp, err := cli.Remove(reqCtx, norm)
+	if err != nil {
+		s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
+		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java container component removal failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	s.recordJavaContainerHistory(site.ID, "remove", targetLabel, resp, nil)
+	s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", "ok", &store.ActivityDetails{
+		Summary:   fmt.Sprintf("Removed %s component %s from %s", norm.Type, targetLabel, site.Name),
+		Params:    params,
+		AuthScope: authScope,
+		Result: map[string]any{
+			"removed":          resp.Removed,
+			"container_type":   resp.ContainerType,
+			"total_count":      resp.Summary.TotalCount,
+			"suspicious_count": resp.Summary.SuspiciousCount,
+			"duration_ms":      resp.DurationMS,
+		},
+	})
+	return resp, nil
+}
+
 func (s *Service) SendHTTPRequest(ctx context.Context, actor Actor, siteID string, req httprepeater.SendRequest) (*httprepeater.SendResponse, error) {
 	targetURL := strings.TrimSpace(req.URL)
 	norm, normErr := httprepeater.NormalizeRequest(req)
@@ -3754,6 +4044,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{portscan.PluginID, portscan.PluginVer, "High-concurrency TCP risk port detection with compact binary wire encoding across all 5 runtimes"},
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
+		{javacontainer.PluginID, javacontainer.PluginVer, "Java Web Container component inspector & manager (Servlets, Filters, Listeners, Valves) across Tomcat, Jetty, and Undertow"},
 	}
 	for _, sp := range specs {
 		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
@@ -4552,6 +4843,12 @@ func errorCodeOf(err error) string {
 	}
 	if hre, ok := errors.AsType[*httprepeater.Error](err); ok {
 		if code := strings.TrimSpace(hre.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if jce, ok := errors.AsType[*javacontainer.Error](err); ok {
+		if code := strings.TrimSpace(jce.Code); code != "" {
 			return code
 		}
 		return "error"

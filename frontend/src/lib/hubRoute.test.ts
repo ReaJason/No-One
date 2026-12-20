@@ -29,6 +29,11 @@ test('parseHubRoute parses all sidebar tabs and falls back to home on invalid in
     groupId: 'grp-alpha',
     settingsTab: 'appearance',
   });
+  assert.deepEqual(parseHubRoute('?tab=generator'), {
+    tab: 'generator',
+    groupId: null,
+    settingsTab: 'appearance',
+  });
   assert.deepEqual(parseHubRoute('?tab=traffic-profiles'), {
     tab: 'traffic-profiles',
     groupId: null,
@@ -69,6 +74,10 @@ test('buildHubRouteUrl serializes canonical URLs and round-trips through parseHu
     '/?tab=sites&group=grp-prod%2Fa'
   );
   assert.equal(
+    buildHubRouteUrl({ tab: 'generator', groupId: 'grp-1', settingsTab: 'about' }),
+    '/?tab=generator'
+  );
+  assert.equal(
     buildHubRouteUrl({ tab: 'traffic-profiles', groupId: 'grp-1', settingsTab: 'about' }),
     '/?tab=traffic-profiles'
   );
@@ -100,6 +109,7 @@ test('buildHubRouteUrl serializes canonical URLs and round-trips through parseHu
     { tab: 'home', groupId: null, settingsTab: 'appearance' },
     { tab: 'sites', groupId: 'grp-default', settingsTab: 'appearance' },
     { tab: 'sites', groupId: 'grp-nested-1', settingsTab: 'appearance' },
+    { tab: 'generator', groupId: null, settingsTab: 'appearance' },
     { tab: 'traffic-profiles', groupId: null, settingsTab: 'appearance' },
     { tab: 'mcp', groupId: null, settingsTab: 'appearance' },
     { tab: 'local', groupId: null, settingsTab: 'appearance' },

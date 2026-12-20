@@ -26,9 +26,11 @@ import (
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/session"
+	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
+	"noone/internal/javacontainer"
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
 	"noone/internal/portscan"
@@ -467,9 +469,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "procnet", "http_repeater", "plugins":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "procnet", "http_repeater", "container", "plugins":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, or plugins")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, container, or plugins")
 		return
 	}
 	mode := strings.TrimSpace(body.Mode)
@@ -654,19 +656,21 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 
 type siteView struct {
 	store.Site
-	GroupName           string                 `json:"group_name"`
-	Protocol            string                 `json:"protocol"` // none | http | https | ws | wss
-	TLSMode             string                 `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
-	ProxyDisplay        string                 `json:"proxy_display,omitempty"`
-	Status              string                 `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
-	LatestSnapshotAt    string                 `json:"latest_snapshot_at,omitempty"`
-	LatestRunStatus     string                 `json:"latest_run_status,omitempty"`
-	LatestRunError      string                 `json:"latest_run_error,omitempty"`
-	SnapshotCount       int                    `json:"snapshot_count"`
-	HostOS              *store.SiteHostOS      `json:"host_os,omitempty"`
-	RuntimeInfo         *store.SiteRuntimeInfo `json:"runtime_info,omitempty"`
-	ActiveTransport     string                 `json:"active_transport,omitempty"`
-	CandidateTransports []string               `json:"candidate_transports"`
+	GroupName               string                 `json:"group_name"`
+	Protocol                string                 `json:"protocol"` // none | http | https | ws | wss
+	TLSMode                 string                 `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
+	ProxyDisplay            string                 `json:"proxy_display,omitempty"`
+	Status                  string                 `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
+	LatestSnapshotAt        string                 `json:"latest_snapshot_at,omitempty"`
+	LatestRunStatus         string                 `json:"latest_run_status,omitempty"`
+	LatestRunError          string                 `json:"latest_run_error,omitempty"`
+	SnapshotCount           int                    `json:"snapshot_count"`
+	HostOS                  *store.SiteHostOS      `json:"host_os,omitempty"`
+	RuntimeInfo             *store.SiteRuntimeInfo `json:"runtime_info,omitempty"`
+	ActiveTransport         string                 `json:"active_transport,omitempty"`
+	CandidateTransports     []string               `json:"candidate_transports"`
+	EffectiveTLSFingerprint string                 `json:"effective_tls_fingerprint,omitempty"`
+	EffectiveTLSJA3Hash     string                 `json:"effective_tls_ja3_hash,omitempty"`
 }
 
 func normalizeCapabilityOSFamily(osName, pathSep string) string {
@@ -759,16 +763,30 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 	if hostOS == nil {
 		hostOS = hostOSFromCapabilities(st.Capabilities)
 	}
+	var profFP, profJA3 string
+	if st.TrafficProfile != nil {
+		profFP = st.TrafficProfile.TLSFingerprint
+		profJA3 = st.TrafficProfile.TLSJA3
+	}
+	effFP, effJA3 := tlsfp.ResolveEffectiveConfig(st.TLSFingerprint, st.TLSJA3, profFP, profJA3)
+	var effJA3Hash string
+	if effFP == tlsfp.PresetCustomJA3 && effJA3 != "" {
+		if parsed, parseErr := tlsfp.ParseJA3(effJA3); parseErr == nil {
+			effJA3Hash = parsed.MD5Hex
+		}
+	}
 	v := siteView{
-		Site:                st,
-		GroupName:           groupName,
-		ProxyDisplay:        st.ProxyURL,
-		SnapshotCount:       stat.Count,
-		LatestSnapshotAt:    stat.LatestAt,
-		HostOS:              hostOS,
-		RuntimeInfo:         mergeRuntimeInfo(stat.RuntimeInfo, st.Capabilities),
-		ActiveTransport:     s.app.ActiveTransportForSite(st.ID),
-		CandidateTransports: app.CandidateTransportsForSite(&st),
+		Site:                    st,
+		GroupName:               groupName,
+		ProxyDisplay:            st.ProxyURL,
+		SnapshotCount:           stat.Count,
+		LatestSnapshotAt:        stat.LatestAt,
+		HostOS:                  hostOS,
+		RuntimeInfo:             mergeRuntimeInfo(stat.RuntimeInfo, st.Capabilities),
+		ActiveTransport:         s.app.ActiveTransportForSite(st.ID),
+		CandidateTransports:     app.CandidateTransportsForSite(&st),
+		EffectiveTLSFingerprint: effFP,
+		EffectiveTLSJA3Hash:     effJA3Hash,
 	}
 	ep := strings.ToLower(strings.TrimSpace(st.Endpoint))
 	switch {
@@ -914,6 +932,23 @@ func (s *Server) handleUpdateTrafficProfile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	updated, err := s.app.UpdateTrafficProfile(r.Context(), r.PathValue("id"), profile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"traffic_profile": updated})
+}
+
+func (s *Server) handleUpdateTrafficProfilePassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+		Rotate   bool   `json:"rotate"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	updated, err := s.app.UpdateTrafficProfilePassword(r.Context(), r.PathValue("id"), body.Password, body.Rotate)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1761,6 +1796,34 @@ func (s *Server) handleCollectProcNet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleInspectJavaContainer(w http.ResponseWriter, r *http.Request) {
+	var in javacontainer.InspectRequest
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.InspectJavaContainer(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRemoveJavaComponent(w http.ResponseWriter, r *http.Request) {
+	var in javacontainer.RemoveRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.RemoveJavaComponent(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 type httpRepeaterRequest struct {
 	Method          string                      `json:"method"`
 	URL             string                      `json:"url"`
@@ -2335,6 +2398,21 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, hre.Code, hre.Message)
+		return
+	}
+	if jce, ok := errors.AsType[*javacontainer.Error](err); ok {
+		status := http.StatusBadRequest
+		switch jce.Code {
+		case "unsupported_runtime":
+			status = http.StatusBadRequest
+		case "cannot_remove_basic_valve", "unsupported_operation":
+			status = http.StatusConflict
+		case "component_not_found":
+			status = http.StatusNotFound
+		case "container_not_detected", "decode_failed", "remove_failed", "container_error":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, jce.Code, jce.Message)
 		return
 	}
 	if se, ok := errors.AsType[*session.SessionError](err); ok {

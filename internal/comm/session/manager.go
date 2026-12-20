@@ -48,6 +48,8 @@ type SiteSpec struct {
 	ProxyURL          string
 	TLSVerify         bool
 	CACertPEM         string
+	TLSFingerprint    string
+	TLSJA3            string
 	CustomHeaders     map[string]string
 	CustomQueryParams map[string]string
 	TrafficProfile    *traffic.TrafficProfile
@@ -85,6 +87,8 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		ProxyURL:          spec.ProxyURL,
 		TLSVerify:         spec.TLSVerify,
 		CACertPEM:         spec.CACertPEM,
+		TLSFingerprint:    spec.TLSFingerprint,
+		TLSJA3:            spec.TLSJA3,
 		CustomHeaders:     spec.CustomHeaders,
 		CustomQueryParams: spec.CustomQueryParams,
 		TrafficProfile:    spec.TrafficProfile,
@@ -249,6 +253,7 @@ func (s *endpointSession) matches(spec SiteSpec, keys envelope.DerivedKeys) bool
 		hmac.Equal(s.cfg.Keys.PRK[:], keys.PRK[:]) &&
 		s.cfg.Endpoint == spec.Endpoint && s.cfg.ProxyURL == spec.ProxyURL &&
 		s.cfg.TLSVerify == spec.TLSVerify && s.cfg.CACertPEM == spec.CACertPEM &&
+		s.cfg.TLSFingerprint == spec.TLSFingerprint && s.cfg.TLSJA3 == spec.TLSJA3 &&
 		reflect.DeepEqual(s.cfg.CustomHeaders, spec.CustomHeaders) &&
 		reflect.DeepEqual(s.cfg.CustomQueryParams, spec.CustomQueryParams) &&
 		reflect.DeepEqual(s.cfg.TrafficProfile, spec.TrafficProfile)

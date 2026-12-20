@@ -36,7 +36,7 @@ if [[ -z "$modern_javac" ]]; then
   exit 1
 fi
 
-work_dir=$(mktemp -d)
+work_dir=$(mktemp -d /tmp/noone-build-assets.XXXXXX)
 trap 'rm -rf "$work_dir"' EXIT
 
 dist_dir="internal/assets/dist"
@@ -78,6 +78,7 @@ compile_java_single "$javac8" "1.5" "plugins/cmd_exec/java/CmdExecPlugin.java" "
 compile_java_single "$javac8" "1.5" "plugins/port_scan/java/PortScanPlugin.java" "$dist_dir/plugins/PortScanPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/proc_net/java/ProcNetPlugin.java" "$dist_dir/plugins/ProcNetPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/http_repeater/java/HttpRepeaterPlugin.java" "$dist_dir/plugins/HttpRepeaterPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_container/java/JavaContainerPlugin.java" "$dist_dir/plugins/JavaContainerPlugin.class"
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
@@ -103,61 +104,128 @@ mkdir -p "$work_dir/java-bridges"
 cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
   "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
 
-dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
-if [[ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" ]]; then
-  echo 'Failed to build single net35 NoOneConnector.dll.' >&2
-  exit 1
-fi
-dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
-dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
-if [[ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" || ! -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" ]]; then
-  echo 'Failed to build .NET stream extensions.' >&2
-  exit 1
-fi
-mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
-mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
-mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
-
-build_dotnet_plugin() {
-  local csproj="$1"
-  local asm_name="$2"
-  local variant_os="$3"
-  local out_file="$4"
-  local stage_out="$work_dir/dotnet-out/$asm_name"
-  local stage_obj="$work_dir/dotnet-obj/$asm_name/"
-  local args=(-c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet)
-  if [[ -n "$variant_os" ]]; then
-    args+=(-p:VariantOS="$variant_os")
-  fi
-  dotnet build "$csproj" "${args[@]}"
-  if [[ ! -f "$stage_out/$asm_name.dll" ]]; then
-    echo "Failed to build $asm_name.dll from $csproj." >&2
+build_all_dotnet() {
+  local work_dir="$1"
+  local dist_dir="$2"
+  dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
+  if [[ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" ]]; then
+    echo 'Failed to build single net35 NoOneConnector.dll.' >&2
     exit 1
   fi
-  mv "$stage_out/$asm_name.dll" "$out_file"
+  dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
+  dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
+  if [[ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" || ! -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" ]]; then
+    echo 'Failed to build .NET stream extensions.' >&2
+    exit 1
+  fi
+  mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
+  mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
+  mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
+
+  build_dotnet_plugin() {
+    local csproj="$1"
+    local asm_name="$2"
+    local variant_os="$3"
+    local out_file="$4"
+    local stage_out="$work_dir/dotnet-out/$asm_name"
+    local stage_obj="$work_dir/dotnet-obj/$asm_name/"
+    local args=(-c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet)
+    if [[ -n "$variant_os" ]]; then
+      args+=(-p:VariantOS="$variant_os")
+    fi
+    dotnet build "$csproj" "${args[@]}"
+    if [[ ! -f "$stage_out/$asm_name.dll" ]]; then
+      echo "Failed to build $asm_name.dll from $csproj." >&2
+      exit 1
+    fi
+    mv "$stage_out/$asm_name.dll" "$out_file"
+  }
+
+  # 2a. .NET Framework 3.5 universal baseline plugins
+  build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
+  build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsManagerPlugin"   "" "$dist_dir/plugins/FsManagerPlugin.dll"
+  build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
+  build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
+  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
+  build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
+
+  # 2b. .NET 8 OS-targeted modern business plugins
+  build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
+  build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win"  "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
+
+  build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix"    "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
+  build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
+
+  build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+  build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
+
+  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
+  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
+  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
 }
 
-# 2a. .NET Framework 3.5 universal baseline plugins
-build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
-build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsManagerPlugin"   "" "$dist_dir/plugins/FsManagerPlugin.dll"
-build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
-build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
-build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
-build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
+if command -v dotnet >/dev/null 2>&1; then
+  build_all_dotnet "$work_dir" "$dist_dir"
+elif command -v docker >/dev/null 2>&1; then
+  docker run --rm \
+    -v noone-dotnet-nuget-cache:/root/.nuget/packages \
+    -v "$repo_root:/repo" \
+    -v "$work_dir:$work_dir" \
+    -w /repo \
+    mcr.microsoft.com/dotnet/sdk:8.0-alpine \
+    sh -ceu '
+      work_dir="$1"
+      dist_dir="$2"
+      dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
+      test -f "$work_dir/dotnet-conn/NoOneConnector.dll"
+      dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
+      dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
+      test -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll"
+      test -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll"
+      mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
+      mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
+      mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
 
-# 2b. .NET 8 OS-targeted modern business plugins
-build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
-build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win"  "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
+      build_dotnet_plugin() {
+        csproj="$1"
+        asm_name="$2"
+        variant_os="$3"
+        out_file="$4"
+        stage_out="$work_dir/dotnet-out/$asm_name"
+        stage_obj="$work_dir/dotnet-obj/$asm_name/"
+        if [ -n "$variant_os" ]; then
+          dotnet build "$csproj" -c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -p:VariantOS="$variant_os" -nologo -v quiet
+        else
+          dotnet build "$csproj" -c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet
+        fi
+        test -f "$stage_out/$asm_name.dll"
+        mv "$stage_out/$asm_name.dll" "$out_file"
+      }
 
-build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix"    "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
-build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
+      build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
+      build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj" "FsManagerPlugin" "" "$dist_dir/plugins/FsManagerPlugin.dll"
+      build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj" "CmdExecPlugin" "" "$dist_dir/plugins/CmdExecPlugin.dll"
+      build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj" "PortScanPlugin" "" "$dist_dir/plugins/PortScanPlugin.dll"
+      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj" "ProcNetPlugin" "" "$dist_dir/plugins/ProcNetPlugin.dll"
+      build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
 
-build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
-build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
+      build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix" "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
+      build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win" "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
 
-build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
-build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
-build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
+      build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix" "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
+      build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win" "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
+
+      build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+      build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
+
+      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
+      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
+      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win" "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
+    ' _ "$work_dir" "$dist_dir"
+else
+  echo 'Neither dotnet nor docker is available to build .NET connector/plugin assets.' >&2
+  exit 1
+fi
 
 # 2c. Internal privilege runtime and Windows token-returning chain DLLs
 build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"

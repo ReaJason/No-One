@@ -12,7 +12,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 async function expectNoOuterPageScrollbar(page: import('@playwright/test').Page) {
   const metrics = await page.evaluate(() => {
@@ -192,13 +192,9 @@ test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation',
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-    // 1. Create a Node.js site via 4-step wizard, launch real generated middleware, and connect
-    await page.getByTestId('open-create-site-btn').click();
-    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    // 1. Generate a Node.js middleware in Generator, launch it, and pair via CreateSiteModal
+    await openGenerator(page);
     await selectWizardRuntime(page, 'nodejs');
-    await page.getByTestId('create-site-name').fill('Workbench Node');
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
 
     const previewPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -254,14 +250,13 @@ http.createServer((req, res) => mw(req, res, () => {
     nodeProc = spawn(process.execPath, [srvPath, longProcArg], { stdio: 'pipe' });
     await waitForHTTPReady(nodeEndpoint);
 
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('Workbench Node');
     await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -958,12 +953,9 @@ http.createServer((req, res) => mw(req, res, () => {
     try {
       await page.goto(server.baseURL);
 
-      await page.getByTestId('open-create-site-btn').click();
-      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await openGenerator(page);
+      await page.getByTestId('generator-profile-select').selectOption('nnep-ws-channel-v1');
       await selectWizardRuntime(page, 'nodejs');
-      await page.getByTestId('create-site-name').fill('Workbench Native WS');
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
 
       const previewPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -995,13 +987,13 @@ server.listen(${wsPort}, '127.0.0.1');
       wsProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
       await waitForHTTPReady(httpProbeURL);
 
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+      await page.getByTestId('generator-pair-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await page.getByTestId('create-site-name').fill('Workbench Native WS');
       await page.getByTestId('create-site-endpoint').fill(wsEndpoint);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 
-      await wizardNext(page);
       const createPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
       );
@@ -1053,12 +1045,8 @@ server.listen(${wsPort}, '127.0.0.1');
       await page.goto(persistServer.baseURL);
       await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-      await page.getByTestId('open-create-site-btn').click();
-      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await openGenerator(page);
       await selectWizardRuntime(page, 'nodejs');
-      await page.getByTestId('create-site-name').fill('Persisted Stream Node');
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
 
       const previewPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -1088,12 +1076,13 @@ http.createServer((req, res) => mw(req, res, () => {
       targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
       await waitForHTTPReady(endpoint);
 
-      await wizardNext(page);
+      await page.getByTestId('generator-pair-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await page.getByTestId('create-site-name').fill('Persisted Stream Node');
       await page.getByTestId('create-site-endpoint').fill(endpoint);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 
-      await wizardNext(page);
       const createPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
       );
@@ -1192,13 +1181,8 @@ http.createServer((req, res) => mw(req, res, () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await page.goto(scrollServer.baseURL);
       await expect(page.getByTestId('empty-sites-hint')).toBeVisible({ timeout: 15_000 });
-      await page.getByTestId('open-create-site-btn').click();
-      await expect(page.getByTestId('create-site-modal')).toBeVisible();
-
+      await openGenerator(page);
       await selectWizardRuntime(page, 'nodejs');
-      await page.getByTestId('create-site-name').fill('Scroll-Lock-Site');
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
       const previewPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
       );
@@ -1232,11 +1216,12 @@ http.createServer((req, res) => mw(req, res, () => {
       targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
       await waitForHTTPReady(endpoint);
 
-      await wizardNext(page);
+      await page.getByTestId('generator-pair-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await page.getByTestId('create-site-name').fill('Scroll-Lock-Site');
       await page.getByTestId('create-site-endpoint').fill(endpoint);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
-      await wizardNext(page);
       const createPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
       );
@@ -1495,13 +1480,8 @@ http.createServer((req, res) => mw(req, res, () => {
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto(prefsServer.baseURL);
       await expect(page.getByTestId('empty-sites-hint')).toBeVisible({ timeout: 15_000 });
-      await page.getByTestId('open-create-site-btn').click();
-      await expect(page.getByTestId('create-site-modal')).toBeVisible();
-
+      await openGenerator(page);
       await selectWizardRuntime(page, 'nodejs');
-      await page.getByTestId('create-site-name').fill('Prefs-Persist-Site');
-      await wizardNext(page);
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
 
       const previewPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -1530,13 +1510,14 @@ http.createServer((req, res) => mw(req, res, () => {
       targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
       await waitForHTTPReady(endpoint);
 
-      await wizardNext(page);
+      await page.getByTestId('generator-pair-site-btn').click();
+      await expect(page.getByTestId('create-site-modal')).toBeVisible();
+      await page.getByTestId('create-site-name').fill('Prefs-Persist-Site');
       await page.getByTestId('create-site-endpoint').fill(endpoint);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({
         timeout: 15_000,
       });
-      await wizardNext(page);
 
       const createSiteResPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'

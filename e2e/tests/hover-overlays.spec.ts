@@ -159,20 +159,18 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId(`group-edit-${groupId}`)).toHaveCount(0);
 
-    // Disabled tooltip wrapper reveals reason on keyboard focus in wizard Step 2 (artifact required).
+    // Disabled tooltip wrapper reveals reason on keyboard focus when endpoint URL is invalid.
     await page.getByTestId('open-create-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await page.getByTestId('create-site-name').fill('Tooltip Focus Probe');
-    await page.getByTestId('wizard-next-btn').click();
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-    await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
-    await expect(page.getByRole('heading', { name: 'Generate & deploy connector' })).toBeFocused();
+    await page.getByTestId('create-site-endpoint').fill('ftp://invalid-scheme');
+    await expect(page.getByTestId('create-site-submit')).toBeDisabled();
 
-    const nextWrapper = page.getByTestId('wizard-next-btn').locator('..');
+    const submitWrapper = page.getByTestId('create-site-submit').locator('..');
     await page.keyboard.press('Tab');
-    await nextWrapper.focus();
+    await submitWrapper.focus();
     await expect(tooltip).toBeVisible({ timeout: 500 });
-    await expect(tooltip).toContainText(/Generate|生成/i);
+    await expect(tooltip).toContainText(/http|https|ws|wss/i);
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
 
@@ -207,20 +205,19 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
       await expect(page.getByTestId(`group-edit-${groupId}`)).toBeVisible();
       await expect(page.getByTestId(`group-delete-${groupId}`)).toBeVisible();
 
-      // Close menu and verify tapping a disabled button wrapper on Step 2 toggles its tooltip label.
+      // Close menu and verify tapping a disabled button wrapper toggles its tooltip label.
       await page.keyboard.press('Escape');
       await page.getByTestId('open-create-site-btn').tap();
       await expect(page.getByTestId('create-site-modal')).toBeVisible();
       await page.getByTestId('create-site-name').fill('Touch Probe');
-      await page.getByTestId('wizard-next-btn').tap();
-      await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-      await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
+      await page.getByTestId('create-site-endpoint').fill('ftp://invalid-scheme');
+      await expect(page.getByTestId('create-site-submit')).toBeDisabled();
 
-      const nextWrapper = page.getByTestId('wizard-next-btn').locator('..');
-      await nextWrapper.tap();
+      const submitWrapper = page.getByTestId('create-site-submit').locator('..');
+      await submitWrapper.tap();
       await expect(page.getByRole('tooltip')).toBeVisible({ timeout: 500 });
-      await expect(page.getByRole('tooltip')).toContainText(/Generate|生成/i);
-      await nextWrapper.tap();
+      await expect(page.getByRole('tooltip')).toContainText(/http|https|ws|wss/i);
+      await submitWrapper.tap();
       await expect(page.getByRole('tooltip')).toHaveCount(0, { timeout: 500 });
     } finally {
       await context.close();

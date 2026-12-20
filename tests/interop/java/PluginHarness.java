@@ -172,11 +172,12 @@ public final class PluginHarness extends ClassLoader {
             String portScanPath = args.length >= 7 ? args[6] : null;
             String procNetPath = args.length >= 8 ? args[7] : null;
             String httpRepPath = args.length >= 9 ? args[8] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath);
+            String javaContainerPath = args.length >= 10 ? args[9] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath);
         }
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -372,6 +373,23 @@ public final class PluginHarness extends ClassLoader {
                 srvThread.join(2000);
             }
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net and net.http_repeater Map ABI");
+        if (javaContainerPath != null) {
+            Object jc = loader.loadAnonymousPlugin(javaContainerPath);
+            args = new java.util.LinkedHashMap();
+            args.put("a", "list");
+            out = new java.util.LinkedHashMap();
+            if (!jc.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.container Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"container_not_detected".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("java.container standalone JVM expected container_not_detected, got: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("a", "bogus");
+            out = new java.util.LinkedHashMap();
+            if (!jc.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.container bogus action ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"invalid_action".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("java.container expected invalid_action, got: " + out);
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater and java.container Map ABI");
     }
 }

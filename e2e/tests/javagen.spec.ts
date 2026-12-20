@@ -9,8 +9,8 @@ import path from 'node:path';
 import {
   ensureAdvancedOptionsExpanded,
   ensureScriptOptionsExpanded,
+  openGenerator,
   switchEditSiteTab,
-  wizardNext,
 } from './helpers/siteWizard';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -214,14 +214,10 @@ async function readDownloadBuffer(download: Download): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-async function openNewSiteJava(page: Page, siteName = 'JavaGen Probe') {
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+async function openNewSiteJava(page: Page, _siteName = 'JavaGen Probe') {
+  await openGenerator(page);
   await page.getByTestId('wizard-runtime-card-java').click();
   await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
-  await page.getByTestId('create-site-name').fill(siteName);
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
   const previewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
@@ -519,12 +515,8 @@ test.describe('Real build/javagen E2E', () => {
     const consoleErrors = attachConsoleErrorCollector(page);
     await page.goto(server.baseURL);
 
-    await page.getByTestId('open-create-site-btn').click();
-    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await openGenerator(page);
     await page.getByTestId('wizard-runtime-card-java').click();
-    await page.getByTestId('create-site-name').fill('Advanced Delivery Probe');
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
     await page.getByTestId('javagen-mode-advanced').click();
     await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
 
@@ -538,7 +530,6 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('wizard-tab-deploy')).toHaveCount(0);
     await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toHaveCount(0);
-    await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
 
     const defaultGenPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -550,8 +541,8 @@ test.describe('Real build/javagen E2E', () => {
     expect(defaultScript.filename).toMatch(/\.b64\.txt$/);
     await expect(panel).toContainText(defaultScript.filename);
     await expect(page.getByTestId('javagen-awaiting-artifact')).toHaveCount(0);
-    await expect(page.getByTestId('wizard-panel-deploy')).not.toContainText('Connection Parameters');
-    await expect(page.getByTestId('wizard-panel-deploy')).not.toContainText('Quick Usage');
+    await expect(page.getByTestId('generator-view')).not.toContainText('Connection Parameters');
+    await expect(page.getByTestId('generator-view')).not.toContainText('Quick Usage');
     await expect(page.getByTestId('wizard-tab-deploy')).toBeVisible();
     await expect(page.getByTestId('wizard-inline-deploy-guide')).toBeVisible();
     await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
@@ -561,7 +552,6 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('wizard-inline-rollback-guide')).toBeVisible();
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
-    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled();
 
     const packagingGapAfterGen = await page.evaluate(() => {
       const packaging = document.querySelector('[data-testid="javagen-packaging-section"]');
@@ -959,18 +949,7 @@ test.describe('Real build/javagen E2E', () => {
     expect(tokenPos).toBeGreaterThan(0);
     expect(tokenPos + defaultToken.length).toBeLessThan(suggestedUA.length);
 
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-    await expect(page.getByTestId('wizard-gate-synced-banner')).toBeVisible();
-    await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
-    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('User-Agent');
-    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(suggestedUA);
-
-    // Return to Step 2 and verify custom non-UA header overrides cleanly
-    await page.getByTestId('wizard-prev-btn').click();
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-
-    // --- 3a. Header mode traffic gate auto-carries into Step 3 on Next ---
+    // --- 3a. Header mode traffic gate emits suggested_headers ---
     await ensureTrafficGateExpanded(page);
     await page.getByTestId('javagen-traffic-mode-header').click();
     await page.getByTestId('javagen-traffic-name').fill('X-E2E-Gate');
@@ -980,19 +959,13 @@ test.describe('Real build/javagen E2E', () => {
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
     );
     await page.getByTestId('javagen-generate-btn').click();
-    expect((await hdrGenPromise).ok()).toBeTruthy();
+    const hdrGenResp = await hdrGenPromise;
+    expect(hdrGenResp.ok()).toBeTruthy();
+    const hdrPatch = (await hdrGenResp.json()).script.connection_patch;
+    expect(hdrPatch?.suggested_headers?.['X-E2E-Gate']).toBe('hdr-token-alpha');
     await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
 
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-    await expect(page.getByTestId('wizard-gate-synced-banner')).toBeVisible();
-    await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
-    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('X-E2E-Gate');
-    await expect(page.getByTestId('custom-header-value-0')).toHaveValue('hdr-token-alpha');
-
-    // --- 3b. Go back to Step 2, switch to req_param mode, regenerate, Next replaces old gate ---
-    await page.getByTestId('wizard-prev-btn').click();
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
+    // --- 3b. Switch to req_param mode, regenerate, emits suggested_query_params ---
     await ensureTrafficGateExpanded(page);
     await page.getByTestId('javagen-traffic-mode-req_param').click();
     await page.getByTestId('javagen-traffic-name').fill('e2e_gate_param');
@@ -1002,26 +975,25 @@ test.describe('Real build/javagen E2E', () => {
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
     );
     await page.getByTestId('javagen-generate-btn').click();
-    expect((await qryGenPromise).ok()).toBeTruthy();
+    const qryGenResp = await qryGenPromise;
+    expect(qryGenResp.ok()).toBeTruthy();
+    const qryPatch = (await qryGenResp.json()).script.connection_patch;
+    expect(qryPatch?.suggested_query_params?.e2e_gate_param).toBe('qry-token-beta');
 
-    // Move to Step 3: old auto-synced header is cleared and new query gate is auto-applied
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-    await expect(page.getByTestId('wizard-gate-synced-banner')).toBeVisible();
+    // --- 3c. Pair site via CreateSiteModal with custom header & query param, verify persistence ---
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('JavaGen Gate Persist');
     await ensureAdvancedOptionsExpanded(page);
-    await expect(page.getByTestId('custom-header-name-0')).toHaveCount(0);
-    await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
-    await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue('e2e_gate_param');
-    await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue('qry-token-beta');
-
-    // Also add a custom header alongside the auto-carried query gate to verify both persist & echo
+    await page.getByTestId('toggle-custom-query-params-btn').click();
+    await page.getByTestId('add-custom-query-param-btn').click();
+    await page.getByTestId('custom-query-param-name-0').fill('e2e_gate_param');
+    await page.getByTestId('custom-query-param-value-0').fill('qry-token-beta');
+    await page.getByTestId('toggle-custom-headers-btn').click();
     await page.getByTestId('add-custom-header-btn').click();
     await page.getByTestId('custom-header-name-0').fill('X-E2E-Gate');
     await page.getByTestId('custom-header-value-0').fill('hdr-token-alpha');
 
-    // --- 3c. Save site & reopen Edit Site modal to verify persistence ---
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -1121,11 +1093,14 @@ test.describe('Real build/javagen E2E', () => {
     expect(initialUA).toContain('lLAqLK');
     expect(initialUA).toMatch(/^Mozilla\/5\.0 \(/);
 
-    await wizardNext(page);
-    await expect(page.getByTestId('custom-header-name-0')).toHaveValue('User-Agent');
-    await expect(page.getByTestId('custom-header-value-0')).toHaveValue(initialUA);
-
-    await wizardNext(page);
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('JavaGen UA Site');
+    await ensureAdvancedOptionsExpanded(page);
+    await page.getByTestId('toggle-custom-headers-btn').click();
+    await page.getByTestId('add-custom-header-btn').click();
+    await page.getByTestId('custom-header-name-0').fill('User-Agent');
+    await page.getByTestId('custom-header-value-0').fill(initialUA);
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -1504,18 +1479,21 @@ test.describe('Real build/javagen E2E', () => {
           )
           .toBe(404);
 
-        // 3. Advance to Step 3 and verify traffic gate auto-carried into request options
-        await wizardNext(page);
-        await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+        // 3. Pair via single-step CreateSiteModal and configure traffic gate + endpoint
+        await page.getByTestId('generator-pair-site-btn').click();
+        await expect(page.getByTestId('create-site-modal')).toBeVisible();
+        await page.getByTestId('create-site-name').fill(spec.siteName);
         await ensureAdvancedOptionsExpanded(page);
         if (spec.trafficMode === 'header') {
-          await expect(page.getByTestId('custom-headers-editor')).toBeVisible();
-          await expect(page.getByTestId('custom-header-name-0')).toHaveValue(spec.gateName);
-          await expect(page.getByTestId('custom-header-value-0')).toHaveValue(spec.gateValue);
+          await page.getByTestId('toggle-custom-headers-btn').click();
+          await page.getByTestId('add-custom-header-btn').click();
+          await page.getByTestId('custom-header-name-0').fill(spec.gateName);
+          await page.getByTestId('custom-header-value-0').fill(spec.gateValue);
         } else {
-          await expect(page.getByTestId('custom-query-params-editor')).toBeVisible();
-          await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue(spec.gateName);
-          await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue(spec.gateValue);
+          await page.getByTestId('toggle-custom-query-params-btn').click();
+          await page.getByTestId('add-custom-query-param-btn').click();
+          await page.getByTestId('custom-query-param-name-0').fill(spec.gateName);
+          await page.getByTestId('custom-query-param-value-0').fill(spec.gateValue);
         }
 
         // 4. Configure Business Endpoint, then Test Connection
@@ -1530,9 +1508,7 @@ test.describe('Real build/javagen E2E', () => {
         await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
         await expect(page.getByTestId('create-site-test-result')).toContainText('17.');
 
-        // 5. Review & Save + Enter Site -> opens Site Management Window
-        await wizardNext(page);
-        await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+        // 5. Save + Enter Site -> opens Site Management Window
         const [sitePage] = await Promise.all([
           context.waitForEvent('page'),
           page.getByTestId('create-site-submit-enter').click(),

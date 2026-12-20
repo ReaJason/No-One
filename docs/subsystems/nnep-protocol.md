@@ -12,6 +12,7 @@ NNEP/2.0 定义控制面与五语言连接器之间的认证加密信封、多�
 | NTLV | 八种标签的确定性递归编解码、类型化访问器与兼容转换，限制嵌套深度、元素数量和声明长度 | [`codec.go`](../../internal/comm/ntlv/codec.go)、[`accessors.go`](../../internal/comm/ntlv/accessors.go)、[`compat.go`](../../internal/comm/ntlv/compat.go)、[`vectors.go`](../../internal/comm/ntlv/vectors.go) |
 | 能力协商 | 编解码运行时、缓存介质、流传输候选能力、`stream_staged`、`host_track`、限额和已装载插件 | [`capabilities.go`](../../internal/comm/handshake/capabilities.go) |
 | 传输载体 | Unary HTTP、WebSocket、gRPC Stream、HTTPDuplex；支持 `http://`、`https://`、`ws://`、`wss://` Endpoint URL 协议映射，应用代理、TLS 和自定义连接参数 | [`carrier`](../../internal/comm/carrier) |
+| 出站 TLS/JA3 指纹与随机浏览器 UA | 基于 `refraction-networking/utls` 的出站 `https://`/`wss://` ClientHello 模拟（默认随机主流浏览器）、5 段自定义 JA3 解析与构造、ALPN `h2`/`http/1.1` 协商、SOCKS5/HTTP `CONNECT` 隧道代理及同家族随机浏览器 `User-Agent` 注入 | [`tlsfp.go`](../../internal/comm/tlsfp/tlsfp.go)、[`ja3.go`](../../internal/comm/tlsfp/ja3.go)、[`transport.go`](../../internal/comm/tlsfp/transport.go)、[`useragent.go`](../../internal/comm/tlsfp/useragent.go) |
 | 会话与插件客户端 | 握手预热、声明式 API、按实例 LRU 缓存插件（`InstanceCache`）、显式传输升降级和站点吊销 | [`manager.go`](../../internal/comm/session/manager.go)、[`instance_cache.go`](../../internal/comm/session/instance_cache.go)、[`plugin_client.go`](../../internal/comm/session/plugin_client.go)、[`plugin_consts.go`](../../internal/comm/session/plugin_consts.go) |
 | 流复用 | 奇偶 StreamID、信用窗口背压、半关闭和会话清理 | [`session.go`](../../internal/comm/mux/session.go)、[`stream.go`](../../internal/comm/mux/stream.go) |
 | 应用业务客户端 | 连接检测与诊断、文件分块传输、命令执行和插件生命周期均通过 `session.EndpointSession` 调用 NNEP/2.0；在会话边界通过 `carrier.NormalizeErrorCode` 将 `*carrier.TransportError` 归一化为标准错误码 | [`app.go`](../../internal/app/app.go)、[`fsmanager.go`](../../internal/fsmanager/fsmanager.go)、[`cmdexec.go`](../../internal/cmdexec/cmdexec.go)、[`errors.go`](../../internal/comm/session/errors.go) |
@@ -60,6 +61,9 @@ PHP 按四级策略驻留核心：Swoole/OpenSwoole/RoadRunner 进程静态变�
 | `plugin_load`、`plugin_list`、`plugin_unload` | 管理连接器插件生命周期，响应包含状态和错误字段 |
 | `transport_stage` | 校验 `mux_payload` 及可选 `bridge_payload` 的原始 SHA-256，在独立加载器或上下文中原子装载流扩展；重复调用幂等返回当前能力，失败时回滚已安装引用；`host_track=dotnet_webforms`、`dotnet_asmx` 以及 PHP、Classic ASP 返回 `capability_unsupported` |
 | `transport_unstage` | 关闭目标端全部流会话，卸载宿主桥接器与流引擎并返回 `stream_staged=false`；PHP 与 Classic ASP 返回 `capability_unsupported` |
+
+- `UnaryHTTPCarrier` 与 `UnaryWebSocketCarrier`、`HTTPDuplex`、`gRPC` 等全部出站 `https://` / `wss://` 握手统一经由 `internal/comm/tlsfp` 使用 `github.com/refraction-networking/utls` 替代 Go 默认 `crypto/tls` ClientHello。未显式指定时默认采用 `random`（在 Chrome / Edge / Firefox / Safari 之间随机挑选主流浏览器指纹）；同时支持显式预设（`chrome`、`chrome_120`、`edge`、`firefox`、`safari`、`ios`、`android`、`randomized`）与 5 段自定义 JA3 完整字符串（`TLSVersion,Ciphers,Extensions,EllipticCurves,EllipticCurvePointFormats`），支持 ALPN `h2`/`http/1.1` 协商与 SOCKS5 / HTTP `CONNECT` 代理隧道（`https://` 目标始终经由 `DialTLSContext` 完成 uTLS 握手，绕过 Go `http.Transport.Proxy` 对 HTTPS 的标准库拨号）。
+- 当站点 `CustomHeaders` 与 `TrafficProfile` 均未显式定义 `User-Agent` 时，所有出站 HTTP/HTTPS/WebSocket/gRPC/HTTPDuplex 与代理 `CONNECT` 请求自动使用 `crypto/rand` 生成与当前 TLS 指纹家族匹配的随机浏览器 `User-Agent`，不再发送 Go 默认 `Go-http-client/*`；显式配置的 `User-Agent` 原样保留。
 
 ### 会话与流传输
 

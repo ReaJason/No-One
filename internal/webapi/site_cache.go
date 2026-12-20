@@ -111,6 +111,28 @@ func (s *Server) handleDeleteProcNetHistory(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleListJavaContainerHistory(w http.ResponseWriter, r *http.Request) {
+	limit, ok := parsePositiveLimitParam(r, store.DefaultJavaContainerHistoryLimit)
+	if !ok {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
+		return
+	}
+	entries, err := s.app.ListJavaContainerHistory(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleDeleteJavaContainerHistory(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeleteJavaContainerHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parsePositiveLimitParam(r, store.DefaultPluginHistoryLimit)
 	if !ok {

@@ -103,6 +103,7 @@ const HIGH_RISK_SCOPES = new Set([
   'file:write',
   'cmd:exec',
   'http:send',
+  'container:manage',
   'plugin:manage',
   'priv:manage',
 ]);
@@ -135,6 +136,18 @@ const PLUGIN_SCOPES: Array<{
     id: 'http:send',
     label: 'http:send',
     descKey: 'mcp.scope_http_send_desc',
+    highRisk: true,
+  },
+  {
+    id: 'container:read',
+    label: 'container:read',
+    descKey: 'mcp.scope_container_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'container:manage',
+    label: 'container:manage',
+    descKey: 'mcp.scope_container_manage_desc',
     highRisk: true,
   },
   {
@@ -314,6 +327,19 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'http:send',
   },
   {
+    name: 'list_java_components',
+    description: 'List Servlets, Filters, Listeners, and Valves in a Java web container',
+    category: 'java_container',
+    required_scope: 'container:read',
+  },
+  {
+    name: 'remove_java_component',
+    description:
+      'Remove a live Servlet, Filter, Listener, or non-basic Valve from a Java web container',
+    category: 'java_container',
+    required_scope: 'container:manage',
+  },
+  {
     name: 'file_list',
     description: 'Paginated remote directory listing within allowed roots',
     category: 'file_read',
@@ -418,6 +444,18 @@ const TOOL_GROUP_ORDER: Array<{
   { scope: 'port:scan', labelKey: 'mcp.group_port_scan', badge: 'port:scan', tone: 'ok' },
   { scope: 'proc:read', labelKey: 'mcp.group_proc_read', badge: 'proc:read', tone: 'ok' },
   { scope: 'http:send', labelKey: 'mcp.group_http_send', badge: 'http:send', tone: 'danger' },
+  {
+    scope: 'container:read',
+    labelKey: 'mcp.group_container_read',
+    badge: 'container:read',
+    tone: 'ok',
+  },
+  {
+    scope: 'container:manage',
+    labelKey: 'mcp.group_container_manage',
+    badge: 'container:manage',
+    tone: 'danger',
+  },
   { scope: 'file:read', labelKey: 'mcp.group_file_read', badge: 'file:read', tone: 'ok' },
   { scope: 'file:write', labelKey: 'mcp.group_file_write', badge: 'file:write', tone: 'danger' },
   { scope: 'cmd:exec', labelKey: 'mcp.group_cmd_exec', badge: 'cmd:exec', tone: 'danger' },

@@ -11,17 +11,19 @@ import (
 )
 
 const (
-	DefaultFSDirCacheLimit      = 200
-	MaxFSDirCacheLimit          = 500
-	DefaultFSFileCacheLimit     = 200
-	MaxFSFileCacheLimit         = 500
-	DefaultFileTransferLimit    = 200
-	DefaultPortScanHistoryLimit = 100
-	MaxPortScanHistoryLimit     = 300
-	DefaultProcNetHistoryLimit  = 50
-	MaxProcNetHistoryLimit      = 200
-	DefaultPluginHistoryLimit   = 100
-	MaxPluginHistoryLimit       = 300
+	DefaultFSDirCacheLimit           = 200
+	MaxFSDirCacheLimit               = 500
+	DefaultFSFileCacheLimit          = 200
+	MaxFSFileCacheLimit              = 500
+	DefaultFileTransferLimit         = 200
+	DefaultPortScanHistoryLimit      = 100
+	MaxPortScanHistoryLimit          = 300
+	DefaultProcNetHistoryLimit       = 50
+	MaxProcNetHistoryLimit           = 200
+	DefaultJavaContainerHistoryLimit = 50
+	MaxJavaContainerHistoryLimit     = 200
+	DefaultPluginHistoryLimit        = 100
+	MaxPluginHistoryLimit            = 300
 )
 
 type CachedFSDirEntry struct {
@@ -106,6 +108,25 @@ type PluginActionHistoryEntry struct {
 	Response     json.RawMessage `json:"response,omitempty"`
 }
 
+type JavaContainerHistoryEntry struct {
+	ID              string          `json:"id"`
+	SiteID          string          `json:"site_id"`
+	CreatedAt       string          `json:"created_at"`
+	Action          string          `json:"action"` // list | remove
+	TargetSummary   string          `json:"target_summary,omitempty"`
+	ContainerType   string          `json:"container_type,omitempty"`
+	ServerInfo      string          `json:"server_info,omitempty"`
+	TotalCount      int             `json:"total_count"`
+	ServletCount    int             `json:"servlet_count"`
+	FilterCount     int             `json:"filter_count"`
+	ListenerCount   int             `json:"listener_count"`
+	ValveCount      int             `json:"valve_count"`
+	SuspiciousCount int             `json:"suspicious_count"`
+	DurationMS      int64           `json:"duration_ms"`
+	ErrorMessage    string          `json:"error_message,omitempty"`
+	Response        json.RawMessage `json:"response,omitempty"`
+}
+
 type SiteCacheSummary struct {
 	SiteID          string `json:"site_id"`
 	Snapshots       int    `json:"snapshots"`
@@ -116,6 +137,7 @@ type SiteCacheSummary struct {
 	PortScans       int    `json:"port_scans"`
 	ProcNet         int    `json:"proc_net"`
 	HTTPRepeater    int    `json:"http_repeater"`
+	JavaContainer   int    `json:"java_container"`
 	PluginsSnapshot bool   `json:"plugins_snapshot"`
 	PluginActions   int    `json:"plugin_actions"`
 	TotalRecords    int    `json:"total_records"`
@@ -241,6 +263,26 @@ func (s *Store) migrateSiteCacheTables() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_site_plugin_history_site_created
 			ON site_plugin_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_java_container_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			action TEXT NOT NULL DEFAULT 'list',
+			target_summary TEXT NOT NULL DEFAULT '',
+			container_type TEXT NOT NULL DEFAULT '',
+			server_info TEXT NOT NULL DEFAULT '',
+			total_count INTEGER NOT NULL DEFAULT 0,
+			servlet_count INTEGER NOT NULL DEFAULT 0,
+			filter_count INTEGER NOT NULL DEFAULT 0,
+			listener_count INTEGER NOT NULL DEFAULT 0,
+			valve_count INTEGER NOT NULL DEFAULT 0,
+			suspicious_count INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_java_container_history_site_created
+			ON site_java_container_history(site_id, created_at DESC, id DESC);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -1040,6 +1082,123 @@ func (s *Store) ClearSitePluginCache(ctx context.Context, siteID string) error {
 	return tx.Commit()
 }
 
+// ==================== Java Container History ====================
+
+func (s *Store) AppendJavaContainerHistory(ctx context.Context, entry JavaContainerHistoryEntry, maxPerSite int) (*JavaContainerHistoryEntry, error) {
+	if strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.SiteID) == "" {
+		return nil, fmt.Errorf("java container history id and site_id are required")
+	}
+	if len(entry.Response) > 0 && !json.Valid(entry.Response) {
+		return nil, fmt.Errorf("java container history response must be valid JSON")
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxJavaContainerHistoryLimit {
+		maxPerSite = DefaultJavaContainerHistoryLimit
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
+	if strings.TrimSpace(entry.Action) == "" {
+		entry.Action = "list"
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_java_container_history
+		 (id, site_id, created_at, action, target_summary, container_type, server_info,
+		  total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
+		  duration_ms, error_message, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.TargetSummary, entry.ContainerType, entry.ServerInfo,
+		entry.TotalCount, entry.ServletCount, entry.FilterCount, entry.ListenerCount, entry.ValveCount, entry.SuspiciousCount,
+		entry.DurationMS, entry.ErrorMessage, string(entry.Response),
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_java_container_history
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_java_container_history
+		       WHERE site_id = ?
+		       ORDER BY created_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (s *Store) ListJavaContainerHistory(ctx context.Context, siteID string, limit int) ([]JavaContainerHistoryEntry, error) {
+	if limit <= 0 || limit > MaxJavaContainerHistoryLimit {
+		limit = DefaultJavaContainerHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, action, target_summary, container_type, server_info,
+		        total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
+		        duration_ms, error_message, response_json
+		 FROM site_java_container_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []JavaContainerHistoryEntry{}
+	for rows.Next() {
+		var (
+			item     JavaContainerHistoryEntry
+			respJSON string
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.TargetSummary, &item.ContainerType, &item.ServerInfo,
+			&item.TotalCount, &item.ServletCount, &item.FilterCount, &item.ListenerCount, &item.ValveCount, &item.SuspiciousCount,
+			&item.DurationMS, &item.ErrorMessage, &respJSON,
+		); err != nil {
+			return nil, err
+		}
+		if respJSON != "" {
+			if !json.Valid([]byte(respJSON)) {
+				return nil, fmt.Errorf("invalid site_java_container_history response_json for %s", item.ID)
+			}
+			item.Response = json.RawMessage(respJSON)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteJavaContainerHistory(ctx context.Context, siteID, entryID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM site_java_container_history WHERE site_id = ? AND id = ?`,
+		siteID, entryID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // ==================== Aggregated Cache Summary ====================
 
 func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCacheSummary, error) {
@@ -1051,8 +1210,8 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		tsDest *string
 	}
 	var (
-		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, plugSnapTS, plugActTS string
-		plugSnapCount                                                                       int
+		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS string
+		plugSnapCount                                                                                   int
 	)
 	queries := []countQuery{
 		{`SELECT COUNT(*), COALESCE(MAX(received_at), '') FROM snapshots WHERE site_id = ?`, &summary.Snapshots, &snapTS},
@@ -1063,6 +1222,7 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_port_scan_history WHERE site_id = ?`, &summary.PortScans, &portTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_proc_net_history WHERE site_id = ?`, &summary.ProcNet, &procTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM http_repeater_history WHERE site_id = ?`, &summary.HTTPRepeater, &httpTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_container_history WHERE site_id = ?`, &summary.JavaContainer, &javaContTS},
 		{`SELECT COUNT(*), COALESCE(MAX(cached_at), '') FROM site_plugin_snapshots WHERE site_id = ?`, &plugSnapCount, &plugSnapTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_plugin_history WHERE site_id = ?`, &summary.PluginActions, &plugActTS},
 	}
@@ -1075,9 +1235,9 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	summary.PluginsSnapshot = plugSnapCount > 0
 	summary.TotalRecords = summary.Snapshots + summary.FSDirs + summary.FSFiles + summary.FSTransfers +
 		summary.CmdHistory + summary.PortScans + summary.ProcNet + summary.HTTPRepeater +
-		plugSnapCount + summary.PluginActions
+		summary.JavaContainer + plugSnapCount + summary.PluginActions
 
-	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, plugSnapTS, plugActTS} {
+	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS} {
 		if ts != "" && ts > summary.LatestAt {
 			summary.LatestAt = ts
 		}

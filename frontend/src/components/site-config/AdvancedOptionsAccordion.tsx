@@ -8,12 +8,13 @@ import { ProxyUrlField } from '@/components/site-config/ProxyUrlField';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import { useI18n } from '@/lib/i18n';
+import { generateRandomBrowserUA } from '@/lib/tlsFingerprint';
 
 export const HEADER_PRESETS: KeyValuePreset[] = [
   {
     label: '+ User-Agent',
     name: 'User-Agent',
-    value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+    value: '',
   },
   { label: '+ Authorization', name: 'Authorization', value: 'Bearer ' },
   { label: '+ Cookie', name: 'Cookie', value: '' },
@@ -46,6 +47,10 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
         onChangeTlsVerify={c.setTlsVerify}
         caCertPem={c.caCertPem}
         onChangeCaCertPem={c.setCaCertPem}
+        tlsFingerprint={c.tlsFingerprint}
+        onChangeTlsFingerprint={c.setTlsFingerprint}
+        tlsJa3={c.tlsJa3}
+        onChangeTlsJa3={c.setTlsJa3}
       />
 
       <KeyValueListEditor
@@ -55,12 +60,18 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
         rows={c.headerRows}
         presets={HEADER_PRESETS}
         onAddPreset={(presetName, presetValue) => {
+          const resolvedValue =
+            presetName.toLowerCase() === 'user-agent'
+              ? generateRandomBrowserUA(
+                  c.tlsFingerprint || c.parsedTrafficProfile?.tls_fingerprint || 'random'
+                )
+              : presetValue;
           c.setShowCustomHeaders(true);
           c.setHeaderRows((prev) => {
             if (prev.some((r) => r.name.trim().toLowerCase() === presetName.toLowerCase())) {
               return prev;
             }
-            return [...prev, { id: c.nextRowId(), name: presetName, value: presetValue }];
+            return [...prev, { id: c.nextRowId(), name: presetName, value: resolvedValue }];
           });
         }}
         onAddRow={() => {

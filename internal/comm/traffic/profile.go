@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"noone/internal/comm/tlsfp"
 )
 
 const (
@@ -53,14 +55,108 @@ const (
 )
 
 type TrafficProfile struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Description string       `json:"description,omitempty"`
-	Protocol    string       `json:"protocol,omitempty"`
-	Builtin     bool         `json:"builtin"`
-	Hash        string       `json:"hash"`
-	Request     RequestSpec  `json:"request"`
-	Response    ResponseSpec `json:"response"`
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	Description    string       `json:"description,omitempty"`
+	Protocol       string       `json:"protocol,omitempty"`
+	Password       string       `json:"password,omitempty"`
+	PSKHex         string       `json:"psk_hex,omitempty"`
+	TLSFingerprint string       `json:"tls_fingerprint,omitempty"`
+	TLSJA3         string       `json:"tls_ja3,omitempty"`
+	Builtin        bool         `json:"builtin"`
+	Hash           string       `json:"hash"`
+	Request        RequestSpec  `json:"request"`
+	Response       ResponseSpec `json:"response"`
+}
+
+// GenerateProfilePassword returns a readable random connection password for a profile.
+func GenerateProfilePassword() (string, error) {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("traffic profile: generate password: %w", err)
+	}
+	return "noone-" + hex.EncodeToString(buf[:]), nil
+}
+
+// DerivePSKFromPassword deterministically maps a plaintext profile password (or a
+// raw 64-character hex key) to a 32-byte NNEP/2.0 pre-shared key and lowercase hex.
+func DerivePSKFromPassword(password string) ([]byte, string, error) {
+	trimmed := strings.TrimSpace(password)
+	if trimmed == "" {
+		return nil, "", errors.New("traffic profile: connection password is required")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return nil, "", errors.New("traffic profile: connection password must not contain control characters")
+		}
+	}
+	if len(trimmed) == 64 {
+		if decoded, err := hex.DecodeString(trimmed); err == nil && len(decoded) == 32 {
+			return decoded, strings.ToLower(trimmed), nil
+		}
+	}
+	sum := sha256.Sum256([]byte("noone/profile-psk/v1:" + trimmed))
+	return append([]byte(nil), sum[:]...), hex.EncodeToString(sum[:]), nil
+}
+
+// ResolvePSK returns the 32-byte NNEP/2.0 PSK and lowercase hex bound to this profile.
+func (p TrafficProfile) ResolvePSK() ([]byte, string, error) {
+	if strings.TrimSpace(p.Password) != "" {
+		return DerivePSKFromPassword(p.Password)
+	}
+	trimmedHex := strings.TrimSpace(p.PSKHex)
+	if trimmedHex == "" {
+		return nil, "", errors.New("traffic profile: missing connection password")
+	}
+	if len(trimmedHex) != 64 {
+		return nil, "", errors.New("traffic profile: psk_hex must be 64 hexadecimal characters")
+	}
+	decoded, err := hex.DecodeString(trimmedHex)
+	if err != nil || len(decoded) != 32 {
+		return nil, "", errors.New("traffic profile: psk_hex must be 64 hexadecimal characters")
+	}
+	return decoded, strings.ToLower(trimmedHex), nil
+}
+
+// WithCredentials populates both Password and PSKHex deterministically.
+func (p TrafficProfile) WithCredentials(defaultPassword string) (TrafficProfile, error) {
+	switch {
+	case strings.TrimSpace(p.Password) != "":
+		trimmed := strings.TrimSpace(p.Password)
+		_, hexKey, err := DerivePSKFromPassword(trimmed)
+		if err != nil {
+			return TrafficProfile{}, err
+		}
+		p.Password = trimmed
+		p.PSKHex = hexKey
+	case strings.TrimSpace(p.PSKHex) != "":
+		trimmedHex := strings.TrimSpace(p.PSKHex)
+		if len(trimmedHex) != 64 {
+			return TrafficProfile{}, errors.New("traffic profile: psk_hex must be 64 hexadecimal characters")
+		}
+		decoded, err := hex.DecodeString(trimmedHex)
+		if err != nil || len(decoded) != 32 {
+			return TrafficProfile{}, errors.New("traffic profile: psk_hex must be 64 hexadecimal characters")
+		}
+		p.PSKHex = strings.ToLower(hex.EncodeToString(decoded))
+		p.Password = p.PSKHex
+	default:
+		pw := strings.TrimSpace(defaultPassword)
+		if pw == "" {
+			var err error
+			pw, err = GenerateProfilePassword()
+			if err != nil {
+				return TrafficProfile{}, err
+			}
+		}
+		_, hexKey, err := DerivePSKFromPassword(pw)
+		if err != nil {
+			return TrafficProfile{}, err
+		}
+		p.Password = pw
+		p.PSKHex = hexKey
+	}
+	return p, nil
 }
 
 func (p TrafficProfile) EffectiveProtocol() string {
@@ -147,6 +243,25 @@ func (p TrafficProfile) Normalized() TrafficProfile {
 	if proto := strings.ToLower(strings.TrimSpace(p.Protocol)); proto != "" {
 		p.Protocol = proto
 	}
+	p.Password = strings.TrimSpace(p.Password)
+	p.PSKHex = strings.ToLower(strings.TrimSpace(p.PSKHex))
+	p.TLSFingerprint = strings.ToLower(strings.TrimSpace(p.TLSFingerprint))
+	p.TLSJA3 = strings.TrimSpace(p.TLSJA3)
+	if p.TLSFingerprint == "" && p.TLSJA3 != "" {
+		p.TLSFingerprint = tlsfp.PresetCustomJA3
+	} else if p.TLSFingerprint != "" && p.TLSFingerprint != tlsfp.PresetCustomJA3 {
+		p.TLSJA3 = ""
+	}
+	if p.Password != "" {
+		if _, hexKey, err := DerivePSKFromPassword(p.Password); err == nil {
+			p.PSKHex = hexKey
+		}
+	} else if len(p.PSKHex) == 64 {
+		if _, hexKey, err := DerivePSKFromPassword(p.PSKHex); err == nil {
+			p.Password = hexKey
+			p.PSKHex = hexKey
+		}
+	}
 	if strings.TrimSpace(p.Request.Method) == "" {
 		p.Request.Method = http.MethodPost
 	}
@@ -205,6 +320,21 @@ func (p TrafficProfile) Validate() error {
 	}
 	if p.Protocol != "" && p.Protocol != ProtocolHTTP && p.Protocol != ProtocolWS {
 		return fmt.Errorf("traffic profile: unsupported protocol %q", p.Protocol)
+	}
+	if _, _, _, err := tlsfp.ValidateConfig(p.TLSFingerprint, p.TLSJA3); err != nil {
+		return fmt.Errorf("traffic profile: %w", err)
+	}
+	if p.Password != "" {
+		if _, _, err := DerivePSKFromPassword(p.Password); err != nil {
+			return err
+		}
+	} else if p.PSKHex != "" {
+		if len(p.PSKHex) != 64 {
+			return errors.New("traffic profile: psk_hex must be 64 hexadecimal characters")
+		}
+		if decoded, err := hex.DecodeString(p.PSKHex); err != nil || len(decoded) != 32 {
+			return errors.New("traffic profile: psk_hex must be 64 hexadecimal characters")
+		}
 	}
 	if p.Request.Method != http.MethodGet && p.Request.Method != http.MethodPost && p.Request.Method != http.MethodPut && p.Request.Method != http.MethodPatch {
 		return fmt.Errorf("traffic profile: unsupported request method %q", p.Request.Method)

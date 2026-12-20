@@ -30,10 +30,12 @@ export interface SiteConfigModalProps {
   allSites?: Site[];
   defaultGroupId?: string | null;
   defaultRuntime?: RuntimeType;
+  defaultTrafficProfileId?: string;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenProxyPresetsSettings?: () => void;
+  onOpenGenerator?: (profileId?: string) => void;
 }
 
 export function useSiteConfigController(props: SiteConfigModalProps) {
@@ -80,6 +82,8 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     proxyUrl: form.proxyUrl,
     tlsVerify: form.tlsVerify,
     caCertPem: form.caCertPem,
+    tlsFingerprint: form.tlsFingerprint,
+    tlsJa3: form.tlsJa3,
     headerRows: form.headerRows,
     initialHeadersJSON: form.initialHeadersJSON,
     setInitialHeadersJSON: form.setInitialHeadersJSON,
@@ -93,9 +97,6 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     parsedTrafficProfile: form.parsedTrafficProfile,
     selectedTrafficProfileID: form.selectedTrafficProfileID,
     draftId: preview.draftId,
-    setDraftId: preview.setDraftId,
-    scriptProfile: preview.scriptProfile,
-    setScript: preview.setScript,
     setError: form.setError,
     onUpdated,
   });
@@ -270,6 +271,10 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     setTlsVerify: form.setTlsVerify,
     caCertPem: form.caCertPem,
     setCaCertPem: form.setCaCertPem,
+    tlsFingerprint: form.tlsFingerprint,
+    setTlsFingerprint: form.setTlsFingerprint,
+    tlsJa3: form.tlsJa3,
+    setTlsJa3: form.setTlsJa3,
     showAdvancedTLS: form.showAdvancedTLS,
     setShowAdvancedTLS: form.setShowAdvancedTLS,
     headerRows: form.headerRows,

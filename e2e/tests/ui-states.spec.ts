@@ -11,7 +11,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
   let server: HeadlessServerHandle;
@@ -35,38 +35,21 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     }
   });
 
-  test('MCP empty CTA opens wizard, Step 2 shows visible blocked reason, and Home KPI excludes archived sites from active denominator', async ({
+  test('MCP empty CTA opens CreateSiteModal, Generator shows awaiting artifact state, and Home KPI excludes archived sites from active denominator', async ({
     page,
   }) => {
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-    // 1. MCP empty state CTA jumps to Home and opens CreateSiteWizardModal
+    // 1. MCP empty state CTA jumps to Home and opens single-step CreateSiteModal
     await page.getByTestId('nav-mcp').click();
     await expect(page.getByTestId('mcp-empty-sites')).toBeVisible();
     await page.getByTestId('mcp-empty-create-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
 
-    // 2. Wizard Step 2 displays visible inline blocked reason bound via aria-describedby before script generation
+    // Save Site A as pending_deploy in one step
     await selectWizardRuntime(page, 'php');
     await page.getByTestId('create-site-name').fill('Active Site A');
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-    await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
-    await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
-    await expect(page.getByTestId('wizard-blocked-reason')).toBeVisible();
-    await expect(page.getByTestId('wizard-next-btn')).toHaveAttribute(
-      'aria-describedby',
-      'wizard-blocked-reason'
-    );
-
-    await page.getByTestId('builtin-generate-btn').click();
-    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled({ timeout: 15_000 });
-    await expect(page.getByTestId('wizard-blocked-reason')).toHaveCount(0);
-
-    // Save Site A as pending_deploy
-    await wizardNext(page);
-    await wizardNext(page);
     const createA = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -78,11 +61,6 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     await page.getByTestId('open-create-site-btn').click();
     await selectWizardRuntime(page, 'php');
     await page.getByTestId('create-site-name').fill('Archived Site B');
-    await wizardNext(page);
-    await page.getByTestId('builtin-generate-btn').click();
-    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled({ timeout: 15_000 });
-    await wizardNext(page);
-    await wizardNext(page);
     const createB = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
     );
@@ -98,6 +76,14 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     await page.getByTestId(`archive-site-${siteBId}`).click();
     expect((await archivePromise).ok()).toBeTruthy();
 
+    // 2. Generator shows awaiting-artifact state before compiling
+    await openGenerator(page);
+    await selectWizardRuntime(page, 'php');
+    await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+    await page.getByTestId('builtin-generate-btn').click();
+    await expect(page.getByTestId('create-site-copy-script')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('nav-home').click();
+
     // 3. Home KPI reports 1 active site (excluding archived site) and displays archived count explicitly
     const kpiCard = page.getByTestId('home-kpi-sites');
     await expect(kpiCard).toContainText('1 archived');
@@ -108,10 +94,8 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     page,
   }) => {
     await page.goto(server.baseURL);
-    await page.getByTestId('open-create-site-btn').click();
+    await openGenerator(page);
     await selectWizardRuntime(page, 'nodejs');
-    await page.getByTestId('create-site-name').fill('Compact Workbench Node');
-    await wizardNext(page);
 
     const previewPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -138,11 +122,12 @@ http.createServer((req, res) => mw(req, res, () => {
     nodeProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
     await waitForHTTPReady(nodeEndpoint);
 
-    await wizardNext(page);
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('Compact Workbench Node');
     await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
-    await wizardNext(page);
 
     const createPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'

@@ -78,6 +78,7 @@ interface Props {
   onEnterSite: (site: Site, tab?: SiteTab, mode?: 'cached') => Promise<void> | void;
   onRefresh: (broadcastSiteId?: string) => Promise<void>;
   onOpenTrafficProfilesLibrary?: () => void;
+  onOpenGenerator?: (profileId?: string) => void;
   onOpenProxyPresetsSettings?: () => void;
 }
 
@@ -113,6 +114,7 @@ export const SitesView: React.FC<Props> = ({
   onEnterSite,
   onRefresh,
   onOpenTrafficProfilesLibrary,
+  onOpenGenerator,
   onOpenProxyPresetsSettings,
 }) => {
   const { t } = useI18n();
@@ -1093,6 +1095,7 @@ export const SitesView: React.FC<Props> = ({
         defaultGroupId={selectedGroupId || DEFAULT_GROUP_ID}
         defaultRuntime={createDefaultRuntime}
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
+        onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);

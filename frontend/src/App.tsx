@@ -4,6 +4,7 @@ import {
   AppWindowIcon,
   ArrowRight01Icon,
   Audit02Icon,
+  CodeIcon,
   Key01Icon,
   McpServerIcon,
   RefreshIcon,
@@ -98,6 +99,7 @@ import {
 } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
+  type RuntimeType,
   type Site,
   type SiteGroup,
   type SiteTab,
@@ -110,6 +112,9 @@ const loadHomeView = () => import('@/components/HomeView');
 const HomeView = lazy(() => loadHomeView().then((module) => ({ default: module.HomeView })));
 const SitesView = lazy(() =>
   import('@/components/SitesView').then((module) => ({ default: module.SitesView }))
+);
+const GeneratorView = lazy(() =>
+  import('@/components/GeneratorView').then((module) => ({ default: module.GeneratorView }))
 );
 const TrafficProfilesView = lazy(() =>
   import('@/components/TrafficProfilesView').then((module) => ({
@@ -359,6 +364,13 @@ function MainControlWindow({
   const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set());
   const [quickOpen, setQuickOpen] = useState(false);
   const [pendingCreateSite, setPendingCreateSite] = useState(false);
+  const [pendingCreateRuntime, setPendingCreateRuntime] = useState<RuntimeType | undefined>(
+    undefined
+  );
+  const [pendingCreateProfileId, setPendingCreateProfileId] = useState<string | undefined>(
+    undefined
+  );
+  const [generatorProfileId, setGeneratorProfileId] = useState<string | null>(null);
   const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
     query: string;
     nonce: number;
@@ -814,6 +826,7 @@ function MainControlWindow({
   const pageTitle: Record<HubTab, string> = {
     home: t('nav.home'),
     sites: selectedGroupPath || t('nav.home'),
+    generator: t('nav.generator'),
     'traffic-profiles': t('nav.traffic_profiles'),
     mcp: t('nav.mcp'),
     local: t('nav.local_data'),
@@ -866,6 +879,18 @@ function MainControlWindow({
             <SidebarGroupLabel>{t('nav.access_data')}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={tab === 'generator'}
+                    aria-current={tab === 'generator' ? 'page' : undefined}
+                    tooltip={t('nav.generator')}
+                    data-testid="nav-generator"
+                    onClick={() => switchHubTab('generator')}
+                  >
+                    <HugeiconsIcon icon={CodeIcon} strokeWidth={2} />
+                    <span>{t('nav.generator')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={tab === 'traffic-profiles'}
@@ -1160,7 +1185,13 @@ function MainControlWindow({
                       mcpStatus={mcpStatus}
                       mcpHost={mcpHost}
                       autoOpenCreateSite={pendingCreateSite}
-                      onConsumeAutoOpenCreateSite={() => setPendingCreateSite(false)}
+                      initialCreateRuntime={pendingCreateRuntime}
+                      initialCreateProfileId={pendingCreateProfileId}
+                      onConsumeAutoOpenCreateSite={() => {
+                        setPendingCreateSite(false);
+                        setPendingCreateRuntime(undefined);
+                        setPendingCreateProfileId(undefined);
+                      }}
                       initialSearchQuery={pendingGlobalSearch?.query}
                       searchQuerySyncNonce={pendingGlobalSearch?.nonce ?? 0}
                       onEnterSite={handleEnterSite}
@@ -1168,6 +1199,10 @@ function MainControlWindow({
                       onSelectGroup={handleSelectGroup}
                       onCreateGroup={handleOpenCreateGroup}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                      onOpenGenerator={(profileId) => {
+                        if (profileId) setGeneratorProfileId(profileId);
+                        switchHubTab('generator');
+                      }}
                       onOpenProxyPresetsSettings={() => {
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
@@ -1191,14 +1226,38 @@ function MainControlWindow({
                       onEnterSite={handleEnterSite}
                       onRefresh={refreshAll}
                       onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                      onOpenGenerator={(profileId) => {
+                        if (profileId) setGeneratorProfileId(profileId);
+                        switchHubTab('generator');
+                      }}
                       onOpenProxyPresetsSettings={() => {
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
                       }}
                     />
                   )}
+                  {tab === 'generator' && (
+                    <GeneratorView
+                      initialProfileId={generatorProfileId}
+                      onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+                      onPairSite={(rt, profileId) => {
+                        setPendingCreateRuntime(rt);
+                        setPendingCreateProfileId(profileId);
+                        setPendingCreateSite(true);
+                        switchHubTab('home');
+                        setSelectedGroupId(null);
+                      }}
+                    />
+                  )}
                   {tab === 'traffic-profiles' && (
-                    <TrafficProfilesView sites={sites} onRefreshSites={() => refreshAll()} />
+                    <TrafficProfilesView
+                      sites={sites}
+                      onRefreshSites={() => refreshAll()}
+                      onOpenGenerator={(profileId) => {
+                        setGeneratorProfileId(profileId);
+                        switchHubTab('generator');
+                      }}
+                    />
                   )}
                   {tab === 'mcp' && (
                     <MCPView

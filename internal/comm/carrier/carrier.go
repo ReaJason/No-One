@@ -2,7 +2,6 @@ package carrier
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
+	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 )
 
@@ -34,6 +34,7 @@ const (
 	ErrCodeInvalidEndpoint  = "invalid_endpoint"
 	ErrCodeInvalidProxy     = "invalid_proxy"
 	ErrCodeInvalidTLSCA     = "invalid_tls_ca"
+	ErrCodeInvalidTLSFP     = "invalid_tls_fingerprint"
 	ErrCodeInvalidHeaders   = "invalid_headers"
 	ErrCodeInvalidQuery     = "invalid_query_params"
 	ErrCodePayloadTooLarge  = "payload_exceeds_carrier_limit"
@@ -70,6 +71,8 @@ type EndpointConfig struct {
 	ProxyURL          string
 	TLSVerify         bool
 	CACertPEM         string
+	TLSFingerprint    string
+	TLSJA3            string
 	CustomHeaders     map[string]string
 	CustomQueryParams map[string]string
 	TrafficProfile    *traffic.TrafficProfile
@@ -235,58 +238,45 @@ func parseWebSocketEndpointURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+func resolveTLSAndUAFamily(cfg EndpointConfig) (fp, ja3, uaFamily string, err error) {
+	var profFP, profJA3 string
+	if cfg.TrafficProfile != nil {
+		profFP = cfg.TrafficProfile.TLSFingerprint
+		profJA3 = cfg.TrafficProfile.TLSJA3
+	}
+	rawFP, rawJA3 := tlsfp.ResolveEffectiveConfig(cfg.TLSFingerprint, cfg.TLSJA3, profFP, profJA3)
+	normFP, normJA3, _, verr := tlsfp.ValidateConfig(rawFP, rawJA3)
+	if verr != nil {
+		return "", "", "", &TransportError{Code: ErrCodeInvalidTLSFP, Message: verr.Error(), Err: verr}
+	}
+	return normFP, normJA3, tlsfp.UAFamilyForPreset(normFP), nil
+}
+
 func buildHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration) (*http.Client, error) {
-	tlsCfg := &tls.Config{
-		InsecureSkipVerify: !cfg.TLSVerify,
-		MinVersion:         tls.VersionTLS12,
+	fp, ja3, _, err := resolveTLSAndUAFamily(cfg)
+	if err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(cfg.CACertPEM) != "" {
-		pool, err := x509.SystemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
+	built, err := tlsfp.NewHTTPClient(tlsfp.ClientOptions{
+		ProxyURL:    cfg.ProxyURL,
+		TLSVerify:   cfg.TLSVerify,
+		CACertPEM:   cfg.CACertPEM,
+		Fingerprint: fp,
+		JA3:         ja3,
+		EnableHTTP2: enableHTTP2,
+		Timeout:     timeout,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, tlsfp.ErrInvalidCACert):
+			return nil, &TransportError{Code: ErrCodeInvalidTLSCA, Message: err.Error(), Err: err}
+		case errors.Is(err, tlsfp.ErrInvalidProxy):
+			return nil, &TransportError{Code: ErrCodeInvalidProxy, Message: err.Error(), Err: err}
+		default:
+			return nil, &TransportError{Code: ErrCodeInvalidTLSFP, Message: err.Error(), Err: err}
 		}
-		if !pool.AppendCertsFromPEM([]byte(cfg.CACertPEM)) {
-			return nil, &TransportError{Code: ErrCodeInvalidTLSCA, Message: "failed to parse custom CA certificate PEM"}
-		}
-		tlsCfg.RootCAs = pool
-		tlsCfg.InsecureSkipVerify = false
 	}
-
-	var proxyFn func(*http.Request) (*url.URL, error)
-	if strings.TrimSpace(cfg.ProxyURL) != "" {
-		pu, err := url.Parse(strings.TrimSpace(cfg.ProxyURL))
-		if err != nil || pu.Scheme == "" || pu.Host == "" {
-			return nil, &TransportError{Code: ErrCodeInvalidProxy, Message: "invalid proxy URL", Err: err}
-		}
-		proxyFn = http.ProxyURL(pu)
-	}
-
-	tr := &http.Transport{
-		Proxy:                 proxyFn,
-		TLSClientConfig:       tlsCfg,
-		ForceAttemptHTTP2:     enableHTTP2,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-	}
-	if !enableHTTP2 {
-		// Prevent implicit H2 upgrade when HTTP/1.1 semantics (e.g. WebSocket Upgrade or chunked duplex) are required.
-		tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
-	}
-
-	return &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}, nil
+	return built.Client, nil
 }
 
 func buildUpgradeAuthValue(keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, now time.Time) (string, error) {
@@ -376,6 +366,13 @@ func applyProfileGateHeadersAndQuery(hdrs http.Header, query url.Values, cfg End
 			hdrs.Set("Cookie", joined)
 		}
 	}
+	var profFP, profJA3 string
+	if cfg.TrafficProfile != nil {
+		profFP = cfg.TrafficProfile.TLSFingerprint
+		profJA3 = cfg.TrafficProfile.TLSJA3
+	}
+	effFP, _ := tlsfp.ResolveEffectiveConfig(cfg.TLSFingerprint, cfg.TLSJA3, profFP, profJA3)
+	tlsfp.EnsureRequestUserAgent(hdrs, tlsfp.UAFamilyForPreset(effFP))
 }
 
 func classifyNetError(err error) error {

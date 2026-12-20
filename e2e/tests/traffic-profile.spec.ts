@@ -6,10 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-  ensureScriptOptionsExpanded,
+  openGenerator,
   selectWizardRuntime,
   switchEditSiteTab,
-  wizardNext,
 } from './helpers/siteWizard';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -153,16 +152,35 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await page.getByTestId('nav-traffic-profiles').click();
   await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
 
-  // Select built-in JSON REST API Envelope (read-only)
+  // Select built-in JSON REST API Envelope (wire spec read-only, connection password editable)
   const jsonBuiltinCard = page.getByTestId('traffic-profile-card-nnep-json-api-v1');
   await expect(jsonBuiltinCard).toBeVisible();
   await jsonBuiltinCard.click();
   await expect(page.getByTestId('tp-library-save-btn')).toHaveCount(0);
   await expect(page.getByTestId('tp-library-delete-btn')).toHaveCount(0);
+  await expect(page.getByTestId('tp-password-card')).toBeVisible();
+  const initialProfilePw = await page.getByTestId('tp-password-input').inputValue();
+  expect(initialProfilePw.length).toBeGreaterThanOrEqual(8);
+  await page.getByTestId('tp-password-input').fill('e2e-json-profile-pass');
+  const pwUpdateResp = page.waitForResponse(
+    (r) =>
+      r.url().endsWith('/api/traffic-profiles/nnep-json-api-v1/password') &&
+      r.request().method() === 'PATCH'
+  );
+  await page.getByTestId('tp-save-password-btn').click();
+  expect((await pwUpdateResp).ok()).toBeTruthy();
+  await expect(page.getByTestId('tp-password-input')).toHaveValue('e2e-json-profile-pass');
 
-  // Preview built-in JSON profile -> shows JSON valid badge
+  // Verify Burp-style split Request/Response HTTP workbench is visible side-by-side
+  await expect(page.getByTestId('tp-burp-workbench')).toBeVisible();
+  await expect(page.getByTestId('tp-http-request-pane')).toBeVisible();
+  await expect(page.getByTestId('tp-http-response-pane')).toBeVisible();
+
+  // Preview built-in JSON profile -> switches to Wire Packet Preview with JSON valid badge
   await page.getByTestId('tp-library-preview-btn').click();
   await expect(page.getByTestId('traffic-profile-preview-box')).toBeVisible();
+  await expect(page.getByTestId('traffic-preview-request')).toBeVisible();
+  await expect(page.getByTestId('traffic-preview-response')).toBeVisible();
   await expect(page.getByTestId('traffic-preview-json-badge')).toBeVisible();
 
   // Preview non-JSON profile (GET Header/Cookie Probe) -> 4 KiB human-readable & NO misleading JSON invalid badge
@@ -171,14 +189,42 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await expect(page.getByTestId('traffic-profile-preview-box')).toContainText('4 KiB');
   await expect(page.getByTestId('traffic-preview-json-badge')).toHaveCount(0);
 
-  // Clone JSON profile with custom name & description
+  // Clone JSON profile via Burp workbench shortcut & edit Request/Response raw HTTP directly
   await jsonBuiltinCard.click();
-  await page.getByTestId('tp-library-clone-btn').click();
+  await page.getByTestId('tp-burp-clone-btn').click();
   await expect(page.getByTestId('tp-library-name-dialog')).toBeVisible();
   await page.getByTestId('tp-library-dialog-name').fill('Blue Team Custom JSON');
   await page.getByTestId('tp-library-dialog-desc').fill('Custom profile created in E2E');
   await page.getByTestId('tp-library-dialog-submit').click();
   await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
+
+  await expect(page.getByTestId('tp-http-request-editor')).toBeVisible();
+  await page.getByTestId('tp-http-request-editor').fill(
+    [
+      'POST /api/v2/sync HTTP/1.1',
+      'Host: target.example',
+      'Content-Type: application/json',
+      'X-Api-Channel: burp-custom-v1',
+      '',
+      '{"burp_req":"{{payload}}"}',
+    ].join('\n')
+  );
+  await page.getByTestId('tp-http-response-editor').fill(
+    [
+      'HTTP/1.1 201 Created',
+      'Content-Type: application/json',
+      '',
+      '{"burp_resp":"{{payload}}"}',
+    ].join('\n')
+  );
+  await expect(page.getByTestId('tp-http-request-error')).toHaveCount(0);
+  await expect(page.getByTestId('tp-http-response-error')).toHaveCount(0);
+  await page.getByTestId('tp-library-preview-btn').click();
+  await expect(page.getByTestId('traffic-preview-request')).toContainText('burp-custom-v1');
+  await expect(page.getByTestId('traffic-preview-request')).toContainText('burp_req');
+  await expect(page.getByTestId('traffic-preview-response')).toContainText('201');
+  await expect(page.getByTestId('traffic-preview-response')).toContainText('burp_resp');
+  await page.getByTestId('tp-http-tab-edit').click();
 
   // Update custom profile name (PATCH)
   await expect(page.getByTestId('tp-library-edit-name')).toHaveValue('Blue Team Custom JSON');
@@ -207,25 +253,14 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await page.getByTestId('tp-library-delete-confirm').click();
   await expect(page.getByTestId('traffic-profiles-view')).not.toContainText('Blue Team JSON v2');
 
-  // 2. New Site Wizard: Traffic Profile triggers script recompilation + live Node.js connector test
-  await page.getByTestId('nav-home').click();
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-
-  await page.getByTestId('create-site-name').fill('Node JSON Traffic Site');
+  // 2. Open Generator directly from Traffic Profile Library -> compile Node.js connector -> pair TWO sites with same profile
+  await jsonBuiltinCard.click();
+  await page.getByTestId('tp-open-generator-btn').click();
+  await expect(page.getByTestId('generator-view')).toBeVisible();
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-json-api-v1');
+  await expect(page.getByTestId('generator-profile-password')).toHaveText('e2e-json-profile-pass');
   await selectWizardRuntime(page, 'nodejs');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-  await page.getByTestId('builtin-generate-btn').click();
-  await expect(page.getByTestId('script-contract-hash')).toBeVisible();
-  const initialHash = (await page.getByTestId('script-contract-hash').textContent())?.trim() || '';
 
-  await ensureScriptOptionsExpanded(page);
-  await page.getByTestId('toggle-traffic-profile-btn').click();
-  await page.getByTestId('traffic-profile-select').selectOption('nnep-json-api-v1');
-  await expect(page.getByTestId('script-artifact-stale-badge')).toBeVisible();
-  await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Regenerate Artifact' })).toHaveCount(1);
   const jsonPreviewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
   );
@@ -234,8 +269,7 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   expect(jsonPreviewResp.ok()).toBeTruthy();
   const jsonPreviewBody = (await jsonPreviewResp.json()) as { script: { content: string } };
   expect(jsonPreviewBody.script.content).toContain('X-Api-Channel');
-
-  await expect(page.getByTestId('script-contract-hash')).not.toHaveText(initialHash);
+  await expect(page.getByTestId('script-contract-hash')).toBeVisible();
 
   // Download generated Node.js connector script and launch it live
   const [download] = await Promise.all([
@@ -271,19 +305,31 @@ srv.listen(${connPort}, '127.0.0.1');
   connectorProc = spawn(process.execPath, [runnerPath], { stdio: 'pipe' });
   await waitForTCP(connPort);
 
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await expect(page.getByTestId('create-site-profile-select')).toHaveValue('nnep-json-api-v1');
+  await page.getByTestId('create-site-name').fill('Node JSON Traffic Site');
   await page.getByTestId('create-site-endpoint').fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
   await page.getByTestId('create-site-test-btn').click();
   await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 20_000 });
-
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
   await page.getByTestId('create-site-submit').click();
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
-  // Verify site appears in list with Traffic Profile name
+  // Pair a second site against the exact same Profile & endpoint
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await selectWizardRuntime(page, 'nodejs');
+  await page.getByTestId('create-site-profile-select').selectOption('nnep-json-api-v1');
+  await page.getByTestId('create-site-name').fill('Node JSON Traffic Site 2');
+  await page.getByTestId('create-site-endpoint').fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
+  await page.getByTestId('create-site-test-btn').click();
+  await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId('create-site-submit').click();
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+  // Verify both sites appear in list with Traffic Profile name
   await expect(page.getByTestId('sites-table')).toContainText('Node JSON Traffic Site');
+  await expect(page.getByTestId('sites-table')).toContainText('Node JSON Traffic Site 2');
   await expect(page.getByTestId('sites-table')).toContainText('JSON REST API Envelope');
 
   // Verify GET /api/sites returns traffic_profile (regression for siteView shadowing)
@@ -292,10 +338,12 @@ srv.listen(${connPort}, '127.0.0.1');
     const r = await fetch('/api/sites', { headers: { 'X-NoOne-Token': token } });
     return r.json();
   });
-  expect(sitesRes.sites[0].traffic_profile?.id).toBe('nnep-json-api-v1');
+  const primarySite = sitesRes.sites.find((s: { name: string }) => s.name === 'Node JSON Traffic Site');
+  expect(primarySite?.traffic_profile?.id).toBe('nnep-json-api-v1');
+  expect(sitesRes.sites.length).toBe(2);
 
   // 3. Edit Site Modal: Two-step zero-downtime regeneration + drift warning + apply
-  const siteId = sitesRes.sites[0].id as string;
+  const siteId = primarySite.id as string;
   await page.getByTestId(`site-actions-menu-${siteId}`).click();
   await page.getByTestId(`edit-site-${siteId}`).click();
   await expect(page.getByTestId('edit-site-modal')).toBeVisible();
@@ -320,7 +368,7 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('preview_traffic_profile');
@@ -350,12 +398,12 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
   await expect(mcpToggleSpinner).toHaveCount(0);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
   await mcpToggleBtn.click();
   await expect(mcpToggleSpinner).toBeVisible();
   await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
   await expect(mcpToggleSpinner).toHaveCount(0);
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('32');
+  await expect(page.getByTestId('mcp-tools-count')).toContainText('34');
 
   // 5. Audit Log View: verify new audit events logged
   await page.getByTestId('nav-local').click();
@@ -433,14 +481,9 @@ test('WebSocket Traffic Profile preset, protocol-aware editor options, and RawWe
   expect(httpReqCarriers).toContain('multipart_field');
   await expect(page.getByTestId('tp-resp-carrier-header')).toBeVisible();
 
-  // 3. New Site Wizard: Java Advanced Connector -> RawWebSocket switches profile list & editor to WS mode.
-  await page.getByTestId('nav-home').click();
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await page.getByTestId('create-site-name').fill('RawWS Profile Linkage');
+  // 3. Generator: Java Advanced Connector -> RawWebSocket filters profile list to WS-compatible profiles.
+  await openGenerator(page);
   await selectWizardRuntime(page, 'java');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
 
   const advBtn = page.getByTestId('javagen-mode-advanced');
   if (await advBtn.isEnabled()) {
@@ -448,29 +491,19 @@ test('WebSocket Traffic Profile preset, protocol-aware editor options, and RawWe
     await expect(page.getByTestId('javagen-component')).toBeVisible();
     await page.getByTestId('javagen-component').selectOption('raw_websocket');
 
-    await page.getByTestId('toggle-traffic-profile-btn').click();
-    await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-ws-channel-v1');
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-ws-channel-v1');
     const wsOptions = await page
-      .getByTestId('traffic-profile-select')
+      .getByTestId('generator-profile-select')
       .locator('option')
       .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
     expect(wsOptions).toContain('nnep-ws-channel-v1');
     expect(wsOptions).not.toContain('nnep-get-header-v1');
     expect(wsOptions).not.toContain('nnep-form-submit-v1');
 
-    await page.getByTestId('tp-toggle-customize-btn').click();
-    await expect(page.getByTestId('tp-ws-mode-notice')).toBeVisible();
-    await expect(page.getByTestId('tp-req-method')).toHaveCount(0);
-
-    // Switching back to HTTP Filter restores HTTP profile and full HTTP options.
+    // Switching back to HTTP Filter restores HTTP profile.
     await page.getByTestId('javagen-component').selectOption('filter');
-    await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-http-raw-v1');
-    await expect(page.getByTestId('tp-ws-mode-notice')).toHaveCount(0);
-    await expect(page.getByTestId('tp-req-method')).toBeVisible();
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-http-raw-v1');
   }
-
-  await page.keyboard.press('Escape');
-  await page.getByTestId('site-config-discard-btn').click();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

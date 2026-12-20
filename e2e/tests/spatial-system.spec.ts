@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import { selectWizardRuntime, wizardNext } from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
   let server: HeadlessServerHandle;
@@ -43,19 +43,18 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
       sp8: '32px',
     });
 
-    // 2. Open Create Site Wizard Step 1 and verify RadioOption aria-describedby, FieldError aria-describedby,
-    //    1:3 intra/inter ratio, and monotonic nesting (4px < 12px < 16px < 24px).
+    // 2. Open single-step Create Site modal and verify FieldError aria-describedby,
+    //    1:3 intra/inter ratio, and FieldDescription <-> Input aria-describedby binding.
     await page.getByTestId('open-create-site-btn').or(page.getByTestId('onboarding-create-site-btn')).first().click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
 
     // Trigger empty name validation to verify FieldError <-> Input aria-describedby binding.
-    await wizardNext(page);
+    await page.getByTestId('create-site-submit').click();
     await expect(page.getByTestId('create-site-name-error')).toBeVisible();
 
-    const step1Audit = await page.evaluate(() => {
-      const panel = document.querySelector('[data-testid="wizard-panel-runtime"]');
-      const radioCard = document.querySelector('[data-testid="wizard-runtime-card-php"]');
-      const fieldGroup = panel?.querySelector('[data-slot="field-group"]');
+    const modalAudit = await page.evaluate(() => {
+      const modal = document.querySelector('[data-testid="create-site-modal"]');
+      const fieldGroup = modal?.querySelector('[data-slot="field-group"]');
       const nameField = document.querySelector('[data-testid="create-site-name"]')?.closest('[data-slot="field"]');
       const nameInput = document.querySelector('[data-testid="create-site-name"]');
       const nameError = document.querySelector('[data-testid="create-site-name-error"]');
@@ -63,13 +62,9 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
       const px = (el: Element | null | undefined, prop: 'rowGap' | 'paddingTop') =>
         el ? parseFloat(getComputedStyle(el)[prop]) : NaN;
 
-      const radioDescribedBy = radioCard?.getAttribute('aria-describedby') || '';
-      const radioDescEl = radioDescribedBy ? document.getElementById(radioDescribedBy) : null;
-
       const nameDescribedBy = (nameInput?.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
       const nameErrorId = nameError?.getAttribute('id') || '';
 
-      // Check zero dangling aria-describedby across entire DOM.
       const dangling: string[] = [];
       for (const el of document.querySelectorAll('[aria-describedby]')) {
         const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
@@ -83,40 +78,24 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
       return {
         gapIntra: px(nameField, 'rowGap'),
         gapInter: px(fieldGroup, 'rowGap'),
-        cardPadding: px(radioCard, 'paddingTop'),
-        sectionGap: px(panel, 'rowGap'),
-        radioHasDesc: Boolean(radioDescEl && radioDescEl.textContent?.trim()),
         nameErrorBound: Boolean(nameErrorId && nameDescribedBy.includes(nameErrorId)),
         dangling,
       };
     });
 
-    expect(step1Audit.gapIntra).toBe(4);
-    expect(step1Audit.gapInter).toBe(12);
-    expect(step1Audit.cardPadding).toBe(16);
-    expect(step1Audit.sectionGap).toBe(24);
-    expect(step1Audit.gapInter / step1Audit.gapIntra).toBeGreaterThanOrEqual(3);
-    expect(step1Audit.gapIntra).toBeLessThan(step1Audit.gapInter);
-    expect(step1Audit.gapInter).toBeLessThan(step1Audit.cardPadding);
-    expect(step1Audit.cardPadding).toBeLessThan(step1Audit.sectionGap);
-    expect(step1Audit.radioHasDesc).toBe(true);
-    expect(step1Audit.nameErrorBound).toBe(true);
-    expect(step1Audit.dangling).toEqual([]);
+    expect(modalAudit.gapIntra).toBe(4);
+    expect(modalAudit.gapInter).toBe(12);
+    expect(modalAudit.gapInter / modalAudit.gapIntra).toBeGreaterThanOrEqual(3);
+    expect(modalAudit.nameErrorBound).toBe(true);
+    expect(modalAudit.dangling).toEqual([]);
 
-    // 3. Advance to Step 2 & Step 3 and verify FieldDescription <-> Input aria-describedby binding.
+    // Verify HTTPS unverified TLS hint binds via aria-describedby on endpoint input.
     await selectWizardRuntime(page, 'php');
     await page.getByTestId('create-site-name').fill('Spatial Audit Site');
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-    await page.getByTestId('builtin-generate-btn').click();
-    await expect(page.getByTestId('wizard-next-btn')).toBeEnabled({ timeout: 15_000 });
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-
     await page.getByTestId('create-site-endpoint').fill('https://127.0.0.1:8443/noone.php');
     await expect(page.getByTestId('wizard-https-unverified-hint')).toBeVisible();
 
-    const step3Audit = await page.evaluate(() => {
+    const httpsAudit = await page.evaluate(() => {
       const endpoint = document.querySelector('[data-testid="create-site-endpoint"]');
       const field = endpoint?.closest('[data-slot="field"]');
       const desc = field?.querySelector('[data-slot="field-description"]');
@@ -140,26 +119,43 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
       };
     });
 
-    expect(step3Audit.descBound).toBe(true);
-    expect(step3Audit.httpsHintBound).toBe(true);
-    expect(step3Audit.dangling).toEqual([]);
+    expect(httpsAudit.descBound).toBe(true);
+    expect(httpsAudit.httpsHintBound).toBe(true);
+    expect(httpsAudit.dangling).toEqual([]);
 
-    // 4. Advance to Step 4 Review and verify monotonic card padding (16px) < section gap (24px).
-    await wizardNext(page);
-    await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
-    const step4Audit = await page.evaluate(() => {
-      const panel = document.querySelector('[data-testid="wizard-panel-review"]');
-      const card = panel?.querySelector('section');
-      const panelStyle = panel ? getComputedStyle(panel) : null;
-      const cardStyle = card ? getComputedStyle(card) : null;
+    // Close modal (discard dirty form) and audit standalone Generator spatial grid.
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('site-config-unsaved-modal')).toBeVisible();
+    await page.getByTestId('site-config-discard-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+    await openGenerator(page);
+    const generatorAudit = await page.evaluate(() => {
+      const view = document.querySelector('[data-testid="generator-view"]');
+      const radioCard = document.querySelector('[data-testid="wizard-runtime-card-php"]');
+      const optionsCard = document.querySelector('[data-testid="wizard-script-options-content"]');
+
+      const px = (el: Element | null | undefined, prop: 'rowGap' | 'paddingTop') =>
+        el ? parseFloat(getComputedStyle(el)[prop]) : NaN;
+
+      const radioDescribedBy = radioCard?.getAttribute('aria-describedby') || '';
+      const radioDescEl = radioDescribedBy ? document.getElementById(radioDescribedBy) : null;
+
       return {
-        sectionGap: panelStyle ? parseFloat(panelStyle.rowGap) : NaN,
-        cardPadding: cardStyle ? parseFloat(cardStyle.paddingTop) : NaN,
-        cardInnerGap: cardStyle ? parseFloat(cardStyle.rowGap) : NaN,
+        sectionGap: px(view, 'rowGap'),
+        cardPadding: px(radioCard, 'paddingTop'),
+        optionsPadding: px(optionsCard, 'paddingTop'),
+        optionsInnerGap: px(optionsCard, 'rowGap'),
+        radioHasDesc: Boolean(radioDescEl && radioDescEl.textContent?.trim()),
       };
     });
-    expect(step4Audit.cardInnerGap).toBe(12);
-    expect(step4Audit.cardPadding).toBe(16);
-    expect(step4Audit.sectionGap).toBe(24);
+
+    expect(generatorAudit.cardPadding).toBe(16);
+    expect(generatorAudit.optionsInnerGap).toBe(12);
+    expect(generatorAudit.optionsPadding).toBe(16);
+    expect(generatorAudit.sectionGap).toBe(24);
+    expect(generatorAudit.optionsInnerGap).toBeLessThan(generatorAudit.optionsPadding);
+    expect(generatorAudit.optionsPadding).toBeLessThan(generatorAudit.sectionGap);
+    expect(generatorAudit.radioHasDesc).toBe(true);
   });
 });

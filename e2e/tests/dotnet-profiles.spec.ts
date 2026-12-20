@@ -7,10 +7,9 @@ import {
   type HeadlessServerHandle,
 } from './helpers/server';
 import {
-  ensureScriptOptionsExpanded,
+  openGenerator,
   selectWizardRuntime,
   switchEditSiteTab,
-  wizardNext,
 } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
@@ -88,17 +87,11 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
   await expect(page.getByTestId('traffic-profiles-view')).toContainText('E2E SOAP Clone');
 
-  // Create ASMX site and verify the new .NET profile options are available.
-  await page.getByTestId('nav-home').click();
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await page.getByTestId('create-site-name').fill('ASMX SOAP Site');
+  // Create ASMX site and verify the new .NET profile options are available in GeneratorView.
+  await openGenerator(page);
   await selectWizardRuntime(page, 'dotnet');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-  await ensureScriptOptionsExpanded(page);
   const dotnetProfileOptionIds = await page
-    .getByTestId('script-profile-select')
+    .getByTestId('wizard-script-options-content')
     .locator('[data-testid^="script-profile-option-"]')
     .evaluateAll((options) =>
       options.map((option) => option.getAttribute('data-testid'))
@@ -116,22 +109,21 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   await expect(page.getByTestId('script-profile-option-iis-aspx')).toBeVisible();
   await expect(page.getByTestId('script-profile-option-iis-asmx')).toBeVisible();
 
-  // Selecting ASMX in create mode applies the builtin SOAP 1.1 template.
+  // Selecting ASMX in GeneratorView applies the builtin SOAP 1.1 template.
   await page.getByTestId('script-profile-option-iis-asmx').click();
   await expect(page.getByTestId('script-profile-option-iis-asmx')).toHaveAttribute(
     'aria-checked',
     'true'
   );
-  await ensureTrafficProfileExpanded(page);
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-soap-v1');
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-soap-v1');
 
   const customSoapId = await findOptionValueByText(
     page,
-    'traffic-profile-select',
+    'generator-profile-select',
     'E2E SOAP Clone'
   );
   expect(customSoapId).not.toBe('');
-  const asmxProfileOptions = await optionValues(page, 'traffic-profile-select');
+  const asmxProfileOptions = await optionValues(page, 'generator-profile-select');
   expect(new Set(asmxProfileOptions.filter((value) => value !== ''))).toEqual(
     new Set(['nnep-soap-v1', customSoapId])
   );
@@ -146,29 +138,29 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     expect(asmxProfileOptions).not.toContain(nonSoap);
   }
 
-  // Leaving ASMX restores the create-mode template that was active before automatic SOAP selection.
+  // Leaving ASMX restores the template that was active before automatic SOAP selection.
   await page.getByTestId('script-profile-option-iis-aspx').click();
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-http-raw-v1');
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-http-raw-v1');
 
   await page.getByTestId('script-profile-option-iis-asmx').click();
   await expect(page.getByTestId('script-profile-option-iis-asmx')).toHaveAttribute(
     'aria-checked',
     'true'
   );
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-soap-v1');
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-soap-v1');
 
   // A manual SOAP-compatible selection survives ASMX toggles instead of being overwritten or restored.
-  await page.getByTestId('traffic-profile-select').selectOption(customSoapId);
+  await page.getByTestId('generator-profile-select').selectOption(customSoapId);
   await flushBrowserTasks(page);
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue(customSoapId);
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue(customSoapId);
   await page.getByTestId('script-profile-option-iis-aspx').click();
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue(customSoapId);
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue(customSoapId);
   await page.getByTestId('script-profile-option-iis-asmx').click();
   await expect(page.getByTestId('script-profile-option-iis-asmx')).toHaveAttribute(
     'aria-checked',
     'true'
   );
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue(customSoapId);
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue(customSoapId);
 
   const asmxPreviewPromise = page.waitForResponse(
     (response) =>
@@ -204,10 +196,9 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     expect(asmxContent).toContain(marker);
   }
 
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('ASMX SOAP Site');
   const createAsmxPromise = page.waitForResponse(
     (response) => response.url().endsWith('/api/sites') && response.request().method() === 'POST'
   );
@@ -227,21 +218,15 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   expect(asmxSite.site.traffic_profile?.id).toBe(customSoapId);
 
   // Generate and download the ASPX Web Forms artifact.
-  await page.getByTestId('nav-home').click();
-  await page.getByTestId('open-create-site-btn').click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
-  await page.getByTestId('create-site-name').fill('ASPX Web Forms Site');
+  await openGenerator(page);
   await selectWizardRuntime(page, 'dotnet');
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-deploy')).toBeVisible();
-  await ensureScriptOptionsExpanded(page);
   await page.getByTestId('script-profile-option-iis-aspx').click();
   await expect(page.getByTestId('script-profile-option-iis-aspx')).toHaveAttribute(
     'aria-checked',
     'true'
   );
-  await ensureTrafficProfileExpanded(page);
-  await expect(page.getByTestId('traffic-profile-select')).toHaveValue('nnep-http-raw-v1');
+  await page.getByTestId('generator-profile-select').selectOption('nnep-http-raw-v1');
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-http-raw-v1');
 
   const aspxPreviewPromise = page.waitForResponse(
     (response) =>
@@ -273,10 +258,9 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     expect(aspxContent).toContain(marker);
   }
 
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-connect')).toBeVisible();
-  await wizardNext(page);
-  await expect(page.getByTestId('wizard-panel-review')).toBeVisible();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('ASPX Web Forms Site');
   const createAspxPromise = page.waitForResponse(
     (response) => response.url().endsWith('/api/sites') && response.request().method() === 'POST'
   );

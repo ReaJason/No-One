@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   AlertCircleIcon,
+  CodeIcon,
   Copy01Icon,
   Delete02Icon,
   Download01Icon,
+  Key01Icon,
   PlusSignIcon,
   RefreshIcon,
   SlidersHorizontalIcon,
@@ -15,6 +17,7 @@ import { cn } from 'cn';
 import { api, classifyError, formatErrorHint } from '@/api';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
+import { copyText } from '@/lib/clipboard';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -117,56 +120,6 @@ function categoryDescriptionKey(category: TrafficTaskCategory): I18nKey {
   return CATEGORY_DESC_KEYS[category];
 }
 
-function buildExampleRequest(profile: TrafficProfile): string {
-  const request = profile.request;
-  if (effectiveTrafficProtocol(profile) === 'ws') {
-    const lines = [
-      'GET /ws HTTP/1.1',
-      'Host: target.example',
-      'Upgrade: websocket',
-      'Connection: Upgrade',
-      'Sec-WebSocket-Version: 13',
-      'X-NNEP-Upgrade: <base64url-handshake-frame>',
-    ];
-    for (const [name, value] of Object.entries(request.headers || {})) {
-      lines.push(`${name}: ${value}`);
-    }
-    for (const [name, value] of Object.entries(request.cookies || {})) {
-      lines.push(`Cookie: ${name}=${value}`);
-    }
-    lines.push('', '<binary NNEP/2.0 WebSocket frames>');
-    return lines.join('\n');
-  }
-  const target = request.method === 'GET' ? '/health' : '/api/sync';
-  const lines = [`${request.method} ${target} HTTP/1.1`, 'Host: target.example'];
-  if (request.content_type) lines.push(`Content-Type: ${request.content_type}`);
-  for (const [name, value] of Object.entries(request.headers || {})) {
-    lines.push(`${name}: ${value}`);
-  }
-  for (const [name, value] of Object.entries(request.cookies || {})) {
-    lines.push(`Cookie: ${name}=${value}`);
-  }
-  if (request.carrier.type === 'template' && request.carrier.template) {
-    lines.push('', request.carrier.template.replace('{{payload}}', 'BASE64URL_PAYLOAD'));
-  } else if (request.carrier.type === 'form_field') {
-    lines.push('', `${request.carrier.field_name || 'payload'}=BASE64URL_PAYLOAD`);
-  } else if (request.carrier.type === 'multipart_field') {
-    lines.push(
-      '',
-      `--boundary\nContent-Disposition: form-data; name="${request.carrier.field_name || 'file'}"; filename="${request.carrier.file_name || 'blob.bin'}"\n\n<binary payload>\n--boundary--`
-    );
-  } else if (request.carrier.type === 'header') {
-    lines.splice(2, 0, `${request.carrier.field_name || 'X-Trace-Data'}: BASE64URL_PAYLOAD`);
-  } else if (request.carrier.type === 'cookie') {
-    lines.splice(2, 0, `Cookie: ${request.carrier.field_name || 'nn_req'}=BASE64URL_PAYLOAD`);
-  } else if (request.carrier.type === 'query') {
-    lines[0] = `${request.method} ${target}?${request.carrier.field_name || 'payload'}=BASE64URL_PAYLOAD HTTP/1.1`;
-  } else {
-    lines.push('', '<raw binary payload>');
-  }
-  return lines.join('\n');
-}
-
 function getSiteCompatibility(site: Site, profile: TrafficProfile): 'bound' | 'drift' | 'unbound' {
   const siteProfileID = site.traffic_profile_id || site.traffic_profile?.id;
   const activeHash = site.traffic_profile_hash || site.traffic_profile?.hash;
@@ -186,9 +139,14 @@ function getSiteCompatibility(site: Site, profile: TrafficProfile): 'bound' | 'd
 interface Props {
   sites: Site[];
   onRefreshSites?: () => Promise<void>;
+  onOpenGenerator?: (profileId: string) => void;
 }
 
-export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) => {
+export const TrafficProfilesView: React.FC<Props> = ({
+  sites,
+  onRefreshSites,
+  onOpenGenerator,
+}) => {
   const { t, locale } = useI18n();
 
   const [profiles, setProfiles] = useState<TrafficProfile[]>([]);
@@ -206,6 +164,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   // Editor state for the selected profile
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
+  const [editPassword, setEditPassword] = useState('');
   const [rawJSON, setRawJSON] = useState('');
   const [lastValidJSON, setLastValidJSON] = useState('');
   const [jsonError, setJsonError] = useState('');
@@ -213,14 +172,15 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
   const [preview, setPreview] = useState<TrafficProfilePreview | null>(null);
   const [previewSample, setPreviewSample] = useState(() => t('tp.preview_sample_default'));
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [savingAction, setSavingAction] = useState<'none' | 'save-custom' | 'create-dialog'>(
-    'none'
-  );
+  const [savingAction, setSavingAction] = useState<
+    'none' | 'save-custom' | 'create-dialog' | 'save-password' | 'rotate-password'
+  >('none');
 
   // Create / Clone modal
   const [nameDialogMode, setNameDialogMode] = useState<'none' | 'create' | 'clone'>('none');
   const [dialogName, setDialogName] = useState('');
   const [dialogDesc, setDialogDesc] = useState('');
+  const [dialogPassword, setDialogPassword] = useState('');
   const [dialogProtocol, setDialogProtocol] = useState<TrafficProfileProtocol>('http');
   const [cloneSource, setCloneSource] = useState<TrafficProfile | null>(null);
   const [dialogError, setDialogError] = useState('');
@@ -307,6 +267,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       if (!profile) {
         setEditName('');
         setEditDesc('');
+        setEditPassword('');
         setRawJSON('');
         setLastValidJSON('');
         setJsonError('');
@@ -317,6 +278,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
       const serialized = serializeTrafficProfile(profile);
       setEditName(profile.name);
       setEditDesc(profile.description || '');
+      setEditPassword(profile.password || '');
       setRawJSON(serialized);
       setLastValidJSON(serialized);
       setJsonError('');
@@ -535,11 +497,50 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     }
   }
 
+  async function handleSavePassword() {
+    if (!selectedProfile || !editPassword.trim()) return;
+    setSavingAction('save-password');
+    setError('');
+    try {
+      const res = await api.updateTrafficProfilePassword(selectedProfile.id, {
+        password: editPassword.trim(),
+      });
+      const updated = res.traffic_profile;
+      setProfiles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      loadEditorFromProfile(updated);
+      pushToast(t('tp.password_updated', { name: updated.name }), 'success');
+      if (onRefreshSites) await onRefreshSites();
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setSavingAction('none');
+    }
+  }
+
+  async function handleRotatePassword() {
+    if (!selectedProfile) return;
+    setSavingAction('rotate-password');
+    setError('');
+    try {
+      const res = await api.updateTrafficProfilePassword(selectedProfile.id, { rotate: true });
+      const updated = res.traffic_profile;
+      setProfiles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      loadEditorFromProfile(updated);
+      pushToast(t('tp.password_rotated', { name: updated.name }), 'success');
+      if (onRefreshSites) await onRefreshSites();
+    } catch (err) {
+      setError(formatErrorHint(err));
+    } finally {
+      setSavingAction('none');
+    }
+  }
+
   function openCreateDialog() {
     setNameDialogMode('create');
     setCloneSource(null);
     setDialogName('');
     setDialogDesc('');
+    setDialogPassword('');
     setDialogProtocol(categoryFilter === 'ws-channel' ? 'ws' : 'http');
     setDialogError('');
   }
@@ -549,6 +550,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     setCloneSource(source);
     setDialogName(suggestCloneName(source.name, locale));
     setDialogDesc(source.description || '');
+    setDialogPassword('');
     setDialogProtocol(effectiveTrafficProtocol(source));
     setDialogError('');
   }
@@ -559,10 +561,13 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
     setSavingAction('create-dialog');
     setDialogError('');
     try {
-      const payload =
+      const base =
         nameDialogMode === 'clone' && cloneSource
           ? cloneTrafficProfile(cloneSource, dialogName, dialogDesc)
           : createBlankTrafficProfile(dialogName, dialogDesc, dialogProtocol);
+      const payload: TrafficProfile = dialogPassword.trim()
+        ? { ...base, password: dialogPassword.trim() }
+        : base;
       const res = await api.createTrafficProfile(payload);
       const created = res.traffic_profile;
       setProfiles((prev) => [...prev.filter((item) => item.id !== created.id), created]);
@@ -905,6 +910,17 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {onOpenGenerator && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        data-testid="tp-open-generator-btn"
+                        onClick={() => onOpenGenerator(selectedProfile.id)}
+                      >
+                        <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                        {t('tp.open_generator')}
+                      </Button>
+                    )}
                     <Button
                       size="xs"
                       variant={selectedProfile.builtin ? 'default' : 'ghost'}
@@ -947,6 +963,7 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       />
                       {t('tp.export_json')}
                     </Button>
+
                     {!selectedProfile.builtin && (
                       <>
                         <Button
@@ -980,6 +997,133 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                     )}
                   </div>
                 </div>
+
+                <section
+                  className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+                  data-testid="tp-password-card"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <HugeiconsIcon
+                        icon={Key01Icon}
+                        strokeWidth={2}
+                        className="size-4 text-primary"
+                      />
+                      <h4 className="text-xs font-semibold text-foreground">
+                        {t('tp.password_title')}
+                      </h4>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="tp-copy-password-btn"
+                        disabled={!selectedProfile.password}
+                        onClick={() => {
+                          if (!selectedProfile.password) return;
+                          void copyText(selectedProfile.password).then((ok) => {
+                            if (ok) {
+                              pushToast(
+                                t('common.copied_item', { label: t('tp.password_input_label') }),
+                                'success'
+                              );
+                            }
+                          });
+                        }}
+                      >
+                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                        {t('common.copy')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="tp-rotate-password-btn"
+                        disabled={savingAction !== 'none'}
+                        onClick={() => void handleRotatePassword()}
+                      >
+                        {showSavingSpinner === 'rotate-password' ? (
+                          <Spinner data-icon="inline-start" />
+                        ) : (
+                          <HugeiconsIcon
+                            icon={RefreshIcon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                        )}
+                        {t('tp.password_rotate')}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{t('tp.password_desc')}</p>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <Field className="min-w-0 flex-1">
+                      <FieldLabel htmlFor="tp-password-input">
+                        {t('tp.password_input_label')}
+                      </FieldLabel>
+                      <Input
+                        id="tp-password-input"
+                        data-testid="tp-password-input"
+                        className="font-mono text-xs"
+                        value={editPassword}
+                        placeholder={t('tp.password_placeholder')}
+                        onChange={(e) => setEditPassword(e.target.value)}
+                      />
+                    </Field>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="tp-save-password-btn"
+                      disabled={
+                        savingAction !== 'none' ||
+                        !editPassword.trim() ||
+                        editPassword.trim() === (selectedProfile.password || '')
+                      }
+                      onClick={() => void handleSavePassword()}
+                    >
+                      {showSavingSpinner === 'save-password' && (
+                        <Spinner data-icon="inline-start" />
+                      )}
+                      {t('tp.password_save')}
+                    </Button>
+                  </div>
+                  {selectedProfile.psk_hex && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+                      <span className="text-[11px] text-muted-foreground">
+                        {t('tp.password_derived_psk')}
+                      </span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <code
+                          data-testid="tp-derived-psk"
+                          className="truncate font-mono text-[11px] text-foreground select-text"
+                        >
+                          {selectedProfile.psk_hex}
+                        </code>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t('common.copy')}
+                          data-testid="tp-copy-psk-btn"
+                          onClick={() => {
+                            if (!selectedProfile.psk_hex) return;
+                            void copyText(selectedProfile.psk_hex).then((ok) => {
+                              if (ok) {
+                                pushToast(
+                                  t('common.copied_item', { label: t('tp.password_derived_psk') }),
+                                  'success'
+                                );
+                              }
+                            });
+                          }}
+                        >
+                          <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </section>
 
                 {!selectedProfile.builtin && (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1113,56 +1257,39 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                       </section>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-                      <div>
-                        <div className="mb-1 text-[10px] font-semibold text-foreground">
-                          {t('tp.task_example_label')}
-                        </div>
-                        <ScrollArea
-                          as="pre"
-                          orientation="both"
-                          className="max-h-44 rounded-md bg-muted/35"
-                          viewportClassName="p-2 pe-4 pb-4 font-mono text-[10px] leading-relaxed text-foreground"
-                          viewportProps={{ 'data-testid': 'tp-task-example-request' }}
-                          padContent={false}
-                        >
-                          {buildExampleRequest(workingProfile)}
-                        </ScrollArea>
+                    <div className="flex flex-col gap-1">
+                      <div className="text-[10px] font-semibold text-foreground">
+                        {t('tp.task_check_label')}
                       </div>
-                      <div>
-                        <div className="mb-1 text-[10px] font-semibold text-foreground">
-                          {t('tp.task_check_label')}
-                        </div>
-                        <div className="flex flex-col gap-2 py-1 text-[11px] text-muted-foreground">
-                          <span
-                            className={cn(
-                              'flex items-center gap-2',
-                              workingProfile.request.match?.length
-                                ? 'text-status-ok'
-                                : 'text-status-warn'
-                            )}
-                          >
-                            <span className="size-1.5 rounded-full bg-current" />
-                            {workingProfile.request.match?.length
-                              ? t('tp.task_check_gate_ok')
-                              : t('tp.task_check_gate_missing')}
-                          </span>
-                          <span
-                            className={cn(
-                              'flex items-center gap-2',
-                              workingProfile.request.method === 'GET' ||
-                                workingProfile.request.content_type
-                                ? 'text-status-ok'
-                                : 'text-status-warn'
-                            )}
-                          >
-                            <span className="size-1.5 rounded-full bg-current" />
-                            {workingProfile.request.method === 'GET' ||
-                            workingProfile.request.content_type
-                              ? t('tp.task_check_content_ok')
-                              : t('tp.task_check_content_missing')}
-                          </span>
-                        </div>
+                      <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
+                        <span
+                          className={cn(
+                            'flex items-center gap-2',
+                            workingProfile.request.match?.length
+                              ? 'text-status-ok'
+                              : 'text-status-warn'
+                          )}
+                        >
+                          <span className="size-1.5 rounded-full bg-current" />
+                          {workingProfile.request.match?.length
+                            ? t('tp.task_check_gate_ok')
+                            : t('tp.task_check_gate_missing')}
+                        </span>
+                        <span
+                          className={cn(
+                            'flex items-center gap-2',
+                            workingProfile.request.method === 'GET' ||
+                              workingProfile.request.content_type
+                              ? 'text-status-ok'
+                              : 'text-status-warn'
+                          )}
+                        >
+                          <span className="size-1.5 rounded-full bg-current" />
+                          {workingProfile.request.method === 'GET' ||
+                          workingProfile.request.content_type
+                            ? t('tp.task_check_content_ok')
+                            : t('tp.task_check_content_missing')}
+                        </span>
                       </div>
                     </div>
 
@@ -1281,6 +1408,8 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                   onChangeProfile={handleChangeStructuredProfile}
                   onChangeRawJSON={handleChangeRawJSON}
                   onResetToLastValidJSON={handleResetJSON}
+                  onRequestPreview={handlePreview}
+                  onRequestClone={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
                 />
               </>
             )}
@@ -1363,6 +1492,18 @@ export const TrafficProfilesView: React.FC<Props> = ({ sites, onRefreshSites }) 
                   value={dialogDesc}
                   onChange={(e) => setDialogDesc(e.target.value)}
                 />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="tp-dialog-password">{t('tp.password_input_label')}</FieldLabel>
+                <Input
+                  id="tp-dialog-password"
+                  data-testid="tp-library-dialog-password"
+                  className="font-mono text-xs"
+                  placeholder={t('tp.password_placeholder')}
+                  value={dialogPassword}
+                  onChange={(e) => setDialogPassword(e.target.value)}
+                />
+                <p className="text-[11px] text-muted-foreground">{t('tp.password_dialog_hint')}</p>
               </Field>
             </FieldGroup>
             <DialogFooter>
