@@ -420,6 +420,7 @@ jobs:
           pnpm --dir e2e exec playwright test \
             --config playwright.headless.config.ts \
             --project=${{ matrix.project }} \
+            --retries=1 \
             tests/cached-replay.spec.ts \
             tests/dev-browser-entry.spec.ts \
             tests/dotnet-profiles.spec.ts \

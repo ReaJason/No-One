@@ -253,13 +253,20 @@ test('Toast renders on the topmost layer above modal dialogs (e.g. New Site)', a
   await page.getByTestId('builtin-generate-btn').click();
   expect((await previewPromise).ok()).toBeTruthy();
 
-  // Also open Create Site modal while toast is visible to verify topmost z-index layering
-  await page.getByTestId('create-site-download-script').click();
+  // Pre-warm the lazy-loaded CreateSiteModal chunk so opening it while a short-lived toast is active is instantaneous under CI CPU load
   await page.getByTestId('generator-pair-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('create-site-modal')).toBeHidden();
 
   const toastContainer = page.getByTestId('toast-container');
   const toastItem = toastContainer.locator('[data-sonner-toast]').first();
+
+  // Trigger download toast and immediately open pre-warmed Create Site modal while toast is visible to verify topmost z-index layering
+  await page.getByTestId('create-site-download-script').click();
+  await expect(toastItem).toBeVisible();
+  await page.getByTestId('generator-pair-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await expect(toastItem).toBeVisible();
 
   // Verify the toast finishes sliding in and is genuinely the topmost hit-test target above Dialog overlay/content
